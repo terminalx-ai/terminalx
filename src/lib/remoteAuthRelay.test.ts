@@ -197,7 +197,14 @@ describe("remoteAuthRelay", () => {
       ciphertext: "ct",
       tag: "tag",
     };
-    invoke.mockResolvedValueOnce(sealed);
+    invoke
+      .mockResolvedValueOnce({
+        confirmationId: "confirm-1",
+        machineId: "m-ssh-1",
+        provider: "codex",
+        expiresInSeconds: 120,
+      })
+      .mockResolvedValueOnce(sealed);
 
     const applied: AuthGrantApplyResult = {
       provider: "codex",

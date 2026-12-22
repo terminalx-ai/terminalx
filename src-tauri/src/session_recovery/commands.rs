@@ -69,9 +69,9 @@ pub async fn session_auto_resume_cancel(
     reason: Option<String>,
 ) -> Result<Option<AutoResumeEntry>, String> {
     let target = active_worker(&app_state, &worker);
-    let why = reason.unwrap_or_else(|| "user_cancelled".to_string());
+    let why = super::normalize_cancel_reason(reason.as_deref().unwrap_or("user_cancelled"));
     let entry =
-        tauri::async_runtime::spawn_blocking(move || target.cancel(&session_id, &tab_id, &why))
+        tauri::async_runtime::spawn_blocking(move || target.cancel(&session_id, &tab_id, why))
             .await
             .map_err(|e| format!("auto-resume cancel task failed: {e}"))??;
     if let Some(ref e) = entry {

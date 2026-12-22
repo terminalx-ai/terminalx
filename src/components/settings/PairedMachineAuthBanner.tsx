@@ -7,6 +7,7 @@ import { errorMessage } from "@/lib/api";
 import { liveMachineClient } from "@/lib/machineCatalog";
 import {
   clearPairedMachineUnauthenticated,
+  completePairedMachineCodeExchange,
   lendEphemeralAccessGrant,
   signInPairedMachineFromThisComputer,
   usePairedMachineAuthAlerts,
@@ -78,11 +79,19 @@ function PairedMachineAuthRow({
   const [progress, setProgress] = useState<RemoteSignInProgress | null>(null);
   const [lending, setLending] = useState(false);
   const [showLendConfirm, setShowLendConfirm] = useState(false);
+  const [pendingCodeAttemptId, setPendingCodeAttemptId] = useState<string | null>(null);
+  const [exchangeCode, setExchangeCode] = useState("");
+  const [submittingCode, setSubmittingCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [doneNotice, setDoneNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const busy = progress?.phase === "starting" || progress?.phase === "browser" || progress?.phase === "relaying" || lending;
+  const busy =
+    progress?.phase === "starting" ||
+    (progress?.phase === "browser" && !pendingCodeAttemptId) ||
+    progress?.phase === "relaying" ||
+    lending ||
+    submittingCode;
 
   const startRelaySignIn = async () => {
     const client = resolveClient(alert.machineId);
@@ -93,6 +102,8 @@ function PairedMachineAuthRow({
     setError(null);
     setDoneNotice(null);
     setShowLendConfirm(false);
+    setPendingCodeAttemptId(null);
+    setExchangeCode("");
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -105,6 +116,8 @@ function PairedMachineAuthRow({
       if (outcome.status === "completed") {
         setDoneNotice(`Signed in to ${agentName} on ${alert.machineName}.`);
         onAuthenticated?.(alert.machineId);
+      } else if (outcome.status === "codeExchangePending") {
+        setPendingCodeAttemptId(outcome.attemptId);
       } else if (outcome.status === "expired") {
         setError(`Sign-in for ${alert.machineName} expired before completing. Try again.`);
       }
@@ -112,6 +125,38 @@ function PairedMachineAuthRow({
       setError(errorMessage(e));
     } finally {
       abortRef.current = null;
+    }
+  };
+
+  const submitCodeExchange = async () => {
+    if (!pendingCodeAttemptId || !exchangeCode.trim()) return;
+    const client = resolveClient(alert.machineId);
+    if (!client) {
+      setError(`${alert.machineName} is not connected right now.`);
+      return;
+    }
+    setError(null);
+    setSubmittingCode(true);
+    try {
+      const outcome = await completePairedMachineCodeExchange(client, {
+        machineId: alert.machineId,
+        cli: alert.cli,
+        attemptId: pendingCodeAttemptId,
+        exchangeResponse: exchangeCode.trim(),
+      });
+      if (outcome.phase === "completed") {
+        setPendingCodeAttemptId(null);
+        setExchangeCode("");
+        setProgress(null);
+        setDoneNotice(`Signed in to ${agentName} on ${alert.machineName}.`);
+        onAuthenticated?.(alert.machineId);
+      } else {
+        setError(`Sign-in for ${alert.machineName} did not complete (${outcome.phase}). Try again.`);
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSubmittingCode(false);
     }
   };
 
@@ -185,6 +230,37 @@ function PairedMachineAuthRow({
             <p role="alert" className="mt-1.5 text-xs text-destructive">
               {error}
             </p>
+          )}
+          {pendingCodeAttemptId && !submittingCode && (
+            <div className="mt-2 rounded-md border border-hairline bg-card p-2.5" data-testid="paired-machine-code-exchange">
+              <p className="text-xs text-muted-foreground">
+                Paste the authorization code or callback URL from your browser to complete sign-in on {alert.machineName}:
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  value={exchangeCode}
+                  onChange={(e) => setExchangeCode(e.target.value)}
+                  placeholder="Paste authorization code"
+                  aria-label="Authorization code"
+                  className="min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 py-1 text-xs text-foreground"
+                />
+                <Button size="sm" variant="outline" disabled={!exchangeCode.trim()} onClick={() => void submitCodeExchange()}>
+                  Complete sign-in
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setPendingCodeAttemptId(null);
+                    setExchangeCode("");
+                    setProgress(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
           )}
           {showLendConfirm && !busy && (
             <div className="mt-2 rounded-md border border-hairline bg-card p-2.5">

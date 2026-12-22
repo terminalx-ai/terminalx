@@ -1350,17 +1350,26 @@ enum Background {
 
 /// A background attempt under way. Dropping it cancels the attempt.
 struct BackgroundTask {
+    is_provision: bool,
     task: tokio::task::JoinHandle<()>,
     done: tokio::sync::oneshot::Receiver<Background>,
 }
 
 impl BackgroundTask {
     fn spawn(attempt: impl Future<Output = Background> + Send + 'static) -> Self {
+        Self::spawn_with_kind(false, attempt)
+    }
+
+    fn spawn_provision(attempt: impl Future<Output = Background> + Send + 'static) -> Self {
+        Self::spawn_with_kind(true, attempt)
+    }
+
+    fn spawn_with_kind(is_provision: bool, attempt: impl Future<Output = Background> + Send + 'static) -> Self {
         let (sender, done) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let _ = sender.send(attempt.await);
         });
-        Self { task, done }
+        Self { is_provision, task, done }
     }
 
     /// Cancel it, and wait until it has let go of what it was dialing.
@@ -1781,7 +1790,7 @@ impl Run {
         }
         let Some(user) = self.env.signed_in_user() else { return };
         let (dialer, env) = (self.dialer.clone(), self.env.clone());
-        self.background = Some(BackgroundTask::spawn(async move {
+        self.background = Some(BackgroundTask::spawn_provision(async move {
             let result = async {
                 let target = Arc::new(tokio::task::spawn_blocking(move || env.target()).await??);
                 tokio::time::timeout(RELAY_TIMEOUT + CALL_TIMEOUT, dialer.provision(target, access, user)).await.map_err(|_| anyhow!("relay invite timed out"))?
@@ -1949,9 +1958,23 @@ impl Run {
                             None
                         }
                         Some(Command::Wake) => {
-                            // Cancel any pre-sleep background probe that may be stuck on a half-open socket.
-                            if let Some(bg) = self.background.take() {
-                                bg.cancel().await;
+                            // Cancel any pre-sleep background route probe that may be stuck on a half-open socket,
+                            // while preserving any in-flight or completed relay credential provisioning result.
+                            if let Some(mut bg) = self.background.take() {
+                                if bg.is_provision {
+                                    match bg.done.try_recv() {
+                                        Ok(Background::Provision(result)) => {
+                                            self.keep_credential(result).await;
+                                        }
+                                        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                                            // Keep in-flight credential provisioning running so relay fallback is never lost.
+                                            self.background = Some(bg);
+                                        }
+                                        _ => {}
+                                    }
+                                } else {
+                                    bg.cancel().await;
+                                }
                             }
                             let now_std = Instant::now();
                             let wake_cap = super::wake_reconnect::bounded_wake_check_deadline(None, now_std);

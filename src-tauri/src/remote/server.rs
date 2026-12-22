@@ -784,6 +784,9 @@ impl WorkspaceRpc {
     }
 
     fn serving(scope: Scope, generation: u64, sink: Arc<dyn EventSink>, terminals: Arc<Terminals>, sessions: Option<SessionManager>) -> Arc<Self> {
+        let auth_relay = Arc::new(super::auth_relay::AuthRelayService::new(generation));
+        #[cfg(not(test))]
+        super::auth_relay::install_active_service(&auth_relay);
         let rpc = Arc::new(Self {
             scope,
             generation: AtomicU64::new(generation),
@@ -831,7 +834,7 @@ impl WorkspaceRpc {
             machine_updates: Mutex::new(None),
             update_baseline: Mutex::new(None),
             machine_clones: Arc::new(super::machine_projects::Clones::default()),
-            auth_relay: Arc::new(super::auth_relay::AuthRelayService::new(generation)),
+            auth_relay,
             #[cfg(test)]
             home_for_tests: Mutex::new(None),
             #[cfg(test)]
@@ -1814,6 +1817,7 @@ impl WorkspaceRpc {
         #[cfg(any(target_os = "linux", all(test, unix)))]
         if generation != self.generation.load(Ordering::SeqCst) { self.apply_desktop_readiness(false); }
         self.collab.runtime_policy.set_generation(generation);
+        self.auth_relay.set_generation(generation);
         #[cfg(target_os = "linux")]
         self.workspace_ssh.lock().unwrap().grants.clear();
         self.generation.store(generation, Ordering::SeqCst);
@@ -1837,7 +1841,31 @@ impl WorkspaceRpc {
         let id = request.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
         let params = request.get("params").cloned().unwrap_or(Value::Null);
-        match self.dispatch(peer, &method, params, ticket).await {
+        let tracked_rpc_id = if !id.is_empty() {
+            let tracked = format!("{}:{}", peer.id(), id);
+            let now_ms = crate::cloud_agents::now_ms();
+            let idempotency_key = params
+                .get("clientRequestId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.wake_reconnect.register_pending_rpc(super::wake_reconnect::PendingRpcEntry {
+                request_id: tracked.clone(),
+                method: method.clone(),
+                peer_id: peer.id(),
+                link_generation: self.generation.load(Ordering::SeqCst),
+                started_at_ms: now_ms,
+                deadline_ms: now_ms.saturating_add(60_000),
+                idempotency_key,
+            });
+            Some(tracked)
+        } else {
+            None
+        };
+        let outcome = self.dispatch(peer, &method, params, ticket).await;
+        if let Some(ref tracked) = tracked_rpc_id {
+            self.wake_reconnect.complete_pending_rpc(tracked);
+        }
+        match outcome {
             Ok(result) => protocol::success(&id, result),
             Err(error) => protocol::failure(&id, &error),
         }
@@ -4850,7 +4878,7 @@ impl WorkspaceRpc {
             return Err(everyone_configuration_refusal());
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
 
         let author = match params.get("author") {
             None | Some(Value::Null) => "coordinator",
@@ -4882,11 +4910,50 @@ impl WorkspaceRpc {
                 .map(str::to_owned),
             is_control: false,
         };
+        let now_ms = crate::cloud_agents::now_ms();
+        let next_seq = snap
+            .messages
+            .last()
+            .map(|m| m.seq)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mentions = crate::swarm_board::extract_mentions(text);
+        let mut target_workers: Vec<String> = snap
+            .workers
+            .iter()
+            .filter(|m| m.name != author && m.state != crate::swarm_board::SwarmMemberState::Killed)
+            .filter(|m| {
+                mentions.is_empty()
+                    || mentions.iter().any(|tag| tag == "all" || tag == &m.name || m.name.starts_with(&format!("{tag}-")))
+            })
+            .map(|m| m.name.clone())
+            .collect();
+        target_workers.sort();
+        target_workers.dedup();
+
+        // Register real recipient wakes BEFORE dispatch and honor deduplication decisions.
+        let mut tracked_targets = Vec::new();
+        for worker_name in &target_workers {
+            match self.wake_reconnect.begin_swarm_wake(swarm_id, worker_name, next_seq, peer.id(), now_ms) {
+                super::wake_reconnect::WakeDispatchDecision::Dispatch => {
+                    tracked_targets.push(worker_name.clone());
+                }
+                super::wake_reconnect::WakeDispatchDecision::Deduplicated
+                | super::wake_reconnect::WakeDispatchDecision::BudgetExhausted => {}
+            }
+        }
+
         let message = host
             .post_message_and_pump(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
-        let _ = self.wake_reconnect.begin_swarm_wake(swarm_id, author, message.seq, peer.id(), crate::cloud_agents::now_ms());
-        self.wake_reconnect.ack_swarm_wake(swarm_id, author, message.seq);
+
+        // Acknowledge only when peer is still connected after the board pump succeeded;
+        // if the peer disconnected mid-call, leave InFlight/Orphaned for reconnect recovery.
+        if !peer.hung_up() {
+            for worker_name in &tracked_targets {
+                self.wake_reconnect.ack_swarm_wake(swarm_id, worker_name, next_seq);
+            }
+        }
         Ok(json!({ "message": message }))
     }
 

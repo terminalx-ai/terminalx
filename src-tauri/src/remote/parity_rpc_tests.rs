@@ -194,6 +194,7 @@ fn init_git_repo(dir: &Path) {
     run(&["init", "-b", "main"]);
     run(&["config", "user.name", "Parity Tester"]);
     run(&["config", "user.email", "parity@example.com"]);
+    run(&["remote", "add", "origin", "https://github.com/acme/repo.git"]);
     std::fs::write(
         dir.join("package.json"),
         r#"{"name":"parity-app","scripts":{"test":"vitest run"}}"#,
@@ -565,7 +566,7 @@ async fn semantic_review_enforces_viewer_read_and_driver_manager_post() {
         err_code(
             call(
                 &f.rpc,
-                &driver,
+                &manager,
                 "semanticReview.postComment",
                 json!({
                     "prNumber": 17,
@@ -581,27 +582,35 @@ async fn semantic_review_enforces_viewer_read_and_driver_manager_post() {
         "invalid_params"
     );
 
-    let drv_res = call(
-        &f.rpc,
-        &driver,
-        "semanticReview.postComment",
-        post_params("sr-drv-0001"),
-    )
-    .await
-    .expect("driver should post inline review comment");
-    assert_eq!(drv_res["commentId"], 4242);
+    // Ordinary Driver (Authority::Participate) cannot publish PR comments with runtime identity.
+    assert_eq!(
+        err_code(
+            call(
+                &f.rpc,
+                &driver,
+                "semanticReview.postComment",
+                post_params("sr-drv-0001"),
+            )
+            .await
+        ),
+        "forbidden"
+    );
 
-    // Idempotent replay with same clientRequestId must not invoke poster twice.
-    let drv_replay = call(
-        &f.rpc,
-        &driver,
-        "semanticReview.postComment",
-        post_params("sr-drv-0001"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(drv_replay["commentId"], 4242);
-    assert_eq!(f.posted_comments.lock().unwrap().len(), 1);
+    // Manager targeting an unrelated repository or foreign host is rejected.
+    let mut foreign_repo = post_params("sr-mgr-foreign-1");
+    foreign_repo["repo"] = json!("evil/other-repo");
+    assert_eq!(
+        err_code(
+            call(
+                &f.rpc,
+                &manager,
+                "semanticReview.postComment",
+                foreign_repo,
+            )
+            .await
+        ),
+        "forbidden"
+    );
 
     let mgr_res = call(
         &f.rpc,
@@ -613,15 +622,27 @@ async fn semantic_review_enforces_viewer_read_and_driver_manager_post() {
     .expect("manager should post inline review comment");
     assert_eq!(mgr_res["commentId"], 4242);
 
-    // Verify server overrode spoofed workspacePath with served workspace root.
+    // Idempotent replay with same clientRequestId must not invoke poster twice.
+    let mgr_replay = call(
+        &f.rpc,
+        &manager,
+        "semanticReview.postComment",
+        post_params("sr-mgr-0001"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr_replay["commentId"], 4242);
+    assert_eq!(f.posted_comments.lock().unwrap().len(), 1);
+
+    // Verify server overrode spoofed workspacePath with served workspace root and pinned repo.
     let recorded = f.posted_comments.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 1);
     assert_eq!(
         PathBuf::from(&recorded[0].workspace_path),
         f.root,
         "server must resolve served workspace root, never client-supplied other_root"
     );
-    assert_eq!(PathBuf::from(&recorded[1].workspace_path), f.root);
+    assert_eq!(recorded[0].repo.as_deref(), Some("acme/repo"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -671,7 +692,7 @@ async fn verify_pr_enforces_viewer_reads_driver_manager_writes_and_workspace_iso
         })
     };
 
-    // 2. run: unlisted and Viewer are forbidden; Driver and Manager succeed.
+    // 2. run: unlisted, Viewer, and ordinary Driver are forbidden; only Manager succeeds.
     assert_eq!(
         err_code(call(&f.rpc, &unlisted, "verifyPr.run", run_params("vp-run-none-1")).await),
         "forbidden"
@@ -680,16 +701,36 @@ async fn verify_pr_enforces_viewer_reads_driver_manager_writes_and_workspace_iso
         err_code(call(&f.rpc, &viewer, "verifyPr.run", run_params("vp-run-view-1")).await),
         "forbidden"
     );
-
-    let drv_run = call(&f.rpc, &driver, "verifyPr.run", run_params("vp-run-drv-1"))
-        .await
-        .expect("driver should start verify run");
-    let run_id = drv_run["runId"].as_str().unwrap().to_string();
     assert_eq!(
-        PathBuf::from(drv_run["request"]["workspaceDir"].as_str().unwrap()),
+        err_code(call(&f.rpc, &driver, "verifyPr.run", run_params("vp-run-drv-1")).await),
+        "forbidden"
+    );
+
+    // Manager targeting a foreign repository slug or foreign host is rejected.
+    let mut bad_slug = run_params("vp-run-foreign-slug");
+    bad_slug["repoSlug"] = json!("evil/other");
+    assert_eq!(
+        err_code(call(&f.rpc, &manager, "verifyPr.run", bad_slug).await),
+        "forbidden"
+    );
+    let mut bad_host = run_params("vp-run-foreign-host");
+    bad_host["githubHost"] = json!("ghe.evil.example");
+    assert_eq!(
+        err_code(call(&f.rpc, &manager, "verifyPr.run", bad_host).await),
+        "forbidden"
+    );
+
+    let mgr_run = call(&f.rpc, &manager, "verifyPr.run", run_params("vp-run-mgr-0"))
+        .await
+        .expect("manager should start verify run");
+    let run_id = mgr_run["runId"].as_str().unwrap().to_string();
+    assert_eq!(
+        PathBuf::from(mgr_run["request"]["workspaceDir"].as_str().unwrap()),
         f.root,
         "server must pin workspaceDir to served workspace root"
     );
+    assert_eq!(mgr_run["request"]["repoSlug"], "acme/repo");
+    assert_eq!(mgr_run["request"]["githubHost"], "github.com");
 
     // 3. status & list: unlisted forbidden; Viewer, Driver, Manager succeed.
     assert_eq!(
@@ -713,7 +754,7 @@ async fn verify_pr_enforces_viewer_reads_driver_manager_writes_and_workspace_iso
         assert!(runs.iter().any(|item| item["runId"] == run_id));
     }
 
-    // 4. cancel: unlisted and Viewer forbidden; Driver succeeds; Manager can run & cancel too.
+    // 4. cancel: unlisted, Viewer, and ordinary Driver are forbidden; Manager succeeds.
     assert_eq!(
         err_code(
             call(
@@ -738,15 +779,27 @@ async fn verify_pr_enforces_viewer_reads_driver_manager_writes_and_workspace_iso
         ),
         "forbidden"
     );
+    assert_eq!(
+        err_code(
+            call(
+                &f.rpc,
+                &driver,
+                "verifyPr.cancel",
+                json!({ "clientRequestId": "vp-can-drv-1", "runId": run_id })
+            )
+            .await
+        ),
+        "forbidden"
+    );
 
     let cancelled = call(
         &f.rpc,
-        &driver,
+        &manager,
         "verifyPr.cancel",
-        json!({ "clientRequestId": "vp-can-drv-1", "runId": run_id }),
+        json!({ "clientRequestId": "vp-can-mgr-0", "runId": run_id }),
     )
     .await
-    .expect("driver should cancel verify run");
+    .expect("manager should cancel verify run");
     assert_eq!(cancelled["runId"], run_id);
 
     let mgr_run = call(&f.rpc, &manager, "verifyPr.run", run_params("vp-run-mgr-1"))

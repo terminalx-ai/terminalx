@@ -274,12 +274,32 @@ impl WakeReconnectCoordinator {
         WakeDispatchDecision::Dispatch
     }
 
-    /// Mark a remote Swarm wake acknowledged so future reconnects never double-poke it.
+    /// Mark a remote Swarm wake acknowledged so future reconnects never double-poke it,
+    /// bounding retained acknowledged records so long-running servers never grow unbounded.
     pub fn ack_swarm_wake(&self, swarm_id: &str, worker_name: &str, through_seq: u64) {
+        const MAX_ACKED_WAKES: usize = 512;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = (swarm_id.to_string(), worker_name.to_string(), through_seq);
         if let Some(record) = inner.swarm_wakes.get_mut(&key) {
             record.status = SwarmWakeStatus::Acknowledged;
+        }
+        let acked_count = inner
+            .swarm_wakes
+            .values()
+            .filter(|w| w.status == SwarmWakeStatus::Acknowledged)
+            .count();
+        if acked_count > MAX_ACKED_WAKES {
+            let mut acked: Vec<((String, String, u64), u64)> = inner
+                .swarm_wakes
+                .iter()
+                .filter(|(_, w)| w.status == SwarmWakeStatus::Acknowledged)
+                .map(|(k, w)| (k.clone(), w.started_at_ms))
+                .collect();
+            acked.sort_by_key(|(_, ts)| *ts);
+            let remove_n = acked_count - MAX_ACKED_WAKES;
+            for (k, _) in acked.into_iter().take(remove_n) {
+                inner.swarm_wakes.remove(&k);
+            }
         }
     }
 

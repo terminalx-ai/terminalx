@@ -24,9 +24,10 @@ use zeroize::Zeroizing;
 
 use crate::cloud_grants::SealedGrant;
 use crate::remote::auth_relay::{
-    bind_loopback_listener, handle_loopback_connection, mint_sealed_ephemeral_grant,
-    strip_refresh_fields, RelayCli, RelayFlow, RelayStartResponse, StateSwapSession,
-    ValidatedRelayCallback, DEFAULT_LENT_GRANT_TTL_SECS, DEFAULT_RELAY_TTL, MAX_RELAY_TTL,
+    bind_loopback_listener_on_port, extract_loopback_redirect_port, handle_loopback_connection,
+    mint_sealed_ephemeral_grant, strip_refresh_fields, RelayCli, RelayFlow, RelayStartResponse,
+    StateSwapSession, ValidatedRelayCallback, DEFAULT_LENT_GRANT_TTL_SECS, DEFAULT_RELAY_TTL,
+    MAX_RELAY_TTL,
 };
 
 /// Input to start the primary desktop half of a Path A OAuth callback relay.
@@ -63,12 +64,41 @@ pub enum DesktopRelayPoll {
     Failed { message: String },
 }
 
+/// Input to prepare a backend-bound one-shot confirmation for opt-in Path B grant lending.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareEphemeralGrantRequest {
+    pub machine_id: String,
+    pub provider: String,
+    pub workspace_id: String,
+    pub runtime_generation: u64,
+    pub recipient_public_key_b64: String,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+/// One-shot backend confirmation handle bound to the verified paired machine,
+/// provider, account, recipient public key, and TTL (expires after 120s).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedEphemeralGrantConsent {
+    pub confirmation_id: String,
+    pub machine_id: String,
+    pub provider: String,
+    pub expires_in_seconds: u64,
+}
+
 /// Input to opt-in Path B ephemeral grant minting on the primary desktop.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MintEphemeralGrantRequest {
     /// Explicit opt-in guard: refuses to mint unless `true`.
     pub opt_in: bool,
+    /// Backend-issued one-shot confirmation ID from `agent_accounts_remote_grant_prepare`.
+    pub confirmation_id: String,
+    pub machine_id: String,
     pub provider: String,
     pub workspace_id: String,
     pub runtime_generation: u64,
@@ -78,9 +108,75 @@ pub struct MintEphemeralGrantRequest {
     pub ttl_seconds: Option<u64>,
     #[serde(default)]
     pub account_id: Option<String>,
-    /// Optional explicit material override (used by tests and explicit callers).
-    #[serde(default)]
-    pub raw_material: Option<Value>,
+}
+
+struct PendingGrantConsent {
+    machine_id: String,
+    provider: RelayCli,
+    account_id: String,
+    workspace_id: String,
+    runtime_generation: u64,
+    recipient_public_key_b64: String,
+    ttl_seconds: u64,
+    expires_at: Instant,
+}
+
+const CONSENT_TTL: Duration = Duration::from_secs(120);
+
+static GRANT_CONSENTS: OnceLock<Mutex<HashMap<String, PendingGrantConsent>>> = OnceLock::new();
+
+fn grant_consents() -> &'static Mutex<HashMap<String, PendingGrantConsent>> {
+    GRANT_CONSENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Mint a backend-bound one-shot confirmation token tied to a verified paired
+/// machine, provider, account, recipient key, workspace, generation, and TTL.
+pub fn prepare_ephemeral_grant_consent(
+    request: PrepareEphemeralGrantRequest,
+    machine_verified: bool,
+) -> Result<PreparedEphemeralGrantConsent> {
+    ensure!(machine_verified, "Target machine is not a verified paired machine.");
+    let machine_id = request.machine_id.trim();
+    ensure!(!machine_id.is_empty(), "machineId is required");
+    let provider = RelayCli::parse(&request.provider)
+        .with_context(|| format!("unsupported grant provider {}", request.provider))?;
+    let workspace_id = request.workspace_id.trim();
+    ensure!(!workspace_id.is_empty(), "workspaceId is required");
+    let recipient_key = request.recipient_public_key_b64.trim();
+    ensure!(!recipient_key.is_empty(), "recipientPublicKeyB64 is required");
+    let ttl_seconds = request.ttl_seconds.unwrap_or(DEFAULT_LENT_GRANT_TTL_SECS);
+    let account_id = request
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(super::LOCAL)
+        .to_string();
+
+    let confirmation_id = format!("grant-confirm-{}", uuid::Uuid::new_v4().simple());
+    let now = Instant::now();
+    let mut map = grant_consents().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, v| v.expires_at > now);
+    map.insert(
+        confirmation_id.clone(),
+        PendingGrantConsent {
+            machine_id: machine_id.to_string(),
+            provider,
+            account_id,
+            workspace_id: workspace_id.to_string(),
+            runtime_generation: request.runtime_generation,
+            recipient_public_key_b64: recipient_key.to_string(),
+            ttl_seconds,
+            expires_at: now + CONSENT_TTL,
+        },
+    );
+
+    Ok(PreparedEphemeralGrantConsent {
+        confirmation_id,
+        machine_id: machine_id.to_string(),
+        provider: provider.id().to_string(),
+        expires_in_seconds: CONSENT_TTL.as_secs(),
+    })
 }
 
 struct DesktopRelayEntry {
@@ -127,7 +223,10 @@ pub fn begin_desktop_relay(request: BeginDesktopRelayRequest) -> Result<DesktopR
                 .remote_state
                 .as_deref()
                 .context("remote start response missing remoteState")?;
-            let (listener, local_port) = bind_loopback_listener()?;
+            // Preserve the remote CLI's exact loopback redirect port so `redirect_uri`
+            // remains byte-for-byte identical across authorization and token exchange (RFC 6749 §4.1.3).
+            let preferred_port = extract_loopback_redirect_port(&remote.authorize_url)?;
+            let (listener, local_port) = bind_loopback_listener_on_port(preferred_port)?;
             listener
                 .set_nonblocking(true)
                 .context("configure non-blocking one-shot loopback listener")?;
@@ -285,7 +384,8 @@ pub fn cancel_desktop_relay(relay_id: &str) -> Result<()> {
 }
 
 /// Opt-in Path B: mint a short-lived sealed ephemeral access-token grant from
-/// the primary desktop's local credential (or explicit test material).
+/// the primary desktop's local credential after consuming a backend-issued
+/// one-shot confirmation bound to the verified paired machine and recipient key.
 /// Refresh tokens are strictly stripped before sealing and never written to remote disk.
 pub fn mint_ephemeral_grant(request: MintEphemeralGrantRequest) -> Result<SealedGrant> {
     ensure!(
@@ -302,11 +402,38 @@ pub fn mint_ephemeral_grant(request: MintEphemeralGrantRequest) -> Result<Sealed
         .filter(|s| !s.is_empty())
         .unwrap_or(super::LOCAL);
 
-    let material = match request.raw_material {
-        Some(raw) => strip_refresh_fields(&raw),
-        None => read_local_access_only_material(provider, account_id)?,
-    };
+    // Consume single-use backend consent and verify every bound field matches exactly.
+    let consent = grant_consents()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(request.confirmation_id.trim())
+        .context("Missing, expired, or already-used ephemeral grant confirmation.")?;
+    ensure!(
+        consent.expires_at > Instant::now(),
+        "Ephemeral grant confirmation has expired; please confirm again."
+    );
+    ensure!(
+        consent.machine_id == request.machine_id.trim()
+            && consent.provider == provider
+            && consent.account_id == account_id
+            && consent.workspace_id == request.workspace_id.trim()
+            && consent.runtime_generation == request.runtime_generation
+            && consent.recipient_public_key_b64 == request.recipient_public_key_b64.trim()
+            && consent.ttl_seconds == ttl_seconds,
+        "Ephemeral grant request does not match the confirmed machine/recipient parameters."
+    );
 
+    let material = read_local_access_only_material(provider, account_id)?;
+    seal_ephemeral_grant_material(&request, provider, account_id, ttl_seconds, &material)
+}
+
+fn seal_ephemeral_grant_material(
+    request: &MintEphemeralGrantRequest,
+    provider: RelayCli,
+    account_id: &str,
+    ttl_seconds: u64,
+    material: &Value,
+) -> Result<SealedGrant> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -321,92 +448,168 @@ pub fn mint_ephemeral_grant(request: MintEphemeralGrantRequest) -> Result<Sealed
         &credential_id,
         request.epoch,
         ttl_seconds,
-        &material,
+        material,
         now_ms,
     )
 }
 
-/// Read ONLY short-lived access material from the local desktop's credential
-/// files for `provider`, strictly stripping any refresh token fields before
-/// returning.
+#[cfg(test)]
+pub fn mint_ephemeral_grant_with_material_for_tests(
+    request: MintEphemeralGrantRequest,
+    raw_material: Value,
+) -> Result<SealedGrant> {
+    ensure!(
+        request.opt_in,
+        "Ephemeral grant lending is opt-in and requires explicit user consent."
+    );
+    let provider = RelayCli::parse(&request.provider)
+        .with_context(|| format!("unsupported grant provider {}", request.provider))?;
+    let ttl_seconds = request.ttl_seconds.unwrap_or(DEFAULT_LENT_GRANT_TTL_SECS);
+    let account_id = request
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(super::LOCAL);
+    let stripped = strip_refresh_fields(&raw_material);
+    seal_ephemeral_grant_material(&request, provider, account_id, ttl_seconds, &stripped)
+}
+
+/// Read ONLY validated short-lived OAuth access material from the exact
+/// provider-specific and account-specific local credential file.
+/// Never falls back from a named account to default files, never accepts static
+/// API keys, and never passes through arbitrary unknown credential JSON.
 fn read_local_access_only_material(provider: RelayCli, account_id: &str) -> Result<Value> {
     let home = dirs::home_dir().context("could not resolve local home directory")?;
+    let is_named_account = account_id != super::LOCAL;
+
     let candidate_files: Vec<std::path::PathBuf> = match provider {
         RelayCli::Codex => {
-            let mut paths = Vec::new();
-            if account_id != super::LOCAL {
-                if let Ok(Some(dir)) = super::directory("codex", account_id) {
-                    paths.push(dir.join("auth.json"));
-                }
+            if is_named_account {
+                let dir = super::directory("codex", account_id)?
+                    .with_context(|| format!("Named Codex account '{account_id}' was not found."))?;
+                vec![dir.join("auth.json")]
+            } else {
+                vec![home.join(".codex").join("auth.json")]
             }
-            paths.push(home.join(".codex").join("auth.json"));
-            paths
         }
         RelayCli::Claude => {
-            let mut paths = Vec::new();
-            if account_id != super::LOCAL {
-                if let Ok(Some(dir)) = super::directory("claude", account_id) {
-                    paths.push(dir.join(".credentials.json"));
-                }
+            if is_named_account {
+                let dir = super::directory("claude", account_id)?
+                    .with_context(|| format!("Named Claude account '{account_id}' was not found."))?;
+                vec![dir.join(".credentials.json")]
+            } else {
+                vec![home.join(".claude").join(".credentials.json")]
             }
-            paths.push(home.join(".claude").join(".credentials.json"));
-            paths
         }
-        RelayCli::Gemini | RelayCli::Antigravity => vec![
-            home.join(".gemini").join("oauth_creds.json"),
-            home.join(".config").join("antigravity-acp").join("oauth_creds.json"),
-        ],
-        RelayCli::OpenCode => vec![
-            home.join(".local").join("share").join("opencode").join("auth.json"),
-            home.join(".config").join("opencode").join("auth.json"),
-        ],
-        RelayCli::Copilot => vec![
-            home.join(".config").join("github-copilot").join("hosts.json"),
-        ],
-        RelayCli::Kimi => vec![
-            home.join(".kimi").join("credentials.json"),
-        ],
+        RelayCli::Gemini => {
+            ensure!(!is_named_account, "Named account lending is not supported for Gemini CLI.");
+            vec![home.join(".gemini").join("oauth_creds.json")]
+        }
+        RelayCli::Antigravity => {
+            ensure!(!is_named_account, "Named account lending is not supported for Antigravity.");
+            vec![home.join(".config").join("antigravity-acp").join("oauth_creds.json")]
+        }
+        RelayCli::OpenCode => {
+            ensure!(!is_named_account, "Named account lending is not supported for OpenCode.");
+            vec![
+                home.join(".local").join("share").join("opencode").join("auth.json"),
+                home.join(".config").join("opencode").join("auth.json"),
+            ]
+        }
+        RelayCli::Copilot => {
+            ensure!(!is_named_account, "Named account lending is not supported for Copilot.");
+            vec![home.join(".config").join("github-copilot").join("hosts.json")]
+        }
+        RelayCli::Kimi => {
+            ensure!(!is_named_account, "Named account lending is not supported for Kimi.");
+            vec![home.join(".kimi").join("credentials.json")]
+        }
     };
 
     for path in candidate_files {
-        if let Ok(material) = read_stripped_json_file(&path) {
+        if let Ok(material) = read_validated_oauth_access_file(&path) {
             return Ok(material);
         }
     }
 
     bail!(
-        "No lendable short-lived access token found locally for {}. Use \"Sign in from this computer\" instead.",
-        provider.label()
+        "No lendable short-lived OAuth access token found locally for {} (account: {}). Static API keys are never lent; use \"Sign in from this computer\" instead.",
+        provider.label(),
+        account_id
     )
 }
 
-fn read_stripped_json_file(path: &Path) -> Result<Value> {
+fn looks_like_static_key(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("sk-ant-api")
+        || trimmed.starts_with("sk-proj-")
+        || trimmed.starts_with("sk-svcacct-")
+        || trimmed.starts_with("AIza")
+}
+
+fn validate_remaining_lifetime_if_present(obj: &serde_json::Map<String, Value>) -> Result<()> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    for field in ["expiresAt", "expires_at", "expiry_date", "expiryDate"] {
+        if let Some(raw) = obj.get(field).and_then(Value::as_u64) {
+            let exp_ms = if raw < 10_000_000_000 { raw * 1000 } else { raw };
+            ensure!(
+                exp_ms > now_ms.saturating_add(60_000),
+                "Local OAuth access token is expired or has less than 60 seconds remaining."
+            );
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn read_validated_oauth_access_file(path: &Path) -> Result<Value> {
     let raw_bytes = Zeroizing::new(std::fs::read(path)?);
     let parsed: Value = serde_json::from_slice(&raw_bytes)?;
     let stripped = strip_refresh_fields(&parsed);
-    // Extract canonical access fields when present so only short-lived access material travels.
-    if let Some(obj) = stripped.as_object() {
-        if let Some(tokens) = obj.get("tokens").and_then(Value::as_object) {
-            if let Some(at) = tokens.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                let mut out = json!({ "accessToken": at });
-                if let Some(id) = tokens.get("id_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    out["idToken"] = json!(id);
-                }
-                return Ok(out);
-            }
-        }
-        if let Some(oauth) = obj.get("claudeAiOauth").and_then(Value::as_object) {
-            if let Some(at) = oauth.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return Ok(json!({ "accessToken": at }));
-            }
-        }
-        for field in ["accessToken", "access_token", "apiKey", "api_key", "OPENAI_API_KEY"] {
-            if let Some(val) = obj.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return Ok(json!({ "accessToken": val }));
-            }
+    let obj = stripped
+        .as_object()
+        .context("credential file is not a JSON object")?;
+
+    // Provider-specific canonical OAuth access token extraction ONLY — never accept
+    // static API keys (`apiKey`, `OPENAI_API_KEY`, etc.) or pass through arbitrary shapes.
+    if let Some(tokens) = obj.get("tokens").and_then(Value::as_object) {
+        validate_remaining_lifetime_if_present(tokens)?;
+        if let Some(at) = tokens
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+        {
+            return Ok(json!({ "accessToken": at }));
         }
     }
-    Ok(stripped)
+    if let Some(oauth) = obj.get("claudeAiOauth").and_then(Value::as_object) {
+        validate_remaining_lifetime_if_present(oauth)?;
+        if let Some(at) = oauth
+            .get("accessToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+        {
+            return Ok(json!({ "accessToken": at }));
+        }
+    }
+    validate_remaining_lifetime_if_present(obj)?;
+    for field in ["accessToken", "access_token"] {
+        if let Some(val) = obj
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !looks_like_static_key(s))
+        {
+            return Ok(json!({ "accessToken": val }));
+        }
+    }
+    bail!("No validated short-lived OAuth access token present in credential file")
 }
 
 #[cfg(test)]
@@ -419,37 +622,64 @@ mod tests {
         let store = EphemeralGrantStore::new("ws-desktop-test".into(), 9, None);
         let key_info = store.key_info();
 
-        let refused = mint_ephemeral_grant(MintEphemeralGrantRequest {
-            opt_in: false,
-            provider: "claude".into(),
-            workspace_id: key_info.workspace_id.clone(),
-            runtime_generation: key_info.runtime_generation,
-            recipient_public_key_b64: key_info.grant_public_key_b64.clone(),
-            epoch: 1,
-            ttl_seconds: Some(300),
-            account_id: None,
-            raw_material: Some(json!({
+        let refused = mint_ephemeral_grant_with_material_for_tests(
+            MintEphemeralGrantRequest {
+                opt_in: false,
+                confirmation_id: "test-confirm".into(),
+                machine_id: "m-1".into(),
+                provider: "claude".into(),
+                workspace_id: key_info.workspace_id.clone(),
+                runtime_generation: key_info.runtime_generation,
+                recipient_public_key_b64: key_info.grant_public_key_b64.clone(),
+                epoch: 1,
+                ttl_seconds: Some(300),
+                account_id: None,
+            },
+            json!({
                 "accessToken": "acc_short_lived",
                 "refreshToken": "ref_never_sent",
-            })),
-        });
+            }),
+        );
         assert!(refused.is_err(), "opt_in=false must be rejected");
 
-        let sealed = mint_ephemeral_grant(MintEphemeralGrantRequest {
-            opt_in: true,
-            provider: "claude".into(),
-            workspace_id: key_info.workspace_id,
-            runtime_generation: key_info.runtime_generation,
-            recipient_public_key_b64: key_info.grant_public_key_b64,
-            epoch: 1,
-            ttl_seconds: Some(300),
-            account_id: None,
-            raw_material: Some(json!({
+        let api_key_refused = mint_ephemeral_grant_with_material_for_tests(
+            MintEphemeralGrantRequest {
+                opt_in: true,
+                confirmation_id: "test-confirm".into(),
+                machine_id: "m-1".into(),
+                provider: "claude".into(),
+                workspace_id: key_info.workspace_id.clone(),
+                runtime_generation: key_info.runtime_generation,
+                recipient_public_key_b64: key_info.grant_public_key_b64.clone(),
+                epoch: 1,
+                ttl_seconds: Some(300),
+                account_id: None,
+            },
+            json!({
+                "accessToken": "sk-ant-api03-permanent-key",
+            }),
+        );
+        assert!(api_key_refused.is_err(), "static API keys must never be lent");
+
+        let sealed = mint_ephemeral_grant_with_material_for_tests(
+            MintEphemeralGrantRequest {
+                opt_in: true,
+                confirmation_id: "test-confirm".into(),
+                machine_id: "m-1".into(),
+                provider: "claude".into(),
+                workspace_id: key_info.workspace_id,
+                runtime_generation: key_info.runtime_generation,
+                recipient_public_key_b64: key_info.grant_public_key_b64,
+                epoch: 1,
+                ttl_seconds: Some(300),
+                account_id: None,
+            },
+            json!({
                 "accessToken": "acc_short_lived",
                 "refreshToken": "ref_never_sent",
                 "nested": { "refresh_token": "nested_ref_never_sent" }
-            })),
-        })
+            }),
+        )
         .expect("opt_in=true must seal stripped grant");
 
         assert_eq!(sealed.header.provider, "claude");
@@ -458,11 +688,20 @@ mod tests {
 
     #[test]
     fn begin_poll_and_cancel_desktop_relay_loopback_session() {
+        // Reserve an ephemeral free port, drop it, and pass that exact port in redirect_uri
+        // to verify RFC 6749 §4.1.3 redirect_uri port preservation.
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let remote_start = RelayStartResponse {
             attempt_id: "att-loopback-1".into(),
             cli: "claude".into(),
             flow: RelayFlow::OauthLoopback,
-            authorize_url: "https://claude.ai/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A44111%2Fcallback&state=remote_st_1".into(),
+            authorize_url: format!(
+                "https://claude.ai/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A{free_port}%2Fcallback&state=remote_st_1"
+            ),
             callback_path: Some("/callback".into()),
             remote_state: Some("remote_st_1".into()),
             user_code: None,
@@ -476,9 +715,9 @@ mod tests {
 
         assert_eq!(started.cli, "claude");
         assert_eq!(started.flow, RelayFlow::OauthLoopback);
-        // Rewritten URL must NOT carry the remote state and must target a local 127.0.0.1 callback port.
+        // Rewritten URL must NOT carry the remote state and MUST preserve the exact loopback port.
         assert!(!started.browser_authorize_url.contains("remote_st_1"));
-        assert!(started.browser_authorize_url.contains("127.0.0.1"));
+        assert!(started.browser_authorize_url.contains(&format!("127.0.0.1%3A{free_port}")));
 
         // Simulate local browser redirect hitting the desktop one-shot listener.
         let parsed = url::Url::parse(&started.browser_authorize_url).unwrap();

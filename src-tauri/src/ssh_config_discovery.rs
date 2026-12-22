@@ -89,7 +89,11 @@ pub fn discover_safe_ssh_hosts_from_path(
         return Ok(Vec::new());
     }
 
-    let mut visited = HashSet::new();
+    let mut active_stack = HashSet::new();
+    let mut budget = DiscoveryBudget {
+        files_read: 0,
+        bytes_read: 0,
+    };
     let mut aliases: BTreeMap<String, ()> = BTreeMap::new();
     let mut rules: Vec<SafeDirectiveRule> = Vec::new();
 
@@ -98,7 +102,8 @@ pub fn discover_safe_ssh_hosts_from_path(
         &canonical_ssh_root,
         home_dir,
         0,
-        &mut visited,
+        &mut active_stack,
+        &mut budget,
         &mut aliases,
         &mut rules,
         &[],
@@ -126,13 +131,80 @@ pub fn discover_safe_ssh_hosts_from_path(
     Ok(entries)
 }
 
+const MAX_INCLUDED_FILES: usize = 16;
+const MAX_TOTAL_CONFIG_BYTES: u64 = 256 * 1024;
+
+struct DiscoveryBudget {
+    files_read: usize,
+    bytes_read: u64,
+}
+
+/// Refuse filenames that look like private keys, known_hosts, or authorized_keys
+/// so broad `Include` globs inside `~/.ssh` never read key material.
+fn is_excluded_ssh_filename(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return true;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("id_")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".pub")
+        || lower.ends_with(".ppk")
+        || lower.starts_with("known_hosts")
+        || lower.starts_with("authorized_keys")
+}
+
+/// Open a regular file safely with `O_NOFOLLOW` on Unix to prevent symlink TOCTOU races,
+/// verifying regular-file type and bounded size directly on the opened file descriptor.
+fn read_safe_config_file(path: &Path, budget: &mut DiscoveryBudget) -> Option<String> {
+    use std::io::Read;
+    if budget.files_read >= MAX_INCLUDED_FILES || budget.bytes_read >= MAX_TOTAL_CONFIG_BYTES {
+        return None;
+    }
+    if is_excluded_ssh_filename(path) {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
+    if budget.bytes_read.saturating_add(meta.len()) > MAX_TOTAL_CONFIG_BYTES {
+        return None;
+    }
+    let mut raw = String::new();
+    let remaining = (MAX_TOTAL_CONFIG_BYTES - budget.bytes_read).min(MAX_CONFIG_BYTES);
+    file.take(remaining.saturating_add(1))
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > remaining {
+        return None;
+    }
+    // Defense in depth: immediately skip any file that contains PEM private-key blocks.
+    if raw.contains("-----BEGIN ") {
+        return None;
+    }
+    budget.files_read += 1;
+    budget.bytes_read = budget.bytes_read.saturating_add(raw.len() as u64);
+    Some(raw)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_config_file(
     canonical_file: &Path,
     canonical_ssh_root: &Path,
     home_dir: &Path,
     depth: usize,
-    visited: &mut HashSet<PathBuf>,
+    active_stack: &mut HashSet<PathBuf>,
+    budget: &mut DiscoveryBudget,
     aliases: &mut BTreeMap<String, ()>,
     rules: &mut Vec<SafeDirectiveRule>,
     inherited_conditions: &[BlockCondition],
@@ -143,114 +215,112 @@ fn collect_config_file(
     if !canonical_file.starts_with(canonical_ssh_root) {
         return Ok(());
     }
-    if !visited.insert(canonical_file.to_path_buf()) {
+    // Recursion-stack cycle guard: prevents infinite cycles while preserving distinct
+    // Host inclusion contexts for shared config fragments.
+    if !active_stack.insert(canonical_file.to_path_buf()) {
         return Ok(());
     }
-    let metadata = match std::fs::metadata(canonical_file) {
-        Ok(meta) => meta,
-        Err(_) => return Ok(()),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_CONFIG_BYTES {
-        return Ok(());
-    }
-
-    let raw = match std::fs::read_to_string(canonical_file) {
-        Ok(content) => content,
-        Err(_) => return Ok(()),
-    };
-
-    let mut current_condition = BlockCondition::HostPatterns(vec!["*".to_string()]);
-
-    for line in raw.lines() {
-        let Some((directive, args)) = parse_config_line(line) else {
-            continue;
+    let result = (|| -> Result<(), String> {
+        let Some(raw) = read_safe_config_file(canonical_file, budget) else {
+            return Ok(());
         };
 
-        let mut combined_conditions = Vec::with_capacity(inherited_conditions.len() + 1);
-        combined_conditions.extend_from_slice(inherited_conditions);
-        combined_conditions.push(current_condition.clone());
+        let mut current_condition = BlockCondition::HostPatterns(vec!["*".to_string()]);
 
-        match directive.as_str() {
-            "host" => {
-                if !args.is_empty() {
-                    for pattern in &args {
-                        if is_concrete_safe_alias(pattern) && aliases.len() < MAX_DISCOVERED_HOSTS {
-                            aliases.entry(pattern.clone()).or_insert(());
+        for line in raw.lines() {
+            let Some((directive, args)) = parse_config_line(line) else {
+                continue;
+            };
+
+            let mut combined_conditions = Vec::with_capacity(inherited_conditions.len() + 1);
+            combined_conditions.extend_from_slice(inherited_conditions);
+            combined_conditions.push(current_condition.clone());
+
+            match directive.as_str() {
+                "host" => {
+                    if !args.is_empty() {
+                        for pattern in &args {
+                            if is_concrete_safe_alias(pattern) && aliases.len() < MAX_DISCOVERED_HOSTS {
+                                aliases.entry(pattern.clone()).or_insert(());
+                            }
                         }
+                        current_condition = BlockCondition::HostPatterns(args);
+                    } else {
+                        current_condition = BlockCondition::IgnoredMatch;
                     }
-                    current_condition = BlockCondition::HostPatterns(args);
-                } else {
+                }
+                "match" => {
+                    // Match blocks are conditional/dynamic and intentionally ignored.
                     current_condition = BlockCondition::IgnoredMatch;
                 }
-            }
-            "match" => {
-                // Match blocks are conditional/dynamic and intentionally ignored.
-                current_condition = BlockCondition::IgnoredMatch;
-            }
-            "include" => {
-                if combined_conditions
-                    .iter()
-                    .any(|cond| matches!(cond, BlockCondition::IgnoredMatch))
-                {
-                    continue;
-                }
-                for raw_pattern in &args {
-                    for included in
-                        resolve_safe_include_paths(raw_pattern, canonical_ssh_root, home_dir)
+                "include" => {
+                    if combined_conditions
+                        .iter()
+                        .any(|cond| matches!(cond, BlockCondition::IgnoredMatch))
                     {
-                        collect_config_file(
-                            &included,
-                            canonical_ssh_root,
-                            home_dir,
-                            depth + 1,
-                            visited,
-                            aliases,
-                            rules,
-                            &combined_conditions,
-                        )?;
+                        continue;
+                    }
+                    for raw_pattern in &args {
+                        for included in
+                            resolve_safe_include_paths(raw_pattern, canonical_ssh_root, home_dir)
+                        {
+                            collect_config_file(
+                                &included,
+                                canonical_ssh_root,
+                                home_dir,
+                                depth + 1,
+                                active_stack,
+                                budget,
+                                aliases,
+                                rules,
+                                &combined_conditions,
+                            )?;
+                        }
                     }
                 }
-            }
-            "hostname" => {
-                if let Some(val) = args.first() {
-                    if is_safe_metadata_value(val) {
-                        rules.push(SafeDirectiveRule {
-                            conditions: combined_conditions,
-                            directive: SafeDirectiveKind::HostName,
-                            value: val.clone(),
-                        });
+                "hostname" => {
+                    if let Some(val) = args.first() {
+                        if is_safe_metadata_value(val) {
+                            rules.push(SafeDirectiveRule {
+                                conditions: combined_conditions,
+                                directive: SafeDirectiveKind::HostName,
+                                value: val.clone(),
+                            });
+                        }
                     }
                 }
-            }
-            "user" => {
-                if let Some(val) = args.first() {
-                    if is_safe_metadata_value(val) {
-                        rules.push(SafeDirectiveRule {
-                            conditions: combined_conditions,
-                            directive: SafeDirectiveKind::User,
-                            value: val.clone(),
-                        });
+                "user" => {
+                    if let Some(val) = args.first() {
+                        if is_safe_metadata_value(val) {
+                            rules.push(SafeDirectiveRule {
+                                conditions: combined_conditions,
+                                directive: SafeDirectiveKind::User,
+                                value: val.clone(),
+                            });
+                        }
                     }
                 }
-            }
-            "port" => {
-                if let Some(val) = args.first() {
-                    if val.parse::<u16>().is_ok_and(|port| port > 0) {
-                        rules.push(SafeDirectiveRule {
-                            conditions: combined_conditions,
-                            directive: SafeDirectiveKind::Port,
-                            value: val.clone(),
-                        });
+                "port" => {
+                    if let Some(val) = args.first() {
+                        if val.parse::<u16>().is_ok_and(|port| port > 0) {
+                            rules.push(SafeDirectiveRule {
+                                conditions: combined_conditions,
+                                directive: SafeDirectiveKind::Port,
+                                value: val.clone(),
+                            });
+                        }
                     }
                 }
+                // All other directives (IdentityFile, ProxyCommand, LocalCommand, SetEnv, etc.)
+                // are intentionally ignored so secrets and command strings are never collected.
+                _ => {}
             }
-            // All other directives (IdentityFile, ProxyCommand, LocalCommand, SetEnv, etc.)
-            // are intentionally ignored so secrets and command strings are never collected.
-            _ => {}
         }
-    }
 
-    Ok(())
+        Ok(())
+    })();
+    active_stack.remove(canonical_file);
+    result
 }
 
 /// Resolve an `Include` pattern strictly inside `canonical_ssh_root`.

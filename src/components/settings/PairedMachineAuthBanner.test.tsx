@@ -149,7 +149,14 @@ describe("PairedMachineAuthBanner", () => {
       })),
     } as unknown as WorkspaceRpcClient;
 
-    invoke.mockResolvedValueOnce({
+    invoke
+      .mockResolvedValueOnce({
+        confirmationId: "confirm-ui-1",
+        machineId: "m-gpu-2",
+        provider: "codex",
+        expiresInSeconds: 120,
+      })
+      .mockResolvedValueOnce({
       v: 1,
       alg: "X25519-HKDF-SHA256/A256GCM-KW/A256GCM",
       header: {

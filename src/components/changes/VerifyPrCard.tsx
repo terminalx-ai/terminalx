@@ -565,7 +565,13 @@ export function VerifyPrCard({
     try {
       const markdown = run.markdownReport?.trim()
         ? run.markdownReport
-        : await verifyPr.renderReport(run.runId);
+        : useRemoteVerifyRpc
+          ? ""
+          : await verifyPr.renderReport(run.runId);
+      if (!markdown) {
+        setActionError("Markdown report is not available yet for this remote verification run.");
+        return;
+      }
       if (!mountedRef.current) return;
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(markdown);
@@ -584,7 +590,7 @@ export function VerifyPrCard({
   }, [run]);
 
   const handlePublish = useCallback(async () => {
-    if (!run || !isTerminalVerifyState(run.state)) return;
+    if (!run || !isTerminalVerifyState(run.state) || useRemoteVerifyRpc) return;
     setPublishing(true);
     setActionError(null);
     try {
@@ -606,8 +612,8 @@ export function VerifyPrCard({
     displayedRunSteps.length === 0 ? (plan?.checklist ?? []) : [];
 
   const totalDurationLabel = formatDurationMs(run?.durationMs);
-  const canPublish = Boolean(run && isTerminalVerifyState(run.state) && !publishing);
-  const canCopy = Boolean(run && !copying);
+  const canPublish = Boolean(!useRemoteVerifyRpc && run && isTerminalVerifyState(run.state) && !publishing);
+  const canCopy = Boolean(run && !copying && (!useRemoteVerifyRpc || run.markdownReport?.trim()));
 
   return (
     <section

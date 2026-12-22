@@ -1031,13 +1031,26 @@ function FailureCard({
   const [retrying, setRetrying] = useState(false);
   const [remoteAuthPending, setRemoteAuthPending] = useState(false);
   const [remoteAuthResult, setRemoteAuthResult] = useState<RemoteAuthRelayResult | null>(null);
+  const remoteAuthOpRef = useRef(0);
+  const remoteAuthAbortRef = useRef<AbortController | null>(null);
+  const incidentKey = `${sessionId ?? ""}:${tabId ?? ""}:${turn.key}:${failure.seq}`;
+  const activeIncidentRef = useRef(incidentKey);
+  activeIncidentRef.current = incidentKey;
   const autoResumePending = isAutoResumePending(autoResume?.entry);
   const [autoResumeNow, setAutoResumeNow] = useState(() => Date.now());
   useEffect(() => {
+    remoteAuthOpRef.current += 1;
+    remoteAuthAbortRef.current?.abort();
+    remoteAuthAbortRef.current = null;
     setRetrying(false);
     setRemoteAuthPending(false);
     setRemoteAuthResult(null);
-  }, [failure.seq, turn.key]);
+    return () => {
+      remoteAuthOpRef.current += 1;
+      remoteAuthAbortRef.current?.abort();
+      remoteAuthAbortRef.current = null;
+    };
+  }, [incidentKey]);
   useEffect(() => {
     if (!autoResumePending) return;
     setAutoResumeNow(Date.now());
@@ -1063,6 +1076,12 @@ function FailureCard({
   const handleSignInClick = () => {
     if (!signedOut || signedOut.disabledReason || signedOut.pending || remoteAuthPending) return;
     if (signedOut.remote && authReason) {
+      const opId = remoteAuthOpRef.current + 1;
+      remoteAuthOpRef.current = opId;
+      remoteAuthAbortRef.current?.abort();
+      const abortController = new AbortController();
+      remoteAuthAbortRef.current = abortController;
+      const boundIncident = incidentKey;
       setRemoteAuthPending(true);
       setRemoteAuthResult(null);
       const relay = signedOut.onRemoteAuthRelay ?? invokeRemoteAuthRelay;
@@ -1075,19 +1094,35 @@ function FailureCard({
         errorText: failure.text,
       })
         .then((result) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
           setRemoteAuthResult(result);
           if (result.status === "authenticated") {
             retry?.();
           }
         })
         .catch((err) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
           setRemoteAuthResult({
             status: "failed",
             message: errorMessage(err),
           });
         })
         .finally(() => {
-          setRemoteAuthPending(false);
+          if (remoteAuthOpRef.current === opId) {
+            setRemoteAuthPending(false);
+          }
         });
       return;
     }

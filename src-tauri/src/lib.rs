@@ -861,6 +861,7 @@ pub fn run() {
             agent_accounts::commands::agent_accounts_remote_relay_begin,
             agent_accounts::commands::agent_accounts_remote_relay_poll,
             agent_accounts::commands::agent_accounts_remote_relay_cancel,
+            agent_accounts::commands::agent_accounts_remote_grant_prepare,
             agent_accounts::commands::agent_accounts_remote_grant_mint,
             environment_commands::environment_list,
             environment_commands::environment_reveal,

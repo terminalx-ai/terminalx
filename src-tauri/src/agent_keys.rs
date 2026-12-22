@@ -1143,6 +1143,9 @@ pub fn launch_grant_on(harness: &str, cwd: &Path, choice: Choice<'_>) -> Result<
     if crate::cloud_grants::installed().is_some() {
         return Ok(crate::cloud_grants::launch_grant(harness, cwd));
     }
+    if let Some(lent) = crate::remote::auth_relay::active_lent_launch_grant(harness) {
+        return Ok(lent);
+    }
     let Some(agent) = Agent::of(harness) else { return Ok(Default::default()) };
     let store = store()?;
     let root = store.root.clone();

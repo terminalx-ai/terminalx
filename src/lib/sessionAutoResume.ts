@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { formatResetCountdown } from "@/lib/statusTime";
@@ -212,26 +212,29 @@ export function useSessionAutoResume(
 ) {
   const [entry, setEntry] = useState<AutoResumeEntry | null>(null);
   const [busy, setBusy] = useState(false);
+  const genRef = useRef(0);
+  const latestUpdatedAtRef = useRef(0);
 
   useEffect(() => {
+    const gen = genRef.current + 1;
+    genRef.current = gen;
+    latestUpdatedAtRef.current = 0;
+
     if (!enabled || !sessionId || !tabId) {
       setEntry(null);
       return;
     }
     let active = true;
     let unlisten: UnlistenFn | null = null;
+    let sawLiveEvent = false;
 
-    void getSessionAutoResume(sessionId, tabId)
-      .then((current) => {
-        if (active) setEntry(current ?? null);
-      })
-      .catch(() => {
-        // Non-Tauri test environments or detached runtimes safely stay null.
-      });
-
+    // Subscribe BEFORE fetching initial state so a delayed initial fetch can never
+    // overwrite a newer live backend event.
     void subscribeSessionAutoResume((ev) => {
-      if (!active) return;
+      if (!active || genRef.current !== gen) return;
       if (ev.entry.sessionId !== sessionId || ev.entry.tabId !== tabId) return;
+      sawLiveEvent = true;
+      latestUpdatedAtRef.current = Math.max(latestUpdatedAtRef.current, ev.entry.updatedAtMs);
       if (ev.action === "cleared") {
         setEntry(null);
       } else {
@@ -239,8 +242,21 @@ export function useSessionAutoResume(
       }
     })
       .then((fn) => {
-        if (!active) fn();
-        else unlisten = fn;
+        if (!active) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        return getSessionAutoResume(sessionId, tabId)
+          .then((current) => {
+            if (!active || genRef.current !== gen || sawLiveEvent) return;
+            if (current && current.updatedAtMs < latestUpdatedAtRef.current) return;
+            if (current) latestUpdatedAtRef.current = current.updatedAtMs;
+            setEntry(current ?? null);
+          })
+          .catch(() => {
+            // Non-Tauri test environments or detached runtimes safely stay null.
+          });
       })
       .catch(() => {});
 
@@ -252,24 +268,38 @@ export function useSessionAutoResume(
 
   const cancel = useCallback(async () => {
     if (!sessionId || !tabId) return;
+    const gen = genRef.current;
     setBusy(true);
     try {
       const updated = await cancelSessionAutoResume(sessionId, tabId);
-      setEntry(updated ?? null);
+      if (genRef.current !== gen) return;
+      if (updated && updated.updatedAtMs >= latestUpdatedAtRef.current) {
+        latestUpdatedAtRef.current = updated.updatedAtMs;
+        setEntry(updated);
+      } else if (!updated) {
+        setEntry(null);
+      }
     } finally {
-      setBusy(false);
+      if (genRef.current === gen) setBusy(false);
     }
   }, [sessionId, tabId]);
 
   const snooze = useCallback(
     async (snoozeMs: number = DEFAULT_AUTO_RESUME_SNOOZE_MS) => {
       if (!sessionId || !tabId) return;
+      const gen = genRef.current;
       setBusy(true);
       try {
         const updated = await snoozeSessionAutoResume(sessionId, tabId, snoozeMs);
-        setEntry(updated ?? null);
+        if (genRef.current !== gen) return;
+        if (updated && updated.updatedAtMs >= latestUpdatedAtRef.current) {
+          latestUpdatedAtRef.current = updated.updatedAtMs;
+          setEntry(updated);
+        } else if (!updated) {
+          setEntry(null);
+        }
       } finally {
-        setBusy(false);
+        if (genRef.current === gen) setBusy(false);
       }
     },
     [sessionId, tabId],

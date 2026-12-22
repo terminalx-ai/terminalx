@@ -4446,6 +4446,8 @@ impl SessionManager {
             while matches!(stop_watching.recv_timeout(std::time::Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
                 watcher.watch_tabs(recovery::Patience::DEFAULT, Instant::now(), |pane| watcher.terminals.last_output(pane));
             }
+            // Break the dispatcher -> SessionManager -> AutoResumeWorker reference cycle on drop.
+            watcher.auto_resume.shutdown();
         });
         manager
     }

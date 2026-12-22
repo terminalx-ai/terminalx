@@ -148,9 +148,15 @@ pub async fn agent_accounts_readiness(harness: String, account_id: String) -> Cm
 /// for a paired SSH machine (`auth-relay/1` Path A).
 #[tauri::command]
 pub async fn agent_accounts_remote_relay_begin(
+    window: tauri::WebviewWindow,
     request: remote_auth::BeginDesktopRelayRequest,
 ) -> CmdResult<remote_auth::DesktopRelayStarted> {
-    blocking(move || remote_auth::begin_desktop_relay(request)).await
+    let is_main = window.label() == "main";
+    blocking(move || {
+        anyhow::ensure!(is_main, "Remote auth relay may only be started from the main window.");
+        remote_auth::begin_desktop_relay(request)
+    })
+    .await
 }
 
 /// Poll the desktop one-shot loopback callback listener for a validated callback.
@@ -165,13 +171,37 @@ pub async fn agent_accounts_remote_relay_cancel(relay_id: String) -> CmdResult<(
     blocking(move || remote_auth::cancel_desktop_relay(&relay_id)).await
 }
 
-/// Opt-in Path B: mint a short-lived sealed ephemeral access-token grant
-/// (strictly stripping refresh tokens) for a paired SSH machine's tmpfs.
+/// Opt-in Path B step 1: validate the target paired machine natively and mint a
+/// one-shot backend confirmation handle bound to `(machine, provider, account, key, TTL)`.
+#[tauri::command]
+pub async fn agent_accounts_remote_grant_prepare(
+    window: tauri::WebviewWindow,
+    machines: tauri::State<'_, std::sync::Arc<crate::machines::Machines>>,
+    request: remote_auth::PrepareEphemeralGrantRequest,
+) -> CmdResult<remote_auth::PreparedEphemeralGrantConsent> {
+    let is_main = window.label() == "main";
+    let machines = machines.inner().clone();
+    blocking(move || {
+        anyhow::ensure!(is_main, "Ephemeral grant consent may only be prepared from the main window.");
+        let verified = machines.get(request.machine_id.trim())?.is_some();
+        remote_auth::prepare_ephemeral_grant_consent(request, verified)
+    })
+    .await
+}
+
+/// Opt-in Path B step 2: consume the backend-bound confirmation and mint a
+/// short-lived sealed ephemeral OAuth access-token grant for a paired SSH machine's tmpfs.
 #[tauri::command]
 pub async fn agent_accounts_remote_grant_mint(
+    window: tauri::WebviewWindow,
     request: remote_auth::MintEphemeralGrantRequest,
 ) -> CmdResult<crate::cloud_grants::SealedGrant> {
-    blocking(move || remote_auth::mint_ephemeral_grant(request)).await
+    let is_main = window.label() == "main";
+    blocking(move || {
+        anyhow::ensure!(is_main, "Ephemeral grant minting may only be invoked from the main window.");
+        remote_auth::mint_ephemeral_grant(request)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -183,7 +213,7 @@ mod tests {
         let file = include_str!("commands.rs");
         let source = &file[..file.find("#[cfg(test)]").unwrap()];
         let commands = source.matches("#[tauri::command]").count();
-        assert_eq!(commands, 19);
+        assert_eq!(commands, 20);
         assert_eq!(source.matches("#[tauri::command]\npub async fn agent_accounts_").count(), commands);
         assert_eq!(source.matches("blocking(move ||").count(), commands);
     }

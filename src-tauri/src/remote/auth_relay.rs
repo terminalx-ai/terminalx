@@ -422,6 +422,8 @@ pub struct StateSwapSession {
     attempt_id: String,
     cli: RelayCli,
     expected_path: String,
+    /// Expected RFC 9207 issuer origin (`https://<host>[:port]`) bound to this attempt.
+    expected_issuer_origin: String,
     desktop_state: Zeroizing<String>,
     remote_state: Zeroizing<String>,
     browser_authorize_url: String,
@@ -430,10 +432,50 @@ pub struct StateSwapSession {
     consumed: bool,
 }
 
+fn url_origin(parsed: &url::Url) -> Option<String> {
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    match parsed.port() {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+/// Extract the exact loopback port from the authorize URL's `redirect_uri` query
+/// parameter so the desktop can bind the identical port and preserve RFC 6749 §4.1.3
+/// `redirect_uri` equality across authorization and token exchange.
+pub fn extract_loopback_redirect_port(authorize_url: &str) -> Result<Option<u16>> {
+    let parsed = url::Url::parse(authorize_url.trim()).context("parse authorize URL")?;
+    let mut found: Option<u16> = None;
+    for (k, v) in parsed.query_pairs() {
+        if k != "redirect_uri" {
+            continue;
+        }
+        let redirect = url::Url::parse(v.as_ref())
+            .context("authorize URL contains a malformed redirect_uri")?;
+        ensure!(
+            redirect.scheme() == "http"
+                && redirect
+                    .host_str()
+                    .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")),
+            "authorize URL redirect_uri must be an HTTP loopback URI"
+        );
+        let port = redirect
+            .port()
+            .context("authorize URL loopback redirect_uri is missing an explicit port")?;
+        ensure!(port >= 1024, "authorize URL loopback redirect_uri port must be unprivileged");
+        if let Some(prev) = found {
+            ensure!(prev == port, "authorize URL contains conflicting redirect_uri parameters");
+        }
+        found = Some(port);
+    }
+    Ok(found)
+}
+
 impl StateSwapSession {
     /// Construct a new desktop-owned state-swap session and rewrite the
     /// authorize URL for the local browser with `desktop_state` and the
-    /// desktop's one-shot loopback port.
+    /// validated loopback port.
     pub fn new(
         attempt_id: String,
         cli: RelayCli,
@@ -449,6 +491,10 @@ impl StateSwapSession {
         ensure!(valid_callback_path(callback_path), "invalid callback path");
         ensure!(valid_oauth_state(remote_state), "invalid remote OAuth state");
         ensure!(local_port >= 1024, "loopback port must be unprivileged");
+
+        let parsed_auth = url::Url::parse(authorize_url.trim()).context("parse authorize URL")?;
+        let expected_issuer_origin =
+            url_origin(&parsed_auth).context("authorize URL missing issuer origin")?;
 
         let mut random_bytes = [0u8; 32];
         OsRng.fill_bytes(&mut random_bytes);
@@ -466,6 +512,7 @@ impl StateSwapSession {
             attempt_id,
             cli,
             expected_path: callback_path.to_string(),
+            expected_issuer_origin,
             desktop_state,
             remote_state: Zeroizing::new(remote_state.to_string()),
             browser_authorize_url,
@@ -528,36 +575,55 @@ impl StateSwapSession {
         let mut incoming_states = Vec::new();
         let mut incoming_codes = Vec::new();
         let mut incoming_errors = Vec::new();
-        let mut restored_query: Vec<(String, String)> = Vec::new();
+        let mut incoming_error_descs = Vec::new();
+        let mut incoming_issuers = Vec::new();
+        let mut incoming_scopes = Vec::new();
 
         for (k, v) in parsed.query_pairs() {
             let key_str = k.into_owned();
             let val_str = v.into_owned();
-            if key_str == "state" {
-                incoming_states.push(val_str);
-            } else if key_str == "iss" {
-                // RFC 9207 issuer check: must be HTTPS on an allowlisted host.
-                let Ok(iss_url) = url::Url::parse(&val_str) else {
-                    return Err(CallbackRejection::InvalidIssuer);
-                };
-                if iss_url.scheme() != "https"
-                    || iss_url.host_str().is_none_or(|host| !self.cli.host_allowed(host))
-                {
-                    return Err(CallbackRejection::InvalidIssuer);
+            match key_str.as_str() {
+                "state" => incoming_states.push(val_str),
+                "iss" => {
+                    // RFC 9207 §2.4: bind issuer strictly to this attempt's exact authorize origin
+                    // and reject duplicate `iss` parameters.
+                    let Ok(iss_url) = url::Url::parse(&val_str) else {
+                        return Err(CallbackRejection::InvalidIssuer);
+                    };
+                    if iss_url.scheme() != "https"
+                        || iss_url.host_str().is_none_or(|host| !self.cli.host_allowed(host))
+                        || url_origin(&iss_url).as_deref() != Some(self.expected_issuer_origin.as_str())
+                    {
+                        return Err(CallbackRejection::InvalidIssuer);
+                    }
+                    incoming_issuers.push(val_str);
                 }
-                restored_query.push((key_str, val_str));
-            } else {
-                if key_str == "code" && !val_str.trim().is_empty() {
-                    incoming_codes.push(val_str.clone());
-                } else if key_str == "error" && !val_str.trim().is_empty() {
-                    incoming_errors.push(val_str.clone());
+                "code" => {
+                    if val_str.trim().is_empty() {
+                        return Err(CallbackRejection::MalformedRequest);
+                    }
+                    incoming_codes.push(val_str);
                 }
-                restored_query.push((key_str, val_str));
+                "error" => {
+                    if val_str.trim().is_empty() {
+                        return Err(CallbackRejection::MalformedRequest);
+                    }
+                    incoming_errors.push(val_str);
+                }
+                "error_description" => incoming_error_descs.push(val_str),
+                "scope" => incoming_scopes.push(val_str),
+                _ => {}
             }
         }
 
         if incoming_states.len() != 1 {
             return Err(CallbackRejection::CsrfStateMismatch);
+        }
+        if incoming_issuers.len() > 1 || incoming_codes.len() > 1 || incoming_errors.len() > 1 {
+            return Err(CallbackRejection::MalformedRequest);
+        }
+        if !incoming_codes.is_empty() && !incoming_errors.is_empty() {
+            return Err(CallbackRejection::MalformedRequest);
         }
         let provided_state = incoming_states[0].as_bytes();
         let expected_state = self.desktop_state.as_bytes();
@@ -573,6 +639,25 @@ impl StateSwapSession {
 
         // Single-use latch: mark consumed immediately before returning.
         self.consumed = true;
+
+        // Reconstruct forwarded query strictly from validated fields so desktop and
+        // remote CLI always observe identical, unambiguous parameters.
+        let mut restored_query: Vec<(String, String)> = Vec::new();
+        if let Some(code) = incoming_codes.into_iter().next() {
+            restored_query.push(("code".to_string(), code));
+        }
+        if let Some(err) = incoming_errors.into_iter().next() {
+            restored_query.push(("error".to_string(), err));
+        }
+        if let Some(desc) = incoming_error_descs.into_iter().next() {
+            restored_query.push(("error_description".to_string(), desc));
+        }
+        if let Some(iss) = incoming_issuers.into_iter().next() {
+            restored_query.push(("iss".to_string(), iss));
+        }
+        if let Some(scope) = incoming_scopes.into_iter().next() {
+            restored_query.push(("scope".to_string(), scope));
+        }
         restored_query.push(("state".to_string(), self.remote_state.to_string()));
 
         Ok(ValidatedRelayCallback {
@@ -592,13 +677,14 @@ fn rewrite_authorize_url(
     desktop_state: &str,
 ) -> Result<String> {
     let mut parsed = url::Url::parse(raw_url.trim()).context("parse authorize URL")?;
+    ensure!(parsed.scheme() == "https", "authorize URL must use https");
     let pairs: Vec<(String, String)> = parsed
         .query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
-    let local_redirect = format!("http://127.0.0.1:{local_port}{callback_path}");
     let mut replaced_state = false;
+    let mut saw_redirect = false;
     {
         let mut serializer = parsed.query_pairs_mut();
         serializer.clear();
@@ -607,19 +693,19 @@ fn rewrite_authorize_url(
                 serializer.append_pair("state", desktop_state);
                 replaced_state = true;
             } else if k == "redirect_uri" {
-                if let Ok(redirect) = url::Url::parse(&v) {
-                    if redirect.scheme() == "http"
+                let redirect = url::Url::parse(&v)
+                    .context("authorize URL contains a malformed redirect_uri")?;
+                ensure!(
+                    redirect.scheme() == "http"
                         && redirect
                             .host_str()
-                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"))
-                    {
-                        serializer.append_pair("redirect_uri", &local_redirect);
-                    } else {
-                        serializer.append_pair(&k, &v);
-                    }
-                } else {
-                    serializer.append_pair(&k, &v);
-                }
+                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]")),
+                    "authorize URL redirect_uri must be an HTTP loopback URI"
+                );
+                let host = redirect.host_str().unwrap_or("127.0.0.1");
+                let local_redirect = format!("http://{host}:{local_port}{callback_path}");
+                serializer.append_pair("redirect_uri", &local_redirect);
+                saw_redirect = true;
             } else {
                 serializer.append_pair(&k, &v);
             }
@@ -628,7 +714,26 @@ fn rewrite_authorize_url(
             serializer.append_pair("state", desktop_state);
         }
     }
+    ensure!(saw_redirect, "authorize URL is missing a loopback redirect_uri");
     Ok(parsed.into())
+}
+
+/// Bind a one-shot loopback TCP listener. When `preferred_port` is provided,
+/// binds that exact loopback port so `redirect_uri` stays byte-for-byte identical
+/// across browser authorization and remote token exchange (RFC 6749 §4.1.3).
+pub fn bind_loopback_listener_on_port(preferred_port: Option<u16>) -> Result<(TcpListener, u16)> {
+    match preferred_port {
+        Some(port) => {
+            ensure!(port >= 1024, "loopback port must be unprivileged");
+            let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| {
+                format!(
+                    "port {port} on 127.0.0.1 is currently in use on this computer; close the conflicting listener or use device-code sign-in"
+                )
+            })?;
+            Ok((listener, port))
+        }
+        None => bind_loopback_listener(),
+    }
 }
 
 /// Bind a one-shot loopback TCP listener (`127.0.0.1:0`) for desktop Path A.
@@ -762,21 +867,55 @@ pub fn contains_non_empty_refresh_field(value: &Value) -> bool {
     }
 }
 
+fn looks_like_static_api_key(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("sk-ant-api")
+        || trimmed.starts_with("sk-proj-")
+        || trimmed.starts_with("sk-svcacct-")
+        || trimmed.starts_with("AIza")
+}
+
 fn has_access_credential(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(k, v)| {
             let lower = k.to_ascii_lowercase();
-            let looks_like_access = matches!(
+            let looks_like_oauth_access = matches!(
                 lower.as_str(),
-                "accesstoken" | "access_token" | "apikey" | "api_key" | "idtoken" | "id_token" | "openai_api_key"
+                "accesstoken" | "access_token"
             );
-            if looks_like_access {
-                v.as_str().is_some_and(|s| !s.trim().is_empty())
+            if looks_like_oauth_access {
+                v.as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && !looks_like_static_api_key(s))
             } else {
                 has_access_credential(v)
             }
         }),
         Value::Array(items) => items.iter().any(has_access_credential),
+        _ => false,
+    }
+}
+
+/// Reject static API key fields outright so permanent API keys can never be exported
+/// as ephemeral OAuth grants.
+fn contains_static_api_key_field(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            let lower = k.to_ascii_lowercase();
+            let is_api_key_name = matches!(
+                lower.as_str(),
+                "apikey" | "api_key" | "openai_api_key" | "anthropic_api_key" | "gemini_api_key"
+            );
+            if is_api_key_name && v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                return true;
+            }
+            if matches!(lower.as_str(), "accesstoken" | "access_token")
+                && v.as_str().is_some_and(looks_like_static_api_key)
+            {
+                return true;
+            }
+            contains_static_api_key_field(v)
+        }),
+        Value::Array(items) => items.iter().any(contains_static_api_key_field),
         _ => false,
     }
 }
@@ -819,8 +958,12 @@ pub fn mint_sealed_ephemeral_grant(
         "refresh material must not remain after stripping"
     );
     ensure!(
+        !contains_static_api_key_field(&stripped),
+        "permanent API keys cannot be lent as ephemeral OAuth grants"
+    );
+    ensure!(
         has_access_credential(&stripped),
-        "ephemeral grant must include a non-empty access credential"
+        "ephemeral grant must include a non-empty OAuth access credential"
     );
 
     let payload = json!({
@@ -851,6 +994,8 @@ struct ActiveLentGrant {
     grant_id: String,
     epoch: u64,
     expires_at: u64,
+    /// Zeroized in-memory OAuth access token string (never includes refresh tokens).
+    access_token: Zeroizing<String>,
     /// Zeroized in-memory JSON payload (never includes refresh tokens).
     material_json: Zeroizing<Vec<u8>>,
     /// Tmpfs file written with 0600 permissions, removed on replace/revoke/drop.
@@ -859,25 +1004,92 @@ struct ActiveLentGrant {
 
 impl Drop for ActiveLentGrant {
     fn drop(&mut self) {
-        cloud_grants::remove_if_present(&self.tmpfs_file);
+        if !self.tmpfs_file.as_os_str().is_empty() {
+            cloud_grants::remove_if_present(&self.tmpfs_file);
+        }
     }
 }
 
-/// Remote-side Path B store: X25519 grant keypair, tmpfs-only placement,
-/// anti-rollback epoch tracking, and zeroized active grants.
+/// Verify that `dir` resides on an in-memory tmpfs/ramfs filesystem on Linux so
+/// ephemeral grants never land on persistent storage.
+#[cfg(target_os = "linux")]
+fn is_verified_tmpfs(dir: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(cpath) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statfs(cpath.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return false;
+    }
+    let f_type = stat.f_type as i64;
+    // Linux TMPFS_MAGIC = 0x01021994, RAMFS_MAGIC = 0x858458f6
+    f_type == 0x0102_1994 || f_type == 0x8584_58f6
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_verified_tmpfs(_dir: &Path) -> bool {
+    // macOS / Windows do not provide Linux /dev/shm tmpfs by default.
+    // Outside explicit test overrides, refuse writing ephemeral credentials to persistent disk.
+    false
+}
+
+fn sanitize_namespace_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(48));
+    for ch in input.chars().take(48) {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "default".to_string()
+    } else {
+        out
+    }
+}
+
+fn extract_access_token_from_value(value: &Value) -> Option<Zeroizing<String>> {
+    let obj = value.as_object()?;
+    for field in ["accessToken", "access_token"] {
+        if let Some(s) = obj.get(field).and_then(Value::as_str).map(str::trim) {
+            if !s.is_empty() && !looks_like_static_api_key(s) {
+                return Some(Zeroizing::new(s.to_string()));
+            }
+        }
+    }
+    if let Some(inner) = obj.get("material") {
+        return extract_access_token_from_value(inner);
+    }
+    if let Some(tokens) = obj.get("tokens") {
+        return extract_access_token_from_value(tokens);
+    }
+    if let Some(oauth) = obj.get("claudeAiOauth") {
+        return extract_access_token_from_value(oauth);
+    }
+    None
+}
+
+/// Remote-side Path B store: X25519 grant keypair, verified tmpfs-only placement
+/// namespaced by `(workspace_id, runtime_generation)`, provider-scoped anti-rollback
+/// epoch tracking, automatic expiration enforcement, and zeroized active grants.
 pub struct EphemeralGrantStore {
     workspace_id: String,
-    runtime_generation: u64,
-    recipient_secret: StaticSecret,
-    recipient_public: [u8; 32],
     tmpfs_override: Mutex<Option<PathBuf>>,
     disable_system_tmpfs: std::sync::atomic::AtomicBool,
     state: Mutex<GrantStoreState>,
 }
 
-#[derive(Default)]
 struct GrantStoreState {
-    highest_epoch: HashMap<String, u64>,
+    runtime_generation: u64,
+    recipient_secret: StaticSecret,
+    recipient_public: [u8; 32],
+    /// Anti-rollback epochs scoped per provider slot so switching credential IDs
+    /// cannot roll back a provider's active grant to an older epoch.
+    highest_epoch: HashMap<RelayCli, u64>,
     active: HashMap<RelayCli, ActiveLentGrant>,
 }
 
@@ -887,13 +1099,32 @@ impl EphemeralGrantStore {
         let recipient_public = PublicKey::from(&recipient_secret).to_bytes();
         Self {
             workspace_id,
-            runtime_generation,
-            recipient_secret,
-            recipient_public,
             tmpfs_override: Mutex::new(tmpfs_override),
             disable_system_tmpfs: std::sync::atomic::AtomicBool::new(false),
-            state: Mutex::new(GrantStoreState::default()),
+            state: Mutex::new(GrantStoreState {
+                runtime_generation,
+                recipient_secret,
+                recipient_public,
+                highest_epoch: HashMap::new(),
+                active: HashMap::new(),
+            }),
         }
+    }
+
+    /// Rotate the recipient X25519 keypair and drop/wipe all active lent grants
+    /// whenever the workspace runtime generation advances.
+    pub fn set_generation(&self, new_generation: u64) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if new_generation <= guard.runtime_generation {
+            return;
+        }
+        guard.runtime_generation = new_generation;
+        let next_secret = StaticSecret::random_from_rng(OsRng);
+        let next_public = PublicKey::from(&next_secret).to_bytes();
+        guard.recipient_secret = next_secret;
+        guard.recipient_public = next_public;
+        guard.active.clear();
+        guard.highest_epoch.clear();
     }
 
     #[cfg(test)]
@@ -904,25 +1135,44 @@ impl EphemeralGrantStore {
     }
 
     pub fn key_info(&self) -> AuthGrantKeyInfo {
+        let (runtime_generation, recipient_public) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.runtime_generation, guard.recipient_public)
+        };
         AuthGrantKeyInfo {
             v: 1,
             alg: cloud_grants::ALG.to_string(),
             workspace_id: self.workspace_id.clone(),
-            runtime_generation: self.runtime_generation,
-            grant_public_key_b64: general_purpose::STANDARD.encode(self.recipient_public),
-            key_thumbprint: cloud_grants::thumbprint(&self.recipient_public),
-            tmpfs_available: self.resolve_tmpfs_dir().is_some(),
+            runtime_generation,
+            grant_public_key_b64: general_purpose::STANDARD.encode(recipient_public),
+            key_thumbprint: cloud_grants::thumbprint(&recipient_public),
+            tmpfs_available: self.resolve_tmpfs_dir_for_gen(runtime_generation).is_some(),
             max_ttl_seconds: MAX_LENT_GRANT_TTL_SECS,
         }
     }
 
-    /// Resolve a tmpfs-only private directory (`0700`). Never falls back to
-    /// persistent home/config directories.
+    /// Resolve a verified tmpfs-only private directory (`0700`) namespaced by
+    /// workspace and runtime generation. Never writes to persistent disk.
     pub fn resolve_tmpfs_dir(&self) -> Option<PathBuf> {
-        let candidates = self.tmpfs_candidates();
-        for base in candidates {
-            let scoped = base.join("lent-grants");
-            if cloud_grants::prepare_private_dir(&base).is_ok()
+        let runtime_generation = self.state.lock().unwrap_or_else(|e| e.into_inner()).runtime_generation;
+        self.resolve_tmpfs_dir_for_gen(runtime_generation)
+    }
+
+    fn resolve_tmpfs_dir_for_gen(&self, runtime_generation: u64) -> Option<PathBuf> {
+        let ws_ns = format!("ws-{}", sanitize_namespace_segment(&self.workspace_id));
+        let gen_ns = format!("gen-{runtime_generation}");
+        for (base, is_test_override) in self.tmpfs_candidates() {
+            if cloud_grants::prepare_private_dir(&base).is_err() {
+                continue;
+            }
+            if !is_test_override && !is_verified_tmpfs(&base) {
+                continue;
+            }
+            let grants_root = base.join("lent-grants");
+            let ws_dir = grants_root.join(&ws_ns);
+            let scoped = ws_dir.join(&gen_ns);
+            if cloud_grants::prepare_private_dir(&grants_root).is_ok()
+                && cloud_grants::prepare_private_dir(&ws_dir).is_ok()
                 && cloud_grants::prepare_private_dir(&scoped).is_ok()
             {
                 return Some(scoped);
@@ -931,10 +1181,10 @@ impl EphemeralGrantStore {
         None
     }
 
-    fn tmpfs_candidates(&self) -> Vec<PathBuf> {
+    fn tmpfs_candidates(&self) -> Vec<(PathBuf, bool)> {
         let mut out = Vec::new();
         if let Some(dir) = self.tmpfs_override.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            out.push(dir);
+            out.push((dir, true));
             return out;
         }
         if self.disable_system_tmpfs.load(std::sync::atomic::Ordering::Relaxed) {
@@ -943,7 +1193,7 @@ impl EphemeralGrantStore {
         if let Ok(override_dir) = std::env::var(AUTH_RELAY_TMPFS_ENV) {
             let trimmed = override_dir.trim();
             if !trimmed.is_empty() {
-                out.push(PathBuf::from(trimmed));
+                out.push((PathBuf::from(trimmed), false));
             }
         }
         let shm = Path::new("/dev/shm");
@@ -952,34 +1202,42 @@ impl EphemeralGrantStore {
             let user_num = unsafe { libc::geteuid() };
             #[cfg(not(unix))]
             let user_num = 0u32;
-            out.push(shm.join(format!("terminalx-auth-{user_num}")));
+            out.push((shm.join(format!("terminalx-auth-{user_num}")), false));
         }
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             let trimmed = xdg.trim();
             if !trimmed.is_empty() {
-                out.push(Path::new(trimmed).join("terminalx-auth"));
+                out.push((Path::new(trimmed).join("terminalx-auth"), false));
             }
         }
         out
     }
 
+    fn prune_expired_locked(guard: &mut GrantStoreState, now_ms: u64) {
+        let expired: Vec<RelayCli> = guard
+            .active
+            .iter()
+            .filter(|(_, grant)| now_ms >= grant.expires_at)
+            .map(|(cli, _)| *cli)
+            .collect();
+        for cli in expired {
+            guard.active.remove(&cli);
+        }
+    }
+
     pub fn apply_sealed_grant(&self, sealed: &SealedGrant, now_ms: u64) -> std::result::Result<AppliedGrantSummary, RpcError> {
-        let expected_thumbprint = cloud_grants::thumbprint(&self.recipient_public);
         let header = &sealed.header;
         if header.workspace_id != self.workspace_id {
             return Err(RpcError::forbidden("grant workspace mismatch"));
-        }
-        if header.runtime_generation != self.runtime_generation {
-            return Err(RpcError::new("conflict", "grant runtime generation mismatch"));
-        }
-        if header.key_thumbprint != expected_thumbprint {
-            return Err(RpcError::forbidden("grant recipient thumbprint mismatch"));
         }
         let Some(provider) = RelayCli::parse(&header.provider) else {
             return Err(RpcError::invalid("unsupported grant provider"));
         };
         if header.epoch == 0 {
             return Err(RpcError::invalid("grant epoch must be positive"));
+        }
+        if header.issued_at > now_ms.saturating_add(60_000) {
+            return Err(RpcError::invalid("grant issuedAt is too far in the future"));
         }
         if header.expires_at <= header.issued_at {
             return Err(RpcError::invalid("grant expiry must be after issuedAt"));
@@ -992,52 +1250,75 @@ impl EphemeralGrantStore {
             return Err(RpcError::new("auth_failed", "ephemeral grant has expired"));
         }
 
-        // Open AEAD sealed envelope with full AAD verification.
-        let plaintext = cloud_grants::open(&self.recipient_secret, sealed)
-            .map_err(|_| RpcError::new("auth_failed", "ephemeral grant failed cryptographic verification"))?;
+        let (runtime_generation, plaintext) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if header.runtime_generation != guard.runtime_generation {
+                return Err(RpcError::new("conflict", "grant runtime generation mismatch"));
+            }
+            let expected_thumbprint = cloud_grants::thumbprint(&guard.recipient_public);
+            if header.key_thumbprint != expected_thumbprint {
+                return Err(RpcError::forbidden("grant recipient thumbprint mismatch"));
+            }
+            let plaintext = cloud_grants::open(&guard.recipient_secret, sealed)
+                .map_err(|_| RpcError::new("auth_failed", "ephemeral grant failed cryptographic verification"))?;
+            (guard.runtime_generation, plaintext)
+        };
 
         let parsed: Value = serde_json::from_slice(&plaintext)
             .map_err(|_| RpcError::invalid("ephemeral grant plaintext is not valid JSON"))?;
 
-        // Defense in depth: strictly reject any payload carrying refresh tokens.
+        // Defense in depth: strictly reject any payload carrying refresh tokens or static API keys.
         if contains_non_empty_refresh_field(&parsed) {
             return Err(RpcError::invalid("refresh tokens are strictly forbidden in ephemeral grants"));
         }
-
-        let material = parsed
-            .get("material")
-            .unwrap_or(&parsed);
-        let stripped = strip_refresh_fields(material);
-        if !has_access_credential(&stripped) {
-            return Err(RpcError::invalid("ephemeral grant lacks an access credential"));
+        if contains_static_api_key_field(&parsed) {
+            return Err(RpcError::invalid("permanent API keys are strictly forbidden in ephemeral grants"));
         }
 
-        let Some(tmpfs_dir) = self.resolve_tmpfs_dir() else {
+        let material = parsed.get("material").unwrap_or(&parsed);
+        let stripped = strip_refresh_fields(material);
+        let Some(access_token) = extract_access_token_from_value(&stripped) else {
+            return Err(RpcError::invalid("ephemeral grant lacks a valid OAuth access credential"));
+        };
+
+        let Some(tmpfs_dir) = self.resolve_tmpfs_dir_for_gen(runtime_generation) else {
             return Err(RpcError::new(
                 "unavailable",
-                "no private tmpfs directory (/dev/shm or XDG_RUNTIME_DIR) is available; refusing persistent disk storage",
+                "no verified private tmpfs directory (/dev/shm or XDG_RUNTIME_DIR) is available; refusing persistent disk storage",
             ));
         };
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let epoch_scope = format!("{}:{}", provider.id(), header.credential_id);
-        if let Some(&highest) = guard.highest_epoch.get(&epoch_scope) {
+        Self::prune_expired_locked(&mut guard, now_ms);
+        if header.runtime_generation != guard.runtime_generation {
+            return Err(RpcError::new("conflict", "grant runtime generation advanced during apply"));
+        }
+        if let Some(&highest) = guard.highest_epoch.get(&provider) {
             if header.epoch <= highest {
                 return Err(RpcError::new("conflict", "ephemeral grant anti-rollback epoch rejected"));
             }
         }
 
-        // Serialize stripped material into tmpfs-only 0600 file.
-        let disk_payload = json!({
-            "v": 1,
-            "provider": provider.id(),
-            "credentialId": header.credential_id,
-            "grantId": header.grant_id,
-            "epoch": header.epoch,
-            "expiresAt": header.expires_at,
-            "ephemeral": true,
-            "material": stripped,
-        });
+        // Write narrow provider-compatible tmpfs-only 0600 file (zero refresh fields).
+        let disk_payload = match provider {
+            RelayCli::Codex => json!({
+                "tokens": {
+                    "access_token": access_token.as_str(),
+                },
+                "ephemeral": true,
+                "expiresAt": header.expires_at,
+            }),
+            _ => json!({
+                "v": 1,
+                "provider": provider.id(),
+                "credentialId": header.credential_id,
+                "grantId": header.grant_id,
+                "epoch": header.epoch,
+                "expiresAt": header.expires_at,
+                "ephemeral": true,
+                "material": { "accessToken": access_token.as_str() },
+            }),
+        };
         let disk_bytes = Zeroizing::new(
             serde_json::to_vec(&disk_payload).map_err(|e| RpcError::internal(e.to_string()))?,
         );
@@ -1045,19 +1326,17 @@ impl EphemeralGrantStore {
         cloud_grants::write_private(&file_path, &disk_bytes)
             .map_err(|e| RpcError::internal(e.to_string()))?;
 
-        guard.highest_epoch.insert(epoch_scope, header.epoch);
+        guard.highest_epoch.insert(provider, header.epoch);
         let active = ActiveLentGrant {
             provider,
             credential_id: header.credential_id.clone(),
             grant_id: header.grant_id.clone(),
             epoch: header.epoch,
             expires_at: header.expires_at,
+            access_token,
             material_json: disk_bytes,
             tmpfs_file: file_path,
         };
-        // Dropping any prior entry for this provider zeroizes its in-memory bytes;
-        // overwrite only after the new file is atomically renamed in place so we
-        // don't delete the newly written file!
         if let Some(mut old) = guard.active.remove(&provider) {
             old.tmpfs_file = PathBuf::new();
             drop(old);
@@ -1083,15 +1362,60 @@ impl EphemeralGrantStore {
         }
     }
 
-    /// Inspect the tmpfs path of an active lent grant (for tests/diagnostics).
+    /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant.
+    /// Automatically prunes and drops expired grants before returning.
+    pub fn launch_grant_for(&self, harness: &str, now_ms: u64) -> Option<crate::cloud_grants::LaunchGrant> {
+        let provider = RelayCli::parse(harness)?;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_expired_locked(&mut guard, now_ms);
+        let grant = guard.active.get(&provider)?;
+        match provider {
+            RelayCli::Claude => {
+                let mut lg = crate::cloud_grants::LaunchGrant::local(
+                    vec![
+                        ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), Some(grant.access_token.to_string())),
+                        ("ANTHROPIC_API_KEY".to_string(), None),
+                        ("ANTHROPIC_AUTH_TOKEN".to_string(), None),
+                    ],
+                    None,
+                );
+                lg.account = Some(grant.credential_id.clone());
+                Some(lg)
+            }
+            RelayCli::Codex => {
+                let mut lg = crate::cloud_grants::LaunchGrant::local(
+                    vec![("OPENAI_API_KEY".to_string(), None), ("CODEX_API_KEY".to_string(), None)],
+                    None,
+                );
+                lg.codex_auth = Some(Some(grant.tmpfs_file.clone()));
+                lg.account = Some(grant.credential_id.clone());
+                Some(lg)
+            }
+            RelayCli::Gemini => {
+                let mut lg = crate::cloud_grants::LaunchGrant::local(
+                    vec![("GEMINI_OAUTH_ACCESS_TOKEN".to_string(), Some(grant.access_token.to_string()))],
+                    None,
+                );
+                lg.account = Some(grant.credential_id.clone());
+                Some(lg)
+            }
+            _ => None,
+        }
+    }
+
+    /// Inspect the tmpfs path of an active unexpired lent grant (for tests/diagnostics).
     pub fn active_tmpfs_path(&self, provider: RelayCli) -> Option<PathBuf> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = current_unix_ms();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).map(|g| g.tmpfs_file.clone())
     }
 
-    /// Inspect active grant metadata without exposing secret bytes.
+    /// Inspect active unexpired grant metadata without exposing secret bytes.
     pub fn active_summary(&self, provider: RelayCli) -> Option<AppliedGrantSummary> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = current_unix_ms();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).map(|g| AppliedGrantSummary {
             provider: g.provider.id().to_string(),
             credential_id: g.credential_id.clone(),
@@ -1105,9 +1429,38 @@ impl EphemeralGrantStore {
     /// Read in-memory zeroized bytes length (for tests verifying zeroize/drop).
     #[cfg(test)]
     pub(crate) fn active_material_len(&self, provider: RelayCli) -> Option<usize> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = current_unix_ms();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).map(|g| g.material_json.len())
     }
+}
+
+static INSTALLED_AUTH_RELAY: std::sync::OnceLock<Mutex<Option<std::sync::Weak<AuthRelayService>>>> =
+    std::sync::OnceLock::new();
+
+/// Register `service` as the active runtime's ephemeral lent-grant consumer for agent launches.
+pub fn install_active_service(service: &Arc<AuthRelayService>) {
+    let slot = INSTALLED_AUTH_RELAY.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(service));
+}
+
+/// Resolve any active, unexpired lent ephemeral grant for `harness` in `agent_keys::launch_grant_on`.
+pub fn active_lent_launch_grant(harness: &str) -> Option<crate::cloud_grants::LaunchGrant> {
+    let slot = INSTALLED_AUTH_RELAY.get()?;
+    let service = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|w| w.upgrade())?;
+    service.grant_store().launch_grant_for(harness, current_unix_ms())
+}
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 // ------------------------------------------- Remote CLI launcher & dispatch
@@ -1490,6 +1843,11 @@ impl AuthRelayService {
         &self.grants
     }
 
+    /// Advance runtime generation: rotates X25519 grant keypair and clears prior lent grants.
+    pub fn set_generation(&self, generation: u64) {
+        self.grants.set_generation(generation);
+    }
+
     /// Dispatch any `auth-relay/1` JSON-RPC method from `WorkspaceRpc`.
     pub fn call(&self, method: &str, params: &Value) -> std::result::Result<Value, RpcError> {
         match method {
@@ -1577,7 +1935,7 @@ impl AuthRelayService {
         let cb: ValidatedRelayCallback = serde_json::from_value(params.clone())
             .map_err(|_| RpcError::invalid("invalid auth.relayCallback parameters"))?;
 
-        let (flow, local_port, callback_path, antigravity_flow_id) = {
+        let (flow, local_port, callback_path, antigravity_flow_id, has_handle, validated_query) = {
             let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
             let attempt = guard
                 .get_mut(&cb.attempt_id)
@@ -1602,22 +1960,45 @@ impl AuthRelayService {
                     return Err(RpcError::invalid("callback path mismatch"));
                 }
             }
+
+            // Reconstruct the forwarded query strictly from validated parameters and ensure
+            // no conflicting `state` value can differ between `restored_state` and `cb.query`.
+            let mut query_states: Vec<&str> = Vec::new();
+            let mut filtered_query: Vec<(String, String)> = Vec::new();
+            for (k, v) in &cb.query {
+                match k.as_str() {
+                    "state" => query_states.push(v.as_str()),
+                    "code" | "error" | "error_description" | "iss" | "scope" => {
+                        filtered_query.push((k.clone(), v.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            if query_states.len() > 1 {
+                return Err(RpcError::invalid("conflicting state parameters in relay callback"));
+            }
+            if let (Some(restored), Some(q_state)) = (cb.restored_state.as_deref(), query_states.first().copied()) {
+                let eq = restored.len() == q_state.len()
+                    && bool::from(restored.as_bytes().ct_eq(q_state.as_bytes()));
+                if !eq {
+                    return Err(RpcError::new("auth_failed", "OAuth state mismatch between restoredState and query"));
+                }
+            }
+
             if let Some(expected_state) = attempt.remote_state.as_ref() {
                 let supplied = cb
                     .restored_state
                     .as_deref()
-                    .or_else(|| {
-                        cb.query
-                            .iter()
-                            .find(|(k, _)| k == "state")
-                            .map(|(_, v)| v.as_str())
-                    })
+                    .or_else(|| query_states.first().copied())
                     .unwrap_or("");
                 let eq = supplied.len() == expected_state.len()
                     && bool::from(supplied.as_bytes().ct_eq(expected_state.as_bytes()));
                 if !eq {
                     return Err(RpcError::new("auth_failed", "OAuth state mismatch"));
                 }
+                filtered_query.push(("state".to_string(), expected_state.to_string()));
+            } else if let Some(q_state) = query_states.first() {
+                filtered_query.push(("state".to_string(), (*q_state).to_string()));
             }
 
             // Single-use latch set before releasing lock and performing local loopback HTTP forward.
@@ -1628,6 +2009,8 @@ impl AuthRelayService {
                 attempt.local_port,
                 attempt.callback_path.clone(),
                 attempt.antigravity_flow_id.clone(),
+                attempt.handle.is_some(),
+                filtered_query,
             )
         };
 
@@ -1638,12 +2021,17 @@ impl AuthRelayService {
                 let path = callback_path
                     .as_deref()
                     .ok_or_else(|| RpcError::internal("missing server-side callback path"))?;
-                let status = forward_to_local_loopback(port, path, &cb.query)
+                let status = forward_to_local_loopback(port, path, &validated_query)
                     .map_err(|e| RpcError::new("unavailable", e.to_string()))?;
-                let phase = if (200..400).contains(&status) {
-                    RelayPhase::Completed
-                } else {
+                // When a real remote CLI child handle is running, keep phase `Relaying`
+                // until `rpc_relay_status` observes clean CLI exit / credential completion
+                // instead of treating an HTTP 2xx/3xx callback response as final auth success.
+                let phase = if !(200..400).contains(&status) {
                     RelayPhase::Failed
+                } else if has_handle {
+                    RelayPhase::Relaying
+                } else {
+                    RelayPhase::Completed
                 };
                 if let Ok(mut guard) = self.attempts.lock() {
                     if let Some(attempt) = guard.get_mut(&cb.attempt_id) {

@@ -521,8 +521,18 @@ async fn e2ee_round_trip_auth_relay_and_ephemeral_grant_on_mock_remote_server() 
         .await
         .expect("validated callback must succeed over E2EE");
     let cb_res: RelayCallbackResult = serde_json::from_value(cb_res_val).unwrap();
-    assert_eq!(cb_res.phase, RelayPhase::Completed);
+    // With a live remote CLI handle, callback delivery stays `Relaying` until `auth.relayStatus` observes CLI completion.
+    assert_eq!(cb_res.phase, RelayPhase::Relaying);
     assert_eq!(cb_res.status_code, Some(200));
+
+    let done_status: RelayStatusResponse = serde_json::from_value(
+        manager
+            .call("auth.relayStatus", json!({ "attemptId": remote_start.attempt_id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done_status.phase, RelayPhase::Completed);
 
     // Verify remote private loopback CLI received the exact code and original remote state (never desktop_state).
     let delivered = received_target.lock().unwrap().clone().expect("remote CLI must receive callback");

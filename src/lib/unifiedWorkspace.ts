@@ -581,6 +581,8 @@ export function createRemoteWorkspaceTransport(
   };
 }
 
+const cloudViewBridgeCache = new WeakMap<object, Map<string, WorkspaceRpcClient>>();
+
 /**
  * Migration helper for `src/components/cloud/*` views: wraps an existing
  * `CloudWorkspaceConnection` (or legacy `WorkspaceRpcClient`) in a unified
@@ -592,6 +594,26 @@ export function createCloudViewBridge(
   clientOptions?: WorkspaceRpcClientOptions,
 ): WorkspaceRpcClient {
   const legacyClient = "client" in connection ? connection.client : connection;
+  if (!clientOptions) {
+    const key = workspaceRpcTargetKey(target);
+    let byTarget = cloudViewBridgeCache.get(legacyClient);
+    if (!byTarget) {
+      byTarget = new Map();
+      cloudViewBridgeCache.set(legacyClient, byTarget);
+    }
+    const existing = byTarget.get(key);
+    if (existing) {
+      return existing;
+    }
+    const transport = createRemoteWorkspaceTransport({
+      target,
+      legacyClient,
+      closeLegacyOnClose: false,
+    });
+    const bridged = new WorkspaceRpcClient(transport);
+    byTarget.set(key, bridged);
+    return bridged;
+  }
   const transport = createRemoteWorkspaceTransport({
     target,
     legacyClient,

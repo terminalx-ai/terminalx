@@ -328,13 +328,28 @@ pub fn extract_rate_limit_reset(payload: &Payload, now_ms: i64) -> Option<RateLi
     }
 }
 
+/// Allowlisted cancellation reasons so caller-controlled text never reaches logs or persisted state.
+pub fn normalize_cancel_reason(raw: &str) -> &'static str {
+    match raw.trim() {
+        "user_cancelled" => "user_cancelled",
+        "manual_resume" => "manual_resume",
+        "account_switched" => "account_switched",
+        "session_stopped" => "session_stopped",
+        "tab_closed" => "tab_closed",
+        "superseded" => "superseded",
+        _ => "user_cancelled",
+    }
+}
+
 struct WorkerState {
     entries: HashMap<String, AutoResumeEntry>,
     dispatched_order: VecDeque<String>,
     dispatched_set: HashSet<String>,
-    /// Tabs currently inside `dispatch_auto_resume` so the synthetic user message
-    /// produced by our own dispatch does not self-cancel the entry.
-    self_dispatching: HashSet<String>,
+    /// Active `(tab_key, dispatch_id)` currently inside `dispatch_auto_resume` so the
+    /// synthetic user message produced by our own dispatch does not self-cancel the entry.
+    self_dispatching: HashMap<String, String>,
+    /// Monotonically increasing state revision to prevent out-of-order disk overwrites.
+    revision: u64,
 }
 
 impl WorkerState {
@@ -343,7 +358,8 @@ impl WorkerState {
             entries: HashMap::new(),
             dispatched_order: VecDeque::new(),
             dispatched_set: HashSet::new(),
-            self_dispatching: HashSet::new(),
+            self_dispatching: HashMap::new(),
+            revision: 0,
         }
     }
 
@@ -358,14 +374,18 @@ impl WorkerState {
         }
     }
 
-    fn snapshot_persisted(&self) -> PersistedState {
+    fn next_snapshot_persisted(&mut self) -> (u64, PersistedState) {
+        self.revision = self.revision.saturating_add(1);
         let mut entries: Vec<AutoResumeEntry> = self.entries.values().cloned().collect();
         entries.sort_by(|a, b| a.resume_at_ms.cmp(&b.resume_at_ms));
-        PersistedState {
-            version: 1,
-            entries,
-            dispatched_ids: self.dispatched_order.iter().cloned().collect(),
-        }
+        (
+            self.revision,
+            PersistedState {
+                version: 1,
+                entries,
+                dispatched_ids: self.dispatched_order.iter().cloned().collect(),
+            },
+        )
     }
 
     fn next_due_ms(&self) -> Option<i64> {
@@ -380,6 +400,9 @@ impl WorkerState {
 /// Persistent, idempotent background worker managing usage-limit auto-resume timers.
 pub struct AutoResumeWorker {
     state: Mutex<WorkerState>,
+    /// Serializes disk writes and tracks the highest persisted revision so stale
+    /// snapshots can never overwrite newer cancellations or dispatches.
+    persist_gate: Mutex<u64>,
     wake: Condvar,
     store_path: Option<PathBuf>,
     sink: Mutex<Option<Arc<dyn EventSink>>>,
@@ -403,6 +426,7 @@ impl AutoResumeWorker {
             .unwrap_or_else(WorkerState::empty);
         Arc::new(Self {
             state: Mutex::new(state),
+            persist_gate: Mutex::new(0),
             wake: Condvar::new(),
             store_path,
             sink: Mutex::new(None),
@@ -420,6 +444,13 @@ impl AutoResumeWorker {
     ) {
         *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
         *self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(dispatcher);
+        self.wake.notify_all();
+    }
+
+    /// Detach runtime handles during shutdown so dropped managers never remain alive in a reference cycle.
+    pub fn detach_runtime(&self) {
+        *self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.wake.notify_all();
     }
 
@@ -454,10 +485,10 @@ impl AutoResumeWorker {
             });
     }
 
-    /// Stop the background loop cleanly.
+    /// Stop the background loop cleanly and detach runtime references.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        self.wake.notify_all();
+        self.detach_runtime();
     }
 
     fn emit(&self, action: &str, entry: &AutoResumeEntry) {
@@ -473,11 +504,24 @@ impl AutoResumeWorker {
         }
     }
 
-    fn persist_snapshot(&self, snapshot: &PersistedState) {
-        if let Some(path) = self.store_path.as_deref() {
-            if let Err(err) = write_persisted_atomic(path, snapshot) {
-                log::warn!("session_recovery: failed persisting auto-resume state: {err:#}");
-            }
+    /// Persist `snapshot` only if its revision is strictly newer than the last persisted
+    /// revision, returning an error if durable disk persistence fails.
+    fn persist_snapshot_durable(&self, rev: u64, snapshot: &PersistedState) -> Result<()> {
+        let Some(path) = self.store_path.as_deref() else {
+            return Ok(());
+        };
+        let mut last_rev = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if rev <= *last_rev {
+            return Ok(());
+        }
+        write_persisted_atomic(path, snapshot)?;
+        *last_rev = rev;
+        Ok(())
+    }
+
+    fn persist_snapshot(&self, rev: u64, snapshot: &PersistedState) {
+        if let Err(err) = self.persist_snapshot_durable(rev, snapshot) {
+            log::warn!("session_recovery: failed persisting auto-resume state: {err:#}");
         }
     }
 
@@ -503,7 +547,7 @@ impl AutoResumeWorker {
         let resume_at_ms = raw_target.min(max_target).max(now_ms.saturating_add(1_000));
 
         let key = entry_key(&req.session_id, &req.tab_id);
-        let (entry, action, snapshot) = {
+        let (entry, action, snapshot_rev, snapshot) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut prior_attempts = 0u32;
 
@@ -542,8 +586,8 @@ impl AutoResumeWorker {
                     ),
                 };
                 state.entries.insert(key, exhausted.clone());
-                let snap = state.snapshot_persisted();
-                (exhausted, "exhausted", snap)
+                let (rev, snap) = state.next_snapshot_persisted();
+                (exhausted, "exhausted", rev, snap)
             } else {
                 let armed = AutoResumeEntry {
                     session_id: req.session_id,
@@ -566,12 +610,12 @@ impl AutoResumeWorker {
                     last_error: None,
                 };
                 state.entries.insert(key, armed.clone());
-                let snap = state.snapshot_persisted();
-                (armed, "armed", snap)
+                let (rev, snap) = state.next_snapshot_persisted();
+                (armed, "armed", rev, snap)
             }
         };
 
-        self.persist_snapshot(&snapshot);
+        self.persist_snapshot(snapshot_rev, &snapshot);
         self.wake.notify_all();
         self.emit(action, &entry);
         log::info!(
@@ -621,10 +665,10 @@ impl AutoResumeWorker {
             existing.snooze_count = existing.snooze_count.saturating_add(1);
             existing.updated_at_ms = now_ms;
             let cloned = existing.clone();
-            let snap = state.snapshot_persisted();
-            (cloned, snap)
+            let (rev, snap) = state.next_snapshot_persisted();
+            (cloned, rev, snap)
         };
-        self.persist_snapshot(&updated.1);
+        self.persist_snapshot(updated.1, &updated.2);
         self.wake.notify_all();
         self.emit("snoozed", &updated.0);
         log::info!(
@@ -652,26 +696,29 @@ impl AutoResumeWorker {
         reason: &str,
         now_ms: i64,
     ) -> Result<Option<AutoResumeEntry>, String> {
+        let safe_reason = normalize_cancel_reason(reason);
         let key = entry_key(session_id, tab_id);
         let cancelled = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(existing) = state.entries.get_mut(&key) else {
                 return Ok(None);
             };
-            if !existing.status.is_pending() {
+            // Allow cancelling both pending AND in-flight `Dispatching` entries so
+            // manual resumes/stops racing pre-dispatch persistence always win.
+            if !existing.status.is_pending() && existing.status != AutoResumeStatus::Dispatching {
                 return Ok(Some(existing.clone()));
             }
             existing.status = AutoResumeStatus::Cancelled;
-            existing.cancel_reason = Some(reason.to_string());
+            existing.cancel_reason = Some(safe_reason.to_string());
             existing.updated_at_ms = now_ms;
             let cloned = existing.clone();
-            let snap = state.snapshot_persisted();
-            (cloned, snap)
+            let (rev, snap) = state.next_snapshot_persisted();
+            (cloned, rev, snap)
         };
-        self.persist_snapshot(&cancelled.1);
+        self.persist_snapshot(cancelled.1, &cancelled.2);
         self.wake.notify_all();
         self.emit("cancelled", &cancelled.0);
-        log::info!("session_recovery: cancelled auto-resume (reason={reason})");
+        log::info!("session_recovery: cancelled auto-resume (reason={safe_reason})");
         Ok(Some(cancelled.0))
     }
 
@@ -688,7 +735,7 @@ impl AutoResumeWorker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .self_dispatching
-            .contains(&key);
+            .contains_key(&key);
         if is_self {
             return;
         }
@@ -718,10 +765,10 @@ impl AutoResumeWorker {
                 return;
             };
             removed.updated_at_ms = now_ms;
-            let snap = state.snapshot_persisted();
-            (removed, snap)
+            let (rev, snap) = state.next_snapshot_persisted();
+            (removed, rev, snap)
         };
-        self.persist_snapshot(&cleared.1);
+        self.persist_snapshot(cleared.1, &cleared.2);
         self.emit("cleared", &cleared.0);
     }
 
@@ -752,8 +799,10 @@ impl AutoResumeWorker {
 
     /// Process every due pending timer at `now_ms`.
     ///
-    /// Claims each due entry atomically and persists its `dispatch_id` receipt
-    /// BEFORE invoking the dispatcher so a crash or restart never double-fires.
+    /// Claims ONE due entry immediately before dispatch, requires durable receipt
+    /// persistence before sending (refusing dispatch if durable persistence fails),
+    /// re-checks `dispatch_id` and cancellation immediately before send, and only
+    /// updates completion if the exact same `dispatch_id` is still active.
     pub fn process_due(&self, now_ms: i64) -> usize {
         let dispatcher = self
             .dispatcher
@@ -764,17 +813,30 @@ impl AutoResumeWorker {
             return 0;
         };
 
-        let claimed: Vec<(String, AutoResumeEntry, PersistedState)> = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let due_keys: Vec<String> = state
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.status.is_pending() && entry.resume_at_ms <= now_ms)
-                .map(|(k, _)| k.clone())
-                .collect();
+        let mut dispatched_count = 0usize;
+        let mut visited_keys: HashSet<String> = HashSet::new();
 
-            let mut out = Vec::new();
-            for key in due_keys {
+        loop {
+            // Claim ONE due entry immediately before dispatch so blocking on one
+            // tab never suppresses manual cancellation on another tab.
+            let next_claim: Option<(String, AutoResumeEntry, u64, PersistedState)> = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let candidate_key = state
+                    .entries
+                    .iter()
+                    .filter(|(k, entry)| {
+                        !visited_keys.contains(*k)
+                            && entry.status.is_pending()
+                            && entry.resume_at_ms <= now_ms
+                    })
+                    .min_by_key(|(_, entry)| entry.resume_at_ms)
+                    .map(|(k, _)| k.clone());
+
+                let Some(key) = candidate_key else {
+                    break;
+                };
+                visited_keys.insert(key.clone());
+
                 let already_dispatched = state
                     .entries
                     .get(&key)
@@ -784,78 +846,137 @@ impl AutoResumeWorker {
                         entry.status = AutoResumeStatus::Dispatched;
                         entry.updated_at_ms = now_ms;
                     }
-                    continue;
+                    None
+                } else {
+                    let dispatch_id = match state.entries.get_mut(&key) {
+                        Some(entry) => {
+                            entry.status = AutoResumeStatus::Dispatching;
+                            entry.updated_at_ms = now_ms;
+                            entry.dispatch_id.clone()
+                        }
+                        None => continue,
+                    };
+                    // Record receipt BEFORE sending so restart never double-fires.
+                    state.record_dispatched_id(&dispatch_id);
+                    let entry_clone = state.entries.get(&key).cloned().expect("claimed entry");
+                    let (rev, snap) = state.next_snapshot_persisted();
+                    Some((key, entry_clone, rev, snap))
                 }
-                let dispatch_id = match state.entries.get_mut(&key) {
-                    Some(entry) => {
-                        entry.status = AutoResumeStatus::Dispatching;
-                        entry.updated_at_ms = now_ms;
-                        entry.dispatch_id.clone()
-                    }
-                    None => continue,
-                };
-                // Record receipt BEFORE sending so restart never double-fires.
-                state.record_dispatched_id(&dispatch_id);
-                state.self_dispatching.insert(key.clone());
-                let entry_clone = state.entries.get(&key).cloned().expect("claimed entry");
-                let snap = state.snapshot_persisted();
-                out.push((key, entry_clone, snap));
-            }
-            out
-        };
+            };
 
-        let mut dispatched_count = 0usize;
-        for (key, entry, pre_snap) in claimed {
-            self.persist_snapshot(&pre_snap);
+            let Some((key, entry, pre_rev, pre_snap)) = next_claim else {
+                continue;
+            };
+
+            // Durable pre-dispatch persistence is mandatory: if writing the receipt fails,
+            // do NOT dispatch so a subsequent restart can never double-fire.
+            if let Err(err) = self.persist_snapshot_durable(pre_rev, &pre_snap) {
+                log::warn!("session_recovery: aborting auto-resume dispatch because durable claim persistence failed: {err:#}");
+                let failed_update = {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(current) = state.entries.get_mut(&key) {
+                        if current.dispatch_id == entry.dispatch_id
+                            && current.status == AutoResumeStatus::Dispatching
+                        {
+                            current.status = AutoResumeStatus::Failed;
+                            current.updated_at_ms = now_ms;
+                            current.last_error = Some("Failed to persist auto-resume receipt before dispatch.".to_string());
+                            Some(current.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(failed_entry) = failed_update {
+                    self.emit("failed", &failed_entry);
+                }
+                continue;
+            }
+
+            // Revalidate immediately before entering `dispatch_auto_resume`: if cancelled
+            // or replaced by a newer timer while persisting, skip dispatch cleanly.
+            let admitted = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let still_current = state.entries.get(&key).is_some_and(|current| {
+                    current.dispatch_id == entry.dispatch_id
+                        && current.status == AutoResumeStatus::Dispatching
+                });
+                if still_current {
+                    state
+                        .self_dispatching
+                        .insert(key.clone(), entry.dispatch_id.clone());
+                }
+                still_current
+            };
+            if !admitted {
+                continue;
+            }
+
             self.emit("dispatching", &entry);
 
             let result = dispatcher.dispatch_auto_resume(&entry, AUTO_RESUME_PROMPT);
 
-            let (final_entry, action, post_snap) = {
+            let completion = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.self_dispatching.remove(&key);
-                let final_entry = if let Some(current) = state.entries.get_mut(&key) {
-                    current.updated_at_ms = now_ms;
-                    match &result {
-                        Ok(()) => {
-                            current.status = AutoResumeStatus::Dispatched;
-                            current.attempts_used = current.attempts_used.saturating_add(1);
-                            current.last_error = None;
+                if state.self_dispatching.get(&key) == Some(&entry.dispatch_id) {
+                    state.self_dispatching.remove(&key);
+                }
+                let updated = if let Some(current) = state.entries.get_mut(&key) {
+                    if current.dispatch_id == entry.dispatch_id
+                        && current.status == AutoResumeStatus::Dispatching
+                    {
+                        current.updated_at_ms = now_ms;
+                        match &result {
+                            Ok(()) => {
+                                current.status = AutoResumeStatus::Dispatched;
+                                current.attempts_used = current.attempts_used.saturating_add(1);
+                                current.last_error = None;
+                            }
+                            Err(err) => {
+                                current.status = AutoResumeStatus::Failed;
+                                current.attempts_used = current.attempts_used.saturating_add(1);
+                                current.last_error =
+                                    Some(crate::recovery::redact(&err.to_string()));
+                            }
                         }
-                        Err(err) => {
-                            current.status = AutoResumeStatus::Failed;
-                            current.attempts_used = current.attempts_used.saturating_add(1);
-                            current.last_error = Some(crate::recovery::redact(&err.to_string()));
-                        }
+                        Some(current.clone())
+                    } else {
+                        None
                     }
-                    current.clone()
                 } else {
-                    entry
+                    None
                 };
+                updated.map(|final_entry| {
+                    let (rev, snap) = state.next_snapshot_persisted();
+                    (final_entry, rev, snap)
+                })
+            };
+
+            if let Some((final_entry, post_rev, post_snap)) = completion {
                 let action = if result.is_ok() {
                     "dispatched"
                 } else {
                     "failed"
                 };
-                (final_entry, action, state.snapshot_persisted())
-            };
-
-            self.persist_snapshot(&post_snap);
-            self.emit(action, &final_entry);
-            if result.is_ok() {
-                dispatched_count += 1;
-                log::info!(
-                    "session_recovery: auto-resume dispatched (attempt={}/{}, swarm_worker={})",
-                    final_entry.attempts_used,
-                    final_entry.max_attempts,
-                    final_entry.is_swarm_worker,
-                );
-            } else {
-                log::warn!(
-                    "session_recovery: auto-resume dispatch failed (attempt={}/{})",
-                    final_entry.attempts_used,
-                    final_entry.max_attempts,
-                );
+                self.persist_snapshot(post_rev, &post_snap);
+                self.emit(action, &final_entry);
+                if result.is_ok() {
+                    dispatched_count += 1;
+                    log::info!(
+                        "session_recovery: auto-resume dispatched (attempt={}/{}, swarm_worker={})",
+                        final_entry.attempts_used,
+                        final_entry.max_attempts,
+                        final_entry.is_swarm_worker,
+                    );
+                } else {
+                    log::warn!(
+                        "session_recovery: auto-resume dispatch failed (attempt={}/{})",
+                        final_entry.attempts_used,
+                        final_entry.max_attempts,
+                    );
+                }
             }
         }
 

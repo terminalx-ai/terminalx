@@ -546,12 +546,12 @@ pub const METHODS: &[Method] = &[
     method("swarm.setSticky", "swarm/1", Manage, true, Served),
     // Semantic PR review (`semantic-review/1`).
     method("semanticReview.analyze", "semantic-review/1", Participate, false, Served),
-    method("semanticReview.postComment", "semantic-review/1", Participate, true, Served),
+    method("semanticReview.postComment", "semantic-review/1", Manage, true, Served),
     // 1-Click Verify & Record PR (`verify-pr/1`).
     method("verifyPr.suggest", "verify-pr/1", Participate, false, Served),
-    method("verifyPr.run", "verify-pr/1", Participate, true, Served),
+    method("verifyPr.run", "verify-pr/1", Manage, true, Served),
     method("verifyPr.status", "verify-pr/1", Participate, false, Served),
-    method("verifyPr.cancel", "verify-pr/1", Participate, true, Served),
+    method("verifyPr.cancel", "verify-pr/1", Manage, true, Served),
     method("verifyPr.list", "verify-pr/1", Participate, false, Served),
     // Automation ReviewBeforeSend approval queue (`automation-reviews/1`).
     method("automations.pendingReviews.list", "automation-reviews/1", Participate, false, Served),

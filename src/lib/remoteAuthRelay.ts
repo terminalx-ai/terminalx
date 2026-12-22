@@ -188,6 +188,29 @@ function sleepWithAbort(ms: number, signal: AbortSignal | undefined, sleep: (ms:
   });
 }
 
+const codeExchangeStates = new Map<string, string>();
+
+async function waitForRemoteRelayCompletion(
+  client: WorkspaceRpcClient,
+  attemptId: string,
+  options: { signal?: AbortSignal; pollMs: number; sleep: (ms: number) => Promise<void> },
+): Promise<"completed" | "expired" | "cancelled"> {
+  for (;;) {
+    if (options.signal?.aborted) {
+      await client.authRelayCancel(attemptId).catch(() => undefined);
+      return "cancelled";
+    }
+    const status = await client.authRelayStatus({ attemptId });
+    if (status.phase === "completed") return "completed";
+    if (status.phase === "expired") return "expired";
+    if (status.phase === "cancelled") return "cancelled";
+    if (status.phase === "failed") {
+      throw new Error(status.error ?? "Remote sign-in failed.");
+    }
+    await sleepWithAbort(options.pollMs, options.signal, options.sleep);
+  }
+}
+
 // ------------------------------------------------ Path A: State-swapped relay
 
 /**
@@ -236,8 +259,12 @@ export async function signInPairedMachineFromThisComputer(
 
   await openBrowser(desktop.browserAuthorizeUrl);
 
-  // Code-exchange flow (e.g. Antigravity official website code paste): return so UI can prompt for code paste.
+  // Code-exchange flow (e.g. Antigravity official website code paste): retain attempt-bound
+  // remoteState so `completePairedMachineCodeExchange` can satisfy server state validation.
   if (desktop.flow === "codeExchange") {
+    if (remoteStart.remoteState) {
+      codeExchangeStates.set(remoteStart.attemptId, remoteStart.remoteState);
+    }
     return {
       status: "codeExchangePending",
       machineId: options.machineId,
@@ -307,6 +334,20 @@ export async function signInPairedMachineFromThisComputer(
         options.onProgress?.({ phase: "failed", message });
         throw new Error(message);
       }
+      if (relayed.phase === "relaying") {
+        const finalStatus = await waitForRemoteRelayCompletion(client, remoteStart.attemptId, {
+          signal: options.signal,
+          pollMs,
+          sleep,
+        });
+        if (finalStatus === "cancelled") {
+          options.onProgress?.({ phase: "cancelled" });
+          return { status: "cancelled", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+        }
+        if (finalStatus === "expired") {
+          return { status: "expired", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
+        }
+      }
       clearPairedMachineUnauthenticated(options.machineId, options.cli);
       options.onProgress?.({ phase: "completed", attemptId: remoteStart.attemptId });
       return { status: "completed", machineId: options.machineId, cli: options.cli, attemptId: remoteStart.attemptId };
@@ -332,21 +373,44 @@ export async function signInPairedMachineFromThisComputer(
 /** Complete a `codeExchange` relay (e.g. Antigravity website code paste) over E2EE RPC. */
 export async function completePairedMachineCodeExchange(
   client: WorkspaceRpcClient,
-  params: { machineId: string; cli: AuthRelayCli; attemptId: string; exchangeResponse: string },
+  params: {
+    machineId: string;
+    cli: AuthRelayCli;
+    attemptId: string;
+    exchangeResponse: string;
+    remoteState?: string;
+    pollIntervalMs?: number;
+    signal?: AbortSignal;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ) {
   if (!client.hasCapability("auth-relay/1")) {
     throw new Error("This paired machine does not support auth-relay/1.");
   }
+  const boundState = params.remoteState ?? codeExchangeStates.get(params.attemptId);
   const result = await client.authRelayCallback({
     attemptId: params.attemptId,
     callbackPath: "/oauth-callback",
-    query: [],
+    query: boundState ? [["state", boundState]] : [],
+    ...(boundState ? { restoredState: boundState } : {}),
     exchangeResponse: params.exchangeResponse.trim(),
   });
-  if (result.phase === "completed" || result.phase === "relaying") {
-    clearPairedMachineUnauthenticated(params.machineId, params.cli);
+  codeExchangeStates.delete(params.attemptId);
+  if (result.phase === "failed") {
+    throw new Error("Paired machine rejected the sign-in code.");
   }
-  return result;
+  if (result.phase === "relaying") {
+    const finalStatus = await waitForRemoteRelayCompletion(client, params.attemptId, {
+      signal: params.signal,
+      pollMs: params.pollIntervalMs ?? 300,
+      sleep: params.sleep ?? defaultSleep,
+    });
+    if (finalStatus !== "completed") {
+      return { ...result, phase: finalStatus };
+    }
+  }
+  clearPairedMachineUnauthenticated(params.machineId, params.cli);
+  return { ...result, phase: "completed" as const };
 }
 
 // ------------------------------------------------ Path B: Opt-in ephemeral grant
@@ -391,9 +455,23 @@ export async function lendEphemeralAccessGrant(
   const ttlSeconds = Math.min(options.ttlSeconds ?? 900, keyInfo.maxTtlSeconds);
   const epoch = nextGrantEpoch(options.machineId, options.provider);
 
+  const prepared = await invoke<{ confirmationId: string }>("agent_accounts_remote_grant_prepare", {
+    request: {
+      machineId: options.machineId,
+      provider: options.provider,
+      workspaceId: keyInfo.workspaceId,
+      runtimeGeneration: keyInfo.runtimeGeneration,
+      recipientPublicKeyB64: keyInfo.grantPublicKeyB64,
+      ttlSeconds,
+      ...(options.accountId ? { accountId: options.accountId } : {}),
+    },
+  });
+
   const sealed = await invoke<SealedEphemeralGrant>("agent_accounts_remote_grant_mint", {
     request: {
       optIn: true,
+      confirmationId: prepared.confirmationId,
+      machineId: options.machineId,
       provider: options.provider,
       workspaceId: keyInfo.workspaceId,
       runtimeGeneration: keyInfo.runtimeGeneration,

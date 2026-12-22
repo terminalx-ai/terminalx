@@ -58,7 +58,7 @@ pub(super) fn handles_method(method: &str) -> bool {
 /// `Manage`-authority methods are refused earlier in `WorkspaceRpc::handle`.
 pub(super) fn required_participant_role(method: &str) -> Option<Role> {
     match method {
-        SEMANTIC_REVIEW_POST_COMMENT | VERIFY_PR_RUN | VERIFY_PR_CANCEL => Some(Role::Driver),
+        SEMANTIC_REVIEW_POST_COMMENT | VERIFY_PR_RUN | VERIFY_PR_CANCEL => Some(Role::Manager),
         SEMANTIC_REVIEW_ANALYZE
         | VERIFY_PR_SUGGEST
         | VERIFY_PR_STATUS
@@ -68,30 +68,121 @@ pub(super) fn required_participant_role(method: &str) -> Option<Role> {
     }
 }
 
-/// Mutating participant methods that require an explicit workspace share
-/// (never permitted via an implicit `everyone` link).
+/// Mutating methods that require an explicit workspace share / configuration
+/// policy (never permitted via an implicit `everyone` link).
 pub(super) fn requires_explicit_share(method: &str) -> bool {
     matches!(
         method,
-        SEMANTIC_REVIEW_POST_COMMENT | VERIFY_PR_RUN | VERIFY_PR_CANCEL
+        SEMANTIC_REVIEW_POST_COMMENT
+            | VERIFY_PR_RUN
+            | VERIFY_PR_CANCEL
+            | AUTOMATIONS_PENDING_REVIEWS_APPROVE
+            | AUTOMATIONS_PENDING_REVIEWS_REJECT
     )
 }
 
 /// Methods mapped to `collab::v2::Action::Drive` in `WorkspaceRpc::run_method`.
-pub(super) fn is_drive_action(method: &str) -> bool {
-    matches!(
-        method,
-        SEMANTIC_REVIEW_POST_COMMENT | VERIFY_PR_RUN | VERIFY_PR_CANCEL
-    )
+/// Host-command execution (`verifyPr.run`) and external PR publication
+/// (`semanticReview.postComment`) require `Action::Configure` (`is_configuration_method`).
+pub(super) fn is_drive_action(_method: &str) -> bool {
+    false
 }
 
-/// Manager-only configuration/decision methods gated by the admission barrier
-/// and `can_configure()` check in `WorkspaceRpc::execute_blocking`.
+/// Manager-only configuration/decision/execution methods gated by the admission
+/// barrier and `can_configure()` check in `WorkspaceRpc::execute_blocking`.
 pub(super) fn is_configuration_method(method: &str) -> bool {
     matches!(
         method,
-        AUTOMATIONS_PENDING_REVIEWS_APPROVE | AUTOMATIONS_PENDING_REVIEWS_REJECT
+        SEMANTIC_REVIEW_POST_COMMENT
+            | VERIFY_PR_RUN
+            | VERIFY_PR_CANCEL
+            | AUTOMATIONS_PENDING_REVIEWS_APPROVE
+            | AUTOMATIONS_PENDING_REVIEWS_REJECT
     )
+}
+
+/// Derive `(host, owner/repo)` strictly from the served checkout's `origin`
+/// remote so remote callers can never redirect PR comments or verify reports
+/// to an unrelated repository accessible to the runtime's GitHub identity.
+fn parse_git_remote_host_and_slug(raw_url: &str) -> Option<(String, String)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host, path) = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("ssh://"))
+    {
+        let without_user = rest.rsplit_once('@').map(|(_, after)| after).unwrap_or(rest);
+        let (host_port, path) = without_user.split_once('/')?;
+        let host = host_port.split(':').next()?.trim();
+        (host, path)
+    } else if let Some((left, path)) = trimmed.split_once(':') {
+        let host = left.rsplit_once('@').map(|(_, after)| after).unwrap_or(left).trim();
+        (host, path)
+    } else {
+        return None;
+    };
+
+    if host.is_empty() || host.contains('/') || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let cleaned = path.trim_start_matches('/').trim_end_matches('/').trim_end_matches(".git");
+    let parts: Vec<&str> = cleaned.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    if parts.iter().any(|seg| {
+        seg.contains("..")
+            || seg.contains('\\')
+            || seg.chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    }) {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), format!("{}/{}", parts[0], parts[1])))
+}
+
+fn resolve_served_checkout_github_target(repo_dir: &Path) -> Result<(String, String), RpcError> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|err| RpcError::new("git_failed", format!("Failed to inspect checkout origin remote: {err}")))?;
+    if !output.status.success() {
+        return Err(RpcError::forbidden(
+            "Served checkout has no trusted origin remote for PR publication",
+        ));
+    }
+    let url = String::from_utf8_lossy(&output.stdout);
+    parse_git_remote_host_and_slug(&url).ok_or_else(|| {
+        RpcError::forbidden("Served checkout origin remote is not a valid host/owner/repo target")
+    })
+}
+
+fn validate_pr_target_against_checkout(
+    repo_dir: &Path,
+    requested_repo: Option<&str>,
+    requested_host: Option<&str>,
+) -> Result<(String, String), RpcError> {
+    let (derived_host, derived_slug) = resolve_served_checkout_github_target(repo_dir)?;
+    if let Some(req_repo) = requested_repo {
+        if !req_repo.eq_ignore_ascii_case(&derived_slug) {
+            return Err(RpcError::forbidden(
+                "Requested PR repository does not match the served workspace checkout",
+            ));
+        }
+    }
+    if let Some(req_host) = requested_host {
+        let normalized_host = req_host.trim().to_ascii_lowercase();
+        if normalized_host != derived_host {
+            return Err(RpcError::forbidden(
+                "Requested GitHub host does not match the served workspace checkout",
+            ));
+        }
+    }
+    Ok((derived_host, derived_slug))
 }
 
 fn require_non_empty_string<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcError> {
@@ -310,9 +401,10 @@ impl WorkspaceRpc {
         peer: &Peer,
         params: Value,
     ) -> Result<Value, RpcError> {
-        if !self.access(peer).can_drive() {
+        if self.authority_for_parity(peer) != Authority::Manage || !self.access(peer).can_configure()
+        {
             return Err(RpcError::forbidden(
-                "semanticReview.postComment needs driver or manager access",
+                "semanticReview.postComment requires manager configuration authority",
             ));
         }
 
@@ -338,8 +430,14 @@ impl WorkspaceRpc {
         let line = line_u64 as u32;
         let side = require_non_empty_string(&params, "side")?.to_string();
         let body = require_non_empty_string(&params, "body")?.to_string();
-        let pr_repo = optional_trimmed_string(&params, "prRepo")?
+        let requested_repo = optional_trimmed_string(&params, "prRepo")?
             .or(optional_trimmed_string(&params, "repo")?);
+        let requested_host = optional_trimmed_string(&params, "githubHost")?;
+        let (_derived_host, derived_slug) = validate_pr_target_against_checkout(
+            &repo_dir,
+            requested_repo.as_deref(),
+            requested_host.as_deref(),
+        )?;
 
         let req = InlineReviewCommentRequest {
             workspace_path: repo_dir.to_string_lossy().into_owned(),
@@ -349,7 +447,7 @@ impl WorkspaceRpc {
             line,
             side,
             body,
-            repo: pr_repo,
+            repo: Some(derived_slug),
         };
 
         let result = self.run_inline_comment_post(&req).map_err(|err| {
@@ -392,9 +490,10 @@ impl WorkspaceRpc {
     }
 
     fn parity_verify_pr_run(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        if !self.access(peer).can_drive() {
+        if self.authority_for_parity(peer) != Authority::Manage || !self.access(peer).can_configure()
+        {
             return Err(RpcError::forbidden(
-                "verifyPr.run needs driver or manager access",
+                "verifyPr.run requires manager configuration authority",
             ));
         }
 
@@ -420,8 +519,26 @@ impl WorkspaceRpc {
             obj.insert("targetRuntime".to_string(), json!("localHost"));
         }
 
-        let request: VerifyPrRequest = serde_json::from_value(raw_req)
+        let mut request: VerifyPrRequest = serde_json::from_value(raw_req)
             .map_err(|err| RpcError::invalid(format!("Invalid verifyPr.run request: {err}")))?;
+
+        // Always pin repoSlug and githubHost to the served checkout's trusted origin remote
+        // so callers cannot publish verification comments to an unrelated repository or host.
+        let (derived_host, derived_slug) = validate_pr_target_against_checkout(
+            &repo_dir,
+            Some(request.repo_slug.as_str()).filter(|s| !s.trim().is_empty()),
+            request.github_host.as_deref(),
+        )?;
+        request.repo_slug = derived_slug;
+        request.github_host = Some(derived_host);
+
+        // Revalidate configuration authority immediately before launching asynchronous work.
+        if self.authority_for_parity(peer) != Authority::Manage || !self.access(peer).can_configure()
+        {
+            return Err(RpcError::forbidden(
+                "verifyPr.run requires manager configuration authority",
+            ));
+        }
 
         let coordinator = self.verify_pr_coordinator();
         let record = coordinator
@@ -451,9 +568,10 @@ impl WorkspaceRpc {
     }
 
     fn parity_verify_pr_cancel(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
-        if !self.access(peer).can_drive() {
+        if self.authority_for_parity(peer) != Authority::Manage || !self.access(peer).can_configure()
+        {
             return Err(RpcError::forbidden(
-                "verifyPr.cancel needs driver or manager access",
+                "verifyPr.cancel requires manager configuration authority",
             ));
         }
 
