@@ -98,11 +98,12 @@ try {
         sectionIcon: sectionHeader ? sectionHeader.firstElementChild?.textContent : null,
         sectionChevronFirst: !!sectionHeader?.firstElementChild?.querySelector("svg.lucide-chevron-down, [data-icon='ChevronDown']"),
         sectionLabel: sectionHeader?.getAttribute("aria-label"),
-        // Whole, or cut only where the row's time begins: the agent's icon (f04a33859) takes the room of a few letters.
+        // Whole, or cut only where the row's state and time begin: the agent's icon (f04a33859) takes the room of a few letters.
         sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every((title) => {
           const row = title.closest("[data-row-sessions]");
-          const meta = row.querySelector("[data-row-meta]");
-          const reaches = !!meta && box(meta).left - box(title).right <= 12;
+          // What the row draws after the title: a state's mark, then the time.
+          const after = [...row.querySelectorAll("[data-row-meta], [data-testid^='row-']")].map((node) => box(node)).filter((rect) => rect.width > 0 && rect.left >= box(title).right - 1).map((rect) => rect.left);
+          const reaches = after.length > 0 && Math.min(...after) - box(title).right <= 12;
           return (title.scrollWidth <= title.clientWidth + 1 || reaches) && box(title).width >= box(row).width * 0.5;
         }),
         sectionLocation: section ? /terminalx ·|raccoon\//.test(section.textContent) : null,

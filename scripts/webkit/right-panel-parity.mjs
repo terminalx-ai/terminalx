@@ -568,10 +568,9 @@ try {
     await page.locator('[data-testid="panel-browser"] [role="tab"]').first().waitFor();
     const browserTabCount = await page.locator('[data-testid="panel-browser"] [role="tab"]').count();
 
-    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list via More overflow menu.
+    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list, a row of the + hub.
     await page.getByTestId("right-panel-new-tab").click();
-    await page.getByTestId("hub-overflow-menu").click();
-    await page.getByTestId("hub-menu-plugins").click();
+    await page.getByTestId("hub-open-plugins").click();
     const pluginsInstalled = page.getByTestId("hub-plugins-installed");
     await pluginsInstalled.waitFor();
     await page.getByTestId("hub-plugin-item").first().waitFor();

@@ -58,7 +58,8 @@ window.__ROSTER__ = {
   setPrivacy: setDataPrivacy,
   removeGrace: () => { members = members.filter(member => member.userId !== grace.userId); },
 };
-Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__ROSTER__.copied.push(text); } } });
+// Copies go through the app's own command, as every Copy button's does (462cd49d2).
+stub.answers.copy_text = ({ text }) => { window.__ROSTER__.copied.push(text); return null; };
 await refreshDataPrivacy();
 await bootAccount();
 const you = { userId: me.userId, role: 'manager', canApprove: true };
