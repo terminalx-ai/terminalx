@@ -4,18 +4,18 @@ use super::{load_file, update_file, IndexFile, SessionEntry};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 
 const MAX_HISTORY_SNAPSHOTS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkstreamState {
-    #[default]
-    Active,
     Paused,
     Completed,
     Queued,
+    #[default]
+    #[serde(other)]
+    Active,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -37,6 +37,8 @@ pub struct WorkstreamMeta {
     pub compact_sidebar: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_share_target: Option<f64>,
+    #[serde(flatten, default)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -71,14 +73,25 @@ pub struct SectionUndoEntry {
     pub actor_session_id: Option<String>,
     pub actor_label: String,
     pub summary: String,
+    #[serde(default)]
+    pub post_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_section_id: Option<String>,
+    #[serde(default)]
+    pub was_global: bool,
+    #[serde(default)]
+    pub kind: String,
     pub prior_sections: Vec<LocalSection>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SectionEditHistory {
-    #[serde(default)]
-    entries: Vec<SectionUndoEntry>,
+/// How a revert operation may restore state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevertScope {
+    /// Portfolio Manager or human: restore full prior snapshot when revision matches.
+    Global,
+    /// Workstream Manager: restore only scoped fields of one managed section (never
+    /// manager assignments, standing priorities, or unrelated sections).
+    ScopedSection(String),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,52 +119,35 @@ pub fn load() -> Result<SectionState> {
     Ok(snapshot(&load_file()?))
 }
 
-fn history_path() -> Result<PathBuf> {
-    Ok(crate::store::root()?.join("section-edit-history.json"))
-}
-
-fn load_history() -> Result<SectionEditHistory> {
-    let path = history_path()?;
-    if !path.exists() {
-        return Ok(SectionEditHistory::default());
-    }
-    let bytes = std::fs::read(&path)?;
-    match serde_json::from_slice::<SectionEditHistory>(&bytes) {
-        Ok(history) => Ok(history),
-        Err(_) => Ok(SectionEditHistory::default()),
-    }
-}
-
-fn save_history(history: &SectionEditHistory) -> Result<()> {
-    let path = history_path()?;
-    crate::store::write_json(&path, history)
-}
-
-fn append_history_entry(entry: SectionUndoEntry) -> Result<SectionUndoEntry> {
-    let path = history_path()?;
-    let _guard = crate::store::write_lock_for(&path).lock().unwrap_or_else(|e| e.into_inner());
-    let mut history = if path.exists() {
-        std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<SectionEditHistory>(&bytes).ok())
-            .unwrap_or_default()
-    } else {
-        SectionEditHistory::default()
-    };
-    history.entries.push(entry.clone());
-    if history.entries.len() > MAX_HISTORY_SNAPSHOTS {
-        let drop_count = history.entries.len() - MAX_HISTORY_SNAPSHOTS;
-        history.entries.drain(0..drop_count);
-    }
-    let bytes = serde_json::to_vec_pretty(&history)?;
-    drop(_guard);
-    crate::store::write_atomic(&path, &bytes)?;
-    Ok(entry)
-}
-
 pub fn get_undo_entry(edit_id: &str) -> Result<Option<SectionUndoEntry>> {
-    let history = load_history()?;
-    Ok(history.entries.into_iter().find(|entry| entry.edit_id == edit_id))
+    let file = load_file()?;
+    Ok(file.local_sections_history.into_iter().find(|entry| entry.edit_id == edit_id))
+}
+
+fn edit_scope_meta(file: &IndexFile, edit: &SectionEdit) -> (Option<String>, bool, &'static str) {
+    match edit {
+        SectionEdit::Create { .. } => (None, true, "create"),
+        SectionEdit::Delete { id } => (Some(id.clone()), true, "delete"),
+        SectionEdit::Reorder { id, .. } => (Some(id.clone()), true, "reorder"),
+        SectionEdit::SetPriority { id, .. } => (Some(id.clone()), true, "setPriority"),
+        SectionEdit::SetManagers { id, .. } => (Some(id.clone()), true, "setManagers"),
+        SectionEdit::SetQuotaShare { id, .. } => (Some(id.clone()), true, "setQuotaShare"),
+        SectionEdit::Rename { id, .. } => (Some(id.clone()), false, "rename"),
+        SectionEdit::Emoji { id, .. } => (Some(id.clone()), false, "emoji"),
+        SectionEdit::SetState { id, .. } => (Some(id.clone()), false, "setState"),
+        SectionEdit::SetCompact { id, .. } => (Some(id.clone()), false, "setCompact"),
+        SectionEdit::Move { session_ids, section_id } => {
+            let affected = section_id.clone().or_else(|| {
+                let first = session_ids.first()?;
+                file.local_sections
+                    .iter()
+                    .find(|s| s.sessions.iter().any(|sid| sid == first))
+                    .map(|s| s.id.clone())
+            });
+            (affected, false, "move")
+        }
+        SectionEdit::Revert { .. } => (None, false, "revert"),
+    }
 }
 
 fn name(value: String) -> Result<String> {
@@ -340,6 +336,56 @@ pub fn edit(edit: SectionEdit) -> Result<SectionState> {
     })
 }
 
+/// Atomically authorize, apply a section edit, and persist its undo snapshot
+/// inside the single cross-process `IndexFile` transaction lock.
+pub fn edit_authorized_with_undo<E, F>(
+    edit: SectionEdit,
+    actor_session_id: Option<String>,
+    actor_label: impl Into<String>,
+    authorize: F,
+) -> std::result::Result<(SectionState, SectionUndoEntry), E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&[LocalSection], &[SessionEntry], &SectionEdit) -> std::result::Result<(), E>,
+{
+    let actor_label = actor_label.into();
+    let mut auth_err: Option<E> = None;
+    let res = update_file(|file| {
+        if let Err(err) = authorize(&file.local_sections, &file.sessions, &edit) {
+            auth_err = Some(err);
+            bail!("__auth_rejected__");
+        }
+        let prior_sections = file.local_sections.clone();
+        let summary = describe_edit(file, &edit);
+        let (affected_section_id, was_global, kind) = edit_scope_meta(file, &edit);
+        apply_edit_in_place(file, edit)?;
+        prune(file);
+        file.local_sections_revision += 1;
+        let entry = SectionUndoEntry {
+            edit_id: uuid::Uuid::now_v7().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            actor_session_id,
+            actor_label,
+            summary,
+            post_revision: file.local_sections_revision,
+            affected_section_id,
+            was_global,
+            kind: kind.to_string(),
+            prior_sections,
+        };
+        file.local_sections_history.push(entry.clone());
+        if file.local_sections_history.len() > MAX_HISTORY_SNAPSHOTS {
+            let drop_count = file.local_sections_history.len() - MAX_HISTORY_SNAPSHOTS;
+            file.local_sections_history.drain(0..drop_count);
+        }
+        Ok((snapshot(file), entry))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    res.map_err(E::from)
+}
+
 pub fn edit_with_undo(
     edit: SectionEdit,
     actor_session_id: Option<String>,
@@ -348,40 +394,78 @@ pub fn edit_with_undo(
     if let SectionEdit::Revert { edit_id } = edit {
         return Ok((revert(&edit_id)?, None));
     }
-    let actor_label = actor_label.into();
-    let (state, prior_sections, summary) = update_file(|file| {
-        let prior_sections = file.local_sections.clone();
-        let summary = describe_edit(file, &edit);
-        apply_edit_in_place(file, edit)?;
-        prune(file);
-        file.local_sections_revision += 1;
-        Ok((snapshot(file), prior_sections, summary))
-    })?;
-    let entry = SectionUndoEntry {
-        edit_id: uuid::Uuid::now_v7().to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+    let (state, entry) = edit_authorized_with_undo::<anyhow::Error, _>(
+        edit,
         actor_session_id,
         actor_label,
-        summary,
-        prior_sections,
-    };
-    let saved_entry = append_history_entry(entry)?;
-    Ok((state, Some(saved_entry)))
+        |_, _, _| Ok(()),
+    )?;
+    Ok((state, Some(entry)))
+}
+
+/// Atomically re-authorize and revert a prior sidebar edit under the index
+/// transaction lock. Rejects stale/conflicting edits (`revision != post_revision`)
+/// and scopes Workstream Manager reverts to non-privileged fields of their own
+/// currently managed section so revoked roles or unrelated changes can never be restored.
+pub fn revert_authorized<E, F>(
+    edit_id: &str,
+    authorize: F,
+) -> std::result::Result<(SectionState, SectionUndoEntry), E>
+where
+    E: From<anyhow::Error>,
+    F: FnOnce(&SectionUndoEntry, &[LocalSection], &[SessionEntry]) -> std::result::Result<RevertScope, E>,
+{
+    let mut auth_err: Option<E> = None;
+    let res = update_file(|file| {
+        let Some(idx) = file.local_sections_history.iter().position(|entry| entry.edit_id == edit_id) else {
+            bail!("This sidebar edit can no longer be undone.");
+        };
+        let entry = file.local_sections_history[idx].clone();
+        let scope = match authorize(&entry, &file.local_sections, &file.sessions) {
+            Ok(scope) => scope,
+            Err(err) => {
+                auth_err = Some(err);
+                bail!("__auth_rejected__");
+            }
+        };
+        if entry.post_revision != 0 && file.local_sections_revision != entry.post_revision {
+            bail!("Cannot undo this sidebar edit because sections were modified afterward.");
+        }
+        match scope {
+            RevertScope::Global => {
+                file.local_sections = entry.prior_sections.clone();
+            }
+            RevertScope::ScopedSection(ref section_id) => {
+                let Some(prior_sec) = entry.prior_sections.iter().find(|s| &s.id == section_id) else {
+                    bail!("Original section snapshot is no longer available.");
+                };
+                let Some(live_sec) = file.local_sections.iter_mut().find(|s| &s.id == section_id) else {
+                    bail!("This section no longer exists.");
+                };
+                // Restore only non-privileged section fields; never overwrite manager_session_ids,
+                // standing priority, quota share, or any unrelated section.
+                live_sec.name = prior_sec.name.clone();
+                live_sec.emoji = prior_sec.emoji.clone();
+                live_sec.sessions = prior_sec.sessions.clone();
+                if let (Some(live_ws), Some(prior_ws)) = (live_sec.workstream.as_mut(), prior_sec.workstream.as_ref()) {
+                    live_ws.state = prior_ws.state;
+                    live_ws.compact_sidebar = prior_ws.compact_sidebar;
+                }
+            }
+        }
+        file.local_sections_history.remove(idx);
+        prune(file);
+        file.local_sections_revision += 1;
+        Ok((snapshot(file), entry))
+    });
+    if let Some(err) = auth_err {
+        return Err(err);
+    }
+    res.map_err(E::from)
 }
 
 pub fn revert(edit_id: &str) -> Result<SectionState> {
-    let mut history = load_history()?;
-    let Some(idx) = history.entries.iter().position(|entry| entry.edit_id == edit_id) else {
-        bail!("This sidebar edit can no longer be undone.");
-    };
-    let entry = history.entries.remove(idx);
-    let state = update_file(|file| {
-        file.local_sections = entry.prior_sections.clone();
-        prune(file);
-        file.local_sections_revision += 1;
-        Ok(snapshot(file))
-    })?;
-    save_history(&history)?;
+    let (state, _) = revert_authorized::<anyhow::Error, _>(edit_id, |_, _, _| Ok(RevertScope::Global))?;
     Ok(state)
 }
 
@@ -565,8 +649,8 @@ mod tests {
             }
             last_id = eid;
         }
-        let history = load_history().unwrap();
-        assert_eq!(history.entries.len(), MAX_HISTORY_SNAPSHOTS);
+        let history = super::super::load_file().unwrap().local_sections_history;
+        assert_eq!(history.len(), MAX_HISTORY_SNAPSHOTS);
         assert!(get_undo_entry(&first_id).unwrap().is_none());
         assert!(get_undo_entry(&last_id).unwrap().is_some());
     }

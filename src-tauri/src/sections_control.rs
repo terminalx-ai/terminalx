@@ -12,9 +12,92 @@ use serde_json::{json, Value};
 use crate::control::ControlError;
 use crate::hooks::TabCapability;
 use crate::sink::EventSink;
-use crate::store::index::{self, local_sections};
+use crate::store::index::{self, local_sections, SessionEntry};
 use crate::store::workstreams::{self, AppendChangelogInput, ChangelogKind};
-use local_sections::{LocalSection, SectionEdit, WorkstreamState};
+use local_sections::{LocalSection, RevertScope, SectionEdit, WorkstreamState};
+
+/// Central live feature-flag check for experimental Phase 6 Portfolio & Workstreams.
+pub(crate) fn require_portfolio_enabled() -> Result<(), ControlError> {
+    if !crate::store::settings::load().experimental.portfolio {
+        return Err(ControlError::new(
+            "feature_disabled",
+            "Portfolio & workstreams is turned off in Settings → Experimental.",
+            Some("Enable Settings → Experimental → Portfolio & workstreams first.".into()),
+        ));
+    }
+    Ok(())
+}
+
+/// Role-scoped authorization for agent callers invoking `sessions.pin`,
+/// `sessions.unpin`, or `sessions.status`. Human CLI callers (`Sender::Person`)
+/// stay unrestricted.
+pub(crate) fn authorize_session_sidebar_mutation(
+    caller_agent: Option<&str>,
+    cap: Option<&TabCapability>,
+    target_session_id: &str,
+) -> Result<(), ControlError> {
+    if caller_agent.is_none() && cap.is_none() {
+        return Ok(());
+    }
+    require_portfolio_enabled()?;
+    let Some(c) = cap else {
+        return Err(forbidden("Agent sidebar mutations require a verified scoped tab capability."));
+    };
+    if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+        return Err(forbidden("Agent sidebar control is turned off in Settings."));
+    }
+    if portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str()) {
+        return Ok(());
+    }
+    let current = local_sections::load().map_err(ControlError::internal)?;
+    let in_managed_section = current.sections.iter().any(|section| {
+        is_section_manager(section, &c.session_id)
+            && section.sessions.iter().any(|sid| sid == target_session_id)
+    });
+    if in_managed_section {
+        return Ok(());
+    }
+    let started_by_caller = index::get(target_session_id)
+        .ok()
+        .is_some_and(|entry| entry.started_by(&c.session_id));
+    if started_by_caller {
+        return Ok(());
+    }
+    Err(forbidden(
+        "Only the Portfolio Manager or a Workstream Manager targeting its own workstream/child session may change session pin or status.",
+    ))
+}
+
+enum TransactErr {
+    Control(ControlError),
+    Store(anyhow::Error),
+}
+
+impl From<anyhow::Error> for TransactErr {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<ControlError> for TransactErr {
+    fn from(err: ControlError) -> Self {
+        Self::Control(err)
+    }
+}
+
+fn map_transact_err(err: TransactErr) -> ControlError {
+    match err {
+        TransactErr::Control(ce) => ce,
+        TransactErr::Store(ae) => {
+            let msg = format!("{ae:#}");
+            if msg.contains("modified afterward") {
+                ControlError::new("conflict", msg, Some("Refresh sections before retrying undo.".into()))
+            } else {
+                ControlError::invalid(msg)
+            }
+        }
+    }
+}
 
 fn forbidden(message: impl Into<String>) -> ControlError {
     ControlError::new(
@@ -127,6 +210,7 @@ fn parse_workstream_state(raw: &str) -> Result<WorkstreamState, ControlError> {
 
 /// `sections.list` — read-only listing of local sections and workstream metadata.
 pub(crate) fn list() -> Result<Value, ControlError> {
+    require_portfolio_enabled()?;
     let state = local_sections::load().map_err(ControlError::internal)?;
     serde_json::to_value(state).map_err(ControlError::internal)
 }
@@ -135,8 +219,13 @@ pub(crate) fn list() -> Result<Value, ControlError> {
 pub(crate) fn manage(
     sink: &dyn EventSink,
     params: Value,
+    caller_agent: Option<&str>,
     cap: Option<&TabCapability>,
 ) -> Result<Value, ControlError> {
+    require_portfolio_enabled()?;
+    if caller_agent.is_some() && cap.is_none() {
+        return Err(forbidden("Agent sidebar mutations require a verified scoped tab capability."));
+    }
     let action = required_str(&params, "action")?;
 
     // Parse action into a validated SectionEdit + optional target section id for auditing.
@@ -252,12 +341,6 @@ pub(crate) fn manage(
         Some(c) => portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str()),
     };
 
-    if let Some(c) = cap {
-        if !is_portfolio_manager {
-            authorize_workstream_manager(&c.session_id, &edit)?;
-        }
-    }
-
     let actor_session_id = cap.map(|c| c.session_id.clone());
     let actor_label = match cap {
         Some(c) => index::get(&c.session_id)
@@ -275,8 +358,35 @@ pub(crate) fn manage(
     };
 
     if let SectionEdit::Revert { edit_id } = edit {
-        let state = local_sections::revert(&edit_id).map_err(|err| ControlError::invalid(format!("{err:#}")))?;
-        sink.emit("local_sections_changed", &state);
+        let (state, reverted_entry) = local_sections::revert_authorized::<TransactErr, _>(
+            &edit_id,
+            |entry, live_sections, _live_sessions| {
+                let Some(c) = cap else {
+                    return Ok(RevertScope::Global);
+                };
+                if is_portfolio_manager {
+                    return Ok(RevertScope::Global);
+                }
+                if entry.was_global {
+                    return Err(forbidden("Only the Portfolio Manager may revert global sidebar edits.").into());
+                }
+                if entry.actor_session_id.as_deref() != Some(c.session_id.as_str()) {
+                    return Err(forbidden("A workstream manager may only revert its own sidebar edits.").into());
+                }
+                let Some(section_id) = entry.affected_section_id.as_deref() else {
+                    return Err(forbidden("Cannot verify workstream scope for this edit.").into());
+                };
+                let Some(live_section) = live_sections.iter().find(|s| s.id == section_id) else {
+                    return Err(not_found("This section no longer exists.").into());
+                };
+                if !is_section_manager(live_section, &c.session_id) {
+                    return Err(forbidden("Workstream manager role for this section is no longer active.").into());
+                }
+                Ok(RevertScope::ScopedSection(section_id.to_owned()))
+            },
+        )
+        .map_err(map_transact_err)?;
+
         let edit_payload = json!({
             "editId": edit_id,
             "actorSessionId": actor_session_id,
@@ -284,23 +394,36 @@ pub(crate) fn manage(
             "summary": "Reverted sidebar edit",
             "revertible": false,
         });
-        sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
-        let _ = append_sidebar_changelog(
-            None,
+        if let Err(err) = append_sidebar_changelog(
+            reverted_entry.affected_section_id,
             "Reverted sidebar edit".into(),
-            Some(format!("Reverted edit {edit_id}")),
+            Some("action: revert".into()),
             actor_session_id.clone(),
             Some(actor_label.clone()),
             None,
-        );
+        ) {
+            log::warn!("failed to append sidebar revert changelog entry: {}", err.root_cause());
+        }
+        sink.emit("local_sections_changed", &state);
+        sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
         return Ok(json!({ "state": state, "edit": edit_payload, "reverted": true }));
     }
 
-    let (state, undo) = local_sections::edit_with_undo(edit, actor_session_id.clone(), actor_label.clone())
-        .map_err(|err| ControlError::invalid(format!("{err:#}")))?;
-    let undo = undo.ok_or_else(|| ControlError::internal("Missing undo snapshot after sidebar edit."))?;
+    let (state, undo) = local_sections::edit_authorized_with_undo::<TransactErr, _>(
+        edit,
+        actor_session_id.clone(),
+        actor_label.clone(),
+        |live_sections, live_sessions, edit_ref| {
+            if let Some(c) = cap {
+                if !is_portfolio_manager {
+                    authorize_workstream_manager_locked(&c.session_id, live_sections, live_sessions, edit_ref)?;
+                }
+            }
+            Ok(())
+        },
+    )
+    .map_err(map_transact_err)?;
 
-    sink.emit("local_sections_changed", &state);
     let edit_payload = json!({
         "editId": undo.edit_id,
         "actorSessionId": undo.actor_session_id,
@@ -308,16 +431,19 @@ pub(crate) fn manage(
         "summary": undo.summary,
         "revertible": true,
     });
-    sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
 
-    let _ = append_sidebar_changelog(
+    if let Err(err) = append_sidebar_changelog(
         target_section_id,
         undo.summary.clone(),
         Some(format!("action: {action}")),
         undo.actor_session_id.clone(),
         Some(undo.actor_label.clone()),
         Some(undo.edit_id.clone()),
-    );
+    ) {
+        log::warn!("failed to append sidebar edit changelog entry: {}", err.root_cause());
+    }
+    sink.emit("local_sections_changed", &state);
+    sink.emit("sections_changed", &json!({ "state": &state, "edit": &edit_payload }));
 
     Ok(json!({
         "state": state,
@@ -325,8 +451,12 @@ pub(crate) fn manage(
     }))
 }
 
-fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> Result<(), ControlError> {
-    let current = local_sections::load().map_err(ControlError::internal)?;
+fn authorize_workstream_manager_locked(
+    caller_session_id: &str,
+    sections: &[LocalSection],
+    sessions: &[SessionEntry],
+    edit: &SectionEdit,
+) -> Result<(), ControlError> {
     match edit {
         SectionEdit::Create { .. } | SectionEdit::Delete { .. } => {
             Err(forbidden("Only the Portfolio Manager may create or delete workstream sections."))
@@ -347,8 +477,7 @@ fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> 
         | SectionEdit::Emoji { id, .. }
         | SectionEdit::SetCompact { id, .. }
         | SectionEdit::SetState { id, .. } => {
-            let section = current
-                .sections
+            let section = sections
                 .iter()
                 .find(|s| s.id == *id)
                 .ok_or_else(|| not_found("This section no longer exists."))?;
@@ -359,8 +488,7 @@ fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> 
             }
         }
         SectionEdit::Move { session_ids, section_id } => {
-            let managed_ids: HashSet<&str> = current
-                .sections
+            let managed_ids: HashSet<&str> = sections
                 .iter()
                 .filter(|s| is_section_manager(s, caller_session_id))
                 .map(|s| s.id.as_str())
@@ -369,7 +497,7 @@ fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> 
                 return Err(forbidden("Only a designated workstream manager or the Portfolio Manager may move sessions."));
             }
             if let Some(target_id) = section_id.as_deref() {
-                if !current.sections.iter().any(|s| s.id == target_id) {
+                if !sections.iter().any(|s| s.id == target_id) {
                     return Err(not_found("Target section no longer exists."));
                 }
                 if !managed_ids.contains(target_id) {
@@ -377,14 +505,14 @@ fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> 
                 }
             }
             for sid in session_ids {
-                let current_section_id = current
-                    .sections
+                let current_section_id = sections
                     .iter()
                     .find(|s| s.sessions.iter().any(|id| id == sid))
                     .map(|s| s.id.as_str());
                 let in_managed = current_section_id.is_some_and(|cid| managed_ids.contains(cid));
-                let started_by_caller = index::get(sid)
-                    .ok()
+                let started_by_caller = sessions
+                    .iter()
+                    .find(|entry| &entry.id == sid)
                     .is_some_and(|entry| entry.started_by(caller_session_id));
                 match section_id.as_deref() {
                     Some(_) => {
@@ -405,16 +533,7 @@ fn authorize_workstream_manager(caller_session_id: &str, edit: &SectionEdit) -> 
             }
             Ok(())
         }
-        SectionEdit::Revert { edit_id } => {
-            let entry = local_sections::get_undo_entry(edit_id)
-                .map_err(ControlError::internal)?
-                .ok_or_else(|| ControlError::invalid("This sidebar edit can no longer be undone."))?;
-            if entry.actor_session_id.as_deref() == Some(caller_session_id) {
-                Ok(())
-            } else {
-                Err(forbidden("A workstream manager may only revert its own sidebar edits."))
-            }
-        }
+        SectionEdit::Revert { .. } => unreachable!("Revert handled via revert_authorized"),
     }
 }
 
@@ -475,9 +594,21 @@ mod tests {
         }
     }
 
+    fn enable_portfolio() {
+        let mut settings = crate::store::settings::load();
+        settings.experimental.portfolio = true;
+        crate::store::settings::save(&settings).unwrap();
+    }
+
     #[test]
     fn portfolio_manager_can_create_prioritize_assign_reorder_delete_and_revert_with_events_and_changelog() {
         let _home = crate::store::temp_home();
+        let sink = RecordingSink::new();
+        // Default OFF: Portfolio endpoints refuse until experimental.portfolio is enabled.
+        assert_eq!(list().unwrap_err().code, "feature_disabled");
+        assert_eq!(manage(&sink, json!({ "action": "create", "name": "Off" }), None, None).unwrap_err().code, "feature_disabled");
+
+        enable_portfolio();
         index::save(&[
             make_session("pm-1", "Portfolio Manager", None),
             make_session("wm-1", "Schema v3 Manager", None),
@@ -491,12 +622,18 @@ mod tests {
         )
         .unwrap();
 
-        let sink = RecordingSink::new();
         let pm_cap = tab_cap("pm-1");
+
+        // Process-placed agent without a verified TabCapability is refused.
+        assert_eq!(
+            manage(&sink, json!({ "action": "create", "name": "Spoof" }), Some("pm-1"), None).unwrap_err().code,
+            "forbidden"
+        );
 
         let created = manage(
             &sink,
             json!({ "action": "create", "name": "Schema v3", "sessionIds": ["wm-1"] }),
+            Some("pm-1"),
             Some(&pm_cap),
         )
         .unwrap();
@@ -510,22 +647,24 @@ mod tests {
         assert_eq!(events[1].0, "sections_changed");
         assert_eq!(events[1].1["edit"]["revertible"], true);
 
-        let created_b = manage(&sink, json!({ "action": "create", "name": "Translation" }), Some(&pm_cap)).unwrap();
+        let created_b = manage(&sink, json!({ "action": "create", "name": "Translation" }), Some("pm-1"), Some(&pm_cap)).unwrap();
         let sec_b = created_b["state"]["sections"][1]["id"].as_str().unwrap().to_owned();
 
         manage(
             &sink,
             json!({ "action": "set_priority", "id": sec_a, "priority": 1, "basis": "Wave 3 blocker" }),
+            Some("pm-1"),
             Some(&pm_cap),
         )
         .unwrap();
         manage(
             &sink,
             json!({ "action": "set_managers", "id": sec_a, "managerSessionIds": ["wm-1"] }),
+            Some("pm-1"),
             Some(&pm_cap),
         )
         .unwrap();
-        manage(&sink, json!({ "action": "reorder", "id": sec_b, "by": -1 }), Some(&pm_cap)).unwrap();
+        manage(&sink, json!({ "action": "reorder", "id": sec_b, "by": -1 }), Some("pm-1"), Some(&pm_cap)).unwrap();
 
         let listed = list().unwrap();
         assert_eq!(listed["sections"][0]["id"], sec_b);
@@ -533,11 +672,11 @@ mod tests {
         assert_eq!(listed["sections"][1]["workstream"]["managerSessionIds"], json!(["wm-1"]));
 
         // Delete section A, then revert via editId.
-        let deleted = manage(&sink, json!({ "action": "delete", "id": sec_a }), Some(&pm_cap)).unwrap();
+        let deleted = manage(&sink, json!({ "action": "delete", "id": sec_a }), Some("pm-1"), Some(&pm_cap)).unwrap();
         assert_eq!(deleted["state"]["sections"].as_array().unwrap().len(), 1);
         let delete_edit_id = deleted["edit"]["editId"].as_str().unwrap().to_owned();
 
-        let reverted = manage(&sink, json!({ "action": "revert", "editId": delete_edit_id }), Some(&pm_cap)).unwrap();
+        let reverted = manage(&sink, json!({ "action": "revert", "editId": delete_edit_id }), Some("pm-1"), Some(&pm_cap)).unwrap();
         assert_eq!(reverted["reverted"], true);
         assert_eq!(reverted["state"]["sections"].as_array().unwrap().len(), 2);
 
@@ -556,6 +695,7 @@ mod tests {
     #[test]
     fn workstream_manager_is_scoped_to_own_section_and_started_by_children() {
         let _home = crate::store::temp_home();
+        enable_portfolio();
         index::save(&[
             make_session("wm-1", "Schema v3 Manager", None),
             make_session("wm-2", "Translation Manager", None),
@@ -565,24 +705,45 @@ mod tests {
         .unwrap();
 
         let sink = RecordingSink::new();
-        // Master token sets up two workstreams.
-        let s1 = manage(&sink, json!({ "action": "create", "name": "Schema v3", "sessionIds": ["wm-1"] }), None).unwrap();
+        // Human CLI sets up two workstreams.
+        let s1 = manage(&sink, json!({ "action": "create", "name": "Schema v3", "sessionIds": ["wm-1"] }), None, None).unwrap();
         let sec1 = s1["state"]["sections"][0]["id"].as_str().unwrap().to_owned();
-        let s2 = manage(&sink, json!({ "action": "create", "name": "Translation", "sessionIds": ["wm-2"] }), None).unwrap();
+        let s2 = manage(&sink, json!({ "action": "create", "name": "Translation", "sessionIds": ["wm-2"] }), None, None).unwrap();
         let sec2 = s2["state"]["sections"][1]["id"].as_str().unwrap().to_owned();
-        manage(&sink, json!({ "action": "set_managers", "id": sec1, "managerSessionIds": ["wm-1"] }), None).unwrap();
-        manage(&sink, json!({ "action": "set_managers", "id": sec2, "managerSessionIds": ["wm-2"] }), None).unwrap();
+        manage(&sink, json!({ "action": "set_managers", "id": sec1, "managerSessionIds": ["wm-1"] }), None, None).unwrap();
+        manage(&sink, json!({ "action": "set_managers", "id": sec2, "managerSessionIds": ["wm-2"] }), None, None).unwrap();
 
         let wm1_cap = tab_cap("wm-1");
         let unrelated_cap = tab_cap("unrelated-1");
 
         // Allowed for wm-1 on own workstream: rename, set_compact, set_state, move child-1 in & out.
-        manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Schema v3 Core" }), Some(&wm1_cap)).unwrap();
-        manage(&sink, json!({ "action": "set_compact", "id": sec1, "compactSidebar": true }), Some(&wm1_cap)).unwrap();
-        manage(&sink, json!({ "action": "set_state", "id": sec1, "state": "paused" }), Some(&wm1_cap)).unwrap();
+        let renamed = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Schema v3 Core" }), Some("wm-1"), Some(&wm1_cap)).unwrap();
+        let rename_edit_id = renamed["edit"]["editId"].as_str().unwrap().to_owned();
+        manage(&sink, json!({ "action": "set_compact", "id": sec1, "compactSidebar": true }), Some("wm-1"), Some(&wm1_cap)).unwrap();
+        // Stale undo (intervening edit happened) is rejected with conflict!
+        let stale = manage(&sink, json!({ "action": "revert", "editId": rename_edit_id }), Some("wm-1"), Some(&wm1_cap)).unwrap_err();
+        assert_eq!(stale.code, "conflict");
+
+        // Perform a fresh rename, then revoke wm-1's manager role — revoked manager cannot undo!
+        let renamed2 = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Schema v3 Next" }), Some("wm-1"), Some(&wm1_cap)).unwrap();
+        let rename2_edit_id = renamed2["edit"]["editId"].as_str().unwrap().to_owned();
+        manage(&sink, json!({ "action": "set_managers", "id": sec1, "managerSessionIds": [] }), None, None).unwrap();
+        let revoked_undo = manage(&sink, json!({ "action": "revert", "editId": rename2_edit_id }), Some("wm-1"), Some(&wm1_cap)).unwrap_err();
+        assert_eq!(revoked_undo.code, "forbidden");
+        // Restore wm-1 manager role for remaining assertions.
+        manage(&sink, json!({ "action": "set_managers", "id": sec1, "managerSessionIds": ["wm-1"] }), None, None).unwrap();
+
+        // Session pin/status authorization checks workstream ownership for agents while allowing human CLI.
+        assert!(authorize_session_sidebar_mutation(None, None, "unrelated-1").is_ok());
+        assert!(authorize_session_sidebar_mutation(Some("wm-1"), Some(&wm1_cap), "child-1").is_ok());
+        assert_eq!(authorize_session_sidebar_mutation(Some("wm-1"), Some(&wm1_cap), "unrelated-1").unwrap_err().code, "forbidden");
+        assert_eq!(authorize_session_sidebar_mutation(Some("wm-1"), None, "child-1").unwrap_err().code, "forbidden");
+
+        manage(&sink, json!({ "action": "set_state", "id": sec1, "state": "paused" }), Some("wm-1"), Some(&wm1_cap)).unwrap();
         let moved_in = manage(
             &sink,
             json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": sec1 }),
+            Some("wm-1"),
             Some(&wm1_cap),
         )
         .unwrap();
@@ -590,6 +751,7 @@ mod tests {
         let moved_out = manage(
             &sink,
             json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": null }),
+            Some("wm-1"),
             Some(&wm1_cap),
         )
         .unwrap();
@@ -608,19 +770,19 @@ mod tests {
             json!({ "action": "move_sessions", "sessionIds": ["child-1"], "sectionId": sec2 }),
             json!({ "action": "move_sessions", "sessionIds": ["wm-2"], "sectionId": null }),
         ] {
-            let err = manage(&sink, disallowed, Some(&wm1_cap)).unwrap_err();
+            let err = manage(&sink, disallowed, Some("wm-1"), Some(&wm1_cap)).unwrap_err();
             assert_eq!(err.code, "forbidden");
         }
 
         // Unrelated session is completely forbidden from mutating sections.
-        let err = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Nope" }), Some(&unrelated_cap)).unwrap_err();
+        let err = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Nope" }), Some("unrelated-1"), Some(&unrelated_cap)).unwrap_err();
         assert_eq!(err.code, "forbidden");
 
         // When Settings → portfolio.agentSidebarControl is "off", even managers are blocked on scoped tokens.
         let mut settings = crate::store::settings::load();
         settings.portfolio.agent_sidebar_control = "off".into();
         crate::store::settings::save(&settings).unwrap();
-        let blocked = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Blocked" }), Some(&wm1_cap)).unwrap_err();
+        let blocked = manage(&sink, json!({ "action": "rename", "id": sec1, "name": "Blocked" }), Some("wm-1"), Some(&wm1_cap)).unwrap_err();
         assert_eq!(blocked.code, "forbidden");
     }
 }

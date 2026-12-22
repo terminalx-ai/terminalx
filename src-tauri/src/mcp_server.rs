@@ -104,7 +104,7 @@ const SESSION_TOOLS: [(&str, &str, &[&str]); 9] = [
     ("sessions_archive", "sessions.archive", &["sessions"]),
     ("workstream_report_publish", "workstreams.report.publish", &["sectionId", "goal", "finishLine", "cadenceNote", "milestones"]),
     ("workstream_changelog_append", "workstreams.changelog.append", &["sectionId", "kind", "summary", "detail"]),
-    ("sections_manage", "sections.manage", &["action", "id", "name", "emoji", "sessionIds", "sectionId", "by", "priority", "basis", "managerSessionIds", "state", "compactSidebar", "editId"]),
+    ("sections_manage", "sections.manage", &["action", "id", "name", "emoji", "sessionIds", "sectionId", "by", "priority", "basis", "managerSessionIds", "state", "compactSidebar", "quotaShareTarget", "editId"]),
     ("sessions_status", "sessions.status", &["session", "status"]),
     ("sessions_pin", "sessions.pin", &["session", "pinned"]),
 ];
@@ -222,8 +222,8 @@ pub fn write_claude_mcp_config(exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// Portfolio/workstream/quota MCP tools gated behind `experimental.portfolio` (default OFF).
-pub const PORTFOLIO_TOOL_NAMES: [&str; 7] = [
+/// Portfolio/workstream/quota/sidebar MCP tools gated behind `experimental.portfolio` (default OFF).
+pub const PORTFOLIO_TOOL_NAMES: [&str; 9] = [
     "quota_pace_get",
     "workstream_report_get",
     "workstream_changelog_list",
@@ -231,6 +231,8 @@ pub const PORTFOLIO_TOOL_NAMES: [&str; 7] = [
     "workstream_report_publish",
     "workstream_changelog_append",
     "sections_manage",
+    "sessions_status",
+    "sessions_pin",
 ];
 
 fn is_portfolio_tool(name: &str) -> bool {
@@ -382,7 +384,7 @@ pub fn session_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "rename", "emoji", "reorder", "set_priority", "set_managers", "set_state", "set_compact", "move_sessions", "delete", "revert"],
+                        "enum": ["create", "rename", "emoji", "reorder", "set_priority", "set_managers", "set_state", "set_compact", "set_quota_share", "move_sessions", "delete", "revert"],
                         "description": "Sidebar section action."
                     },
                     "id": { "type": "string", "description": "Section id for rename, emoji, reorder, set_priority, set_managers, set_state, set_compact, or delete." },
@@ -396,6 +398,7 @@ pub fn session_tool_definitions() -> Vec<Value> {
                     "managerSessionIds": { "type": "array", "items": { "type": "string" }, "description": "Manager session ids for set_managers." },
                     "state": { "type": "string", "enum": ["active", "paused", "completed", "queued"], "description": "Workstream state for set_state." },
                     "compactSidebar": { "type": "boolean", "description": "Fold idle/done worker rows in sidebar for set_compact." },
+                    "quotaShareTarget": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Target quota share (0.0 to 1.0, or null to clear) for set_quota_share." },
                     "editId": { "type": "string", "description": "Prior sidebar edit id for revert." }
                 },
                 "additionalProperties": false
@@ -1382,10 +1385,16 @@ impl ToolError {
 pub enum McpExposureMode {
     /// Default in-tab agent server (`raccoon mcp`): strictly scoped to the
     /// calling tab's workspace, permission mode, and experimental feature flags.
-    TabScoped { session_tools: bool, portfolio_tools: bool },
+    /// When `portfolio_tools` is `None`, reads `settings.experimental.portfolio`
+    /// live on each request so disabling Portfolio revokes tools immediately.
+    TabScoped { session_tools: bool, portfolio_tools: Option<bool> },
     /// Full TerminalX parity server for external agents (`terminalx mcp --full`
     /// or `terminalx mcp http`), governed by [`crate::mcp_policy::ExternalMcpPolicy`].
     Full(crate::mcp_policy::ExternalMcpPolicy),
+}
+
+fn effective_portfolio_tools(explicit: Option<bool>) -> bool {
+    explicit.unwrap_or_else(|| crate::store::settings::load().experimental.portfolio)
 }
 
 /// Execution backend for MCP `tools/call`. Production uses [`ControlExecutor`];
@@ -1531,7 +1540,7 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 /// Process a single JSON-RPC 2.0 message line in tab-scoped mode. Returns
 /// `None` for notifications (messages without an `id` field).
 pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
-    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: true })
+    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: Some(true) })
 }
 
 /// Process a single JSON-RPC 2.0 message line with the chosen [`McpExposureMode`].
@@ -1606,7 +1615,7 @@ pub fn handle_json_value_with_mode(
         "tools/list" => {
             let tools = match mode {
                 McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
-                    offered_tools_with_flags(session_tools, portfolio_tools)
+                    offered_tools_with_flags(session_tools, effective_portfolio_tools(portfolio_tools))
                 }
                 McpExposureMode::Full(policy) => crate::mcp_full::full_tool_definitions_for_policy(policy),
             };
@@ -1639,7 +1648,8 @@ pub fn handle_json_value_with_mode(
             };
             match mode {
                 McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
-                    if is_portfolio_tool(name) && !portfolio_tools {
+                    let portfolio_on = effective_portfolio_tools(portfolio_tools);
+                    if is_portfolio_tool(name) && !portfolio_on {
                         return Some(jsonrpc_error(
                             id,
                             -32602,
@@ -1714,7 +1724,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         reader,
         writer,
         executor,
-        McpExposureMode::TabScoped { session_tools, portfolio_tools: true },
+        McpExposureMode::TabScoped { session_tools, portfolio_tools: Some(true) },
     )
 }
 
@@ -1989,20 +1999,21 @@ pub fn run_mcp_cli() -> Option<i32> {
         }
         McpCliCommand::TabScopedStdio => {
             let executor = ControlExecutor::from_env();
-            // Read once: a tab's tools are settled when the tab starts its server.
+            // Session tools are settled at server startup; Portfolio tools read
+            // `experimental.portfolio` live (`None`) so turning Portfolio off
+            // revokes them immediately even for running tabs.
             let experimental = crate::store::settings::load().experimental;
             let session_tools = session_tools_offered(
                 experimental.agent_session_tools_mcp,
                 control_token.as_deref(),
             );
-            let portfolio_tools = experimental.portfolio;
             let stdin = io::stdin();
             let stdout = io::stdout();
             match serve_stdio_with_mode(
                 stdin.lock(),
                 stdout.lock(),
                 &executor,
-                McpExposureMode::TabScoped { session_tools, portfolio_tools },
+                McpExposureMode::TabScoped { session_tools, portfolio_tools: None },
             ) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
@@ -2687,7 +2698,7 @@ mod tests {
         let off_names: Vec<String> = handle_message_with_mode(
             &exec,
             &list_req,
-            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: false },
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(false) },
         )
         .unwrap()["result"]["tools"]
             .as_array()
@@ -2701,7 +2712,7 @@ mod tests {
             let err = handle_message_with_mode(
                 &exec,
                 &call_req,
-                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: false },
+                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(false) },
             )
             .unwrap();
             assert_eq!(err["error"]["code"], -32602, "refused while off: {tool}");
@@ -2711,7 +2722,7 @@ mod tests {
         let on_names: Vec<String> = handle_message_with_mode(
             &exec,
             &list_req,
-            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: true },
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(true) },
         )
         .unwrap()["result"]["tools"]
             .as_array()

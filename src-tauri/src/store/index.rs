@@ -830,6 +830,8 @@ struct IndexFile {
     local_sections: Vec<local_sections::LocalSection>,
     #[serde(default)]
     local_sections_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_sections_history: Vec<local_sections::SectionUndoEntry>,
     /// Left out of the file until a workspace is arranged, so an index nobody
     /// reordered is written exactly as before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

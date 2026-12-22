@@ -86,9 +86,9 @@ export function WorkstreamDetailView({
   );
 
   const candidateManagers = useMemo(() => {
-    const inSection = workstream.threads.filter((t) => !t.archived && !managerIdSet.has(t.id));
+    const inSection = workstream.threads.filter((t) => t.hostKind === "local" && !t.archived && !managerIdSet.has(t.id));
     if (inSection.length > 0) return inSection;
-    return allSessions.filter((s) => !s.archived && !managerIdSet.has(s.id)).slice(0, 20);
+    return allSessions.filter((s) => s.hostKind === "local" && !s.archived && !managerIdSet.has(s.id)).slice(0, 20);
   }, [workstream.threads, allSessions, managerIdSet]);
 
   const openThreads = useMemo(
@@ -99,7 +99,7 @@ export function WorkstreamDetailView({
   const archivableFinishedIds = useMemo(
     () =>
       openThreads
-        .filter((t) => t.hostKind === "local" && !managerIdSet.has(t.id) && (t.status === "done" || t.status === "idle") && !t.needsAttention)
+        .filter((t) => t.hostKind === "local" && !managerIdSet.has(t.id) && t.status === "done" && !t.needsAttention)
         .map((t) => t.id),
     [openThreads, managerIdSet],
   );

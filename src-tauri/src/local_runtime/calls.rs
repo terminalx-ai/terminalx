@@ -281,6 +281,9 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "resourceKill" => return Ok(serde_json::to_value(manager.resource_kill(string(&params, "paneId")?, params["confirmed"].as_bool().context("confirmed must be a boolean")?)?)?),
         "usage" => return Ok(serde_json::to_value(manager.usage_snapshot())?),
         "quotaPace" => {
+            if !crate::store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
             let range = crate::status::usage::pace::QuotaPaceRange::parse(params["range"].as_str())?;
             return Ok(serde_json::to_value(manager.quota_pace_snapshot(range))?);
         }

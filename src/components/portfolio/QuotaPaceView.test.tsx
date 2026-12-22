@@ -203,4 +203,70 @@ describe("QuotaPaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRefresh).toHaveBeenCalledOnce();
   });
+
+  it("renders exhausted and over-reserve (xBudget: null) accounts as error states, never as 0.0x or on pace", () => {
+    const snap: QuotaPaceSnapshot = {
+      generatedAt: new Date().toISOString(),
+      range: "6h",
+      reservePct: 5,
+      overBudgetCount: 2,
+      windows: [
+        {
+          agent: "claude",
+          providerLabel: "Claude Code",
+          accountId: "local",
+          accountLabel: "Personal",
+          windowKey: "7d",
+          windowLabel: "7d",
+          usedPercent: 100,
+          leftPct: 0,
+          hoursToReset: 48,
+          budgetPctPerHr: 0,
+          burnPctPerHr: 1.5,
+          xBudget: null,
+          emptyInHours: 0,
+          emptyBeforeReset: true,
+          status: "exhausted",
+          sparkline: [{ ts: new Date().toISOString(), xBudget: null, burnPctPerHr: 1.5 }],
+        },
+        {
+          agent: "codex",
+          providerLabel: "Codex",
+          accountId: "work",
+          accountLabel: "Work",
+          windowKey: "7d",
+          windowLabel: "7d",
+          usedPercent: 97,
+          leftPct: 3,
+          hoursToReset: 24,
+          budgetPctPerHr: 0,
+          burnPctPerHr: 0.4,
+          xBudget: null,
+          emptyInHours: null,
+          emptyBeforeReset: false,
+          status: "over",
+          sparkline: [{ ts: new Date().toISOString(), xBudget: null, burnPctPerHr: 0.4 }],
+        },
+      ],
+      attribution: [],
+    };
+    render(
+      <QuotaPaceView
+        range="6h"
+        onRangeChange={vi.fn()}
+        snapshot={snap}
+        loading={false}
+        error={null}
+        onRefresh={vi.fn()}
+        onSelectWorkstream={vi.fn()}
+        onAskManagerToPace={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("exhausted");
+    expect(screen.getByTestId("quota-window-codex-7d").textContent).toContain("over reserve");
+    expect(screen.getByTestId("quota-window-codex-7d").textContent).not.toContain("on pace");
+    const callout = screen.getByTestId("quota-advisor-callout");
+    expect(callout.textContent).toContain("exhausted");
+    expect(callout.textContent).not.toContain("0.0×");
+  });
 });

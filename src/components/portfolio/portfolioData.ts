@@ -96,7 +96,7 @@ export type QuotaPaceRange = "6h" | "24h" | "7d";
 
 export interface QuotaSparkPoint {
   ts: string;
-  xBudget: number;
+  xBudget: number | null;
   burnPctPerHr: number;
 }
 
@@ -111,7 +111,7 @@ export interface QuotaWindowPace {
   leftPct: number;
   resetsAt?: string | null;
   hoursToReset?: number | null;
-  budgetPctPerHr: number;
+  budgetPctPerHr: number | null;
   burnPctPerHr: number;
   xBudget: number | null;
   emptyInHours?: number | null;
@@ -305,7 +305,7 @@ function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
       const p = (pt ?? {}) as Record<string, unknown>;
       return {
         ts: toIsoTimestamp(p.ts),
-        xBudget: typeof p.xBudget === "number" && Number.isFinite(p.xBudget) ? p.xBudget : 0,
+        xBudget: typeof p.xBudget === "number" && Number.isFinite(p.xBudget) ? p.xBudget : null,
         burnPctPerHr: typeof p.burnPctPerHr === "number" && Number.isFinite(p.burnPctPerHr) ? p.burnPctPerHr : 0,
       };
     });
@@ -320,9 +320,9 @@ function normalizeQuotaPaceSnapshot(raw: unknown): QuotaPaceSnapshot | null {
       leftPct: typeof w.leftPct === "number" ? w.leftPct : 0,
       resetsAt: w.resetsAt == null ? null : toIsoTimestamp(w.resetsAt),
       hoursToReset: typeof w.hoursToReset === "number" ? w.hoursToReset : null,
-      budgetPctPerHr: typeof w.budgetPctPerHr === "number" ? w.budgetPctPerHr : 0,
+      budgetPctPerHr: typeof w.budgetPctPerHr === "number" && Number.isFinite(w.budgetPctPerHr) ? w.budgetPctPerHr : null,
       burnPctPerHr: typeof w.burnPctPerHr === "number" ? w.burnPctPerHr : 0,
-      xBudget: typeof w.xBudget === "number" ? w.xBudget : null,
+      xBudget: typeof w.xBudget === "number" && Number.isFinite(w.xBudget) ? w.xBudget : null,
       emptyInHours: typeof w.emptyInHours === "number" ? w.emptyInHours : null,
       emptyBeforeReset: Boolean(w.emptyBeforeReset),
       status: normalizeWindowStatus(w.status),
@@ -1122,11 +1122,12 @@ export function usePortfolioNavIndicator(enabled = true): {
   const cloudSessions = useCloudDashboard();
   const quotaState = useSyncExternalStore(
     (listener) => {
+      if (!enabled) return () => {};
       quotaListeners.add(listener);
       return () => quotaListeners.delete(listener);
     },
-    () => getQuotaRangeState("6h"),
-    () => getQuotaRangeState("6h"),
+    () => (enabled ? getQuotaRangeState("6h") : DEFAULT_QUOTA_STATE),
+    () => DEFAULT_QUOTA_STATE,
   );
 
   return useMemo(() => {
@@ -1134,16 +1135,33 @@ export function usePortfolioNavIndicator(enabled = true): {
       return { pillText: null, tone: null, statusLabel: null };
     }
     const snapshot = quotaState.snapshot;
-    if (snapshot && snapshot.overBudgetCount > 0) {
+    if (snapshot && snapshot.windows.length > 0) {
+      const hasExhausted = snapshot.windows.some((w) => w.status === "exhausted");
       let peak = 0;
+      let hasOverWithoutRatio = false;
       for (const w of snapshot.windows) {
         if (typeof w.xBudget === "number" && w.xBudget > peak) peak = w.xBudget;
+        if (w.status === "over" && w.xBudget == null) hasOverWithoutRatio = true;
+      }
+      if (hasExhausted) {
+        return {
+          pillText: "0%",
+          tone: "error",
+          statusLabel: "Quota exhausted",
+        };
       }
       if (peak > 1.0) {
         return {
           pillText: `${peak.toFixed(1)}×`,
           tone: "error",
           statusLabel: `Over budget (${peak.toFixed(1)}×)`,
+        };
+      }
+      if (hasOverWithoutRatio || snapshot.overBudgetCount > 0) {
+        return {
+          pillText: "Over",
+          tone: "error",
+          statusLabel: "Over reserve budget",
         };
       }
     }
@@ -1184,7 +1202,7 @@ export function usePortfolioNavIndicator(enabled = true): {
       };
     }
     return { pillText: null, tone: null, statusLabel: null };
-  }, [quotaState.snapshot, sections, store.sessions, machineSessions, cloudSessions]);
+  }, [enabled, quotaState.snapshot, sections, store.sessions, machineSessions, cloudSessions]);
 }
 
 // ---- Formatting Helpers -----------------------------------------------------

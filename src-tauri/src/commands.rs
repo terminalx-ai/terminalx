@@ -2734,9 +2734,28 @@ pub async fn local_sections() -> CmdResult<index::local_sections::SectionState> 
     tauri::async_runtime::spawn_blocking(|| index::local_sections::load().map_err(err)).await.map_err(err)?
 }
 
+fn require_portfolio_cmd_enabled() -> CmdResult<()> {
+    if !store::settings::load().experimental.portfolio {
+        return Err("Portfolio & workstreams is turned off in Settings → Experimental.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::SectionEdit) -> CmdResult<index::local_sections::SectionState> {
     tauri::async_runtime::spawn_blocking(move || {
+        let is_portfolio_edit = matches!(
+            edit,
+            index::local_sections::SectionEdit::SetPriority { .. }
+                | index::local_sections::SectionEdit::SetManagers { .. }
+                | index::local_sections::SectionEdit::SetState { .. }
+                | index::local_sections::SectionEdit::SetCompact { .. }
+                | index::local_sections::SectionEdit::SetQuotaShare { .. }
+                | index::local_sections::SectionEdit::Revert { .. }
+        );
+        if is_portfolio_edit {
+            require_portfolio_cmd_enabled()?;
+        }
         let saved = index::local_sections::edit(edit).map_err(err)?;
         let _ = app.emit("local_sections_changed", &saved);
         Ok(saved)
@@ -2747,9 +2766,12 @@ pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::Sec
 
 #[tauri::command]
 pub async fn workstreams_reports_get() -> CmdResult<store::workstreams::WorkstreamReportsState> {
-    tauri::async_runtime::spawn_blocking(|| store::workstreams::load_reports().map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(|| {
+        require_portfolio_cmd_enabled()?;
+        store::workstreams::load_reports().map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -2758,6 +2780,7 @@ pub async fn workstreams_report_publish(
     input: store::workstreams::PublishReportInput,
 ) -> CmdResult<store::workstreams::WorkstreamReport> {
     tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
         let saved = store::workstreams::publish_report(input).map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
@@ -2774,6 +2797,7 @@ pub async fn workstreams_changelog_list(
     query: Option<store::workstreams::ChangelogQuery>,
 ) -> CmdResult<store::workstreams::ChangelogPage> {
     tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
         store::workstreams::list_changelog(query.unwrap_or_default()).map_err(err)
     })
     .await
@@ -2786,6 +2810,7 @@ pub async fn workstreams_changelog_append(
     input: store::workstreams::AppendChangelogInput,
 ) -> CmdResult<store::workstreams::ChangelogEntry> {
     tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
         let entry = store::workstreams::append_changelog(input).map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
@@ -2803,6 +2828,7 @@ pub async fn workstreams_portfolio_manager_set(
     session_id: Option<String>,
 ) -> CmdResult<store::workstreams::WorkstreamReportsState> {
     tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
         let saved = store::workstreams::set_portfolio_manager(session_id).map_err(err)?;
         let _ = app.emit(
             "workstreams_changed",
@@ -4639,9 +4665,12 @@ pub async fn quota_pace_get(
     range: Option<String>,
 ) -> CmdResult<crate::status::usage::pace::QuotaPaceSnapshot> {
     let manager = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || manager.quota_pace(range.as_deref()).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
+        manager.quota_pace(range.as_deref()).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]

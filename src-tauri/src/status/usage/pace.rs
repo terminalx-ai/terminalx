@@ -274,8 +274,20 @@ fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
+fn join_key(parts: &[&str]) -> String {
+    let total_len: usize = parts.iter().map(|p| p.len()).sum::<usize>() + parts.len().saturating_sub(1) * 2;
+    let mut out = String::with_capacity(total_len);
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("::");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 pub fn series_key(agent: &str, account_id: &str, window_key: &str) -> String {
-    format!("{agent}::{account_id}::{window_key}")
+    join_key(&[agent, account_id, window_key])
 }
 
 fn resets_at_changed(previous: Option<i64>, next: Option<i64>) -> bool {
@@ -300,6 +312,16 @@ fn is_sleep_gap(dt_ms: i64, delta_pct: f64) -> bool {
 }
 
 impl UsagePaceHistory {
+    /// Drop all samples older than the 7-day retention cutoff across every series
+    /// and remove series with no remaining samples.
+    pub fn prune_expired(&mut self, now: i64) {
+        let cutoff = now.saturating_sub(RETENTION_MS);
+        self.series.retain(|_, entry| {
+            entry.samples.retain(|sample| sample.ts >= cutoff);
+            !entry.samples.is_empty()
+        });
+    }
+
     /// Record a usage sample for `(agent, account_id, window_key)` according to
     /// the cadence/delta/reset rule. Returns `true` if a new point was appended.
     #[allow(clippy::too_many_arguments)]
@@ -318,6 +340,7 @@ impl UsagePaceHistory {
         if !used_percent.is_finite() {
             return false;
         }
+        self.prune_expired(ts);
         let used_percent = used_percent.clamp(0.0, 100.0);
         let key = series_key(agent, account_id, window_key);
         let entry = self.series.entry(key).or_insert_with(|| WindowSeries {
@@ -457,8 +480,8 @@ pub fn record_poll_windows(
     };
     let recorded = history.record_windows(account_id, account_label, windows);
     if recorded {
-        if let Err(error) = save_history_to(&path, history) {
-            log::warn!("quota pace history write failed: {error:#}");
+        if let Err(_error) = save_history_to(&path, history) {
+            log::warn!("quota pace history write failed");
         }
     }
     recorded
@@ -527,8 +550,17 @@ pub fn compute_window_pace(
     reserve_pct: f64,
     now: i64,
 ) -> Option<QuotaWindowPace> {
+    if live_window.is_some_and(|w| w.stale) {
+        return None;
+    }
     let reserve_pct = reserve_pct.clamp(0.0, 50.0);
-    let mut samples = series.samples.clone();
+    let cutoff = now.saturating_sub(RETENTION_MS);
+    let mut samples: Vec<UsagePaceSample> = series
+        .samples
+        .iter()
+        .cloned()
+        .filter(|s| s.ts >= cutoff)
+        .collect();
     if let Some(live) = live_window {
         let live_used = f64::from(live.used_percent).clamp(0.0, 100.0);
         let should_append = samples
@@ -544,6 +576,11 @@ pub fn compute_window_pace(
     }
     samples.sort_by_key(|s| s.ts);
     let latest = samples.last()?;
+    // An observation whose quota window already reset in the past is expired and
+    // must not remain Exhausted/Over indefinitely until a fresh post-reset poll arrives.
+    if latest.resets_at.is_some_and(|reset| reset <= now) {
+        return None;
+    }
 
     let used_percent = latest.used_percent.clamp(0.0, 100.0);
     let left_pct = (100.0 - used_percent).clamp(0.0, 100.0);
@@ -689,6 +726,14 @@ pub fn compute_window_pace(
 /// Extract observed burn `%` per UTC hour epoch (`ts.div_euclid(HOUR_MS)`) for a
 /// window series across `[start_ms, now]`, using the same reset-rollover &
 /// sleep-gap rules as `compute_window_pace`.
+/// Map a timestamp `ts <= now` into a rolling 1-hour bucket index anchored at `now`:
+/// bucket `0` is `[now - 1h, now]`, bucket `1` is `[now - 2h, now - 1h]`, etc.
+fn rolling_hour_age(ts: i64, now: i64) -> i64 {
+    now.saturating_sub(1).saturating_sub(ts).div_euclid(HOUR_MS)
+}
+
+/// Partition observed burn across rolling 1-hour buckets anchored at `now`
+/// (`key = 0` is `[now - 1h, now]`, `key = 1` is `[now - 2h, now - 1h]`, ...).
 fn hourly_observed_burns(
     series: &WindowSeries,
     live_window: Option<&UsageWindow>,
@@ -727,15 +772,15 @@ fn hourly_observed_burns(
         if clip_end <= clip_start {
             continue;
         }
-        let first_hour = clip_start.div_euclid(HOUR_MS);
-        let last_hour = (clip_end - 1).div_euclid(HOUR_MS);
-        for hour in first_hour..=last_hour {
-            let h_start = hour * HOUR_MS;
-            let h_end = h_start + HOUR_MS;
-            let overlap = clip_end.min(h_end).saturating_sub(clip_start.max(h_start));
+        let newest_age = rolling_hour_age(clip_end.saturating_sub(1), now).max(0);
+        let oldest_age = rolling_hour_age(clip_start, now).max(newest_age);
+        for age in newest_age..=oldest_age {
+            let b_end = now.saturating_sub(age * HOUR_MS);
+            let b_start = b_end.saturating_sub(HOUR_MS);
+            let overlap = clip_end.min(b_end).saturating_sub(clip_start.max(b_start));
             if overlap > 0 {
                 let share = delta_pct * ((overlap as f64) / (dt_ms as f64));
-                *per_hour.entry(hour).or_insert(0.0) += share;
+                *per_hour.entry(age).or_insert(0.0) += share;
             }
         }
     }
@@ -953,16 +998,14 @@ pub fn compute_attribution(
     let spark_start = now.saturating_sub(spark_ms);
     let lookback_start = now.saturating_sub(lookback_ms);
 
-    let current_hour = now.saturating_sub(1).div_euclid(HOUR_MS);
-    let spark_first_hour = current_hour - (ATTRIBUTION_SPARK_HOURS as i64 - 1);
-    let range_first_hour = range_start.div_euclid(HOUR_MS);
+    let range_max_age = (range_ms / HOUR_MS).saturating_sub(1).max(0);
 
     let pace_by_window: HashMap<(&str, &str, &str), &QuotaWindowPace> = window_paces
         .iter()
         .map(|w| ((w.agent.as_str(), w.account_id.as_str(), w.window_key.as_str()), w))
         .collect();
 
-    // Index usage points by (hour_epoch, agent, account_id) -> GroupKey -> HourGroupBucket
+    // Index usage points by rolling hour age (0 = [now - 1h, now], 1 = [now - 2h, now - 1h], ...)
     let mut group_metas: BTreeMap<GroupKey, GroupMeta> = BTreeMap::new();
     let mut by_hour: BTreeMap<(i64, String, String), BTreeMap<GroupKey, HourGroupBucket>> =
         BTreeMap::new();
@@ -971,7 +1014,7 @@ pub fn compute_attribution(
         if point.timestamp_ms < lookback_start || point.timestamp_ms > now {
             continue;
         }
-        let hour = point.timestamp_ms.div_euclid(HOUR_MS);
+        let hour_age = rolling_hour_age(point.timestamp_ms, now).max(0);
         let (group_key, meta) = if let Some(section_id) = point.section_id.as_ref() {
             let label = point
                 .section_name
@@ -1022,7 +1065,7 @@ pub fn compute_attribution(
         };
         group_metas.entry(group_key.clone()).or_insert(meta);
         by_hour
-            .entry((hour, point.agent.clone(), point.account_id.clone()))
+            .entry((hour_age, point.agent.clone(), point.account_id.clone()))
             .or_default()
             .entry(group_key)
             .or_insert_with(HourGroupBucket::new)
@@ -1052,20 +1095,20 @@ pub fn compute_attribution(
         all_hours.extend(range_hours_map.keys().copied());
         all_hours.extend(spark_hours_map.keys().copied());
 
-        for hour in all_hours {
-            let range_obs = range_hours_map.get(&hour).copied().unwrap_or(0.0);
-            let spark_obs = spark_hours_map.get(&hour).copied().unwrap_or(0.0);
+        for hour_age in all_hours {
+            let range_obs = range_hours_map.get(&hour_age).copied().unwrap_or(0.0);
+            let spark_obs = spark_hours_map.get(&hour_age).copied().unwrap_or(0.0);
             if range_obs <= 0.0 && spark_obs <= 0.0 {
                 continue;
             }
-            let spark_idx = if hour >= spark_first_hour && hour <= current_hour {
-                Some((hour - spark_first_hour) as usize)
+            let spark_idx = if hour_age >= 0 && (hour_age as usize) < ATTRIBUTION_SPARK_HOURS {
+                Some(ATTRIBUTION_SPARK_HOURS - 1 - (hour_age as usize))
             } else {
                 None
             };
-            let in_range = hour >= range_first_hour;
+            let in_range = hour_age >= 0 && hour_age <= range_max_age;
 
-            let hour_groups = by_hour.get(&(hour, agent.clone(), account_id.clone()));
+            let hour_groups = by_hour.get(&(hour_age, agent.clone(), account_id.clone()));
 
             // Compute normalized weights (cost-weighted with token-weight fallback).
             let mut weights: Vec<(&GroupKey, f64, &HourGroupBucket)> = Vec::new();
@@ -1185,12 +1228,12 @@ pub fn compute_attribution(
         .map(|((gkey, agent, account_id), acc)| {
             let id = match &gkey {
                 GroupKey::Section { section_id } => {
-                    format!("section::{section_id}::{agent}::{account_id}")
+                    join_key(&["section", section_id, &agent, &account_id])
                 }
                 GroupKey::UnassignedProject { project_path } => {
-                    format!("project::{project_path}::{agent}::{account_id}")
+                    join_key(&["project", project_path, &agent, &account_id])
                 }
-                GroupKey::OtherProjects => format!("other::{agent}::{account_id}"),
+                GroupKey::OtherProjects => join_key(&["other", &agent, &account_id]),
             };
             let last_hour_pct_per_hr = acc.hourly_bars[ATTRIBUTION_SPARK_HOURS - 1];
             let six_hour_avg_pct_per_hr =
@@ -1250,8 +1293,8 @@ pub fn compute_attribution(
 pub fn collect_local_attribution_points(since_ms: i64) -> Vec<AttributionUsagePoint> {
     let sessions = match index::load() {
         Ok(sessions) => sessions,
-        Err(error) => {
-            log::debug!("quota pace attribution could not load session index: {error:#}");
+        Err(_error) => {
+            log::debug!("quota pace attribution could not load session index");
             return Vec::new();
         }
     };
@@ -1291,50 +1334,25 @@ where
                 .to_string();
             let cwd = tab.effective_cwd(&session.cwd);
             let requests = read_requests(cwd, tab, since_ms);
-            if !requests.is_empty() {
-                for req in requests {
-                    out.push(AttributionUsagePoint {
-                        timestamp_ms: req.timestamp_ms,
-                        section_id: section.map(|(_, id, _)| id.to_string()),
-                        section_index: section.map(|(i, _, _)| i),
-                        section_name: section.map(|(_, _, name)| name.to_string()),
-                        project_path: project_path.clone(),
-                        agent: req.harness,
-                        account_id: account_id.clone(),
-                        model: req.model.or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone())),
-                        effort: tab.effort.clone(),
-                        input_tokens: req.input_tokens,
-                        output_tokens: req.output_tokens,
-                        cache_read_tokens: req.cache_read_tokens,
-                        cache_write_tokens: req.cache_write_tokens,
-                        cost_usd: req.cost_usd,
-                    });
-                }
-            } else if let Some(tab_usage) = tab.usage.as_ref() {
-                let updated_ms = chrono::DateTime::parse_from_rfc3339(&tab_usage.updated)
-                    .ok()
-                    .map(|dt| dt.timestamp_millis())
-                    .unwrap_or(0);
-                if updated_ms >= since_ms {
-                    for model_usage in &tab_usage.models {
-                        out.push(AttributionUsagePoint {
-                            timestamp_ms: updated_ms,
-                            section_id: section.map(|(_, id, _)| id.to_string()),
-                            section_index: section.map(|(i, _, _)| i),
-                            section_name: section.map(|(_, _, name)| name.to_string()),
-                            project_path: project_path.clone(),
-                            agent: tab.harness.clone(),
-                            account_id: account_id.clone(),
-                            model: Some(model_usage.model.clone()),
-                            effort: tab.effort.clone(),
-                            input_tokens: model_usage.input_tokens,
-                            output_tokens: model_usage.output_tokens,
-                            cache_read_tokens: model_usage.cache_read_tokens,
-                            cache_write_tokens: model_usage.cache_write_tokens,
-                            cost_usd: model_usage.cost_usd,
-                        });
-                    }
-                }
+            for req in requests {
+                // Only attribute verified timestamped requests within the lookback window;
+                // never attribute cumulative lifetime `TabUsage` to a single recent hour.
+                out.push(AttributionUsagePoint {
+                    timestamp_ms: req.timestamp_ms,
+                    section_id: section.map(|(_, id, _)| id.to_string()),
+                    section_index: section.map(|(i, _, _)| i),
+                    section_name: section.map(|(_, _, name)| name.to_string()),
+                    project_path: project_path.clone(),
+                    agent: req.harness,
+                    account_id: account_id.clone(),
+                    model: req.model.or_else(|| (!tab.model.is_empty()).then(|| tab.model.clone())),
+                    effort: tab.effort.clone(),
+                    input_tokens: req.input_tokens,
+                    output_tokens: req.output_tokens,
+                    cache_read_tokens: req.cache_read_tokens,
+                    cache_write_tokens: req.cache_write_tokens,
+                    cost_usd: req.cost_usd,
+                });
             }
         }
     }
@@ -1351,44 +1369,53 @@ pub fn build_snapshot(
     reserve_pct: f64,
     now: i64,
 ) -> QuotaPaceSnapshot {
+    build_snapshot_inner(history, live, usage_points, range, reserve_pct, now, !live.is_empty())
+}
+
+fn build_snapshot_inner(
+    history: &UsagePaceHistory,
+    live: &[LiveWindowObservation],
+    usage_points: &[AttributionUsagePoint],
+    range: QuotaPaceRange,
+    reserve_pct: f64,
+    now: i64,
+    live_authoritative: bool,
+) -> QuotaPaceSnapshot {
     let reserve_pct = reserve_pct.clamp(0.0, 50.0);
+    let mut pruned = history.clone();
+    pruned.prune_expired(now);
 
-    let mut merged: BTreeMap<String, (WindowSeries, Option<UsageWindow>)> = history
-        .series
-        .iter()
-        .map(|(k, s)| (k.clone(), (s.clone(), None)))
-        .collect();
-
-    for obs in live {
-        let key = series_key(&obs.agent, &obs.account_id, &obs.window.key);
-        merged
-            .entry(key)
-            .and_modify(|(series, live_slot)| {
-                if !obs.account_label.is_empty() {
-                    series.account_label = obs.account_label.clone();
-                }
-                if !obs.window.label.is_empty() {
-                    series.window_label = obs.window.label.clone();
-                }
-                if obs.window.window_minutes.is_some() {
-                    series.window_minutes = obs.window.window_minutes;
-                }
-                *live_slot = Some(obs.window.clone());
-            })
-            .or_insert_with(|| {
-                (
-                    WindowSeries {
-                        agent: obs.agent.clone(),
-                        account_id: obs.account_id.clone(),
-                        account_label: obs.account_label.clone(),
-                        window_key: obs.window.key.clone(),
-                        window_label: obs.window.label.clone(),
-                        window_minutes: obs.window.window_minutes,
-                        samples: Vec::new(),
-                    },
-                    Some(obs.window.clone()),
-                )
+    let mut merged: BTreeMap<String, (WindowSeries, Option<UsageWindow>)> = BTreeMap::new();
+    if live_authoritative {
+        for obs in live {
+            if obs.window.stale {
+                continue;
+            }
+            let key = series_key(&obs.agent, &obs.account_id, &obs.window.key);
+            let mut series = pruned.series.get(&key).cloned().unwrap_or_else(|| WindowSeries {
+                agent: obs.agent.clone(),
+                account_id: obs.account_id.clone(),
+                account_label: obs.account_label.clone(),
+                window_key: obs.window.key.clone(),
+                window_label: obs.window.label.clone(),
+                window_minutes: obs.window.window_minutes,
+                samples: Vec::new(),
             });
+            if !obs.account_label.is_empty() {
+                series.account_label = obs.account_label.clone();
+            }
+            if !obs.window.label.is_empty() {
+                series.window_label = obs.window.label.clone();
+            }
+            if obs.window.window_minutes.is_some() {
+                series.window_minutes = obs.window.window_minutes;
+            }
+            merged.insert(key, (series, Some(obs.window.clone())));
+        }
+    } else {
+        for (k, s) in &pruned.series {
+            merged.insert(k.clone(), (s.clone(), None));
+        }
     }
 
     let mut windows: Vec<QuotaWindowPace> = merged
@@ -1477,7 +1504,7 @@ pub fn snapshot_from_live(
         .duration_ms()
         .max((ATTRIBUTION_SPARK_HOURS as i64) * HOUR_MS);
     let usage_points = collect_local_attribution_points(now.saturating_sub(lookback_ms));
-    build_snapshot(&history, &live, &usage_points, range, reserve_pct, now)
+    build_snapshot_inner(&history, &live, &usage_points, range, reserve_pct, now, true)
 }
 
 #[cfg(test)]
@@ -1828,7 +1855,7 @@ mod tests {
     }
 
     #[test]
-    fn local_sections_and_index_feed_attribution_collection() {
+    fn local_sections_and_index_feed_attribution_collection_without_charging_cumulative_tab_usage() {
         let _home = crate::store::temp_home();
         let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(NOW - 10 * MIN)
             .unwrap()
@@ -1852,29 +1879,125 @@ mod tests {
                     "updated": ts,
                     "models": [{
                         "model": "claude-sonnet-4-6",
-                        "inputTokens": 1200,
-                        "outputTokens": 400,
+                        "inputTokens": 120000,
+                        "outputTokens": 40000,
                         "cacheReadTokens": 0,
                         "cacheWriteTokens": 0,
-                        "costUsd": 0.42
+                        "costUsd": 42.0
                     }]
                 }
             }]
         }))
         .unwrap();
-        index::save(&[entry]).unwrap();
-        local_sections::edit(local_sections::SectionEdit::Create {
+        index::save(&[entry.clone()]).unwrap();
+        let sections = local_sections::edit(local_sections::SectionEdit::Create {
             name: "Translation waves".into(),
             emoji: None,
             session_ids: vec!["sess-alpha".into()],
         })
-        .unwrap();
+        .unwrap()
+        .sections;
 
-        let points = collect_local_attribution_points(NOW - HOUR_MS);
+        // Without verified timestamped transcript requests, cumulative lifetime TabUsage is NOT charged to the last hour.
+        let fallback_points = collect_local_attribution_points(NOW - HOUR_MS);
+        assert!(fallback_points.is_empty());
+
+        // Verified timestamped transcript requests map cleanly onto section + project metadata.
+        let points = collect_attribution_points_from(&[entry], &sections, NOW - HOUR_MS, |_, _, _| {
+            vec![session_usage::TimedTabRequest {
+                timestamp_ms: NOW - 15 * MIN,
+                harness: "claude".into(),
+                model: Some("claude-sonnet-4-6".into()),
+                input_tokens: 1200,
+                output_tokens: 400,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: Some(0.42),
+            }]
+        });
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].section_name.as_deref(), Some("Translation waves"));
         assert_eq!(points[0].section_index, Some(1));
         assert_eq!(points[0].agent, "claude");
         assert_eq!(points[0].cost_usd, Some(0.42));
+    }
+
+    #[test]
+    fn expired_or_removed_accounts_do_not_remain_exhausted_in_live_snapshot() {
+        let mut history = UsagePaceHistory::default();
+        // Removed account at 100% used, plus an already-reset window whose resets_at is in the past.
+        history.record_sample("claude", "removed-acct", "Old", "seven_day", "7d", Some(10080), NOW - 2 * HOUR_MS, 100.0, Some(NOW + 24 * HOUR_MS));
+        history.record_sample("codex", "local", "Local", "seven_day", "7d", Some(10080), NOW - 2 * HOUR_MS, 100.0, Some(NOW - 5 * MIN));
+
+        let active_window = LiveWindowObservation {
+            agent: "claude".into(),
+            account_id: "active-acct".into(),
+            account_label: "Active".into(),
+            window: UsageWindow {
+                agent: "claude".into(),
+                key: "seven_day".into(),
+                label: "7d".into(),
+                used_percent: 25.0,
+                resets_at: Some(NOW + 48 * HOUR_MS),
+                window_minutes: Some(10080),
+                updated_at: NOW,
+                stale: false,
+                source: "oauth".into(),
+                endpoint_running: true,
+            },
+        };
+        let stale_window = LiveWindowObservation {
+            agent: "codex".into(),
+            account_id: "stale-acct".into(),
+            account_label: "Stale".into(),
+            window: UsageWindow {
+                agent: "codex".into(),
+                key: "seven_day".into(),
+                label: "7d".into(),
+                used_percent: 100.0,
+                resets_at: Some(NOW + 12 * HOUR_MS),
+                window_minutes: Some(10080),
+                updated_at: NOW - 30 * MIN,
+                stale: true,
+                source: "oauth".into(),
+                endpoint_running: false,
+            },
+        };
+
+        let snap = build_snapshot(&history, &[active_window, stale_window], &[], QuotaPaceRange::SixHours, 5.0, NOW);
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].account_id, "active-acct");
+        assert_eq!(snap.over_budget_count, 0);
+    }
+
+    #[test]
+    fn rolling_one_hour_attribution_captures_full_trailing_hour_at_five_past_the_hour() {
+        // 12:05 UTC: a sample span from 11:15 to 12:05 is inside the trailing 60 minutes [11:05, 12:05].
+        let now_1205 = (NOW / HOUR_MS) * HOUR_MS + 5 * MIN;
+        let mut history = UsagePaceHistory::default();
+        history.record_sample("claude", "local", "Local", "seven_day", "7d", Some(10080), now_1205 - 50 * MIN, 10.0, Some(now_1205 + 48 * HOUR_MS));
+        history.record_sample("claude", "local", "Local", "seven_day", "7d", Some(10080), now_1205, 16.0, Some(now_1205 + 48 * HOUR_MS));
+
+        let points = vec![AttributionUsagePoint {
+            timestamp_ms: now_1205 - 20 * MIN, // 11:45 — previous calendar hour, but inside rolling last hour!
+            section_id: Some("sec-1".into()),
+            section_index: Some(1),
+            section_name: Some("Schema v3".into()),
+            project_path: Some("/repo".into()),
+            agent: "claude".into(),
+            account_id: "local".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            input_tokens: 1000,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: Some(0.5),
+        }];
+        let snap = build_snapshot(&history, &[], &points, QuotaPaceRange::SixHours, 5.0, now_1205);
+        let row = snap.attribution.iter().find(|r| r.section_id.as_deref() == Some("sec-1")).unwrap();
+        // Entire 6.0% burn in [11:15, 12:05] belongs to the trailing 60-min bucket (hourly_bars[5]).
+        assert!((row.last_hour_pct_per_hr - 6.0).abs() < 1e-6);
+        assert!((row.six_hour_avg_pct_per_hr - 1.0).abs() < 1e-6);
     }
 }

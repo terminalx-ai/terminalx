@@ -267,4 +267,48 @@ describe("PortfolioOverview", () => {
     );
     expect(onRefresh).toHaveBeenCalledOnce();
   });
+
+  it("renders exhausted and over-reserve (xBudget: null) accounts as error pills, never as green on pace", () => {
+    render(
+      <PortfolioOverview
+        rows={[]}
+        hostOptions={HOST_OPTIONS}
+        hostFilter="all"
+        onHostFilterChange={vi.fn()}
+        quotaSnapshot={{
+          generatedAt: new Date().toISOString(),
+          range: "6h",
+          reservePct: 5,
+          overBudgetCount: 1,
+          windows: [
+            {
+              agent: "claude",
+              providerLabel: "Claude Code",
+              accountId: "local",
+              windowKey: "7d",
+              usedPercent: 100,
+              leftPct: 0,
+              hoursToReset: 24,
+              budgetPctPerHr: 0,
+              burnPctPerHr: 0,
+              xBudget: null,
+              emptyBeforeReset: true,
+              status: "exhausted",
+              sparkline: [],
+            },
+          ],
+          attribution: [],
+        }}
+        updatedAt={null}
+        onSelectWorkstream={vi.fn()}
+        onOpenQuotaPace={vi.fn()}
+        onAskManager={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const pill = screen.getByTestId("overview-quota-pill");
+    expect(pill.textContent).toContain("exhausted");
+    expect(pill.textContent).not.toContain("on pace");
+    expect(pill.className).toContain("bg-pill-error-bg");
+  });
 });

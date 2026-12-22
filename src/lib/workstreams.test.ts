@@ -282,11 +282,11 @@ describe("workstreams store and portfolio-manager playbook", () => {
       reports: {},
     });
 
-    const session = await createPortfolioManagerThread("/Users/dev/project");
+    const session = await createPortfolioManagerThread("/workspace/project");
     expect(session.id).toBe("pm-proj");
     expect(mocks.createSession).toHaveBeenCalledWith({
-      projectPath: "/Users/dev/project",
-      cwd: "/Users/dev/project",
+      projectPath: "/workspace/project",
+      cwd: "/workspace/project",
       title: "Portfolio Manager",
       useWorktree: false,
       onMain: true,

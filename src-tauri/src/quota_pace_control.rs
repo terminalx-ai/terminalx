@@ -20,6 +20,7 @@ pub fn parse_range_param(params: &Value) -> Result<QuotaPaceRange, ControlError>
 }
 
 pub fn handle(manager: &SessionManager, params: Value) -> Result<Value, ControlError> {
+    crate::sections_control::require_portfolio_enabled()?;
     let range = parse_range_param(&params)?;
     let snapshot = manager.quota_pace_snapshot(range);
     serde_json::to_value(snapshot).map_err(ControlError::internal)

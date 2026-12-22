@@ -1067,7 +1067,12 @@ impl ControlService {
             }
             "sessions.list" => self.sessions_list(params),
             "sections.list" => crate::sections_control::list(),
-            "sections.manage" => crate::sections_control::manage(self.sink.as_ref(), params, crate::hooks::caller_capability().as_ref()),
+            "sections.manage" => crate::sections_control::manage(
+                self.sink.as_ref(),
+                params,
+                sender.agent(),
+                crate::hooks::caller_capability().as_ref(),
+            ),
             "sessions.show" => {
                 let selector = required_string(&params, "session")?;
                 let mut session = resolve_session(&selector)?;
@@ -1106,6 +1111,11 @@ impl ControlService {
             }
             "sessions.pin" | "sessions.unpin" => {
                 let session = resolve_session(&required_string(&params, "session")?)?;
+                crate::sections_control::authorize_session_sidebar_mutation(
+                    sender.agent(),
+                    crate::hooks::caller_capability().as_ref(),
+                    &session.id,
+                )?;
                 let pinned = if command == "sessions.unpin" {
                     false
                 } else {
@@ -1122,6 +1132,11 @@ impl ControlService {
                 let status = serde_json::from_value::<index::ManualStatus>(params.get("status").cloned().unwrap_or(Value::Null))
                     .map_err(|_| ControlError::invalid("Status must be backlog, in_progress, in_review, done or canceled."))?;
                 let session = resolve_session(&required_string(&params, "session")?)?;
+                crate::sections_control::authorize_session_sidebar_mutation(
+                    sender.agent(),
+                    crate::hooks::caller_capability().as_ref(),
+                    &session.id,
+                )?;
                 let patch = crate::session_ops::SessionPatch { manual_status: Some(status), ..Default::default() };
                 let session = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
                 self.sink.emit("session_updated", &session);
@@ -1185,7 +1200,7 @@ impl ControlService {
             | "workstreams.report.publish"
             | "workstreams.changelog.list"
             | "workstreams.changelog.append"
-            | "workstreams.portfolioManager.set" => self.workstreams(command, params),
+            | "workstreams.portfolioManager.set" => self.workstreams(command, params, sender),
             cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
@@ -4040,6 +4055,7 @@ const SESSION_TOOL_COMMANDS: &[&str] = &[
     "sections.manage",
     "sessions.status",
     "sessions.pin",
+    "sessions.unpin",
 ];
 
 fn permission_mode_rank(mode: &str) -> u8 {
@@ -4591,6 +4607,9 @@ impl Caller {
                     | "sessions.archive"
                     | "sessions.unarchive"
                     | "sessions.create"
+                    | "sessions.pin"
+                    | "sessions.unpin"
+                    | "sessions.status"
                     | "sections.manage"
                     | "runs.create"
                     | "runs.start"

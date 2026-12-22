@@ -33,7 +33,8 @@ const RANGE_OPTIONS: { value: QuotaPaceRange; label: string }[] = [
 function BurnSparkline({ points, overBudget }: { points: QuotaSparkPoint[]; overBudget: boolean }) {
   const width = 320;
   const height = 30;
-  const maxX = Math.max(2.0, ...points.map((p) => p.xBudget), 1.2);
+  const numericX = points.map((p) => p.xBudget).filter((x): x is number => x != null && Number.isFinite(x));
+  const maxX = Math.max(2.0, ...numericX, 1.2);
   const yForX = (x: number) => {
     const clamped = Math.max(0, Math.min(maxX, x));
     return Math.round((height - 4) - (clamped / maxX) * (height - 8));
@@ -41,15 +42,20 @@ function BurnSparkline({ points, overBudget }: { points: QuotaSparkPoint[]; over
   const targetY = yForX(1.0);
   const stroke = overBudget ? "var(--destructive)" : "var(--accent-add)";
 
+  const plotted = points.map((p) => {
+    if (p.xBudget != null && Number.isFinite(p.xBudget)) return p.xBudget;
+    return overBudget && p.burnPctPerHr > 0 ? maxX : 0;
+  });
+
   const coords =
-    points.length > 0
-      ? points.map((p, idx) => {
-          const x = points.length === 1 ? width - 4 : Math.round((idx / (points.length - 1)) * (width - 8) + 4);
-          return { x, y: yForX(p.xBudget) };
+    plotted.length > 0
+      ? plotted.map((val, idx) => {
+          const x = plotted.length === 1 ? width - 4 : Math.round((idx / (plotted.length - 1)) * (width - 8) + 4);
+          return { x, y: yForX(val) };
         })
       : [
-          { x: 4, y: height - 4 },
-          { x: width - 4, y: height - 4 },
+          { x: 4, y: overBudget ? yForX(maxX) : height - 4 },
+          { x: width - 4, y: overBudget ? yForX(maxX) : height - 4 },
         ];
   const polylinePoints = coords.map((c) => `${c.x},${c.y}`).join(" ");
   const last = coords[coords.length - 1];
@@ -310,7 +316,9 @@ export function QuotaPaceView({
                       </div>
                       <div className="text-right font-mono text-xs">
                         <span className="text-foreground">{win.burnPctPerHr.toFixed(2)}</span>{" "}
-                        <span className="text-faint">/ {win.budgetPctPerHr.toFixed(2)}</span>
+                        <span className="text-faint">
+                          / {win.budgetPctPerHr != null ? win.budgetPctPerHr.toFixed(2) : "—"}
+                        </span>
                       </div>
                       <div className="px-2">
                         <BurnSparkline points={win.sparkline} overBudget={isOver} />
@@ -324,8 +332,14 @@ export function QuotaPaceView({
                           <span className="inline-block rounded-full border border-pill-error-border bg-pill-error-bg px-2.5 py-0.5 font-mono text-2xs text-pill-error-fg">
                             {Math.round(win.emptyInHours)}h / {Math.round(win.hoursToReset)}h
                           </span>
+                        ) : win.status === "over" ? (
+                          <span className="inline-block rounded-full border border-pill-error-border bg-pill-error-bg px-2.5 py-0.5 font-mono text-2xs text-pill-error-fg">
+                            over reserve
+                          </span>
                         ) : win.status === "headroom" ? (
                           <span className="text-2xs text-add">headroom</span>
+                        ) : win.status === "unknown" ? (
+                          <span className="text-2xs text-faint">idle</span>
                         ) : (
                           <span className="text-2xs text-faint">on pace</span>
                         )}
@@ -355,21 +369,31 @@ export function QuotaPaceView({
                 <Sparkles className="size-4 shrink-0 text-info" aria-hidden />
                 <div className="min-w-0 flex-1 text-xs text-secondary-foreground">
                   <strong className="text-foreground">Portfolio Manager note:</strong>{" "}
-                  {advisor.topConsumer ? (
+                  {advisor.topConsumer && advisor.topConsumer.xProviderBudget != null ? (
                     <>
                       {advisor.topConsumer.label} is drawing{" "}
                       <span className="font-mono text-destructive">
-                        {(advisor.topConsumer.xProviderBudget ?? 0).toFixed(2)}×
+                        {advisor.topConsumer.xProviderBudget.toFixed(2)}×
                       </span>{" "}
                       of {advisor.topConsumer.providerLabel || advisor.topConsumer.agent} budget.
                     </>
-                  ) : (
+                  ) : advisor.hotWindow.status === "exhausted" ? (
+                    <>
+                      {advisor.hotWindow.providerLabel || advisor.hotWindow.agent} is{" "}
+                      <span className="font-mono text-destructive">exhausted</span> (0% left until reset).
+                    </>
+                  ) : advisor.hotWindow.xBudget != null ? (
                     <>
                       {advisor.hotWindow.providerLabel || advisor.hotWindow.agent} is burning at{" "}
                       <span className="font-mono text-destructive">
-                        {(advisor.hotWindow.xBudget ?? 0).toFixed(1)}×
+                        {advisor.hotWindow.xBudget.toFixed(1)}×
                       </span>{" "}
                       budget.
+                    </>
+                  ) : (
+                    <>
+                      {advisor.hotWindow.providerLabel || advisor.hotWindow.agent} is{" "}
+                      <span className="font-mono text-destructive">over its reserve budget</span>.
                     </>
                   )}
                   {advisor.headroomWindow && (

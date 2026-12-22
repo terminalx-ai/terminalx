@@ -140,7 +140,9 @@ fn ensure_scoped_tab_may_write(
 }
 
 impl ControlService {
-    pub(super) fn workstreams(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+    pub(super) fn workstreams(&self, command: &str, params: Value, sender: Sender<'_>) -> Result<Value, ControlError> {
+        crate::sections_control::require_portfolio_enabled()?;
+        let cap = crate::hooks::caller_capability();
         match command {
             "workstreams.report.get" => {
                 let state = workstreams::load_reports().map_err(ControlError::internal)?;
@@ -162,20 +164,25 @@ impl ControlService {
                         .map_err(|e| ControlError::invalid(format!("Invalid milestones: {e}")))?,
                 };
 
-                let (updated_by_session_id, updated_by_label) =
-                    if let Some(cap) = crate::hooks::caller_capability() {
-                        let (sid, label) = ensure_scoped_tab_may_write(
-                            &cap,
-                            Some(&section_id),
-                            "publish a workstream report",
-                        )?;
-                        (Some(sid), label)
-                    } else {
-                        let sid = optional_string(&params, "updatedBySessionId");
-                        let label = optional_string(&params, "updatedByLabel")
-                            .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
-                        (sid, label)
-                    };
+                let (updated_by_session_id, updated_by_label) = if let Some(cap) = cap {
+                    let (sid, label) = ensure_scoped_tab_may_write(
+                        &cap,
+                        Some(&section_id),
+                        "publish a workstream report",
+                    )?;
+                    (Some(sid), label)
+                } else if sender.agent().is_some() {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        "Agent workstream mutations require a verified scoped tab capability.",
+                        Some("Use the tab's built-in MCP server or scoped control token.".into()),
+                    ));
+                } else {
+                    let sid = optional_string(&params, "updatedBySessionId");
+                    let label = optional_string(&params, "updatedByLabel")
+                        .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
+                    (sid, label)
+                };
 
                 let saved = workstreams::publish_report(PublishReportInput {
                     section_id,
@@ -233,21 +240,26 @@ impl ControlService {
                 let summary = required_string(&params, "summary")?;
                 let detail = optional_string(&params, "detail");
 
-                let (actor_session_id, actor_label, revert_edit_id) =
-                    if let Some(cap) = crate::hooks::caller_capability() {
-                        let (sid, label) = ensure_scoped_tab_may_write(
-                            &cap,
-                            section_id.as_deref(),
-                            "append a workstream changelog entry",
-                        )?;
-                        (Some(sid), label, None)
-                    } else {
-                        let sid = optional_string(&params, "actorSessionId");
-                        let label = optional_string(&params, "actorLabel")
-                            .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
-                        let revert = optional_string(&params, "revertEditId");
-                        (sid, label, revert)
-                    };
+                let (actor_session_id, actor_label, revert_edit_id) = if let Some(cap) = cap {
+                    let (sid, label) = ensure_scoped_tab_may_write(
+                        &cap,
+                        section_id.as_deref(),
+                        "append a workstream changelog entry",
+                    )?;
+                    (Some(sid), label, None)
+                } else if sender.agent().is_some() {
+                    return Err(ControlError::new(
+                        "forbidden",
+                        "Agent workstream mutations require a verified scoped tab capability.",
+                        Some("Use the tab's built-in MCP server or scoped control token.".into()),
+                    ));
+                } else {
+                    let sid = optional_string(&params, "actorSessionId");
+                    let label = optional_string(&params, "actorLabel")
+                        .or_else(|| sid.as_deref().and_then(|id| resolve_session_label(id, None)));
+                    let revert = optional_string(&params, "revertEditId");
+                    (sid, label, revert)
+                };
 
                 let entry = workstreams::append_changelog(AppendChangelogInput {
                     section_id,
@@ -270,7 +282,7 @@ impl ControlService {
                 serde_json::to_value(entry).map_err(ControlError::internal)
             }
             "workstreams.portfolioManager.set" => {
-                if crate::hooks::caller_capability().is_some() {
+                if cap.is_some() || sender.agent().is_some() {
                     return Err(ControlError::new(
                         "forbidden",
                         "Agent tabs cannot change the designated Portfolio Manager.",
@@ -342,10 +354,19 @@ mod tests {
     #[test]
     fn scoped_tab_enforces_modes_worker_role_and_workstream_vs_portfolio_scope() {
         let _home = crate::store::temp_home();
+        let (service, sink) = headless_service();
+
+        // Off by default: workstreams commands refuse until experimental.portfolio is enabled.
+        let disabled = service.execute("workstreams.report.get", json!({}), "r-off").unwrap_err();
+        assert_eq!(disabled.code, "feature_disabled");
+
+        let mut settings = crate::store::settings::load();
+        settings.experimental.portfolio = true;
+        crate::store::settings::save(&settings).unwrap();
+
         let (ws_mgr, _d1) = make_session("Schema v3 Program Manager");
         let (pm_sess, _d2) = make_session("Portfolio Manager");
         let (bystander, _d3) = make_session("Random Thread");
-        let (service, sink) = headless_service();
         let mut heard = sink.subscribe();
 
         let sec_a = local_sections::edit(SectionEdit::Create {

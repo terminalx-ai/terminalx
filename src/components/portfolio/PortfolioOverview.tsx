@@ -84,9 +84,20 @@ export function PortfolioOverview({
 
   const peakWindow = useMemo(() => {
     if (!quotaSnapshot || quotaSnapshot.windows.length === 0) return null;
+    const rank = (status: string) => {
+      if (status === "exhausted") return 4;
+      if (status === "over") return 3;
+      if (status === "ok") return 2;
+      if (status === "headroom") return 1;
+      return 0;
+    };
     let worst = quotaSnapshot.windows[0];
     for (const w of quotaSnapshot.windows) {
-      if ((w.xBudget ?? 0) > (worst.xBudget ?? 0)) worst = w;
+      const rW = rank(w.status);
+      const rWorst = rank(worst.status);
+      if (rW > rWorst || (rW === rWorst && (w.xBudget ?? -1) > (worst.xBudget ?? -1))) {
+        worst = w;
+      }
     }
     return worst;
   }, [quotaSnapshot]);
@@ -132,25 +143,43 @@ export function PortfolioOverview({
             Priorities set {formatRelativeTime(latestPriorityTs)}
           </span>
         )}
-        {peakWindow && (
-          <button
-            type="button"
-            onClick={onOpenQuotaPace}
-            data-testid="overview-quota-pill"
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs transition-colors",
-              peakWindow.xBudget != null && peakWindow.xBudget > 1.0
-                ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-destructive/20"
-                : "border-pill-success-border bg-pill-success-bg text-pill-success-fg hover:bg-add/20",
-            )}
-          >
-            <span>
-              Quota &amp; pace · {peakWindow.providerLabel || peakWindow.agent}{" "}
-              {peakWindow.xBudget != null ? `${peakWindow.xBudget.toFixed(1)}×` : "on pace"}
-            </span>
-            <ArrowRight className="size-3" />
-          </button>
-        )}
+        {peakWindow && (() => {
+          const isHot =
+            peakWindow.status === "exhausted" ||
+            peakWindow.status === "over" ||
+            (peakWindow.xBudget != null && peakWindow.xBudget > 1.0);
+          const isNeutral = !isHot && peakWindow.status === "unknown";
+          const paceText =
+            peakWindow.status === "exhausted"
+              ? "exhausted"
+              : peakWindow.status === "over" && peakWindow.xBudget == null
+                ? "over reserve"
+                : peakWindow.xBudget != null
+                  ? `${peakWindow.xBudget.toFixed(1)}×`
+                  : peakWindow.status === "unknown"
+                    ? "idle"
+                    : "on pace";
+          return (
+            <button
+              type="button"
+              onClick={onOpenQuotaPace}
+              data-testid="overview-quota-pill"
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs transition-colors",
+                isHot
+                  ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-destructive/20"
+                  : isNeutral
+                    ? "border-border bg-veil-raised text-muted-foreground hover:bg-surface-hover"
+                    : "border-pill-success-border bg-pill-success-bg text-pill-success-fg hover:bg-add/20",
+              )}
+            >
+              <span>
+                Quota &amp; pace · {peakWindow.providerLabel || peakWindow.agent} {paceText}
+              </span>
+              <ArrowRight className="size-3" />
+            </button>
+          );
+        })()}
 
         <div className="ml-auto flex items-center gap-2.5">
           <label className="inline-flex items-center gap-1.5 rounded-full border border-border bg-veil-raised px-2.5 py-1 text-xs text-secondary-foreground">
