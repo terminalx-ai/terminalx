@@ -4025,6 +4025,24 @@ impl SwarmManager {
             .collect()
     }
 
+    /// Pending wake targets paired with each member's exact pending sequence number.
+    pub fn pending_wake_sequences(&self, swarm_id: &str) -> Vec<(String, u64)> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let Some(inst) = swarms.get(swarm_id) else {
+            return Vec::new();
+        };
+        inst.pending
+            .iter()
+            .filter_map(|(name, seq)| {
+                inst.plan
+                    .members
+                    .iter()
+                    .find(|m| &m.name == name && m.session_id.is_some() && m.tab_id.is_some())
+                    .map(|m| (m.name.clone(), *seq))
+            })
+            .collect()
+    }
+
     /// Pending wake targets including each member's [`SwarmMachineTarget`].
     pub fn pending_wake_targets(
         &self,

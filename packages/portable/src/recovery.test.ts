@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "./events";
-import { classifyRecovery, isContextLimitError, isInvalidRequestError, RECOVERY_MESSAGES, recoveryFromEvents, recoveryOffer } from "./recovery";
+import {
+  classifyRecovery,
+  getRemoteAuthRelay,
+  invokeRemoteAuthRelay,
+  isContextLimitError,
+  isInvalidRequestError,
+  isMidTurnAuthFailure,
+  midTurnAuthReason,
+  RECOVERY_MESSAGES,
+  recoveryFromEvents,
+  recoveryOffer,
+  registerRemoteAuthRelay,
+  REMOTE_AUTH_RELAY_EVENT,
+} from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
@@ -147,5 +160,51 @@ describe("the recovery offer the desktop and the phone share", () => {
         ev({ type: "assistant_text", text: "subagent note" }, { id: "sub-1" }),
       ]),
     ).toBe("timeout");
+  });
+
+  it("detects mid-turn auth failures (401, authentication_failed, token_expired, signed_out) and invokes pluggable remote auth-relay", async () => {
+    expect(midTurnAuthReason("HTTP 401 Unauthorized")).toBe("401");
+    expect(midTurnAuthReason("authentication_failed: session expired")).toBe("authentication_failed");
+    expect(midTurnAuthReason("provider error", "token_expired")).toBe("token_expired");
+    expect(midTurnAuthReason("signed_out")).toBe("signed_out");
+    expect(isMidTurnAuthFailure("API Error (401): invalid session")).toBe(true);
+    // Avoid false positives on unrelated numbers or context overflows.
+    expect(isMidTurnAuthFailure("Listening on port 4010")).toBe(false);
+    expect(isMidTurnAuthFailure("panic at app.rs:401:9")).toBe(false);
+    expect(isMidTurnAuthFailure("context_length_exceeded (401)")).toBe(false);
+
+    // Without a registered handler, returns clean failed result.
+    expect(getRemoteAuthRelay()).toBeNull();
+    const missing = await invokeRemoteAuthRelay({
+      sessionId: "s1",
+      harness: "claude",
+      reason: "401",
+      errorText: "HTTP 401",
+    });
+    expect(missing.status).toBe("failed");
+
+    // Pluggable handler (e.g. auth-relay/1) intercepts remote re-auth cleanly.
+    const unsubscribe = registerRemoteAuthRelay(async (req) => ({
+      status: "authenticated",
+      message: `relayed:${req.machineId ?? "none"}:${req.reason}`,
+    }));
+    try {
+      const ok = await invokeRemoteAuthRelay({
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "codex",
+        machineId: "m-remote",
+        reason: "token_expired",
+        errorText: "token_expired",
+      });
+      expect(ok).toEqual({
+        status: "authenticated",
+        message: "relayed:m-remote:token_expired",
+      });
+    } finally {
+      unsubscribe();
+    }
+    expect(getRemoteAuthRelay()).toBeNull();
+    expect(REMOTE_AUTH_RELAY_EVENT).toBe("terminalx:remote-auth-relay");
   });
 });

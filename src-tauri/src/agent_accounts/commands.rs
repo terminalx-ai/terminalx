@@ -9,7 +9,7 @@
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{login, AgentAccounts, Finished};
+use super::{login, remote_auth, AgentAccounts, Finished};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -144,6 +144,112 @@ pub async fn agent_accounts_readiness(harness: String, account_id: String) -> Cm
     blocking(move || super::readiness(&harness, &account_id)).await
 }
 
+/// Begin the primary-desktop one-shot state-swapped OAuth loopback listener
+/// for a paired SSH machine (`auth-relay/1` Path A).
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_begin(
+    window: tauri::WebviewWindow,
+    request: remote_auth::BeginDesktopRelayRequest,
+) -> CmdResult<remote_auth::DesktopRelayStarted> {
+    let is_main = window.label() == "main";
+    blocking(move || {
+        anyhow::ensure!(is_main, "Remote auth relay may only be started from the main window.");
+        remote_auth::begin_desktop_relay(request)
+    })
+    .await
+}
+
+/// Poll the desktop one-shot loopback callback listener for a validated callback.
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_poll(relay_id: String) -> CmdResult<remote_auth::DesktopRelayPoll> {
+    blocking(move || remote_auth::poll_desktop_relay(&relay_id)).await
+}
+
+/// Cancel an active desktop one-shot loopback callback listener.
+#[tauri::command]
+pub async fn agent_accounts_remote_relay_cancel(relay_id: String) -> CmdResult<()> {
+    blocking(move || remote_auth::cancel_desktop_relay(&relay_id)).await
+}
+
+/// Opt-in Path B step 1: validate the target paired machine natively, obtain
+/// native OS-dialog confirmation from the user, and mint a one-shot backend
+/// confirmation handle bound to the authenticated machine's observed grant key.
+#[tauri::command]
+pub async fn agent_accounts_remote_grant_prepare(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    machines: tauri::State<'_, std::sync::Arc<crate::machines::Machines>>,
+    request: remote_auth::PrepareEphemeralGrantRequest,
+) -> CmdResult<remote_auth::PreparedEphemeralGrantConsent> {
+    let is_main = window.label() == "main";
+    let machines = machines.inner().clone();
+    blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+        anyhow::ensure!(is_main, "Ephemeral grant consent may only be prepared from the main window.");
+        let paired = machines.get(request.machine_id.trim())?;
+        let Some(machine) = paired else {
+            anyhow::bail!("Target machine is not a verified paired machine.");
+        };
+        let ttl = request.ttl_seconds.unwrap_or(crate::remote::auth_relay::DEFAULT_LENT_GRANT_TTL_SECS);
+        let resolved_account = request
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(super::LOCAL)
+            .to_string();
+        let mut bound_request = request;
+        bound_request.account_id = Some(resolved_account.clone());
+        let credential_scope = if bound_request.provider.trim().eq_ignore_ascii_case("codex") {
+            "a short-lived Codex OAuth access token, ID token, and account ID (sealed to an isolated memory-only tmpfs home)"
+        } else {
+            "a short-lived Claude OAuth access token (kept strictly in memory with zero remote files)"
+        };
+        let confirm_label = "Lend Temporary Token";
+        let outcome = app
+            .dialog()
+            .message(format!(
+                "Lend {credential_scope} from local account \"{}\" to paired machine \"{}\" for {} minutes?\n\nRefresh tokens and permanent API keys are never sent.",
+                resolved_account,
+                machine.name,
+                (ttl / 60).max(1),
+            ))
+            .title("Confirm Temporary Access Token")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                confirm_label.to_string(),
+                "Cancel".to_string(),
+            ))
+            .blocking_show_with_result();
+        let native_confirmed = matches!(outcome, MessageDialogResult::Custom(ref label) if label == confirm_label)
+            || matches!(outcome, MessageDialogResult::Ok);
+        remote_auth::prepare_ephemeral_grant_consent(bound_request, true, native_confirmed)
+    })
+    .await
+}
+
+/// Opt-in Path B step 2: revalidate paired-machine status, consume the
+/// backend-bound confirmation, and mint a short-lived sealed ephemeral OAuth
+/// access-token grant for a paired SSH machine's tmpfs.
+#[tauri::command]
+pub async fn agent_accounts_remote_grant_mint(
+    window: tauri::WebviewWindow,
+    machines: tauri::State<'_, std::sync::Arc<crate::machines::Machines>>,
+    request: remote_auth::MintEphemeralGrantRequest,
+) -> CmdResult<crate::cloud_grants::SealedGrant> {
+    let is_main = window.label() == "main";
+    let machines = machines.inner().clone();
+    blocking(move || {
+        anyhow::ensure!(is_main, "Ephemeral grant minting may only be invoked from the main window.");
+        anyhow::ensure!(
+            machines.get(request.machine_id.trim())?.is_some(),
+            "Target machine is no longer a verified paired machine."
+        );
+        remote_auth::mint_ephemeral_grant(request)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     /// A synchronous Tauri command runs on the main thread, and these reach
@@ -153,7 +259,7 @@ mod tests {
         let file = include_str!("commands.rs");
         let source = &file[..file.find("#[cfg(test)]").unwrap()];
         let commands = source.matches("#[tauri::command]").count();
-        assert_eq!(commands, 15);
+        assert_eq!(commands, 20);
         assert_eq!(source.matches("#[tauri::command]\npub async fn agent_accounts_").count(), commands);
         assert_eq!(source.matches("blocking(move ||").count(), commands);
     }

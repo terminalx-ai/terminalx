@@ -151,8 +151,17 @@ fn native_launch(grant: &crate::cloud_grants::LaunchGrant, config: &crate::cloud
     let mut unset = Vec::new();
     for (name, value) in &grant.env {
         match value {
-            Some(value) => env.push((name.clone(), value.clone())),
-            None => unset.push(name.clone()),
+            Some(value) => {
+                unset.retain(|u| u != name);
+                env.retain(|(k, _)| k != name);
+                env.push((name.clone(), value.clone()));
+            }
+            None => {
+                env.retain(|(k, _)| k != name);
+                if !unset.iter().any(|u| u == name) {
+                    unset.push(name.clone());
+                }
+            }
         }
     }
     NativeLaunch { args, env, unset, model: route.and_then(|route| route.model.clone()), notice: route.and_then(|route| route.notice.clone()) }
@@ -731,17 +740,40 @@ impl SessionManager {
                 }
             }
         }
-        // In a workspace Codex signs in with the workspace's credential, in a
-        // home of its own with no Raccoon hooks; on a Mac, the reader's home.
-        if grant.codex_auth.is_some() {
-            let home = codex::home::prepare_native(cwd, grant.codex_auth.clone()).context("prepare the native Codex home")?;
+        // In a workspace or lent-grant launch, Codex signs in with the isolated
+        // credential in a hook-free native home of its own; on a Mac, the reader's home.
+        let uses_isolated_lent_home = if let (Some(isolated_root), Some(Some(auth_file))) =
+            (&grant.isolated_codex_home, &grant.codex_auth)
+        {
+            let native_home = isolated_root.join("native");
+            let home = codex::home::prepare_native_isolated(
+                &native_home,
+                auth_file,
+                cwd,
+                &store::root()?,
+            )
+            .context("prepare the isolated lent native Codex home")?;
             env.push(("CODEX_HOME".into(), home.to_string_lossy().into_owned()));
-        }
+            true
+        } else {
+            if grant.codex_auth.is_some() {
+                let home = codex::home::prepare_native(cwd, grant.codex_auth.clone())
+                    .context("prepare the native Codex home")?;
+                env.push(("CODEX_HOME".into(), home.to_string_lossy().into_owned()));
+            }
+            false
+        };
         env.extend(native.env);
+        // Strip every variable explicitly requested for removal by `native.unset`
+        // (e.g. OPENAI_API_KEY / CODEX_API_KEY from launch or workspace env) so
+        // `host.spawn` (which applies `unset` before `env`) never restores them.
+        env.retain(|(key, _)| !native.unset.iter().any(|u| u == key));
         // An added account's grant names its terminal home, whose hooks a
         // native tab cannot answer: native Codex runs in the account's
-        // hook-free native home instead (#980).
-        native_account_home(&mut env, &grant, cwd)?;
+        // hook-free native home instead (#980). Skip for isolated lent grants.
+        if !uses_isolated_lent_home {
+            native_account_home(&mut env, &grant, cwd)?;
+        }
         // A thread switched between This Mac's login and an added account is
         // in the other one's home: bring its newest copy here first (#980).
         if grant.codex_auth.is_none() {
@@ -755,6 +787,20 @@ impl SessionManager {
         current()?;
         {
             let mut rt = rt_arc.lock().unwrap();
+            rt.lent_grant_id = grant.lent_grant_id.clone();
+            if let Some(ref gid) = grant.lent_grant_id {
+                let now_ms = crate::enterprise_secrets::current_unix_ms();
+                for secret in crate::remote::auth_relay::lent_grant_redaction_secrets("codex", gid) {
+                    self.secret_handles.register_redaction_secret_for_tab(
+                        session,
+                        tab,
+                        "LENT_OAUTH_TOKEN",
+                        secret,
+                        60 * 60 * 1000,
+                        now_ms,
+                    );
+                }
+            }
             if let Some(text) = native.notice { self.publish(&mut rt, Payload::Status { text, handoff: None }, None); }
             if let (Some(model), Engine::CodexStdio(engine)) = (native.model, &mut rt.engine) { engine.route_model(model); }
         }
@@ -780,10 +826,22 @@ impl SessionManager {
         };
         let cancelled = {
             let mut rt = rt_arc.lock().unwrap();
+            // Revalidate lent-grant ownership & liveness under `rt` lock so revocation
+            // racing during `self.host.spawn` never leaves a credential-bearing child running.
+            let lent_revoked = grant.lent_grant_id.as_deref().is_some_and(|gid| {
+                rt.lent_grant_id.as_deref() != Some(gid)
+                    || !crate::remote::auth_relay::is_lent_grant_active("codex", gid)
+            });
+            if lent_revoked {
+                rt.lent_grant_id = None;
+            }
             // Stop retains the launch until startup has settled. Even a late
             // cancelled child must be installed as a cleanup witness, never
             // discarded on an error path or replaced by a key-based lookup.
-            let cancelled = !same_launch(&rt, launch) || rt.stopping || matches!(&rt.engine, Engine::CodexStdio(e) if e.exited || e.blocked);
+            let cancelled = !same_launch(&rt, launch)
+                || rt.stopping
+                || lent_revoked
+                || matches!(&rt.engine, Engine::CodexStdio(e) if e.exited || e.blocked);
             rt.environment = environment.stamp;
             rt.child_pid = Some(child.pid);
             self.note_child(&rt);

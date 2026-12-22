@@ -8,6 +8,12 @@ import { settledReason } from "@/lib/cloudControl";
 import { allMachineSessions, getMachineCatalog, liveMachineClient, machineAgentScope, machineSessionStatus, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
 import { getMachineConnections, isMachineDisconnected, reconnectMachine } from "@/lib/machineConnections";
 import { createMachineSession, type MachineSessionRequest } from "@/lib/machineNewSession";
+import {
+  isRemoteAuthRelayCli,
+  lendEphemeralAccessGrant,
+  revokeEphemeralAccessGrant,
+  signInPairedMachineFromThisComputer,
+} from "@/lib/remoteAuthRelay";
 import { FIRST_RUN_PERMISSION_MODE, pickerMode } from "@/lib/models";
 import { getPrefs } from "@/lib/prefs";
 import { machineProjectKey, machineSessionKey, parseMachineKey } from "@/types/target";
@@ -719,11 +725,102 @@ async function worktreesDelete(params: Params) {
   return { worktree: view, outcome: result.outcome, freedBytes: result.freedBytes, keptBranch: result.keptBranch, sessionsDeleted: result.sessionsDeleted, sessionsKept: result.sessionsKept };
 }
 
+// ---- paired machine auth relay (`auth-relay/1`) ------------------------------
+
+async function authStatus(params: Params) {
+  const machine = machineOf(params);
+  const client = await connectedClient(machine);
+  needs(client, machine, "auth-relay/1", "zero-terminal paired machine sign-in");
+  const attemptId = text(params, "attemptId") ?? undefined;
+  try {
+    const status = await client.authRelayStatus(attemptId ? { attemptId } : {});
+    return { machine: { id: machine.machineId, name: machine.name }, status };
+  } catch (error) {
+    throw fromMachine(error);
+  }
+}
+
+async function authSignIn(params: Params) {
+  const machine = machineOf(params);
+  const client = await connectedClient(machine);
+  needs(client, machine, "auth-relay/1", "zero-terminal paired machine sign-in");
+  const cli = required(params, "cli");
+  if (!isRemoteAuthRelayCli(cli)) {
+    throw invalid(`Unsupported CLI ${cli} for paired machine sign-in.`);
+  }
+  const accountId = text(params, "accountId") ?? undefined;
+  try {
+    const outcome = await signInPairedMachineFromThisComputer(client, {
+      machineId: machine.machineId,
+      cli,
+      accountId,
+    });
+    return { machine: { id: machine.machineId, name: machine.name }, ...outcome };
+  } catch (error) {
+    throw fromMachine(error);
+  }
+}
+
+async function authLendGrant(params: Params) {
+  const machine = machineOf(params);
+  const client = await connectedClient(machine);
+  needs(client, machine, "auth-relay/1", "ephemeral access-token grants");
+  const provider = required(params, "provider");
+  if (!isRemoteAuthRelayCli(provider)) {
+    throw invalid(`Unsupported provider ${provider} for ephemeral grant lending.`);
+  }
+  if (params.optIn !== true) {
+    throw new MachineControlError(
+      "confirmation_required",
+      `Lending an ephemeral access token to ${machine.name} is opt-in and requires explicit consent.`,
+      "Pass optIn: true after confirming temporary token lending (no refresh tokens are written to remote disk).",
+    );
+  }
+  const ttlSeconds = typeof params.ttlSeconds === "number" ? params.ttlSeconds : undefined;
+  const accountId = text(params, "accountId") ?? undefined;
+  try {
+    const grant = await lendEphemeralAccessGrant(client, {
+      machineId: machine.machineId,
+      provider,
+      optIn: true,
+      ttlSeconds,
+      accountId,
+    });
+    return { machine: { id: machine.machineId, name: machine.name }, grant };
+  } catch (error) {
+    throw fromMachine(error);
+  }
+}
+
+async function authRevokeGrant(params: Params) {
+  const machine = machineOf(params);
+  const client = await connectedClient(machine);
+  needs(client, machine, "auth-relay/1", "revoking ephemeral access-token grants");
+  const provider = required(params, "provider");
+  if (!isRemoteAuthRelayCli(provider)) {
+    throw invalid(`Unsupported provider ${provider}.`);
+  }
+  try {
+    const result = await revokeEphemeralAccessGrant(client, provider);
+    return { machine: { id: machine.machineId, name: machine.name }, ...result };
+  } catch (error) {
+    throw fromMachine(error);
+  }
+}
+
 // ---- dispatch ----------------------------------------------------------------
 
 /** Run one `machine.*` command. Throws `MachineControlError` for a refusal. */
 export async function handleMachineControl(action: string, params: Params = {}): Promise<unknown> {
   switch (action) {
+    case "auth.status":
+      return authStatus(params);
+    case "auth.signIn":
+      return authSignIn(params);
+    case "auth.lendGrant":
+      return authLendGrant(params);
+    case "auth.revokeGrant":
+      return authRevokeGrant(params);
     case "projects.list":
       return projectsList(params);
     case "sessions.list":

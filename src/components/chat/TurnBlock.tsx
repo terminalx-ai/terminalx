@@ -53,7 +53,29 @@ import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { processingSignal } from "@/lib/statusSignals";
 import { MessageFiles, PastedMessageBlocks } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
-import { CONTEXT_LIMIT_MESSAGE, INVALID_REQUEST_MESSAGE, classifyRecovery, isContextLimitError, isInvalidRequestError } from "@/lib/recovery";
+import {
+  CONTEXT_LIMIT_MESSAGE,
+  INVALID_REQUEST_MESSAGE,
+  classifyRecovery,
+  invokeRemoteAuthRelay,
+  isContextLimitError,
+  isInvalidRequestError,
+  midTurnAuthReason,
+  type RemoteAuthRelayHandler,
+  type RemoteAuthRelayResult,
+} from "@/lib/recovery";
+import {
+  formatAutoResumeCountdown,
+  isAutoResumePending,
+  type AutoResumeControls,
+} from "@/lib/sessionAutoResume";
+import {
+  completePairedMachineCodeExchange,
+  isRemoteAuthRelayCli,
+  reportPairedMachineUnauthenticated,
+} from "@/lib/remoteAuthRelay";
+import { liveMachineClient } from "@/lib/machineCatalog";
+import { InlineSignInAction, type InlineSignInState } from "@/components/session/InlineSignInAction";
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
@@ -166,6 +188,8 @@ interface TurnProps {
   retryInNewChatUnavailable?: string;
   /** How to sign the agent in again, offered on a signed-out turn's card. */
   signIn?: FailureSignIn;
+  /** Active usage-limit auto-resume countdown and controls for this turn. */
+  autoResume?: AutoResumeControls | null;
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
@@ -219,6 +243,7 @@ function TurnBody({
   secondOpinionUnavailable,
   retryInNewChatUnavailable,
   signIn,
+  autoResume,
   webLinksOnly = false,
   highlighted = false,
   compactBottom = false,
@@ -818,6 +843,9 @@ function TurnBody({
         <FailureCard
           turn={turn}
           failure={failure}
+          sessionId={sessionId}
+          tabId={tabId}
+          agent={agent}
           linkContext={linkContext}
           onRetry={onRetry}
           onRetryInNewChat={onRetryInNewChat}
@@ -826,6 +854,7 @@ function TurnBody({
           consecutiveInvalidRequestCount={consecutiveInvalidRequestCount}
           retryInNewChatUnavailable={retryInNewChatUnavailable}
           signIn={signIn}
+          autoResume={autoResume}
         />
       )}
 
@@ -938,8 +967,18 @@ export function countConsecutiveInvalidRequestFailures(
  * the organization's agent logins), or, for someone who may not, a note saying who can.
  */
 export interface FailureSignIn {
-  label: string;
-  onSignIn?: () => void;
+  label?: string;
+  onSignIn?: () => void | Promise<void>;
+  /** 1-click inline re-auth + retry without losing chat context. */
+  onSignInAndRetry?: () => void | Promise<void>;
+  /** Target is a remote machine: invoke the pluggable remote auth-relay hook. */
+  remote?: boolean;
+  harness?: string;
+  machineId?: string;
+  onRemoteAuthRelay?: RemoteAuthRelayHandler;
+  /** Optional live headless OAuth / device-code status rendered inline on the card. */
+  inlineSignIn?: InlineSignInState | null;
+  pending?: boolean;
   note?: string;
   disabledReason?: string;
 }
@@ -951,6 +990,9 @@ export interface FailureSignIn {
 function FailureCard({
   turn,
   failure,
+  sessionId,
+  tabId,
+  agent,
   linkContext,
   onRetry,
   onRetryInNewChat,
@@ -959,9 +1001,13 @@ function FailureCard({
   consecutiveInvalidRequestCount,
   retryInNewChatUnavailable,
   signIn,
+  autoResume,
 }: {
   turn: Turn;
   failure: Failure;
+  sessionId: string;
+  tabId?: string;
+  agent?: { id: string; name: string };
   linkContext?: { sessionId: string; cwd: string };
   onRetry?: (seq: number) => void;
   onRetryInNewChat?: (turn: Turn) => void;
@@ -970,6 +1016,7 @@ function FailureCard({
   consecutiveInvalidRequestCount?: number;
   retryInNewChatUnavailable?: string;
   signIn?: FailureSignIn;
+  autoResume?: AutoResumeControls | null;
 }) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
@@ -978,33 +1025,200 @@ function FailureCard({
   const contextLimit = isContextLimitError(failure.text, failure.detail);
   const invalidRequest = !contextLimit && isInvalidRequestError(failure.text, failure.detail);
   const repeatedInvalidRequest = invalidRequest && (consecutiveInvalidRequestCount ?? 0) >= 2;
+  const authReason = !contextLimit && !invalidRequest ? midTurnAuthReason(failure.text, failure.detail) : null;
   const exposureReason = contextLimit
     ? "context_limit"
     : invalidRequest
       ? "invalid_request"
-      : classifyRecovery(failure.text);
+      : authReason
+        ? "signed_out"
+        : classifyRecovery(failure.text);
   useExposure({ reporter, surface: "error_row", present: true, reason: exposureReason, eventSeq: failure.seq, inView });
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => {
-    setRetrying(false);
-  }, [failure.seq, turn.key]);
-  const time = messageTime(turn.completed?.ts);
+  const [remoteAuthPending, setRemoteAuthPending] = useState(false);
+  const [remoteAuthResult, setRemoteAuthResult] = useState<RemoteAuthRelayResult | null>(null);
+  const [remoteExchangeCode, setRemoteExchangeCode] = useState("");
+  const [submittingRemoteCode, setSubmittingRemoteCode] = useState(false);
+  const remoteAuthOpRef = useRef(0);
+  const remoteAuthAbortRef = useRef<AbortController | null>(null);
   const seq = turn.prompt?.seq;
   const retry = onRetry && seq != null && !turn.prompt?.withdrawn ? () => {
     if (retrying) return;
     setRetrying(true);
     onRetry(seq);
   } : undefined;
+  const canRetry = Boolean(retry);
+  const incidentKey = `${sessionId ?? ""}:${tabId ?? ""}:${turn.key}:${failure.seq}:${canRetry ? "1" : "0"}`;
+  const activeIncidentRef = useRef(incidentKey);
+  activeIncidentRef.current = incidentKey;
+  const autoResumePending = isAutoResumePending(autoResume?.entry);
+  const [autoResumeNow, setAutoResumeNow] = useState(() => Date.now());
+  useEffect(() => {
+    remoteAuthOpRef.current += 1;
+    remoteAuthAbortRef.current?.abort();
+    remoteAuthAbortRef.current = null;
+    setRetrying(false);
+    setRemoteAuthPending(false);
+    setRemoteAuthResult(null);
+    setRemoteExchangeCode("");
+    setSubmittingRemoteCode(false);
+    return () => {
+      remoteAuthOpRef.current += 1;
+      remoteAuthAbortRef.current?.abort();
+      remoteAuthAbortRef.current = null;
+    };
+  }, [incidentKey]);
+  useEffect(() => {
+    if (!autoResumePending) return;
+    setAutoResumeNow(Date.now());
+    const id = window.setInterval(() => setAutoResumeNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoResumePending, autoResume?.entry.resumeAtMs]);
+  const time = messageTime(turn.completed?.ts);
   const fresh = onRetryInNewChat && turn.prompt ? () => onRetryInNewChat(turn) : undefined;
   const continueFresh = onContinueInNewChat ?? fresh;
   // Not offered here: the control stays, off, with why (#1289).
   const freshOff = !fresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
   const continueFreshOff = !continueFresh && turn.prompt ? (retryInNewChatUnavailable ?? null) : null;
-  // Signed out, retrying only fails again: the way to sign in comes first.
-  const signedOut = !contextLimit && !invalidRequest && classifyRecovery(failure.text) === "signed_out" ? signIn : undefined;
+  // Signed out or mid-turn 401/token_expired/authentication_failed: sign in & retry comes first.
+  const signedOut = authReason ? signIn : undefined;
+  useEffect(() => {
+    if (!authReason || !signedOut?.remote || !signedOut.machineId) return;
+    const cli = signedOut.harness ?? agent?.id ?? "";
+    if (!isRemoteAuthRelayCli(cli)) return;
+    reportPairedMachineUnauthenticated({
+      machineId: signedOut.machineId,
+      machineName: signedOut.machineId,
+      cli,
+      reason: failure.text,
+    });
+  }, [authReason, signedOut?.remote, signedOut?.machineId, signedOut?.harness, agent?.id, failure.text]);
+  const canInvokeSignIn = !!(signedOut && (signedOut.onSignInAndRetry || signedOut.onSignIn || signedOut.remote));
+  const signInLabel = signedOut?.label ?? "Sign in & retry";
+  const handleSignInClick = () => {
+    if (!signedOut || signedOut.disabledReason || signedOut.pending || remoteAuthPending) return;
+    if (signedOut.remote && authReason) {
+      const opId = remoteAuthOpRef.current + 1;
+      remoteAuthOpRef.current = opId;
+      remoteAuthAbortRef.current?.abort();
+      const abortController = new AbortController();
+      remoteAuthAbortRef.current = abortController;
+      const boundIncident = incidentKey;
+      setRemoteAuthPending(true);
+      setRemoteAuthResult(null);
+      const relay = signedOut.onRemoteAuthRelay ?? invokeRemoteAuthRelay;
+      void relay({
+        sessionId,
+        tabId,
+        harness: signedOut.harness ?? agent?.id ?? "agent",
+        machineId: signedOut.machineId,
+        reason: authReason,
+        errorText: failure.text,
+        signal: abortController.signal,
+        onProgress: (update) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
+          setRemoteAuthResult({
+            status: "pending",
+            attemptId: update.attemptId,
+            verificationUrl: update.verificationUrl,
+            userCode: update.userCode,
+            message: update.message,
+          });
+        },
+      })
+        .then((result) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
+          setRemoteAuthResult(result);
+          if (result.status === "authenticated") {
+            retry?.();
+          }
+        })
+        .catch((err) => {
+          if (
+            abortController.signal.aborted ||
+            remoteAuthOpRef.current !== opId ||
+            activeIncidentRef.current !== boundIncident
+          ) {
+            return;
+          }
+          setRemoteAuthResult({
+            status: "failed",
+            message: errorMessage(err),
+          });
+        })
+        .finally(() => {
+          if (remoteAuthOpRef.current === opId) {
+            setRemoteAuthPending(false);
+          }
+        });
+      return;
+    }
+    if (signedOut.onSignInAndRetry) {
+      void signedOut.onSignInAndRetry();
+      return;
+    }
+    void signedOut.onSignIn?.();
+  };
+  const handleSubmitRemoteExchangeCode = async () => {
+    const attemptId = remoteAuthResult?.attemptId;
+    const code = remoteExchangeCode.trim();
+    const machineId = signedOut?.machineId;
+    const cli = signedOut?.harness ?? agent?.id ?? "";
+    if (!attemptId || !code || !machineId || !isRemoteAuthRelayCli(cli)) return;
+    const client = liveMachineClient(machineId);
+    if (!client) {
+      setRemoteAuthResult({ status: "failed", message: "Paired machine is not connected right now." });
+      return;
+    }
+    const opId = remoteAuthOpRef.current;
+    const boundIncident = incidentKey;
+    setSubmittingRemoteCode(true);
+    try {
+      const done = await completePairedMachineCodeExchange(client, {
+        machineId,
+        cli,
+        attemptId,
+        exchangeResponse: code,
+      });
+      if (remoteAuthOpRef.current !== opId || activeIncidentRef.current !== boundIncident) return;
+      if (done.phase === "completed") {
+        setRemoteExchangeCode("");
+        setRemoteAuthResult({ status: "authenticated" });
+        retry?.();
+      } else {
+        setRemoteAuthResult({ status: "failed", message: `Remote sign-in did not complete (${done.phase}).` });
+      }
+    } catch (err) {
+      if (remoteAuthOpRef.current !== opId || activeIncidentRef.current !== boundIncident) return;
+      setRemoteAuthResult({ status: "failed", message: errorMessage(err) });
+    } finally {
+      if (remoteAuthOpRef.current === opId) setSubmittingRemoteCode(false);
+    }
+  };
+  const showAutoResumeChip =
+    !!autoResume &&
+    (isAutoResumePending(autoResume.entry) ||
+      autoResume.entry.status === "dispatching" ||
+      autoResume.entry.status === "exhausted");
+  const autoResumeCountdown =
+    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
+      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
+      : null;
   const hasActions = contextLimit || invalidRequest
     ? !!(onCompact || continueFresh || continueFreshOff || retry)
-    : !!(signedOut?.onSignIn || retry || fresh || freshOff);
+    : !!(canInvokeSignIn || retry || fresh || freshOff);
   const invalidRequestRawDetail = failure.detail || (failure.text.trim() !== INVALID_REQUEST_MESSAGE ? failure.text : undefined);
   return (
     <div
@@ -1015,6 +1229,7 @@ function FailureCard({
       data-context-limit={contextLimit || undefined}
       data-invalid-request={invalidRequest || undefined}
       data-repeated-invalid-request={repeatedInvalidRequest || undefined}
+      data-mid-turn-auth={authReason || undefined}
     >
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
@@ -1045,8 +1260,119 @@ function FailureCard({
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
           {invalidRequest && invalidRequestRawDetail && <AgentSaid text={invalidRequestRawDetail} searchPart="failure-detail" />}
           {!contextLimit && !invalidRequest && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
-          {signedOut?.note && !signedOut.onSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
-          {signedOut?.onSignIn && signedOut.disabledReason && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.disabledReason}</p>}
+          {signedOut?.note && !canInvokeSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
+          {canInvokeSignIn && signedOut?.disabledReason && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.disabledReason}</p>}
+          {signedOut?.inlineSignIn && <InlineSignInAction state={signedOut.inlineSignIn} />}
+          {(remoteAuthPending || remoteAuthResult) && (
+            <div
+              role={remoteAuthResult?.status === "failed" ? "alert" : "status"}
+              data-testid="turn-failure-remote-auth-status"
+              className="mt-2 rounded-control border border-border-control bg-popover px-3 py-2 text-xs text-foreground"
+            >
+              {remoteAuthPending && !remoteAuthResult
+                ? "Starting remote sign-in relay…"
+                : remoteAuthResult?.status === "authenticated"
+                  ? "Remote sign-in verified. Retrying turn…"
+                  : remoteAuthResult?.status === "pending"
+                    ? (
+                      <div className="space-y-1.5">
+                        <p>{remoteAuthResult.message ?? "Finish signing in in your browser to resume this remote turn."}</p>
+                        {remoteAuthResult.userCode && (
+                          <code className="inline-block rounded-control border border-border-control bg-well px-2 py-0.5 font-mono text-xs">
+                            {remoteAuthResult.userCode}
+                          </code>
+                        )}
+                        {remoteAuthResult.verificationUrl && (
+                          <p className="truncate font-mono text-2xs text-muted-foreground">
+                            {remoteAuthResult.verificationUrl}
+                          </p>
+                        )}
+                        {remoteAuthResult.attemptId && !remoteAuthPending && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="turn-failure-remote-code-exchange">
+                            <input
+                              type="text"
+                              value={remoteExchangeCode}
+                              onChange={(e) => setRemoteExchangeCode(e.target.value)}
+                              placeholder="Paste authorization code"
+                              aria-label="Remote authorization code"
+                              className="min-w-0 flex-1 rounded-control border border-border-control bg-background px-2 py-1 text-xs text-foreground"
+                            />
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={!remoteExchangeCode.trim() || submittingRemoteCode}
+                              onClick={() => void handleSubmitRemoteExchangeCode()}
+                            >
+                              {submittingRemoteCode ? "Verifying…" : "Complete & retry"}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )
+                    : (remoteAuthResult?.message ?? "Remote sign-in did not complete.")}
+            </div>
+          )}
+          {showAutoResumeChip && autoResume && (
+            <div
+              role="status"
+              data-testid="turn-failure-auto-resume"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-border-control bg-popover px-2.5 py-2 text-xs text-foreground"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
+                <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                {autoResume.entry.status === "dispatching"
+                  ? "Auto-resuming now…"
+                  : autoResume.entry.status === "exhausted"
+                    ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
+                    : autoResume.entry.status === "snoozed"
+                      ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
+                      : `Auto-resuming in ${autoResumeCountdown}`}
+              </span>
+              {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
+                <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
+              )}
+              {isAutoResumePending(autoResume.entry) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {autoResume.onSnooze && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={autoResume.busy}
+                      data-testid="turn-auto-resume-snooze"
+                      onClick={() => void autoResume.onSnooze?.()}
+                    >
+                      Snooze 15m
+                    </Button>
+                  )}
+                  {autoResume.onCancel && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={autoResume.busy}
+                      data-testid="turn-auto-resume-cancel"
+                      onClick={() => void autoResume.onCancel?.()}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                  {autoResume.onSwitchAccount && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={autoResume.busy}
+                      data-testid="turn-auto-resume-switch-account"
+                      onClick={() => autoResume.onSwitchAccount?.()}
+                    >
+                      {autoResume.switchAccountLabel ?? "Switch account"}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
       </div>
@@ -1111,12 +1437,12 @@ function FailureCard({
             )
           ) : (
             <>
-              {signedOut?.onSignIn && (signedOut.disabledReason ? (
+              {canInvokeSignIn && (signedOut?.disabledReason ? (
                 <span title={signedOut.disabledReason} data-testid="turn-failure-sign-in-unavailable">
-                  <Button size="xs" disabled aria-label={`${signedOut.label}: ${signedOut.disabledReason}`} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+                  <Button size="xs" disabled aria-label={`${signInLabel}: ${signedOut.disabledReason}`} data-testid="turn-failure-sign-in">{signInLabel}</Button>
                 </span>
               ) : (
-                <Button size="xs" onClick={signedOut.onSignIn} data-testid="turn-failure-sign-in">{signedOut.label}</Button>
+                <Button size="xs" disabled={signedOut?.pending || remoteAuthPending} onClick={handleSignInClick} data-testid="turn-failure-sign-in">{signInLabel}</Button>
               ))}
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
               {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}

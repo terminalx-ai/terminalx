@@ -1,6 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { getPrefs, setPrefs } from "@/lib/prefs";
+import { resetQuickSetupForTests } from "@/lib/quickSetup";
 import { EmptyView } from "./EmptyView";
 import { WelcomeScreen } from "./WelcomeScreen";
 
@@ -38,6 +40,8 @@ vi.mock("@/lib/sessions", async (importOriginal) => {
 beforeEach(() => {
   mocks.store.sessions = [];
   mocks.store.projects = [];
+  resetQuickSetupForTests();
+  setPrefs({ onboardingStatus: "pending" });
 });
 afterEach(cleanup);
 
@@ -66,4 +70,31 @@ it("shows Add project in the tray pill when no projects exist yet", () => {
   expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
   expect(screen.getByTestId("agent-menu")).toBeTruthy();
   expect(screen.getByTestId("new-session-create")).toBeTruthy();
+});
+
+it("shows a skippable first-run Quick Setup banner when pending with no projects, and never nags after dismissal", () => {
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  expect(screen.getByTestId("welcome-quick-setup-banner")).toBeTruthy();
+
+  fireEvent.click(screen.getByTestId("welcome-dismiss-quick-setup"));
+  expect(getPrefs().onboardingStatus).toBe("dismissed");
+  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
+});
+
+it("never nags returning users who already have projects or completed onboarding", () => {
+  mocks.store.projects = [{ path: "/tmp/demo-workspace", name: "demo-workspace", kind: "git" }];
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
+
+  cleanup();
+  mocks.store.projects = [];
+  setPrefs({ onboardingStatus: "completed" });
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
+});
+
+it("opens QuickSetupFlow directly when clicking Quick setup in the first-run banner", () => {
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  fireEvent.click(screen.getByTestId("welcome-open-quick-setup"));
+  expect(screen.getByTestId("quick-setup-dialog")).toBeTruthy();
 });

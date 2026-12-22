@@ -1078,6 +1078,12 @@ impl WorkspaceGit {
         }
     }
 
+    /// Resolve the repository checkout directory named by `params["repo"]`
+    /// (or the workspace's sole repository) using `git/1` containment rules.
+    pub(crate) fn repo_dir(&self, params: &Value) -> Result<PathBuf, RpcError> {
+        self.repo(params).map(|repo| repo.dir)
+    }
+
     /// The repository a call names, or the only one there is.
     fn repo(&self, params: &Value) -> Result<Repo, RpcError> {
         // A named machine checkout is resolved against the full registration

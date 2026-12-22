@@ -11,6 +11,7 @@ import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { sanitizeRemoteTurn } from "./remoteTurn";
 import { countConsecutiveInvalidRequestFailures, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import type { AutoResumeControls } from "@/lib/sessionAutoResume";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
 import { parseTurnAnchorHash, TurnLinkContext, type EditablePromptFile } from "./MessageActions";
@@ -157,6 +158,7 @@ export const Chat = memo(function Chat({
   onRetryInNewChat,
   onContinueInNewChat,
   signIn,
+  autoResume,
   onRetry,
   onCompact,
   unavailable,
@@ -254,6 +256,8 @@ export const Chat = memo(function Chat({
   onContinueInNewChat?: () => void;
   /** How to sign the agent in again, offered on the last turn's card when it failed signed out. */
   signIn?: FailureSignIn;
+  /** Active usage-limit auto-resume state and controls for the latest failed turn. */
+  autoResume?: AutoResumeControls | null;
   /**
    * Send a failed turn's prompt again, as a new message. Not tied to `live`: a turn that failed with no recovery
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
@@ -986,6 +990,7 @@ export const Chat = memo(function Chat({
                 secondOpinionUnavailable={unavailable?.secondOpinion}
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 signIn={isLast && !sending ? signIn : undefined}
+                autoResume={isLast && !sending ? autoResume : undefined}
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}

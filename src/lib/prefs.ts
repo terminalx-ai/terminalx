@@ -50,6 +50,7 @@ export type SidebarLastActivity = "any" | "7d" | "14d" | "21d";
 export type SidebarEnvironmentFilter = "all" | "local" | "remote";
 export type ConversationWidth = "compact" | "default" | "wide" | "full";
 export type ContextQuotaIndicator = "off" | "menu" | "inline";
+export type OnboardingStatus = "pending" | "completed" | "dismissed";
 
 /** Effective sidebar grouping derived from `sidebarLayout` and `sidebarGroupBy`. */
 export function effectiveSidebarGroupBy(prefs: Pick<Prefs, "sidebarLayout" | "sidebarGroupBy">): SidebarGroupBy {
@@ -338,6 +339,8 @@ export interface Prefs {
   introSlides: boolean;
   introStep: number;
   introDone: boolean;
+  /** First-run 60-second Quick Setup status stored in settings.json so returning users are never nagged. */
+  onboardingStatus: OnboardingStatus;
 }
 
 const CLOUD_ISSUE_PIPELINES_VERSION = 1;
@@ -470,6 +473,7 @@ const DEFAULTS: Prefs = {
   introSlides: false,
   introStep: 0,
   introDone: false,
+  onboardingStatus: "pending",
 };
 
 const KEY = "raccoon.prefs";
@@ -651,6 +655,9 @@ function load(legacyOnly = false): Prefs {
       prefs.contextQuotaIndicator = "menu";
     }
     if (typeof prefs.screenReaderMode !== "boolean") prefs.screenReaderMode = false;
+    if (prefs.onboardingStatus !== "pending" && prefs.onboardingStatus !== "completed" && prefs.onboardingStatus !== "dismissed") {
+      prefs.onboardingStatus = "pending";
+    }
     prefs.fixErrorsInstructions = prefs.fixErrorsInstructions.slice(0, 8000);
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];

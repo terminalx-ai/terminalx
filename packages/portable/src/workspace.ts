@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -171,6 +171,13 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "antigravity.complete": "antigravity-login/1",
   "antigravity.cancel": "antigravity-login/1",
   "antigravity.signOut": "antigravity-login/1",
+  "auth.relayStart": "auth-relay/1",
+  "auth.relayCallback": "auth-relay/1",
+  "auth.relayStatus": "auth-relay/1",
+  "auth.relayCancel": "auth-relay/1",
+  "auth.grantKey": "auth-relay/1",
+  "auth.grantApply": "auth-relay/1",
+  "auth.grantRevoke": "auth-relay/1",
   "environment.report": "environment/1",
   "environment.cancel": "environment/1",
   "transfer.preview": "workspace-transfer/3",
@@ -215,6 +222,16 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "swarm.switchModel": "swarm/1",
   "swarm.getSticky": "swarm/1",
   "swarm.setSticky": "swarm/1",
+  "semanticReview.analyze": "semantic-review/1",
+  "semanticReview.postComment": "semantic-review/1",
+  "verifyPr.suggest": "verify-pr/1",
+  "verifyPr.run": "verify-pr/1",
+  "verifyPr.status": "verify-pr/1",
+  "verifyPr.cancel": "verify-pr/1",
+  "verifyPr.list": "verify-pr/1",
+  "automations.pendingReviews.list": "automation-reviews/1",
+  "automations.pendingReviews.approve": "automation-reviews/1",
+  "automations.pendingReviews.reject": "automation-reviews/1",
 };
 
 /**
@@ -229,7 +246,7 @@ export function agentPtyId(tabId: string): string {
 }
 
 /** Methods a machine serves per project: they name the project (docs/MACHINES.md "Project scoping"). */
-const PROJECT_SCOPED = /^(?:(fs|git)\.|transfer\.pack$)/;
+const PROJECT_SCOPED = /^(?:(fs|git|semanticReview|verifyPr)\.|transfer\.pack$)/;
 
 /** How much a caller may cost: only an interactive action may wake compute. */
 export type Activation = "cache-only" | "sync" | "connect" | "wake";
@@ -293,6 +310,11 @@ export const MUTATING_METHODS = new Set([
   "swarm.killWorker",
   "swarm.switchModel",
   "swarm.setSticky",
+  "semanticReview.postComment",
+  "verifyPr.run",
+  "verifyPr.cancel",
+  "automations.pendingReviews.approve",
+  "automations.pendingReviews.reject",
 ]);
 
 /** A person's collaboration role on a shared workspace (saas contract §21.1). */
@@ -1157,6 +1179,95 @@ export interface RuntimeAgentModel {
  * configuration, not of provider access.
  */
 export type RuntimeAgentSignIn = "signedIn" | "signedOut" | "unknown";
+
+/** Supported CLIs for zero-terminal paired SSH machine auth (`auth-relay/1`). */
+export type AuthRelayCli = "claude" | "codex" | "antigravity" | "gemini" | "opencode" | "copilot" | "kimi";
+
+export type AuthRelayFlow = "oauthLoopback" | "deviceCode" | "codeExchange";
+export type AuthRelayPhase = "waiting" | "relaying" | "completed" | "expired" | "cancelled" | "failed";
+
+/** Returned by `auth.relayStart` over E2EE RPC (never exposes remote localhost ports). */
+export interface AuthRelayStartResult {
+  attemptId: string;
+  cli: AuthRelayCli;
+  flow: AuthRelayFlow;
+  authorizeUrl: string;
+  callbackPath?: string | null;
+  remoteState?: string | null;
+  userCode?: string | null;
+  expiresInSeconds: number;
+}
+
+/** Validated callback payload sent by desktop to `auth.relayCallback` with restored remote state. */
+export interface AuthRelayCallbackParams {
+  attemptId: string;
+  callbackPath: string;
+  query: [string, string][];
+  restoredState?: string | null;
+  exchangeResponse?: string | null;
+}
+
+export interface AuthRelayCallbackResult {
+  attemptId: string;
+  phase: AuthRelayPhase;
+  statusCode?: number | null;
+}
+
+export interface AuthRelayStatusResult {
+  attemptId?: string | null;
+  cli?: AuthRelayCli | null;
+  phase: AuthRelayPhase;
+  error?: string | null;
+}
+
+/** Remote runtime's X25519 grant key info for opt-in ephemeral access-token lending (`auth.grantKey`). */
+export interface AuthGrantKeyResult {
+  v: number;
+  alg: string;
+  workspaceId: string;
+  runtimeGeneration: number;
+  grantPublicKeyB64: string;
+  keyThumbprint: string;
+  tmpfsAvailable: boolean;
+  maxTtlSeconds: number;
+}
+
+/** Sealed `X25519-HKDF-SHA256/A256GCM-KW/A256GCM` ephemeral grant envelope (`cloud_grants::SealedGrant`). */
+export interface SealedEphemeralGrant {
+  v: number;
+  alg: string;
+  header: {
+    workspaceId: string;
+    provider: string;
+    credentialId: string;
+    keyThumbprint: string;
+    epoch: number;
+    runtimeGeneration: number;
+    grantId: string;
+    issuedAt: number;
+    expiresAt: number;
+  };
+  ephemeralPublicKey: string;
+  wrapIv: string;
+  wrappedKey: string;
+  iv: string;
+  ciphertext: string;
+  tag: string;
+}
+
+export interface AuthGrantApplyResult {
+  provider: AuthRelayCli;
+  credentialId: string;
+  grantId: string;
+  epoch: number;
+  expiresAt: number;
+  tmpfsBacked: boolean;
+}
+
+export interface AuthGrantRevokeResult {
+  provider: AuthRelayCli;
+  revoked: boolean;
+}
 
 /** Live state of an in-flight `agy acp --login` flow on the workspace runtime (`antigravity-login/1`). */
 export interface RuntimeAntigravitySignInStatus {
@@ -2296,6 +2407,41 @@ export class WorkspaceRpcClient {
     return this.call<RuntimeAntigravitySignInStatus>("antigravity.signOut");
   }
 
+  /** `auth-relay/1`: start headless CLI sign-in on a paired machine and capture authorize URL + callback path + remote state. */
+  async authRelayStart(params: { cli: AuthRelayCli; accountId?: string }): Promise<AuthRelayStartResult> {
+    return this.call<AuthRelayStartResult>("auth.relayStart", params);
+  }
+
+  /** `auth-relay/1`: forward a desktop-validated OAuth callback (with original remote state restored) to the remote runtime. */
+  async authRelayCallback(params: AuthRelayCallbackParams): Promise<AuthRelayCallbackResult> {
+    return this.call<AuthRelayCallbackResult>("auth.relayCallback", { ...params });
+  }
+
+  /** `auth-relay/1`: poll the status of an in-flight remote auth relay attempt. */
+  async authRelayStatus(params: { attemptId?: string } = {}): Promise<AuthRelayStatusResult> {
+    return this.call<AuthRelayStatusResult>("auth.relayStatus", params);
+  }
+
+  /** `auth-relay/1`: cancel an active remote auth relay attempt. */
+  async authRelayCancel(attemptId: string): Promise<AuthRelayStatusResult> {
+    return this.call<AuthRelayStatusResult>("auth.relayCancel", { attemptId });
+  }
+
+  /** `auth-relay/1`: read the remote runtime's X25519 grant public key and tmpfs availability for opt-in grant lending. */
+  async authGrantKey(): Promise<AuthGrantKeyResult> {
+    return this.call<AuthGrantKeyResult>("auth.grantKey");
+  }
+
+  /** `auth-relay/1`: apply an opt-in short-lived sealed access-token grant into remote 0700 tmpfs. */
+  async authGrantApply(grant: SealedEphemeralGrant): Promise<AuthGrantApplyResult> {
+    return this.call<AuthGrantApplyResult>("auth.grantApply", { grant });
+  }
+
+  /** `auth-relay/1`: revoke an active lent ephemeral grant on the remote machine and wipe its tmpfs file. */
+  async authGrantRevoke(provider: AuthRelayCli): Promise<AuthGrantRevokeResult> {
+    return this.call<AuthGrantRevokeResult>("auth.grantRevoke", { provider });
+  }
+
   /**
    * `machine/4`: start an agent's install or sign-in in a terminal on the
    * machine (PRO-350). The command is the runtime's own; the terminal is
@@ -2631,6 +2777,100 @@ export class WorkspaceRpcClient {
         });
       }
     });
+  }
+
+  /** `semantic-review/1`: analyze a diff on the remote repository or from `rawDiff`. */
+  semanticReviewAnalyze<TReport = Record<string, unknown>>(params: {
+    baseRef?: string | null;
+    headRef?: string | null;
+    rawDiff?: string | null;
+    repo?: string | null;
+    checkout?: string | null;
+    projectId?: string;
+  } = {}): Promise<TReport> {
+    return this.call<TReport>("semanticReview.analyze", { ...params });
+  }
+
+  /** `semantic-review/1`: post an inline PR review comment on the remote repository (Driver/Manager). */
+  semanticReviewPostComment<TResult = Record<string, unknown>>(
+    params: {
+      prNumber: number;
+      commitSha: string;
+      filePath: string;
+      line: number;
+      side: "LEFT" | "RIGHT";
+      body: string;
+      repo?: string | null;
+      prRepo?: string | null;
+      checkout?: string | null;
+      projectId?: string;
+    },
+    clientRequestId?: string,
+  ): Promise<TResult> {
+    return this.mutate<TResult>("semanticReview.postComment", { ...params }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: suggest a verification plan on the remote runtime (Viewer+). */
+  verifyPrSuggest<TPlan = Record<string, unknown>>(params: {
+    targetRuntime?: string | null;
+    repo?: string | null;
+    projectId?: string;
+  } = {}): Promise<TPlan> {
+    return this.call<TPlan>("verifyPr.suggest", { ...params });
+  }
+
+  /** `verify-pr/1`: start a PR verification run on the remote runtime (Driver/Manager). */
+  verifyPrRun<TRecord = Record<string, unknown>>(
+    params: Record<string, unknown>,
+    clientRequestId?: string,
+  ): Promise<TRecord> {
+    return this.mutate<TRecord>("verifyPr.run", { ...params }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: read live status of a PR verification run (Viewer+). */
+  verifyPrStatus<TRecord = Record<string, unknown>>(runId: string): Promise<TRecord> {
+    return this.call<TRecord>("verifyPr.status", { runId });
+  }
+
+  /** `verify-pr/1`: cancel an active PR verification run (Driver/Manager). */
+  verifyPrCancel<TRecord = Record<string, unknown>>(
+    runId: string,
+    clientRequestId?: string,
+  ): Promise<TRecord> {
+    return this.mutate<TRecord>("verifyPr.cancel", { runId }, clientRequestId);
+  }
+
+  /** `verify-pr/1`: list PR verification runs scoped to the remote workspace (Viewer+). */
+  async verifyPrList<TSummary = Record<string, unknown>>(params: {
+    repoSlug?: string | null;
+    prNumber?: number | null;
+    projectId?: string;
+  } = {}): Promise<TSummary[]> {
+    const res = await this.call<TSummary[] | { runs: TSummary[] }>("verifyPr.list", { ...params });
+    return Array.isArray(res) ? res : res.runs;
+  }
+
+  /** `automation-reviews/1`: list pending ReviewBeforeSend events on the remote runtime (Viewer+). */
+  listAutomationPendingReviews<TResponse = Record<string, unknown>>(params: {
+    automationId?: string;
+  } = {}): Promise<TResponse> {
+    return this.call<TResponse>("automations.pendingReviews.list", { ...params });
+  }
+
+  /** `automation-reviews/1`: approve a pending ReviewBeforeSend event with optimistic concurrency (Manager only). */
+  approveAutomationPendingReview<TReview = Record<string, unknown>>(
+    params: { automationId: string; reviewId: string; expectedVersion: string },
+    clientRequestId?: string,
+  ): Promise<{ review: TReview }> {
+    return this.mutate<{ review: TReview }>("automations.pendingReviews.approve", { ...params }, clientRequestId);
+  }
+
+  /** `automation-reviews/1`: reject a pending ReviewBeforeSend event with optimistic concurrency (Manager only). */
+  rejectAutomationPendingReview(
+    params: { automationId: string; reviewId: string; expectedVersion: string },
+    clientRequestId?: string,
+  ): Promise<{ rejected: boolean }> {
+    return this.mutate<{ rejected: boolean }>("automations.pendingReviews.reject", { ...params }, clientRequestId);
   }
 
   /** `machine.updateStatus` (`machine/3`): how the machine updates, what it could update to, and what an update would stop. `refresh` checks for a release now. */

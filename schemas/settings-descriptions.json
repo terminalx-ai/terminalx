@@ -127,6 +127,7 @@
   "preferences.mentionNotifications": "When a teammate @mentions you in a shared session.",
   "preferences.mode": "System follows macOS and switches with it.",
   "preferences.nameBranchesFromFirstMessage": "After the first message, ask a small model to rename unpushed placeholder branches. Off by default to protect agent quota.",
+  "preferences.onboardingStatus": "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
   "preferences.openPrIn": "Where clicking a pull request opens it externally: GitHub, Linear, or Graphite.",
   "preferences.optionAsMeta": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",
   "preferences.organizationDisplay": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",

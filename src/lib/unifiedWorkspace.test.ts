@@ -13,8 +13,13 @@ import {
   createCloudViewBridge,
   createLocalWorkspaceTransport,
   createRemoteWorkspaceTransport,
+  getSwarmStickyUnified,
+  hasUnifiedCapability,
   mapLegacyConnectionState,
   mapUnifiedMethodToLegacy,
+  resolveUnifiedRpcClient,
+  resolveWorkspaceTargetFromKey,
+  setSwarmStickyUnified,
   useUnifiedSessionStream,
   useUnifiedWorkspaceClient,
   type LegacyCloudClientLike,
@@ -546,5 +551,84 @@ describe("unifiedWorkspace transports, cloud bridge, and React hooks", () => {
 
     unmount();
     await waitFor(() => expect(activeClient.isClosed).toBe(true));
+  });
+
+  it("parses target keys and routes parity namespaces + swarm sticky config across SSH and Cloud transports", async () => {
+    expect(resolveWorkspaceTargetFromKey("cloud:org-7:ws-42:sess-9")).toEqual({
+      kind: "cloud",
+      organizationId: "org-7",
+      workspaceId: "ws-42",
+    });
+    expect(resolveWorkspaceTargetFromKey("machine:studio-1:proj-8:sess-2")).toEqual({
+      kind: "machine",
+      machineId: "studio-1",
+      projectId: "proj-8",
+    });
+    expect(resolveWorkspaceTargetFromKey("local:/repos/app")).toEqual({
+      kind: "local",
+    });
+
+    const recorded: { method: string; params: Record<string, unknown> }[] = [];
+    const legacyClient: LegacyCloudClientLike = {
+      hasCapability: (cap) =>
+        ["swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1"].includes(cap),
+      call: (async (method: string, params?: Record<string, unknown>) => {
+        recorded.push({ method, params: params ?? {} });
+        if (method === "swarm.getSticky") return { scopeKey: "sess-1", config: { enabled: true, workers: 3 } };
+        if (method === "swarm.setSticky") return { scopeKey: "sess-1", config: { enabled: true, workers: 4 } };
+        if (method === "semanticReview.analyze") return { version: 1, summary: { totalFiles: 1 } };
+        if (method === "verifyPr.list") return { runs: [{ runId: "vpr-1" }] };
+        if (method === "automations.pendingReviews.reject") return { rejected: true };
+        return {};
+      }) as LegacyCloudClientLike["call"],
+      onState: () => () => {},
+      onNotification: () => () => {},
+    };
+
+    const ctx = await resolveUnifiedRpcClient({
+      client: legacyClient,
+      targetKey: "machine:studio-1:proj-8|packages/app",
+    });
+    expect(ctx.isRemote).toBe(true);
+    expect(ctx.projectId).toBe("proj-8");
+    expect(ctx.repo).toBe("packages/app");
+    expect(ctx.hasCapability("swarm/1")).toBe(true);
+    expect(ctx.hasCapability("semantic-review/1")).toBe(true);
+    expect(ctx.hasCapability("verify-pr/1")).toBe(true);
+    expect(ctx.hasCapability("automation-reviews/1")).toBe(true);
+    expect(hasUnifiedCapability(ctx.client, "verify-pr/1")).toBe(true);
+
+    const sticky = await getSwarmStickyUnified("sess-1", { client: legacyClient });
+    expect(sticky).toEqual({ enabled: true, workers: 3 });
+
+    const updated = await setSwarmStickyUnified("sess-1", { patch: { workers: 4 } }, { client: legacyClient });
+    expect(updated).toEqual({ enabled: true, workers: 4 });
+
+    const analysis = await ctx.client!.semanticReview.analyze({ baseRef: "main" });
+    expect(analysis).toMatchObject({ version: 1 });
+    const runs = await ctx.client!.verifyPr.list({ prNumber: 5 });
+    expect(runs).toEqual([{ runId: "vpr-1" }]);
+    const rejected = await ctx.client!.automations.pendingReviews.reject({
+      automationId: "auto-1",
+      reviewId: "pr:5",
+      expectedVersion: "v2",
+    });
+    expect(rejected).toBe(true);
+
+    // Mutating remote calls always carry a clientRequestId.
+    const setStickyCall = recorded.find((r) => r.method === "swarm.setSticky");
+    expect(typeof setStickyCall?.params.clientRequestId).toBe("string");
+    const rejectCall = recorded.find((r) => r.method === "automations.pendingReviews.reject");
+    expect(typeof rejectCall?.params.clientRequestId).toBe("string");
+
+    // Older remote client without swarm/1 returns null gracefully for sticky config.
+    const oldClient: LegacyCloudClientLike = {
+      hasCapability: () => false,
+      call: vi.fn() as LegacyCloudClientLike["call"],
+      onState: () => () => {},
+      onNotification: () => () => {},
+    };
+    expect(await getSwarmStickyUnified("sess-1", { client: oldClient })).toBeNull();
+    expect(await setSwarmStickyUnified("sess-1", { patch: { enabled: true } }, { client: oldClient })).toBeNull();
   });
 });

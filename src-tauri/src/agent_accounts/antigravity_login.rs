@@ -2,9 +2,8 @@
 //! 4-method instance auth configuration (`oauth-personal`, `oauth-business`,
 //! `gemini-api-key`, `agent-platform`).
 //!
-//! Strictly honors Antigravity's TOS by following T3 Code's official website
-//! code-exchange flow (`antigravityAuthSupport.ts:602-671`, MIT) and Orca's
-//! `antigravity-chat-sign-in.ts` (MIT):
+//! Strictly honors Antigravity's TOS by following the official website
+//! OAuth code-exchange flow:
 //! - `agy acp --login` generates an official Google OAuth URL redirecting to
 //!   `https://antigravity.google/oauth-callback`.
 //! - The user completes sign-in on Google / Antigravity's official website and
@@ -245,40 +244,111 @@ pub fn cli_available() -> bool {
     resolve_provider_binary(&ProviderKind::Antigravity, None).is_some()
 }
 
-/// Whether an isolated profile slot already holds saved `agy` OAuth credentials
-/// on disk (written by `agy acp --login` with `AGY_ACP_FORCE_FILE_STORAGE=1`).
-pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
-    let profile_dir = default_antigravity_profile_dir(normalized_key(account_key));
-    has_oauth_credentials_in_dir(&profile_dir)
+/// Canonical Antigravity OAuth credential filenames inside TerminalX's isolated
+/// per-account Antigravity profile directory.
+pub const OAUTH_CREDENTIAL_FILES: &[&str] = &[
+    "antigravity-acp/antigravity-oauth-token",
+    "antigravity-acp/oauth_creds.json",
+    "antigravity-cli/antigravity-oauth-token",
+    "oauth_creds.json",
+    "credentials.json",
+];
+
+/// Antigravity-exclusive OAuth credential filenames under the shared host `~/.gemini/`
+/// directory. Deliberately excludes `~/.gemini/oauth_creds.json` and
+/// `~/.gemini/credentials.json` so Gemini CLI's own login can never trigger false
+/// Antigravity readiness or be destroyed by Antigravity sign-out.
+pub const HOST_ANTIGRAVITY_OAUTH_FILES: &[&str] = &[
+    "antigravity-acp/antigravity-oauth-token",
+    "antigravity-acp/oauth_creds.json",
+    "antigravity-cli/antigravity-oauth-token",
+];
+
+/// Shared authentication-method-aware profile resolver matching
+/// `structured_chat/acp/dialects/antigravity.rs`: non-local slots and
+/// explicit non-personal auth methods (`oauth-business`, API key, Vertex)
+/// use an isolated per-account profile; local `oauth-personal` uses host `~/.gemini`.
+pub fn uses_isolated_profile(account_key: &str, auth_method: &str) -> bool {
+    normalized_key(account_key) != "local"
+        || matches!(
+            auth_method,
+            "gemini-api-key" | "agent-platform" | "oauth-business"
+        )
 }
 
-fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path) -> bool {
-    [
-        "antigravity-acp/oauth_creds.json",
-        "oauth_creds.json",
-        "credentials.json",
-    ]
-    .iter()
-    .any(|rel| {
+/// Whether the Antigravity profile slot already holds saved `agy` OAuth credentials
+/// on disk at the exact credential location selected for its active `auth_method`.
+pub fn has_saved_oauth_credentials(account_key: &str) -> bool {
+    let key = normalized_key(account_key);
+    let cfg = load_auth_config(key);
+    if uses_isolated_profile(key, cfg.auth_method.as_str()) {
+        let profile_dir = default_antigravity_profile_dir(key);
+        has_oauth_credentials_in_dir(&profile_dir, OAUTH_CREDENTIAL_FILES)
+    } else if let Some(home) = dirs::home_dir() {
+        has_oauth_credentials_in_dir(&home.join(".gemini"), HOST_ANTIGRAVITY_OAUTH_FILES)
+    } else {
+        false
+    }
+}
+
+fn has_oauth_credentials_in_dir(profile_dir: &std::path::Path, files: &[&str]) -> bool {
+    files.iter().any(|rel| {
         let path = profile_dir.join(rel);
         std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 2)
     })
 }
 
+/// Process-wide lock serializing Antigravity OAuth credential cleanup in `sign_out`
+/// with isolated usage-home token staging in `status/usage/antigravity.rs`.
+pub(crate) fn profile_credential_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn remove_file_if_present(path: &std::path::Path, label: &str) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(anyhow::Error::new(err)
+            .context(format!("remove {label} {}", path.display()))),
+    }
+}
+
 /// Sign out of Antigravity for `account_key`: cancels any active login flow,
-/// removes saved profile OAuth credentials if isolated, and clears cached models.
+/// removes saved OAuth credentials from the exact credential store selected by
+/// the active `auth_method` (either isolated profile + staged usage token, or
+/// host `~/.gemini` for local personal OAuth), propagates all non-NotFound
+/// filesystem errors, and clears cached models.
 pub fn sign_out(account_key: &str) -> anyhow::Result<AntigravitySignInStatus> {
     let key = normalized_key(account_key);
     let _ = cancel_sign_in();
-    let profile_dir = default_antigravity_profile_dir(key);
-    for rel in [
-        "antigravity-acp/oauth_creds.json",
-        "oauth_creds.json",
-        "credentials.json",
-    ] {
-        let p = profile_dir.join(rel);
-        if p.is_file() {
-            let _ = std::fs::remove_file(p);
+    let cfg = load_auth_config(key);
+    {
+        let _cred_guard = profile_credential_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if uses_isolated_profile(key, cfg.auth_method.as_str()) {
+            let profile_dir = default_antigravity_profile_dir(key);
+            for rel in OAUTH_CREDENTIAL_FILES {
+                let p = profile_dir.join(rel);
+                remove_file_if_present(&p, "Antigravity OAuth credential")?;
+            }
+            // Also remove any staged usage-reader OAuth token copy under `usage-home`.
+            let staged_token = profile_dir
+                .join("usage-home")
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token");
+            remove_file_if_present(&staged_token, "staged Antigravity usage OAuth token")?;
+        } else {
+            let home = dirs::home_dir().ok_or_else(|| {
+                anyhow::anyhow!("cannot determine home directory to remove Antigravity OAuth credentials")
+            })?;
+            let host_gemini_dir = home.join(".gemini");
+            for rel in HOST_ANTIGRAVITY_OAUTH_FILES {
+                let p = host_gemini_dir.join(rel);
+                remove_file_if_present(&p, "Antigravity host OAuth credential")?;
+            }
         }
     }
     invalidate_cache(&ProviderKind::Antigravity);
@@ -540,11 +610,16 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
         // rather than silently launching an uncontrolled host browser.
         .env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
 
-    if key != "local" {
+    let cfg = load_auth_config(&key);
+    if uses_isolated_profile(&key, cfg.auth_method.as_str()) {
         let profile_dir = default_antigravity_profile_dir(&key);
         std::fs::create_dir_all(&profile_dir)?;
         cmd.env("GEMINI_HOME", &profile_dir)
             .env("AGY_ACP_FORCE_FILE_STORAGE", "1");
+    } else {
+        // Match `structured_chat/acp/dialects/antigravity.rs`, which scrubs inherited
+        // `GEMINI_HOME` so local personal OAuth login, launch, and readiness all target host `~/.gemini`.
+        cmd.env_remove("GEMINI_HOME");
     }
 
     let mut child = cmd.spawn()?;
@@ -612,7 +687,19 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
     let _ = thread::Builder::new()
         .name("tx-agy-login-wait".into())
         .spawn(move || {
-            let exit = child_arc.lock().ok().and_then(|mut c| c.wait().ok());
+            // Poll with `try_wait()` under short-lived lock acquisition so concurrent
+            // cancellation can acquire `child_arc` immediately to kill a hung CLI.
+            let exit = loop {
+                let poll = match child_arc.lock() {
+                    Ok(mut c) => c.try_wait().ok(),
+                    Err(_) => break None,
+                };
+                match poll {
+                    Some(Some(status)) => break Some(status),
+                    Some(None) => thread::sleep(std::time::Duration::from_millis(100)),
+                    None => break None,
+                }
+            };
             let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
             if mgr.status.flow_id.as_deref() == Some(fid_wait.as_str())
                 && !matches!(mgr.status.phase.as_str(), "cancelled" | "signed_in" | "failed")
@@ -634,6 +721,42 @@ pub fn start_sign_in(account_key: &str) -> anyhow::Result<AntigravitySignInStatu
         });
 
     Ok(status)
+}
+
+/// Start an `agy acp --login` flow for `auth-relay/1` and wait up to `wait`
+/// for the CLI to emit its validated Google/Antigravity authorization URL.
+pub fn start_sign_in_for_relay(
+    account_key: &str,
+    wait: std::time::Duration,
+) -> anyhow::Result<(String, ParsedAuthorizationUrl)> {
+    let started = start_sign_in(account_key)?;
+    let flow_id = started
+        .flow_id
+        .ok_or_else(|| anyhow::anyhow!("Antigravity sign-in did not produce a flow id."))?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        {
+            let mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = mgr.active.as_ref().filter(|a| a.flow_id == flow_id) {
+                if let Some(parsed) = active.pending_auth.clone() {
+                    return Ok((flow_id, parsed));
+                }
+            }
+            if matches!(mgr.status.phase.as_str(), "failed" | "cancelled") {
+                let msg = mgr
+                    .status
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Antigravity sign-in did not emit an authorize URL.".into());
+                anyhow::bail!("{msg}");
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = cancel_sign_in_flow(&flow_id);
+            anyhow::bail!("Antigravity sign-in timed out before emitting an authorize URL.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Submit the pasted verification code or `https://antigravity.google/oauth-callback`
@@ -664,20 +787,76 @@ pub fn complete_sign_in(flow_id: &str, pasted: &str) -> anyhow::Result<Antigravi
     Ok(mgr.status.clone())
 }
 
+/// Read the Antigravity sign-in flow status only if it belongs to `flow_id`.
+pub fn sign_in_status_for_flow(flow_id: &str) -> Option<AntigravitySignInStatus> {
+    let mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+    let matches_active = mgr
+        .active
+        .as_ref()
+        .is_some_and(|a| a.flow_id == flow_id);
+    if matches_active || mgr.status.flow_id.as_deref() == Some(flow_id) {
+        Some(mgr.status.clone())
+    } else {
+        None
+    }
+}
+
+fn terminate_active_child(active: ActiveFlow) {
+    let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Ok(mut child) = active.child.lock() {
+        let _ = child.kill();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+    }
+}
+
+/// Cancel only the specific Antigravity sign-in flow `flow_id`, never terminating
+/// a newer replacement login flow started concurrently or afterward.
+pub fn cancel_sign_in_flow(flow_id: &str) -> bool {
+    let taken = {
+        let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+        let matches_active = mgr
+            .active
+            .as_ref()
+            .is_some_and(|a| a.flow_id == flow_id);
+        if !matches_active {
+            return false;
+        }
+        let active = mgr.active.take();
+        if active.is_some() {
+            mgr.status.phase = "cancelled".into();
+            mgr.status.authorization_url = None;
+            mgr.status.redirect_uri = None;
+        }
+        active
+    };
+    if let Some(active) = taken {
+        terminate_active_child(active);
+    }
+    true
+}
+
 /// Cancel any active `agy acp --login` flow and terminate its child process.
 pub fn cancel_sign_in() -> AntigravitySignInStatus {
-    let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(active) = mgr.active.take() {
-        let _ = active.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Ok(mut child) = active.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+    let (taken, status) = {
+        let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());
+        let active = mgr.active.take();
+        if active.is_some() {
+            mgr.status.phase = "cancelled".into();
+            mgr.status.authorization_url = None;
+            mgr.status.redirect_uri = None;
         }
-        mgr.status.phase = "cancelled".into();
-        mgr.status.authorization_url = None;
-        mgr.status.redirect_uri = None;
+        (active, mgr.status.clone())
+    };
+    if let Some(active) = taken {
+        terminate_active_child(active);
     }
-    mgr.status.clone()
+    status
 }
 
 #[cfg(test)]

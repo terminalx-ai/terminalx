@@ -59,6 +59,7 @@ impl MachineConnections {
         let connections = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
             let mut wake = WakeDetector::default();
+            let mut wake_debounce = crate::remote::wake_reconnect::WakeDebounce::default();
             let mut addresses = tauri::async_runtime::spawn_blocking(interface_addresses).await.unwrap_or_default();
             let mut user = connections.upgrade().and_then(|connections| connections.signed_in_user());
             let mut ticks = 0u64;
@@ -66,19 +67,26 @@ impl MachineConnections {
                 tokio::time::sleep(WAKE_CHECK).await;
                 let Some(connections) = connections.upgrade() else { return };
                 ticks += 1;
-                let mut nudge = wake.check();
-                if nudge {
-                    log::info!("machines: this computer woke; checking every machine connection");
+                let woke_now = wake.check();
+                let mut network_changed = false;
+                if woke_now {
+                    log::info!("machines: this computer woke; running bounded wake probes");
                 }
                 if ticks.is_multiple_of(NETWORK_CHECK.as_secs()) {
                     let now = tauri::async_runtime::spawn_blocking(interface_addresses).await.unwrap_or_default();
                     if now != addresses {
                         log::info!("machines: the network changed; checking every machine connection");
                         addresses = now;
-                        nudge = true;
+                        network_changed = true;
                     }
                 }
-                if nudge {
+                if woke_now {
+                    if wake_debounce.record(true, std::time::Instant::now()).is_some() {
+                        connections.owners.wake_all();
+                    }
+                } else if network_changed
+                    && wake_debounce.record(false, std::time::Instant::now()).is_some()
+                {
                     connections.owners.nudge_all();
                 }
                 let signed_in = connections.signed_in_user();
@@ -461,5 +469,47 @@ mod tests {
             "SSH-backed machine must not overwrite its tunnel directEndpoints with remote LAN addresses"
         );
         assert_eq!(machine.last_seen_at, Some(99));
+    }
+
+    #[test]
+    fn post_sleep_wake_triggers_bounded_probe_and_cross_platform_safety() {
+        use crate::remote::wake_reconnect::{
+            bounded_wake_check_deadline, build_win32_ssh_tunnel_argv, resolve_linux_browser_launch,
+            LinuxBrowserLaunchPlan, LinuxDisplayEnv, WakeDebounce, WAKE_LIVENESS_TIMEOUT,
+        };
+
+        let mut debounce = WakeDebounce::default();
+        let t0 = std::time::Instant::now();
+        assert_eq!(debounce.record(true, t0), Some(1));
+        assert_eq!(debounce.record(false, t0 + Duration::from_millis(500)), None);
+        assert_eq!(
+            bounded_wake_check_deadline(Some(t0 + Duration::from_secs(10)), t0),
+            t0 + WAKE_LIVENESS_TIMEOUT
+        );
+
+        // Windows win32 SSH tunnel construction for a machine record
+        let argv = build_win32_ssh_tunnel_argv(
+            r"C:\Windows\System32\OpenSSH\ssh.exe",
+            "ops@192.168.1.40",
+            Some(22),
+            Some(r"C:\Users\Builder\.ssh\id_ed25519"),
+            None,
+            54321,
+            6768,
+        )
+        .unwrap();
+        assert_eq!(argv[0], r"C:\Windows\System32\OpenSSH\ssh.exe");
+        assert!(argv.contains(&"127.0.0.1:54321:127.0.0.1:6768".to_string()));
+
+        // Linux x86_64 headless fallback when neither Wayland nor X11 display exists
+        let headless = LinuxDisplayEnv {
+            arch: "x86_64".into(),
+            wayland_display: None,
+            x11_display: None,
+            xdg_session_type: Some("tty".into()),
+            browser_env: None,
+        };
+        let plan = resolve_linux_browser_launch(&headless, "https://auth.example.com/device", &[]).unwrap();
+        assert!(matches!(plan, LinuxBrowserLaunchPlan::HeadlessFallback { .. }));
     }
 }

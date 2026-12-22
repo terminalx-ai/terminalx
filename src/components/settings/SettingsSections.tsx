@@ -46,6 +46,7 @@ import { ArchiveIdleSettings } from "./ArchiveIdleSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
 import { LayeredConfiguration } from "./LayeredConfiguration";
 import { openStartupDiagnostics } from "@/lib/startupDiagnostics";
+import { openQuickSetup } from "@/lib/quickSetup";
 import { QuickChatSettings } from "./FloatingWindowSettings";
 import { CopyAgentConfigsRow } from "./AgentConfigsDialog";
 import { SnippetManager } from "./SnippetManager";
@@ -325,6 +326,27 @@ export function GeneralTab() {
       <SettingsCardGroup title="Configuration">
         <SettingsFileRow />
         <LayeredConfiguration />
+        <RegisteredSetting
+          setting="general.quickSetup"
+          description={
+            prefs.onboardingStatus === "completed"
+              ? "Completed. Reopen the 60-second guided setup anytime to re-check agents, SSH hosts, or starter defaults."
+              : prefs.onboardingStatus === "dismissed"
+                ? "Dismissed. Reopen the 60-second guided setup anytime to check agents, SSH hosts, or starter defaults."
+                : "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults."
+          }
+          control={
+            <Button
+              variant="outline"
+              size="sm"
+              className="rounded-full"
+              data-testid="settings-open-quick-setup"
+              onClick={openQuickSetup}
+            >
+              Run Quick Setup
+            </Button>
+          }
+        />
         <RegisteredSetting setting="general.startupDiagnostics" control={<Button variant="outline" size="sm" className="rounded-full" onClick={openStartupDiagnostics}>Inspect startup</Button>} />
       </SettingsCardGroup>
     </div>

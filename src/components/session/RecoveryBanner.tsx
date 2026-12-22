@@ -8,11 +8,16 @@ import { SecretRequestApproval } from "./SecretRequestApproval";
 import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { Button } from "@/components/ui/button";
-import { Shrink } from "@/icons";
+import { Clock, Shrink } from "@/icons";
 import { OnyxSelect } from "@/components/ui/select";
 import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
+import {
+  formatAutoResumeCountdown,
+  isAutoResumePending,
+  type AutoResumeControls,
+} from "@/lib/sessionAutoResume";
 import { inputOf, type ActionInput } from "@/lib/recoveryReports";
 import type { AgentAccount } from "@/lib/agentAccounts";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
@@ -33,7 +38,7 @@ export function usageLimitText(limit: UsageLimit, now: number): string | null {
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }
 
-export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onCompact, onContinue, onSendContinue, onSignIn, signInPending = false, signInDisabledReason = null, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null }: {
+export function RecoveryBanner({ placement = "top", transcriptFailure, kind, limit = null, waiting, native = false, asks, busy, answering = false, answerBlockedReason = null, askDetail = true, models, onOpenModels, onPermission, onQuestions, onRetry, onStop, onCompact, onContinue, onSendContinue, onSignIn, signInPending = false, signInDisabledReason = null, inlineSignIn = null, onResend, onOpenTerminal, onPressed, accounts = null, orgLimit = null, autoResume = null }: {
   /** Above the composer in the chat, or across the top of a terminal. */
   placement?: "top" | "composer";
   transcriptFailure?: string | null;
@@ -94,6 +99,8 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
    * agent>" and "Copy request" ahead of its usual actions.
    */
   orgLimit?: OrgLimit | null;
+  /** Automatic usage-limit resume timer state and controls (Cancel / Snooze / Switch account). */
+  autoResume?: AutoResumeControls | null;
 }) {
   // A button pressed with a key fires a click with no count; a choice made in the model list is not told how.
   const pressed = (run: () => void) => (event: { detail?: number }) => {
@@ -105,9 +112,27 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     setSelectedModel("");
   }, [kind]);
   const now = useCountdownNow([kind === "usage_limit" ? limit?.resetsAt ?? null : null]);
+  const autoResumePending = kind === "usage_limit" && isAutoResumePending(autoResume?.entry);
+  const [autoResumeNow, setAutoResumeNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!autoResumePending) return;
+    setAutoResumeNow(Date.now());
+    const id = window.setInterval(() => setAutoResumeNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoResumePending, autoResume?.entry.resumeAtMs]);
   if (!kind && !waiting) return null;
   const reset = kind === "usage_limit" && limit ? usageLimitText(limit, now) : null;
   const limitReset = kind === "usage_limit" && limit?.resetsAt != null && limit.resetsAt <= now;
+  const showAutoResumeChip =
+    kind === "usage_limit" &&
+    !!autoResume &&
+    (isAutoResumePending(autoResume.entry) ||
+      autoResume.entry.status === "dispatching" ||
+      autoResume.entry.status === "exhausted");
+  const autoResumeCountdown =
+    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
+      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
+      : null;
   const offer = recoveryOffer(kind, { asks: asks.length, limitReset, canResend: !!onResend, canSendContinue: !!onSendContinue, canSignIn: !!onSignIn, native });
   const org = kind === "usage_limit" && orgLimit ? orgLimit : null;
   const orgText = org ? usageLimitCardText({
@@ -148,6 +173,67 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     <p className="text-sm font-medium leading-snug text-foreground">{orgText?.title ?? offer.title}</p>
     {(orgText || message !== transcriptFailure) && <p className="mt-1 leading-relaxed text-foreground/90" data-testid={org ? "org-usage-limit" : undefined}>{orgText ? orgText.body : message}</p>}
     {reset && !org && <p className="mt-1.5 text-muted-foreground" data-testid="usage-limit-reset">{reset}</p>}
+    {showAutoResumeChip && autoResume && (
+      <div
+        role="status"
+        data-testid="auto-resume-countdown-chip"
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-border-control bg-popover px-2.5 py-2 text-xs text-foreground"
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
+          <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          {autoResume.entry.status === "dispatching"
+            ? "Auto-resuming now…"
+            : autoResume.entry.status === "exhausted"
+              ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
+              : autoResume.entry.status === "snoozed"
+                ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
+                : `Auto-resuming in ${autoResumeCountdown}`}
+        </span>
+        {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
+          <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
+        )}
+        {isAutoResumePending(autoResume.entry) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {autoResume.onSnooze && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy || autoResume.busy}
+                data-testid="auto-resume-snooze"
+                onClick={pressed(() => void autoResume.onSnooze?.())}
+              >
+                Snooze 15m
+              </Button>
+            )}
+            {autoResume.onCancel && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={busy || autoResume.busy}
+                data-testid="auto-resume-cancel"
+                onClick={pressed(() => void autoResume.onCancel?.())}
+              >
+                Cancel
+              </Button>
+            )}
+            {autoResume.onSwitchAccount && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={busy || autoResume.busy}
+                data-testid="auto-resume-switch-account"
+                onClick={pressed(() => autoResume.onSwitchAccount?.())}
+              >
+                {autoResume.switchAccountLabel ?? "Switch account"}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    )}
     {kind === "signed_out" && inlineSignIn && <InlineSignInAction state={inlineSignIn} />}
     {accounts?.error && (kind === "usage_limit" || kind === "signed_out") && <p role="alert" className="mt-1.5 text-warning" data-testid="account-switch-error">{accounts.error}</p>}
     {asks.map(ask => <div key={ask.requestId} className="mt-2.5">{ask.kind === "permission" && ask.toolName === "ExitPlanMode"

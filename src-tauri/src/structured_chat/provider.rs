@@ -317,6 +317,24 @@ pub fn resolve_command_binary(override_binary: Option<&PathBuf>, default_binary:
 /// If `resolved_binary` lives in a directory (e.g. `~/.nvm/versions/node/.../bin`),
 /// that directory is prepended to `PATH` so `#!/usr/bin/env node` resolves the
 /// matching runtime installed alongside the CLI.
+/// Sentinel value stored in [`StructuredSessionConfig::env`] to instruct structured
+/// command builders to explicitly call `Command::env_remove(key)` so inherited
+/// parent-process credentials are stripped rather than leaked to child processes.
+/// Uses NUL bytes, which POSIX forbids in real environment variable values.
+pub const ENV_UNSET_SENTINEL: &str = "\0__TX_ENV_UNSET__\0";
+
+/// Apply [`StructuredSessionConfig::env`] to `cmd`, stripping any key mapped to
+/// [`ENV_UNSET_SENTINEL`] via `Command::env_remove` and setting all other keys.
+pub fn apply_config_env(cmd: &mut Command, env: &BTreeMap<String, String>) {
+    for (k, v) in env {
+        if v == ENV_UNSET_SENTINEL {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
+}
+
 pub fn apply_login_path(
     cmd: &mut Command,
     resolved_binary: &Path,
@@ -324,6 +342,7 @@ pub fn apply_login_path(
 ) {
     let base_path = explicit_env
         .get("PATH")
+        .filter(|v| v.as_str() != ENV_UNSET_SENTINEL)
         .cloned()
         .unwrap_or_else(crate::binpath::login_path);
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&base_path)

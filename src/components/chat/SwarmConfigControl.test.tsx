@@ -207,4 +207,74 @@ describe("SwarmConfigControl", () => {
       swarmDefaultTarget: "auto",
     });
   });
+
+  it("hides fallback notice and syncs sticky config via swarm/1 RPC when remote runtime advertises swarm/1", async () => {
+    const getSwarmSticky = vi.fn(async () => ({ scopeKey: "remote-sess-1", config: { enabled: true, workers: 3 } }));
+    const setSwarmSticky = vi.fn(async (params: { scopeKey?: string; config?: Record<string, unknown> }) => ({
+      scopeKey: params.scopeKey ?? "remote-sess-1",
+      config: { enabled: false, workers: 3, ...(params.config ?? {}) },
+    }));
+    const remoteClient = {
+      hasCapability: (cap: string) => cap === "swarm/1",
+      listSwarms: vi.fn(async () => []),
+      getSwarmSnapshot: vi.fn(),
+      createSwarm: vi.fn(),
+      postSwarmMessage: vi.fn(),
+      addSwarmWorker: vi.fn(),
+      killSwarmWorker: vi.fn(),
+      onSwarmEvent: vi.fn(() => () => {}),
+      getSwarmSticky,
+      setSwarmSticky,
+    };
+
+    render(
+      <SwarmConfigControl
+        scopeKey="remote-sess-1"
+        remote
+        remoteTarget={remoteClient}
+      />,
+    );
+    await waitFor(() => expect(getSwarmSticky).toHaveBeenCalledWith({ scopeKey: "remote-sess-1" }));
+
+    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
+    const toggle = await screen.findByTestId("swarm-config-enabled-switch");
+    expect(screen.queryByTestId("swarm-config-remote-fallback-notice")).toBeNull();
+    expect(screen.queryByText(/Local PC sessions/i)).toBeNull();
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(setSwarmSticky).toHaveBeenCalledWith({
+        scopeKey: "remote-sess-1",
+        config: { enabled: false },
+      }),
+    );
+  });
+
+  it("shows graceful fallback notice when an older remote runtime does not advertise swarm/1", async () => {
+    const setSwarmSticky = vi.fn();
+    const olderRemoteClient = {
+      hasCapability: () => false,
+      listSwarms: vi.fn(async () => []),
+      getSwarmSnapshot: vi.fn(),
+      createSwarm: vi.fn(),
+      postSwarmMessage: vi.fn(),
+      addSwarmWorker: vi.fn(),
+      killSwarmWorker: vi.fn(),
+      onSwarmEvent: vi.fn(() => () => {}),
+      getSwarmSticky: vi.fn(),
+      setSwarmSticky,
+    };
+
+    render(
+      <SwarmConfigControl
+        scopeKey="remote-old-1"
+        remote
+        remoteTarget={olderRemoteClient}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("swarm-config-trigger"));
+    expect(await screen.findByTestId("swarm-config-remote-fallback-notice")).toBeTruthy();
+    expect(setSwarmSticky).not.toHaveBeenCalled();
+  });
 });
