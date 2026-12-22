@@ -53,7 +53,7 @@ import type { IssueThread } from "@/lib/issueComments";
 import type { IssueDetails } from "@/lib/issueOps";
 import { useIssueViewer } from "@/lib/issueViewer";
 import { mine, taken, unavailableText, useIssueWork, workKeyOf, workToWarnAbout, type IssueWorker } from "@/lib/issueWork";
-import { cloudPipelineSettings, pipelineForIssue, pipelineSettings, startPipeline, unlistedPipelines, useIssuePipelines } from "@/lib/issuePipeline";
+import { cloudPipelineSettings, inTrial, pipelineForIssue, pipelineSettings, startPipeline, unlistedPipelines, useIssuePipelines } from "@/lib/issuePipeline";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
@@ -534,7 +534,7 @@ export function IssuesView({
       // Once the issue has a pipeline its switches are that pipeline's, on its
       // panel, and the start's own are not shown: a session started on it again
       // takes what the pipeline holds, not the defaults behind the hidden ones.
-      const launch = pipeline ? { autoMerge: pipeline.autoMerge, resolveConflicts: pipeline.resolveConflicts ?? false } : pipelineLaunch.value;
+      const launch = pipeline ? { autoMerge: pipeline.autoMerge, resolveConflicts: pipeline.resolveConflicts ?? false, ...(inTrial(pipeline) ? { trial: true } : {}) } : pipelineLaunch.value;
       if (cloud && issue.provider !== "jira") {
         // In one of the project's workspaces: the runtime starts the session and carries it on (its pipeline).
         const plan = planCloudStart(cloud.project);
@@ -596,12 +596,12 @@ export function IssuesView({
       // its work over. A session it cannot serve still starts, as it always did.
       if (pipelineOffered) {
         try {
-          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson);
+          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, ...(launch.trial === undefined ? [] : [launch.trial]));
           if ((started.pipeline.resolveConflicts ?? false) !== launch.resolveConflicts) await setPipelineResolveConflicts(started.pipeline.id, launch.resolveConflicts);
           prompt = `${prompt}\n\n${started.authorBrief}`;
         } catch (e) {
           // The session starts without it, as before; the person is told so.
-          showError("The issue’s pipeline did not start. The session starts without it.", e, { key: "issue-pipeline", tone: "warning" });
+          showError("Autopilot did not start. The session starts without it.", e, { key: "issue-pipeline", tone: "warning" });
         }
       }
       if (orchestrate) {
@@ -1181,7 +1181,7 @@ export function IssuesView({
                             : isGit && pipelineDefaults.enabled && !useWorktree
                               ? "No pull request is opened for a session on the project’s own checkout."
                               : selected.provider === "jira"
-                                ? "Jira issues don't use GitHub PR pipelines."
+                                ? "Autopilot does not run on Jira issues."
                                 : null;
                   return line ? (
                     <p className="px-2 pb-0.5 pt-1.5 text-2xs text-faint" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>

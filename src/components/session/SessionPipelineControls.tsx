@@ -8,7 +8,7 @@ import { agent, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry } from "@/types/session";
 
@@ -18,7 +18,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
   const launch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !tabId ? "Choose an agent conversation first." : undefined, undefined, session.issue ? "issue" : "session");
   const root = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const chosen = launch.value.autoMerge || launch.value.resolveConflicts;
+  const chosen = automates(launch.value);
   const [error, setError] = useState<string | null>(null);
   const enable = async () => {
     if (!tabId) return;
@@ -49,7 +49,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         const current = getIssuePipelines().find((p) => p.author.sessionId === session.id) ?? pipeline;
         return { sessionId: session.id, tabId, pipelineId: current?.id ?? null, pipelineState: current?.state ?? null,
         controls: pipeline ? [] : [
-          { id: "toggle-merge", enabled: !unavailable && !launch.settings.requirePerson && !launch.mergeUnavailable, checked: launch.value.autoMerge },
+          { id: "toggle-merge", enabled: !unavailable && !launch.settings.requirePerson && !launch.trial && !launch.mergeUnavailable, checked: launch.value.autoMerge },
           { id: "toggle-conflicts", enabled: !unavailable, checked: launch.value.resolveConflicts },
           { id: "start-autopilot", enabled: !unavailable && chosen, checked: null },
           { id: "adopt-pr", enabled: !unavailable, checked: null },
