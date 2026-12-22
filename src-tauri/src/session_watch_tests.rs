@@ -5925,8 +5925,8 @@ fn codex_automation_fails_if_the_server_exits_before_opening_the_thread() {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::of(CliKind::Codex, "");
     let entry = codex_automation_entry(&rig, rig._dir.path());
-    let (provider, session_key, mut config, callback) =
-        rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let ((provider, session_key, mut config, callback), _, _, token) =
+        rig.manager.prepare_structured_stdio_launch_with_minted(&rig.rt, &entry, entry.tab(TAB).unwrap()).unwrap();
     let binary = rig._dir.path().join("codex-fixture");
     // Accept initialize and thread/start, then exit only after the first prompt
     // is queued. No stall watcher or configured run timeout is involved.
@@ -5947,6 +5947,8 @@ exit 1
         rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
             session_key, provider, provider_session_id: None,
         });
+        // As a start does: events of any other launch are not this tab's.
+        rt.structured_callback_token = Some(token);
         rt.open_turn();
         rt.status = TabStatus::InProgress;
     }
@@ -6991,8 +6993,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
     }
 
     let streamed = Mutex::new(String::new());
-    let mk_request = |id: &str| StructuredEvent::RuntimeRequest {
-        request: RuntimeRequest {
+    // The engine has recorded a request as open by the time its event is passed on.
+    let mk_request = |id: &str| {
+        let request = RuntimeRequest {
             request_id: id.into(),
             session_key: format!("{SESSION}:{TAB}"),
             kind: RuntimeRequestKind::Approval,
@@ -7007,7 +7010,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
             created_at_ms: 1,
             resolved_at_ms: None,
             cancel_reason: None,
-        },
+        };
+        rig.manager.structured_chat().register_request_for_tests(request.clone());
+        StructuredEvent::RuntimeRequest { request }
     };
 
     // 1. Attention required -> Waiting + needs_permission activity.
