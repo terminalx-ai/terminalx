@@ -1,5 +1,5 @@
 import { holdHandoff } from "@/lib/pendingHandoffs";
-import { preparePipelineLaunch, preparePipelineContinuation } from "@/lib/pipelineLaunch";
+import { automates, preparePipelineLaunch, preparePipelineContinuation } from "@/lib/pipelineLaunch";
 import { agent, api, files, errorMessage, type ImageInput, onPromptDelivery } from "@/lib/api";
 import { applyEvent } from "@/lib/agentEvents";
 import { getDraftRevision, setDraft } from "@/lib/drafts";
@@ -245,7 +245,7 @@ export function forkTitle(title: string): string {
  * automation was chosen for it: that needs the agent working, so it starts at once, as before.
  */
 function automated(settings: LaunchSettings): boolean {
-  return !!settings.pipeline && (settings.pipeline.autoMerge || settings.pipeline.resolveConflicts);
+  return automates(settings.pipeline);
 }
 
 /** Continue in a different destination without changing or archiving the source. */

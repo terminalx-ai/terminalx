@@ -6,6 +6,7 @@ import {
   KeyRound,
   Monitor,
   RefreshCw,
+  Server,
   Sparkles,
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -13,6 +14,7 @@ import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type ComputerPermissionId, type ComputerPermissionStatus } from "@/lib/api";
 import { checkAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
+import { startAgentSetup } from "@/lib/agentSetupFlow";
 import { cn } from "@/lib/cn";
 import {
   openLocalProject,
@@ -21,13 +23,17 @@ import {
   projectStart,
   type FoundProject,
 } from "@/lib/projectStart";
+import { openQuickSetup } from "@/lib/quickSetup";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
+import { discoverSshConfigHosts, type SafeSshHostEntry } from "@/lib/sshConfigDiscovery";
 
 export interface OnboardingChecklistProps {
   /** Called after the user picks or opens a project so a host screen (e.g. IntroScreen or Dialog) can close. */
   onProjectChosen?: () => void;
   /** Optional shortcut to Settings › Agents. */
   onOpenAgentsSettings?: () => void;
+  /** Optional handler to launch the full 3-step 60-Second Quick Setup flow. */
+  onLaunchQuickSetup?: () => void;
 }
 
 /**
@@ -41,6 +47,7 @@ export interface OnboardingChecklistProps {
 export function OnboardingChecklist({
   onProjectChosen,
   onOpenAgentsSettings,
+  onLaunchQuickSetup,
 }: OnboardingChecklistProps) {
   const store = useSessionStore();
   const [readiness, setReadiness] = useState<Record<string, AgentReadiness>>({});
@@ -49,6 +56,8 @@ export function OnboardingChecklist({
   const [foundProjects, setFoundProjects] = useState<FoundProject[]>([]);
   const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
+
+  const [sshHosts, setSshHosts] = useState<SafeSshHostEntry[]>([]);
 
   const [importOpen, setImportOpen] = useState(false);
   const [importedSummary, setImportedSummary] = useState<string | null>(null);
@@ -115,6 +124,13 @@ export function OnboardingChecklist({
       })
       .catch(() => {
         if (active) setFoundProjects([]);
+      });
+    discoverSshConfigHosts()
+      .then((hosts) => {
+        if (active) setSshHosts(hosts);
+      })
+      .catch(() => {
+        if (active) setSshHosts([]);
       });
     return () => {
       active = false;
@@ -217,10 +233,45 @@ export function OnboardingChecklist({
     }
   };
 
+  const handleOpenQuickSetup = () => {
+    if (onLaunchQuickSetup) {
+      onLaunchQuickSetup();
+    } else {
+      openQuickSetup();
+    }
+  };
+
+  const handleInlineSignIn = (harnessId: string) => {
+    if (harnessId === "antigravity") {
+      // Antigravity requires an asynchronous browser OAuth + code-exchange flow;
+      // route directly into Settings → Agents (or the 60s guided flow) where the
+      // full code-exchange UI lives instead of starting an unreachable background login.
+      if (onOpenAgentsSettings) {
+        onOpenAgentsSettings();
+      } else {
+        handleOpenQuickSetup();
+      }
+    } else {
+      void startAgentSetup(harnessId, "login", { chain: false }).catch(() => undefined);
+    }
+  };
+
   return (
     <div className="space-y-2.5" data-testid="onboarding-checklist">
       <div className="flex min-h-5 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground/80">Quick setup</span>
+        <div className="flex items-center gap-2">
+          <span className="font-medium text-foreground/80">Quick setup</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-5 rounded-full px-2 text-2xs"
+            data-testid="onboarding-open-quick-setup"
+            onClick={handleOpenQuickSetup}
+          >
+            60s guided flow
+          </Button>
+        </div>
         <span className="tabular-nums">
           {doneSteps} of {totalSteps} ready
         </span>
@@ -267,7 +318,19 @@ export function OnboardingChecklist({
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {availableHarnesses.slice(0, 4).map((h) => {
                     const state = readiness[h.id]?.state;
-                    return (
+                    const canInlineSignIn = state === "signed_out" && (h.installable || h.id === "antigravity");
+                    return canInlineSignIn ? (
+                      <button
+                        key={h.id}
+                        type="button"
+                        data-testid={`onboarding-signin-${h.id}`}
+                        onClick={() => handleInlineSignIn(h.id)}
+                        className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      >
+                        {h.name}
+                        <span className="text-warning">· sign in</span>
+                      </button>
+                    ) : (
                       <span
                         key={h.id}
                         className={cn(
@@ -283,6 +346,14 @@ export function OnboardingChecklist({
                       </span>
                     );
                   })}
+                </div>
+              )}
+              {sshHosts.length > 0 && (
+                <div className="flex items-center gap-1.5 pt-0.5 text-2xs text-muted-foreground" data-testid="onboarding-ssh-summary">
+                  <Server aria-hidden className="size-3 shrink-0" />
+                  <span>
+                    {sshHosts.length} SSH {sshHosts.length === 1 ? "host" : "hosts"} found in ~/.ssh/config
+                  </span>
                 </div>
               )}
             </div>

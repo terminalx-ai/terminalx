@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipProvider, WithTooltip } from "@/components/ui/tooltip";
 import type { SessionEntry } from "@/types/session";
 import { ThisComputer } from "@/lib/platform";
 import type { CloudSessionRow } from "@/lib/cloudSessions";
@@ -157,6 +157,29 @@ describe("SessionHoverCard", () => {
       act(() => void vi.advanceTimersByTime(600));
       expect(document.querySelector("[data-testid='session-hover']")).toBeTruthy();
       expect(facts).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("lets go when the pointer moves on to the row's Archive button, whose own tip then shows", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <TooltipProvider>
+          <SessionHoverCard title="Fix login" facts={() => []}><button type="button">Fix login</button></SessionHoverCard>
+          <WithTooltip label="Archive"><button type="button" aria-label="Archive Fix login" /></WithTooltip>
+        </TooltipProvider>,
+      );
+      const row = screen.getByRole("button", { name: "Fix login" });
+      const archive = screen.getByRole("button", { name: "Archive Fix login" });
+      fireEvent.pointerMove(row);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(document.querySelector("[data-testid='session-hover']")).toBeTruthy();
+      fireEvent.pointerLeave(row, { relatedTarget: archive });
+      fireEvent.pointerMove(archive);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(document.querySelector("[data-testid='session-hover']")).toBeNull();
+      expect(screen.getByRole("tooltip").textContent).toContain("Archive");
     } finally {
       vi.useRealTimers();
     }

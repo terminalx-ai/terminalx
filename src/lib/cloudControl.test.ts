@@ -378,8 +378,15 @@ describe("send", () => {
     expect(sent).toEqual({ session: `cloud:${ORG}:ws-1:s1`, tabId: "s1-tab", commandId: "cmd-1", state: "queued", wake: "not-requested" });
     expect(mocks.ask).not.toHaveBeenCalled();
     expect(enqueued).toEqual([expect.objectContaining({ organizationId: ORG, workspaceId: "ws-1", tabId: "s1-tab", kind: "send", payload: expect.objectContaining({ text: "run the tests" }) })]);
+    // A person's: nothing marks it.
+    expect(enqueued[0]!.payload).not.toHaveProperty("fromAgent");
     expect(connections.wakeCloudConnection).not.toHaveBeenCalled();
     expect(mocks.api.cloudWorkspaceResume).not.toHaveBeenCalled();
+  });
+
+  it("marks a message an agent sends, which is no person's answer there", async () => {
+    await handleCloudControl("send", { target: `cloud:${ORG}:ws-1:s1`, text: "run the tests", fromAgent: true });
+    expect(enqueued).toEqual([expect.objectContaining({ kind: "send", payload: expect.objectContaining({ text: "run the tests", fromAgent: true }) })]);
   });
 
   it("wakes a stopped workspace exactly once for a send, however many are sent while it resumes", async () => {

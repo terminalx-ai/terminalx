@@ -32,9 +32,11 @@ import { WelcomeTabActions } from "@/components/start/WelcomeTabActions";
 import { WelcomeScreen } from "@/components/start/WelcomeScreen";
 import { StartScreen } from "@/components/start/StartScreen";
 import { introDue, showIntro, useIntroOpen } from "@/lib/intro";
+import { closeQuickSetup, openQuickSetup, useQuickSetupOpen } from "@/lib/quickSetup";
 
 const NewSessionView = lazy(() => import("@/components/session/NewSessionView").then((m) => ({ default: m.NewSessionView })));
 const IntroScreen = lazy(() => import("@/components/start/IntroScreen").then((m) => ({ default: m.IntroScreen })));
+const QuickSetupFlow = lazy(() => import("@/components/start/QuickSetupFlow").then((m) => ({ default: m.QuickSetupFlow })));
 const PlansView = lazy(() => import("@/components/account/PlansView").then((m) => ({ default: m.PlansView })));
 import { cn } from "@/lib/cn";
 import { isCloudKey, isLocalKey, isMachineKey, machineKeyKind } from "@/types/target";
@@ -208,6 +210,7 @@ export function AppShell() {
   const { canLeave } = settingsBoundary;
   // PRO-241: the first-run intro beside sign-in takes the whole window, behind its switch.
   const introOpen = useIntroOpen();
+  const quickSetupOpen = useQuickSetupOpen();
   const intro = prefs.introSlides && (introOpen || introDue(prefs, account));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(GENERAL_SETTINGS_TAB);
@@ -801,6 +804,20 @@ export function AppShell() {
           </Suspense>
         </ErrorBoundary>
       ) : null}
+      {quickSetupOpen ? (
+        <ErrorBoundary label="quick setup" fallback={null}>
+          <Suspense fallback={null}>
+            <QuickSetupFlow
+              open
+              onOpenChange={(next) => {
+                if (next) openQuickSetup();
+                else closeQuickSetup();
+              }}
+              onOpenSettings={(tab) => openSettings(tab)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
     </div>
     </SettingsLeaveBoundaryContext.Provider>
   );
@@ -951,7 +968,7 @@ function UnselectedWorkspace({
             ) : startScreen ? (
               <StartScreen onOpenSettings={onOpenSettings} />
             ) : view === "welcome" ? (
-              <WelcomeScreen />
+              <WelcomeScreen onOpenQuickSetup={openQuickSetup} onOpenSettings={onOpenSettings} />
             ) : (
               <Suspense fallback={viewFallback}>
                 <NewSessionView onCreated={onCreated} useWorktree={useWorktree} onUseWorktreeChange={setUseWorktree} />

@@ -607,6 +607,10 @@ struct WorkspaceSshState {
     runtime: Option<Arc<crate::workspace_ssh_listener::Runtime>>,
 }
 
+/// Stands in for `gh` in the tests of `semanticReview.postComment`.
+#[cfg(test)]
+type PostInlineComment = Arc<dyn Fn(&crate::semantic_review::InlineReviewCommentRequest) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult> + Send + Sync>;
+
 pub struct WorkspaceRpc {
     scope: Scope,
     /// The generation the relay host registered with; offsets and cursors
@@ -651,8 +655,15 @@ pub struct WorkspaceRpc {
     /// Live swarm host runtime (`swarm/1`), either injected explicitly (tests)
     /// or lazily resolved from `sessions`.
     swarm_host: OnceLock<Arc<crate::swarm_host::SwarmHost>>,
+    /// Optional per-instance `VerifyPrCoordinator` override (used in tests for isolated runs).
+    verify_pr_coordinator: OnceLock<Arc<crate::verify_pr::VerifyPrCoordinator>>,
+    /// Test hook for `semanticReview.postComment` to avoid shelling out to `gh`.
+    #[cfg(test)]
+    post_inline_comment_for_tests: Mutex<Option<PostInlineComment>>,
     /// Monotonic sequence number for `swarm.event` notifications.
     swarm_event_seq: AtomicU64,
+    /// Post-sleep reconnect, pending RPC failure, and idempotent Swarm wake coordinator.
+    wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator,
     /// Connections that said hello, for workspace-wide notifications.
     peers: Mutex<HashMap<u64, Weak<Peer>>>,
     /// Streams to the workspace's own ports (PRO-28).
@@ -684,6 +695,7 @@ pub struct WorkspaceRpc {
     update_baseline: Mutex<Option<(usize, String)>>,
     /// Clones started from another computer (`machine/6`, PRO-351).
     machine_clones: Arc<super::machine_projects::Clones>,
+    pub(crate) auth_relay: Arc<super::auth_relay::AuthRelayService>,
     /// Stands in for the runtime user's home directory in tests (`machine/6`).
     #[cfg(test)]
     home_for_tests: Mutex<Option<std::path::PathBuf>>,
@@ -765,6 +777,16 @@ impl WorkspaceRpc {
     }
 
     fn serving(scope: Scope, generation: u64, sink: Arc<dyn EventSink>, terminals: Arc<Terminals>, sessions: Option<SessionManager>) -> Arc<Self> {
+        let workspace_identity = match &scope {
+            Scope::Workspace { project, .. } => format!("workspace:{}", project.root.to_string_lossy()),
+            Scope::Machine { identity, .. } => format!("machine:{}", identity.machine_id),
+        };
+        let auth_relay = Arc::new(super::auth_relay::AuthRelayService::new(
+            &workspace_identity,
+            generation,
+        ));
+        #[cfg(not(test))]
+        super::auth_relay::install_active_service(&auth_relay);
         let rpc = Arc::new(Self {
             scope,
             generation: AtomicU64::new(generation),
@@ -788,7 +810,11 @@ impl WorkspaceRpc {
             agents: OnceLock::new(),
             agent_commands: OnceLock::new(),
             swarm_host: OnceLock::new(),
+            verify_pr_coordinator: OnceLock::new(),
+            #[cfg(test)]
+            post_inline_comment_for_tests: Mutex::new(None),
             swarm_event_seq: AtomicU64::new(0),
+            wake_reconnect: super::wake_reconnect::WakeReconnectCoordinator::new(),
             peers: Mutex::new(HashMap::new()),
             ports: Arc::new(super::ports::Ports::default()),
             #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -808,6 +834,7 @@ impl WorkspaceRpc {
             machine_updates: Mutex::new(None),
             update_baseline: Mutex::new(None),
             machine_clones: Arc::new(super::machine_projects::Clones::default()),
+            auth_relay,
             #[cfg(test)]
             home_for_tests: Mutex::new(None),
             #[cfg(test)]
@@ -936,6 +963,54 @@ impl WorkspaceRpc {
 
     fn is_machine(&self) -> bool {
         matches!(self.scope, Scope::Machine { .. })
+    }
+
+    /// Accessors used by `super::parity_rpc`.
+    pub(super) fn project_for_parity(&self, peer: &Peer, params: &Value) -> Result<Arc<ServedProject>, RpcError> {
+        self.project(peer, params)
+    }
+
+    pub(super) fn served_projects_for_parity(&self) -> Vec<Arc<ServedProject>> {
+        self.served_projects()
+    }
+
+    pub(super) fn owns_project_path(&self, project_path: &str) -> bool {
+        self.owns(project_path, None)
+    }
+
+    pub(super) fn authority_for_parity(&self, peer: &Peer) -> Authority {
+        self.authority(peer)
+    }
+
+    pub(super) fn verify_pr_coordinator_override(&self) -> Option<Arc<crate::verify_pr::VerifyPrCoordinator>> {
+        self.verify_pr_coordinator.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_verify_pr_coordinator_for_tests(&self, coordinator: Arc<crate::verify_pr::VerifyPrCoordinator>) {
+        let _ = self.verify_pr_coordinator.set(coordinator);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_post_inline_comment_for_tests<F>(&self, handler: F)
+    where
+        F: Fn(&crate::semantic_review::InlineReviewCommentRequest) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult>
+            + Send
+            + Sync
+            + 'static,
+    {
+        *self.post_inline_comment_for_tests.lock().unwrap() = Some(Arc::new(handler));
+    }
+
+    pub(super) fn run_inline_comment_post(
+        &self,
+        req: &crate::semantic_review::InlineReviewCommentRequest,
+    ) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult> {
+        #[cfg(test)]
+        if let Some(handler) = self.post_inline_comment_for_tests.lock().unwrap().clone() {
+            return handler(req);
+        }
+        crate::semantic_review::post_inline_review_comment(req)
     }
 
     /// The project a call names: a workspace's one root, or on a machine the
@@ -1742,6 +1817,7 @@ impl WorkspaceRpc {
         #[cfg(any(target_os = "linux", all(test, unix)))]
         if generation != self.generation.load(Ordering::SeqCst) { self.apply_desktop_readiness(false); }
         self.collab.runtime_policy.set_generation(generation);
+        self.auth_relay.set_generation(generation);
         #[cfg(target_os = "linux")]
         self.workspace_ssh.lock().unwrap().grants.clear();
         self.generation.store(generation, Ordering::SeqCst);
@@ -1765,7 +1841,31 @@ impl WorkspaceRpc {
         let id = request.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let method = request.get("method").and_then(Value::as_str).unwrap_or("").to_string();
         let params = request.get("params").cloned().unwrap_or(Value::Null);
-        match self.dispatch(peer, &method, params, ticket).await {
+        let tracked_rpc_id = if !id.is_empty() {
+            let tracked = format!("{}:{}", peer.id(), id);
+            let now_ms = crate::cloud_agents::now_ms();
+            let idempotency_key = params
+                .get("clientRequestId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.wake_reconnect.register_pending_rpc(super::wake_reconnect::PendingRpcEntry {
+                request_id: tracked.clone(),
+                method: method.clone(),
+                peer_id: peer.id(),
+                link_generation: self.generation.load(Ordering::SeqCst),
+                started_at_ms: now_ms,
+                deadline_ms: now_ms.saturating_add(60_000),
+                idempotency_key,
+            });
+            Some(tracked)
+        } else {
+            None
+        };
+        let outcome = self.dispatch(peer, &method, params, ticket).await;
+        if let Some(ref tracked) = tracked_rpc_id {
+            self.wake_reconnect.complete_pending_rpc(tracked);
+        }
+        match outcome {
             Ok(result) => protocol::success(&id, result),
             Err(error) => protocol::failure(&id, &error),
         }
@@ -1789,6 +1889,40 @@ impl WorkspaceRpc {
             if self.peers.lock().unwrap().insert(peer.id, Arc::downgrade(peer)).is_none() {
                 if let Some(agents) = self.agents.get() {
                     agents.client_attached();
+                }
+            }
+            // Re-pump any orphaned Swarm wakes on peer reconnect (bounded, idempotent),
+            // acknowledging each delivered worker against its own orphaned sequence.
+            if let Some(host) = self.swarm_host.get() {
+                let now_ms = crate::cloud_agents::now_ms();
+                let orphaned = self.wake_reconnect.collect_orphaned_wakes(now_ms);
+                let mut by_swarm: std::collections::HashMap<String, Vec<(String, u64)>> =
+                    std::collections::HashMap::new();
+                for wake in orphaned {
+                    if self.wake_reconnect.begin_swarm_wake(
+                        &wake.swarm_id,
+                        &wake.worker_name,
+                        wake.through_seq,
+                        peer.id(),
+                        now_ms,
+                    ) == super::wake_reconnect::WakeDispatchDecision::Dispatch
+                    {
+                        by_swarm
+                            .entry(wake.swarm_id)
+                            .or_default()
+                            .push((wake.worker_name, wake.through_seq));
+                    }
+                }
+                for (swarm_id, worker_seqs) in by_swarm {
+                    let (delivered, _failed) = host.pump_detailed(&swarm_id);
+                    let delivered_set: std::collections::HashSet<&str> =
+                        delivered.iter().map(String::as_str).collect();
+                    for (worker_name, seq) in worker_seqs {
+                        if delivered_set.contains(worker_name.as_str()) {
+                            self.wake_reconnect
+                                .ack_swarm_wake(&swarm_id, &worker_name, seq);
+                        }
+                    }
                 }
             }
             // Register first so a concurrent role refresh either sees this
@@ -1917,13 +2051,14 @@ impl WorkspaceRpc {
             // PRO-546: a session or an agent tab is started by a manager,
             // from a phone as from a desktop. The list is the dispatcher's.
             start if protocol::MANAGER_START.contains(&start) => Role::Manager,
-            _ => Role::Viewer,
+            other => super::parity_rpc::required_participant_role(other).unwrap_or(Role::Viewer),
         };
         let access = self.access(peer);
         if (matches!(
             method,
             "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode" | "swarm.postMessage"
-        ) || protocol::MANAGER_START.contains(&method))
+        ) || protocol::MANAGER_START.contains(&method)
+            || super::parity_rpc::requires_explicit_share(method))
             && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
         {
             return Err(everyone_configuration_refusal());
@@ -2223,7 +2358,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2255,7 +2390,7 @@ impl WorkspaceRpc {
                 | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
-        );
+        ) || super::parity_rpc::is_configuration_method(method);
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
         // block acknowledgement of a queued request behind a partial write.
@@ -2361,6 +2496,7 @@ impl WorkspaceRpc {
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
+            parity if super::parity_rpc::handles_method(parity) => self.handle_parity_rpc(peer, parity, params),
             git if git.starts_with("git.") => project()?
                 .git
                 .handle_negotiated(git, &params, peer.granted(protocol::GIT_PR_TARGET))
@@ -2435,6 +2571,13 @@ impl WorkspaceRpc {
             | "antigravity.complete"
             | "antigravity.cancel"
             | "antigravity.signOut" => self.antigravity_login_call(method, &params),
+            "auth.relayStart"
+            | "auth.relayCallback"
+            | "auth.relayStatus"
+            | "auth.relayCancel"
+            | "auth.grantKey"
+            | "auth.grantApply"
+            | "auth.grantRevoke" => self.auth_relay.call(method, &params),
             "bots.list" | "bots.home" | "bots.answer" | "bots.importPart" | "bots.import" | "bots.export" | "bots.exportPart" | "bots.remove" => {
                 super::bots::call(self.manager()?, method, &params, peer.user_id.as_deref(), &peer.device_id)
             }
@@ -2550,8 +2693,14 @@ impl WorkspaceRpc {
                 self.broadcast_presence();
             }
         }
+        let _ = self.wake_reconnect.on_peer_disconnected(peer.id, "peer_disconnected");
         self.drop_peer_subscriptions(peer);
         self.hand_over_control(peer);
+    }
+
+    /// Access the wake/reconnect coordinator for pending RPC and Swarm wake state.
+    pub fn wake_reconnect(&self) -> &super::wake_reconnect::WakeReconnectCoordinator {
+        &self.wake_reconnect
     }
 
     /// A connection ended. The same installation may already be back under
@@ -4095,8 +4244,7 @@ impl WorkspaceRpc {
             }
         }
         if let Some(settings) = p.pipeline_settings.take() {
-            let patch = crate::store::projects::ProjectPatch { issue_pipeline: Some(settings), ..Default::default() };
-            if let Err(error) = crate::store::projects::update(&root, patch) {
+            if let Err(error) = crate::store::projects::mirror_issue_pipeline(&root, settings) {
                 log::warn!("store the issue pipeline settings: {error:#}");
             }
         }
@@ -4190,7 +4338,9 @@ impl WorkspaceRpc {
         let (mut pipeline, mut pipeline_note) = (Value::Null, Value::Null);
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
-                let pipeline = crate::issue_pipeline::engine::start(&host, &entry.id, &tab.id, Some(false), p.issue_body.as_deref())?;
+                let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
+                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial) },
+                    p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
                     None => Ok(pipeline),
@@ -4297,7 +4447,7 @@ impl WorkspaceRpc {
     /// One of this workspace's pipelines, by its id.
     fn own_pipeline(&self, params: &Value) -> Result<crate::issue_pipeline::Pipeline, RpcError> {
         let id = required_str(params, "pipeline")?;
-        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("issue pipeline {id} not found")))
+        crate::issue_pipeline::store::get(id).ok().filter(|pipeline| self.owns(&pipeline.project_path, None)).ok_or_else(|| RpcError::not_found(format!("Autopilot run {id} not found")))
     }
 
     /// `pipeline/1`: this workspace's pipelines, newest first, as many as fit
@@ -4795,9 +4945,64 @@ impl WorkspaceRpc {
                 .map(str::to_owned),
             is_control: false,
         };
-        let message = host
-            .post_message_and_pump(swarm_id, author, text.to_string(), opts)
+        let now_ms = crate::cloud_agents::now_ms();
+        let (message, pending_members) = host
+            .post_message_for_tracked_pump(swarm_id, author, text.to_string(), opts)
             .map_err(Self::swarm_error)?;
+
+        // Register every pending wake recipient against its actual pending sequence BEFORE
+        // pumping, checking peer liveness under the wake coordinator lock so a concurrent
+        // disconnect immediately marks the wake Orphaned instead of losing it.
+        let mut pending_seq_by_worker: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::with_capacity(pending_members.len());
+        let peer_gone = peer.hung_up();
+        for (worker_name, pending_seq) in &pending_members {
+            pending_seq_by_worker.insert(worker_name.clone(), *pending_seq);
+            let _ = self.wake_reconnect.begin_swarm_wake_checked(
+                swarm_id,
+                worker_name,
+                *pending_seq,
+                peer.id(),
+                peer_gone,
+                now_ms,
+            );
+        }
+
+        let (delivered_workers, deferred_or_failed) = host.pump_detailed(swarm_id);
+        for worker_name in &delivered_workers {
+            let ack_seq = pending_seq_by_worker
+                .get(worker_name)
+                .copied()
+                .unwrap_or(message.seq);
+            self.wake_reconnect
+                .ack_swarm_wake(swarm_id, worker_name, ack_seq);
+        }
+        // If the calling peer already disconnected (e.g. racing with a replacement peer's
+        // reconnect scan) and any pending workers were deferred or failed during initial pump,
+        // schedule a bounded follow-up re-pump so idle workers are never stranded.
+        if (peer_gone || peer.hung_up()) && !deferred_or_failed.is_empty() {
+            let retry_host = host.clone();
+            let retry_coord = self.wake_reconnect.clone();
+            let retry_swarm_id = swarm_id.to_string();
+            let retry_seqs = pending_seq_by_worker;
+            let fallback_seq = message.seq;
+            tokio::spawn(async move {
+                for delay_ms in [1000u64, 3000u64] {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    let (delivered, remaining) = retry_host.pump_detailed(&retry_swarm_id);
+                    for worker_name in &delivered {
+                        let ack_seq = retry_seqs
+                            .get(worker_name)
+                            .copied()
+                            .unwrap_or(fallback_seq);
+                        retry_coord.ack_swarm_wake(&retry_swarm_id, worker_name, ack_seq);
+                    }
+                    if remaining.is_empty() {
+                        break;
+                    }
+                }
+            });
+        }
         Ok(json!({ "message": message }))
     }
 
@@ -6341,7 +6546,12 @@ impl WorkspaceRpc {
                 }
             }
         };
-        let sent = self.manager().and_then(|manager| manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files).map_err(RpcError::internal));
+        let sent = self.manager().and_then(|manager| {
+            // The person's whose connection it is, unless their app says an agent sent it.
+            let sent = if params[crate::cloud_agents::mailbox::FROM_AGENT] == true { manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files) }
+                else { manager.send_from_person(&session.id, &tab.id, text.to_string(), images, None, files, None) };
+            sent.map_err(RpcError::internal)
+        });
         if !image_ids.is_empty() {
             self.agents()?.attachments.remove(&image_ids);
         }

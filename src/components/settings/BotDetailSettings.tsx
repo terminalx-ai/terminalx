@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot as BotIcon,
   Brain,
+  Building2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -23,6 +24,7 @@ import {
   Shield,
   SmileyHappy,
   Trash2,
+  UserRound,
   Users,
   Wrench,
   X,
@@ -30,6 +32,7 @@ import {
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
+import { ChatAppDialog, chatAppRow } from "@/components/bots/BotChatApps";
 import { BOT_AVATARS, BotMascotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/BotMascotAvatar";
 import { accessLabel } from "@/components/bots/botLabels";
 import { usePlaceName } from "@/components/bots/useBotPlace";
@@ -37,19 +40,24 @@ import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
-import { errorMessage } from "@/lib/api";
+import { useAccount } from "@/lib/account";
+import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
+import { useBotChannels } from "@/lib/botChannels";
 import { useChatApps } from "@/lib/botChatApps";
 import { dutiesApi, dutiesOf } from "@/lib/botDuties";
 import { botMemoryApi } from "@/lib/botMemory";
-import { deleteBot, pauseBot, resumeBot, updateBot, useBotStore } from "@/lib/bots";
+import { deleteBot, getBotStore, pauseBot, resumeBot, updateBot, useBotStore } from "@/lib/bots";
 import { readBotPrefs, writeBotPrefs, type BotLocalPrefs } from "@/lib/botPrefs";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { mcp, type McpServerRow } from "@/lib/mcpServers";
 import { EFFORT_LABEL, prettyModelId, refreshModels, useModels } from "@/lib/models";
-import { familyNow } from "@/lib/platform";
+import { familyNow, thisComputer } from "@/lib/platform";
 import { useSessionStore } from "@/lib/sessions";
+import { relativeTime } from "@/lib/time";
+import type { BotMention, BotPost } from "@/types/botChannels";
+import type { ChatAppService } from "@/types/botChatApps";
 import type { BotRoleMemory } from "@/types/botMemory";
 import type { Bot, BotAccess, BotAsker } from "@/types/bots";
 import {
@@ -69,12 +77,61 @@ type SubPage =
   | "computer"
   | "lookAround"
   | "memoryUpkeep"
+  | "organizations"
   | "tools"
   | "whoCanAsk"
   | "connectors"
   | "soul"
   | "memory"
   | "skills";
+
+const CONNECTOR_POST_KIND: Record<string, string> = {
+  review: "Posted a review",
+  changesRequested: "Asked for changes",
+  comment: "Commented",
+  reply: "Replied",
+};
+
+const CONNECTOR_MENTION_STATE: Record<string, string> = {
+  waiting: "Waiting",
+  delivered: "In a chat",
+  notAccepted: "Blocked mention",
+  failed: "Didn't reach it",
+};
+
+function connectorThreadLabel(thread: BotMention["thread"]): string {
+  const ref = thread.kind === "linear" ? (thread.issue ?? "") : `${thread.repo ?? ""}#${thread.number ?? ""}`;
+  return thread.title ? `${ref} · ${thread.title}` : ref;
+}
+
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isMentionAskerListed(mention: BotMention, askers: readonly BotAsker[]): boolean {
+  const raw = mention.by.trim();
+  const handle = raw.replace(/^@/, "").toLowerCase();
+  if (!handle) return false;
+  const id = handle.replace(/[^a-z0-9._@-]+/g, "-");
+  return askers.some(
+    (entry) =>
+      entry.kind === "person" &&
+      (entry.id.toLowerCase() === id ||
+        entry.github?.toLowerCase() === handle ||
+        entry.email?.toLowerCase() === raw.toLowerCase()),
+  );
+}
+
+function oneClickAllowPayload(mention: BotMention, askers: readonly BotAsker[]): BotAsker | null {
+  if (mention.state !== "notAccepted" || isMentionAskerListed(mention, askers)) return null;
+  const raw = mention.by.trim();
+  const handle = raw.replace(/^@/, "");
+  if (mention.thread.kind === "github") {
+    if (!GITHUB_LOGIN_RE.test(handle)) return null;
+    return { kind: "person", id: handle.toLowerCase(), name: handle, may: "ask", github: handle };
+  }
+  if (!EMAIL_RE.test(raw)) return null;
+  return { kind: "person", id: raw.toLowerCase().replace(/[^a-z0-9._@-]+/g, "-"), name: raw, may: "ask", email: raw };
+}
 
 const LOOK_AROUND_INTERVALS = [
   { value: "1h", label: "Every 1 hour" },
@@ -172,14 +229,19 @@ export function BotDetailSettings({
   onOpenMcp?: () => void;
 }) {
   const botStore = useBotStore();
+  const { status: accountStatus } = useAccount();
   const sessions = useSessionStore();
   const automations = useAutomationStore().automations;
   const allModels = useModels();
   const chatApps = useChatApps(bot.id);
+  const botChannels = useBotChannels(bot.id);
   const avatarId = useBotAvatarId(bot.id, bot.roleTemplateId);
   const placeName = usePlaceName(bot.runsOn);
 
   const [subPage, setSubPage] = useState<SubPage>(null);
+  const [chatAppDialog, setChatAppDialog] = useState<ChatAppService | null>(null);
+  const [ghStatus, setGhStatus] = useState<"checking" | "connected" | "not-connected" | "unknown">("checking");
+  const [linearStatus, setLinearStatus] = useState<{ state: "checking" | "connected" | "not-connected" | "unknown"; viewer?: string | null }>({ state: "checking" });
   const [prefs, setPrefs] = useState<BotLocalPrefs>(() => readBotPrefs(bot.id));
   const [appsState, setAppsState] = useState<BotConnectedAppsState>(() => readBotConnectedApps(bot.id));
   const [appsModalOpen, setAppsModalOpen] = useState(false);
@@ -260,6 +322,7 @@ export function BotDetailSettings({
 
   useEffect(() => {
     setSubPage(null);
+    setChatAppDialog(null);
     setPrefs(readBotPrefs(bot.id));
     setAppsState(readBotConnectedApps(bot.id));
     setExpanded(null);
@@ -268,6 +331,11 @@ export function BotDetailSettings({
     setBrowsingHarness(bot.harness);
     setError(null);
   }, [bot.id, bot.harness]);
+
+  // Clear open chat app dialog whenever leaving the Connectors sub-page.
+  useEffect(() => {
+    if (subPage !== "connectors") setChatAppDialog(null);
+  }, [subPage]);
 
   // Refresh models & focus search when opening the Agent & model picker popover.
   useEffect(() => {
@@ -301,6 +369,33 @@ export function BotDetailSettings({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [agentPickerOpen]);
+
+  // Load GitHub & Linear connection health only while viewing the Connectors sub-page.
+  useEffect(() => {
+    if (subPage !== "connectors") return;
+    let live = true;
+    setGhStatus("checking");
+    setLinearStatus({ state: "checking" });
+    gh.connectionStatus().then(
+      (status: GitHubConnectionStatus) => {
+        if (live) setGhStatus(status.state === "connected" ? "connected" : "not-connected");
+      },
+      () => {
+        if (live) setGhStatus("unknown");
+      },
+    );
+    issues.linearStatus().then(
+      (status: LinearStatus) => {
+        if (live) setLinearStatus({ state: status.connected ? "connected" : "not-connected", viewer: status.viewer });
+      },
+      () => {
+        if (live) setLinearStatus({ state: "unknown" });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [subPage, bot.id]);
 
   // Load role & memory whenever opening Soul or Memory sub-page.
   useEffect(() => {
@@ -366,7 +461,7 @@ export function BotDetailSettings({
     [botStore.templates, bot.roleTemplateId],
   );
   const connectedChatServices = useMemo(
-    () => (chatApps?.services ?? []).filter((s) => s.connected).length,
+    () => (chatApps?.services ?? []).filter((s) => s.connected),
     [chatApps],
   );
   const connectedCatalogItems = useMemo(() => {
@@ -378,7 +473,84 @@ export function BotDetailSettings({
         liveIds.has(`composio-${item.id.toLowerCase()}`),
     );
   }, [appsState.appIds, liveMcpServers]);
-  const totalConnectedApps = connectedChatServices + connectedCatalogItems.length + appsState.custom.length;
+  const standaloneChatServices = useMemo(
+    () =>
+      connectedChatServices.filter(
+        (svc) => !connectedCatalogItems.some((item) => item.id === svc.service),
+      ),
+    [connectedChatServices, connectedCatalogItems],
+  );
+  const totalConnectedApps = standaloneChatServices.length + connectedCatalogItems.length + appsState.custom.length;
+
+  const knownOrgs = useMemo(
+    () => (accountStatus.state === "signed-in" && accountStatus.organizations
+      ? accountStatus.organizations.filter((org) => !org.isPersonal)
+      : null),
+    [accountStatus],
+  );
+  const unknownOrgs = useMemo(
+    () => (bot.worksIn ?? []).filter((place) => place !== "personal" && !(knownOrgs ?? []).some((org) => org.id === place)),
+    [bot.worksIn, knownOrgs],
+  );
+  const showOrganizations = (knownOrgs?.length ?? 0) > 0 || unknownOrgs.length > 0;
+  const organizationsSummary = useMemo(() => {
+    const places = bot.worksIn ?? ["personal"];
+    const names = places.map((place) => {
+      if (place === "personal") return "Personal";
+      return knownOrgs?.find((org) => org.id === place)?.name ?? place;
+    });
+    if (names.length <= 2) return names.join(", ");
+    return `${names[0]}, +${names.length - 1} more`;
+  }, [bot.worksIn, knownOrgs]);
+
+  const visibleActivityRows = useMemo<{ at: string; mention?: BotMention; post?: BotPost }[]>(() => {
+    if (!botChannels) return [];
+    return [
+      ...botChannels.mentions.map((mention) => ({ at: mention.at, mention })),
+      ...botChannels.posts.map((post) => ({ at: post.at, post })),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 6);
+  }, [botChannels]);
+
+  const failingChatServicesCount = connectedChatServices.filter((service) => service.state === "failing").length;
+  const failedMentionsCount = useMemo(
+    () => visibleActivityRows.filter((row) => row.mention?.state === "failed").length,
+    [visibleActivityRows],
+  );
+  const blockedMentionsCount = useMemo(
+    () =>
+      visibleActivityRows.filter(
+        (row) => row.mention?.state === "notAccepted" && !isMentionAskerListed(row.mention, bot.whoCanAsk ?? []),
+      ).length,
+    [visibleActivityRows, bot.whoCanAsk],
+  );
+  const connectorIssuesCount = failingChatServicesCount + failedMentionsCount + blockedMentionsCount;
+
+  const saveWorksIn = (nextWorksIn: string[]) => {
+    const seen = bot;
+    void runMutation("worksIn", () => {
+      const now = getBotStore().bots.find((value) => value.id === seen.id);
+      const unchanged = now !== undefined && JSON.stringify(now.worksIn ?? null) === JSON.stringify(seen.worksIn ?? null);
+      return updateBot(seen.id, { worksIn: nextWorksIn, ifModified: unchanged ? now.modified : seen.modified });
+    });
+  };
+
+  const allowMentionAsker = (mention: BotMention) => {
+    if (busy?.startsWith("allow:")) return;
+    const seen = bot;
+    const askers = seen.whoCanAsk ?? [];
+    const nextAsker = oneClickAllowPayload(mention, askers);
+    if (!nextAsker) return;
+    void runMutation(`allow:${mention.id}`, () => {
+      const now = getBotStore().bots.find((value) => value.id === seen.id);
+      const unchanged = now !== undefined && JSON.stringify(now.whoCanAsk ?? null) === JSON.stringify(seen.whoCanAsk ?? null);
+      return updateBot(seen.id, {
+        whoCanAsk: [...askers, nextAsker],
+        ifModified: unchanged ? now.modified : seen.modified,
+      });
+    });
+  };
   const whoCanAskLabel = !bot.whoCanAsk?.length
     ? totalConnectedApps > 0
       ? `${totalConnectedApps} app${totalConnectedApps === 1 ? "" : "s"}`
@@ -1456,15 +1628,171 @@ export function BotDetailSettings({
     );
   }
 
+  // -------------------- SUB-PAGE: ORGANIZATIONS (WORKS IN) --------------------
+  if (subPage === "organizations") {
+    const orgs = knownOrgs ?? [];
+    const places = bot.worksIn ?? ["personal"];
+    const isOn = (place: string) => places.includes(place);
+    const isLast = (place: string) => isOn(place) && places.length === 1;
+    const togglePlace = (place: string, next: boolean) => {
+      saveWorksIn(next ? [...places, place] : places.filter((value) => value !== place));
+    };
+    return (
+      <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-organizations">
+        {renderSubPageHeader("Organizations")}
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {bot.name} is yours and goes where you work. Its role and skills go everywhere. What it learns inside an organization stays there.
+        </p>
+
+        {error && (
+          <MachineHostError
+            error={error}
+            onRestarted={() => setError(null)}
+            onFailed={setError}
+            className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs"
+          />
+        )}
+
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55" data-testid="bot-works-in">
+          <div className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-personal">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <span>Personal</span>
+                  <span className={cn("inline-flex items-center gap-1 text-2xs font-normal", isOn("personal") ? "text-add" : "text-faint")}>
+                    <span aria-hidden className={cn("size-1.5 rounded-full", isOn("personal") ? "bg-add" : "bg-muted-foreground/40")} />
+                    {isOn("personal") ? "On" : "Off"}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">No organization · your own logins and {thisComputer}</p>
+              </div>
+            </div>
+            <Switch
+              aria-label="Works for you personally"
+              checked={isOn("personal")}
+              disabled={busy === "worksIn" || isLast("personal")}
+              onCheckedChange={(next) => togglePlace("personal", next)}
+              data-testid="bot-works-in-switch-personal"
+            />
+          </div>
+
+          {orgs.map((org) => {
+            const active = isOn(org.id);
+            return (
+              <div key={org.id} className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-org">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                      <span className="truncate" title={org.name}>{org.name}</span>
+                      <span className={cn("inline-flex shrink-0 items-center gap-1 text-2xs font-normal", active ? "text-add" : "text-faint")}>
+                        <span aria-hidden className={cn("size-1.5 rounded-full", active ? "bg-add" : "bg-muted-foreground/40")} />
+                        {active ? "On" : "Off"}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {active
+                        ? `Its agent logins and connections · cloud time billed to ${org.name}`
+                        : `You are a member. Turn on to let ${bot.name} take work there`}
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  aria-label={`Works in ${org.name}`}
+                  checked={active}
+                  disabled={busy === "worksIn" || isLast(org.id)}
+                  onCheckedChange={(next) => togglePlace(org.id, next)}
+                  data-testid={`bot-works-in-switch-${org.id}`}
+                />
+              </div>
+            );
+          })}
+
+          {unknownOrgs.map((place) => (
+            <div key={place} className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-unknown">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    <span className="truncate" title={place}>{place}</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-normal text-add">
+                      <span aria-hidden className="size-1.5 rounded-full bg-add" />
+                      On
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {knownOrgs
+                      ? "An organization you are not in now, or one this version does not know"
+                      : "Sign in to TerminalX to see your organizations and change this"}
+                  </p>
+                </div>
+              </div>
+              <Switch
+                aria-label={`Works in ${place}`}
+                checked={isOn(place)}
+                disabled={busy === "worksIn" || isLast(place) || !knownOrgs}
+                onCheckedChange={(next) => togglePlace(place, next)}
+                data-testid={`bot-works-in-switch-${place}`}
+              />
+            </div>
+          ))}
+        </div>
+
+        <p className="text-2xs leading-relaxed text-faint">
+          A bot always works somewhere — the last switch stays locked on. Turning an organization off keeps its people in Who can ask as inactive until you turn it back on.
+        </p>
+      </div>
+    );
+  }
+
   // -------------------- SUB-PAGE: CONNECTORS --------------------
   if (subPage === "connectors") {
     const title = "Connectors";
     const featuredApps = FEATURED_CONNECTOR_IDS.map((id) => BOT_APPS_CATALOG.find((item) => item.id === id)!).filter(Boolean);
+    const activityRows = visibleActivityRows;
+    const allowingAny = busy?.startsWith("allow:") ?? false;
+
+    const healthBadgeFor = (appId: string): { label: string; tone: "ok" | "error" | "muted"; detail?: string; chatService?: ChatAppService } | null => {
+      if (appId === "github") {
+        if (ghStatus === "connected") return { label: "Connected", tone: "ok" };
+        if (ghStatus === "not-connected") return { label: "Not connected", tone: "muted" };
+        return null;
+      }
+      if (appId === "linear") {
+        if (linearStatus.state === "connected") {
+          return { label: "Connected", tone: "ok", detail: linearStatus.viewer ? `As ${linearStatus.viewer} · replies signed as ${bot.name}` : undefined };
+        }
+        if (linearStatus.state === "not-connected") return { label: "Not connected", tone: "muted" };
+        return null;
+      }
+      if (appId === "slack" || appId === "telegram") {
+        const svc = chatApps?.services.find((entry) => entry.service === appId);
+        if (!svc) return null;
+        const row = chatAppRow(bot, appId, svc);
+        if (!svc.connected) return { label: row.state, tone: "muted", detail: row.detail, chatService: appId };
+        if (svc.state === "failing") return { label: row.state, tone: "error", detail: row.detail, chatService: appId };
+        return { label: row.state, tone: row.on ? "ok" : "muted", detail: row.detail, chatService: appId };
+      }
+      return null;
+    };
+
+    const hasAnyConnectors = connectedCatalogItems.length > 0 || appsState.custom.length > 0 || standaloneChatServices.length > 0;
+
     return (
       <div className="flex flex-col gap-6 pb-10" data-testid="bot-subpage-connectors">
         {renderSubPageHeader(title)}
 
-        {connectedCatalogItems.length === 0 && appsState.custom.length === 0 ? (
+        {error && (
+          <MachineHostError
+            error={error}
+            onRestarted={() => setError(null)}
+            onFailed={setError}
+            className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs"
+          />
+        )}
+
+        {!hasAnyConnectors ? (
           <div className="flex flex-col items-center justify-center gap-4 py-12 text-center">
             <div className="flex flex-wrap items-center justify-center gap-2">
               {featuredApps.map((item) => (
@@ -1494,34 +1822,106 @@ export function BotDetailSettings({
         ) : (
           <div className="flex flex-col gap-3">
             <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
-              {connectedCatalogItems.map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <AppGlyphTile item={item} size="sm" added />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
-                      <p className="truncate text-xs text-muted-foreground">{item.description}</p>
+              {connectedCatalogItems.map((item) => {
+                const health = healthBadgeFor(item.id);
+                const failing = health?.tone === "error";
+                return (
+                  <div key={item.id} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${item.id}`}>
+                    <div className="flex min-w-0 items-center gap-3">
+                      <AppGlyphTile item={item} size="sm" added />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
+                          {health && (
+                            <span
+                              className={cn(
+                                "inline-flex shrink-0 items-center gap-1 text-2xs",
+                                health.tone === "ok" ? "text-add" : health.tone === "error" ? "text-destructive" : "text-faint",
+                              )}
+                              data-testid={`bot-connector-health-${item.id}`}
+                            >
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "size-1.5 rounded-full",
+                                  health.tone === "ok" ? "bg-add" : health.tone === "error" ? "bg-destructive" : "bg-muted-foreground/40",
+                                )}
+                              />
+                              {health.label}
+                            </span>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">{health?.detail ?? item.description}</p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {failing && health?.chatService ? (
+                        <Button variant="destructive" size="xs" aria-label={`Reconnect ${item.name}`} onClick={() => setChatAppDialog(health.chatService!)}>
+                          Reconnect
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          aria-label={`Manage ${item.name}`}
+                          onClick={() => (health?.chatService ? setChatAppDialog(health.chatService) : openAppsModal({ appId: item.id }))}
+                        >
+                          Manage
+                        </Button>
+                      )}
+                      {!health?.chatService && (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          aria-label={`Remove ${item.name}`}
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => updateApps({ ...appsState, appIds: appsState.appIds.filter((id) => id !== item.id) })}
+                        >
+                          Remove
+                        </Button>
+                      )}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => openAppsModal({ appId: item.id })}
-                    >
-                      Manage
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => updateApps({ ...appsState, appIds: appsState.appIds.filter((id) => id !== item.id) })}
-                    >
-                      Remove
-                    </Button>
+                );
+              })}
+
+              {standaloneChatServices.map((svc) => {
+                const knownService = svc.service === "slack" || svc.service === "telegram" ? (svc.service as ChatAppService) : null;
+                const row = knownService
+                  ? chatAppRow(bot, knownService, svc)
+                  : { state: svc.state === "failing" ? "Can't reach it" : "Connected", on: svc.state !== "failing", detail: svc.why || svc.account?.name || "" };
+                const failing = svc.state === "failing";
+                const catalog = BOT_APPS_CATALOG.find((item) => item.id === svc.service);
+                const serviceLabel = catalog?.name ?? svc.service;
+                return (
+                  <div key={`chatapp:${svc.service}`} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${svc.service}`}>
+                    <div className="flex min-w-0 items-center gap-3">
+                      {catalog ? <AppGlyphTile item={catalog} size="sm" added /> : <BotAppLogo id={svc.service} name={serviceLabel} size="sm" added />}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-sm font-medium text-foreground">{serviceLabel}</p>
+                          <span
+                            className={cn("inline-flex shrink-0 items-center gap-1 text-2xs", failing ? "text-destructive" : row.on ? "text-add" : "text-faint")}
+                            data-testid={`bot-connector-health-${svc.service}`}
+                          >
+                            <span aria-hidden className={cn("size-1.5 rounded-full", failing ? "bg-destructive" : row.on ? "bg-add" : "bg-muted-foreground/40")} />
+                            {row.state}
+                          </span>
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">{row.detail}</p>
+                      </div>
+                    </div>
+                    {knownService && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button variant={failing ? "destructive" : "outline"} size="xs" aria-label={`${failing ? "Reconnect" : "Manage"} ${serviceLabel}`} onClick={() => setChatAppDialog(knownService)}>
+                          {failing ? "Reconnect" : "Manage"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
+
               {appsState.custom.map((server) => (
                 <div key={server.id} className="flex items-center justify-between gap-3 px-4 py-3">
                   <div className="flex min-w-0 items-center gap-3">
@@ -1564,6 +1964,90 @@ export function BotDetailSettings({
           </div>
         )}
 
+        {activityRows.length > 0 && (
+          <div className="flex flex-col gap-2" data-testid="bot-connector-activity">
+            <h3 className="px-0.5 text-xs font-medium text-muted-foreground">Recent activity</h3>
+            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+              {activityRows.map(({ mention, post }) => {
+                const thread = (mention ?? post)!.thread;
+                const label = connectorThreadLabel(thread);
+                if (post) {
+                  const postUrl = post.url || thread.url;
+                  return (
+                    <div key={`post:${post.at}:${post.url}`} className="flex items-center justify-between gap-3 px-4 py-2.5" data-testid="bot-connector-post">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-add" />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-foreground" title={label}>
+                            {label} · {CONNECTOR_POST_KIND[post.kind] ?? post.kind}
+                          </p>
+                          <p className="truncate text-2xs text-faint">On your behalf · {relativeTime(post.at)}</p>
+                        </div>
+                      </div>
+                      {postUrl && (
+                        <Button variant="ghost" size="xs" aria-label={`Open ${label}`} onClick={() => void openExternalWebUrl(postUrl)}>
+                          Open
+                        </Button>
+                      )}
+                    </div>
+                  );
+                }
+                const m = mention!;
+                const blocked = m.state === "notAccepted";
+                const failed = m.state === "failed";
+                const canAllowDirectly = oneClickAllowPayload(m, bot.whoCanAsk ?? []) !== null;
+                const alreadyAllowed = isMentionAskerListed(m, bot.whoCanAsk ?? []);
+                const dotTone = blocked ? "bg-warning" : failed ? "bg-destructive" : m.state === "delivered" ? "bg-add" : "bg-muted-foreground/40";
+                return (
+                  <div key={`mention:${m.id}`} className={cn("flex items-center justify-between gap-3 px-4 py-2.5", blocked && "bg-warning/5")} data-testid="bot-connector-mention">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dotTone)} />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-foreground" title={label}>
+                          {label} · {CONNECTOR_MENTION_STATE[m.state] ?? m.state}
+                        </p>
+                        <p className="truncate text-2xs text-muted-foreground">
+                          {blocked || failed ? `${m.by} · ${m.why}` : `${m.by} mentioned ${botChannels?.handle ?? `@${bot.slug}`}`} · {relativeTime(m.at)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {blocked && canAllowDirectly && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={allowingAny}
+                          aria-label={`Allow ${m.by}`}
+                          onClick={() => allowMentionAsker(m)}
+                          data-testid="bot-connector-allow"
+                        >
+                          Allow
+                        </Button>
+                      )}
+                      {blocked && !canAllowDirectly && !alreadyAllowed && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          aria-label={`Open Who can ask for ${m.by}`}
+                          onClick={() => setSubPage("whoCanAsk")}
+                          data-testid="bot-connector-who-can-ask"
+                        >
+                          Who can ask
+                        </Button>
+                      )}
+                      {thread.url && (
+                        <Button variant="ghost" size="xs" aria-label={`Open ${label}`} onClick={() => void openExternalWebUrl(thread.url)}>
+                          Open
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <AddBotAppsModal
           open={appsModalOpen}
           botName={bot.name}
@@ -1573,6 +2057,7 @@ export function BotDetailSettings({
           initialAppId={appsModalAppId}
           initialCustomId={appsModalCustomId}
         />
+        {chatAppDialog && <ChatAppDialog bot={bot} service={chatAppDialog} onClose={() => setChatAppDialog(null)} />}
       </div>
     );
   }
@@ -2045,11 +2530,35 @@ export function BotDetailSettings({
 
       {/* Access */}
       <SectionGroup title="Access">
+        {showOrganizations && (
+          <ActionRow
+            icon={<Building2 className="size-4" />}
+            label="Organizations"
+            value={organizationsSummary}
+            onClick={() => setSubPage("organizations")}
+            testId="bot-detail-organizations"
+          />
+        )}
         <ActionRow
           icon={<Plug className="size-4" />}
           label="Connectors"
-          value={totalConnectedApps > 0 ? `${totalConnectedApps} connected` : "None"}
+          value={
+            connectorIssuesCount > 0 ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden className={cn("size-1.5 rounded-full", failingChatServicesCount > 0 || failedMentionsCount > 0 ? "bg-destructive" : "bg-warning")} />
+                <span>
+                  {totalConnectedApps > 0 ? `${totalConnectedApps} connected · ` : ""}
+                  {connectorIssuesCount} {connectorIssuesCount === 1 ? "issue" : "issues"}
+                </span>
+              </span>
+            ) : totalConnectedApps > 0 ? (
+              `${totalConnectedApps} connected`
+            ) : (
+              "None"
+            )
+          }
           onClick={() => setSubPage("connectors")}
+          testId="bot-detail-connectors"
         />
         <ActionRow
           icon={<Users className="size-4" />}
@@ -2163,21 +2672,24 @@ function ActionRow({
   label,
   value,
   onClick,
+  testId,
 }: {
   icon: ReactNode;
   label: string;
   value?: ReactNode;
   onClick: () => void;
+  testId?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      data-testid={testId}
       className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover/60"
     >
       <span className="shrink-0 text-muted-foreground">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{label}</span>
-      {value !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{value}</span>}
+      {value !== undefined && <span className="max-w-[55%] shrink-0 truncate text-xs text-muted-foreground">{value}</span>}
       <ChevronRight className="size-4 shrink-0 text-faint" />
     </button>
   );

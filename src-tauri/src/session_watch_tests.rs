@@ -127,6 +127,8 @@ struct Observer {
     answered: Mutex<Vec<(String, String)>>,
     /// Automation failures and lost runs, by message.
     failed: Mutex<Vec<String>>,
+    /// What the terminal showed when a message for it was held.
+    held: Mutex<Vec<String>>,
 }
 
 impl SessionObserver for Observer {
@@ -135,6 +137,9 @@ impl SessionObserver for Observer {
     }
     fn answered(&self, session: &str, tab: &str) {
         self.answered.lock().unwrap().push((session.into(), tab.into()));
+    }
+    fn message_held(&self, _session: &str, _tab: &str, why: &str) {
+        self.held.lock().unwrap().push(why.into());
     }
     fn automation_failed(&self, _session: &str, _tab: &str, message: &str) {
         self.failed.lock().unwrap().push(message.into());
@@ -432,6 +437,11 @@ impl Rig {
             turn_by_command: false,
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
+            turn_local_owner_generation: None,
+            non_local_input_rev: 0,
+            stop_rev: 0,
+            structured_callback_token: None,
+            lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: now,
@@ -439,7 +449,7 @@ impl Rig {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
-            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
+            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
@@ -458,6 +468,7 @@ impl Rig {
             structured_task_calls: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
+            asker: Default::default(),
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
@@ -4256,7 +4267,7 @@ while True:
         hold_if_busy: None,
     };
     rig.manager
-        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None)
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None, None)
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -6069,6 +6080,7 @@ fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rol
         Vec::new(),
         Vec::new(),
         None,
+        None,
     );
     assert!(result.is_err(), "spawning nonexistent binary should fail");
 
@@ -7220,7 +7232,9 @@ fn max_turn_silence_releases_cloud_compute_without_force_closing_open_turn() {
 
     // Once silence reaches `MAX_TURN_SILENCE` (60m), cloud compute accounting stops holding
     // the VM awake, while watch_tabs does not force-fail the open turn in chat.
-    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall);
+    // The silence counts from what the pane drew last, by the machine's clock, and
+    // a Windows console draws as it opens: a minute more is past that too.
+    rig.advance(crate::cloud_activity::MAX_TURN_SILENCE - PATIENCE.stall + Duration::from_secs(60));
     rig.tick();
     assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget releases compute at MAX_TURN_SILENCE");
     assert!(rig.turn_open(), "silence alone must not force-close an open turn as failed");

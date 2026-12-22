@@ -54,6 +54,7 @@ import {
   type SemanticDiffHunk,
   type SemanticReviewReport,
 } from "@/lib/semanticReview";
+import type { UnifiedWorkspaceRoutingInput } from "@/lib/unifiedWorkspace";
 import {
   InlinePrCommentComposer,
   PostedPrCommentBadge,
@@ -137,6 +138,10 @@ export interface SemanticReviewGuideProps {
   workspaceDir?: string | null;
   /** Optional alias for local workspace path used by inline PR comment posting. */
   workspacePath?: string | null;
+  /** Optional remote workspace routing context for `semantic-review/1` RPC calls. */
+  remoteSemanticRouting?: UnifiedWorkspaceRoutingInput;
+  /** True when the connected remote runtime advertises `semantic-review/1`. */
+  remoteSemanticCapable?: boolean;
   /** Jump to a specific file (and optional line) in CombinedDiffView. */
   onJumpToFile?: (filePath: string, line?: number) => void;
   /** Controlled set of finding IDs already dispatched for autofix. */
@@ -225,6 +230,8 @@ export function SemanticReviewGuide({
   onRetry,
   workspaceDir,
   workspacePath,
+  remoteSemanticRouting,
+  remoteSemanticCapable = false,
   onJumpToFile,
   dispatchedFindingIds: controlledDispatchedIds,
   onAutofix,
@@ -272,6 +279,7 @@ export function SemanticReviewGuide({
     prNumber,
     effectiveCommitSha,
     effectiveWorkspacePath,
+    { remoteCapable: remoteSemanticCapable },
   );
   const prRevisionContext = useMemo(
     () => ({ prRepo, prNumber, prCommitSha: effectiveCommitSha }),
@@ -438,7 +446,7 @@ export function SemanticReviewGuide({
   ) => {
     const cleanWorkspace = effectiveWorkspacePath?.trim() ?? "";
     const cleanSha = effectiveCommitSha?.trim() ?? "";
-    if (!prContextReady || !cleanWorkspace || !prNumber || !cleanSha) return;
+    if (!prContextReady || (!cleanWorkspace && !remoteSemanticCapable) || !prNumber || !cleanSha) return;
 
     const requestRevisionId = activeRevisionIdRef.current;
     const rawDraft = prDrafts[revisionKey] ?? fallbackDraft;
@@ -465,6 +473,7 @@ export function SemanticReviewGuide({
         side,
         body,
         repo: prRepo ?? null,
+        ...(remoteSemanticCapable && remoteSemanticRouting ? { remote: remoteSemanticRouting } : {}),
       });
       // Discard stale responses if the active PR revision changed while in flight.
       if (activeRevisionIdRef.current !== requestRevisionId) return;
@@ -1078,6 +1087,7 @@ export function SemanticReviewGuide({
                                           line={hunkAnchor.line}
                                           side={hunkAnchor.side}
                                           workspacePath={effectiveWorkspacePath}
+                                          remoteCapable={remoteSemanticCapable}
                                           commitSha={effectiveCommitSha}
                                           draft={prDrafts[hunkRevisionKey] ?? ""}
                                           onDraftChange={(next) =>
@@ -1317,6 +1327,7 @@ export function SemanticReviewGuide({
                                                   line={Math.max(1, finding.startLine)}
                                                   side="RIGHT"
                                                   workspacePath={effectiveWorkspacePath}
+                                          remoteCapable={remoteSemanticCapable}
                                                   commitSha={effectiveCommitSha}
                                                   draft={
                                                     prDrafts[findingRevisionKey] ??

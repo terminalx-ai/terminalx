@@ -468,7 +468,8 @@ export function AutomationEditor({
   const pipelineChoice = usePipelineLaunch(input.projectPath, defaults, !isGit ? "Automation needs a Git branch." : undefined);
   const pipelineLaunch = {
     ...pipelineChoice,
-    value: input.pipeline ?? pipelineChoice.value,
+    // Saved before its project went into Trial, an automation that merged now starts its runs in Trial.
+    value: input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
     change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(input.pipeline ?? pipelineChoice.value), ...value } }),
   };
   const selection = useSessionAgent(store.harnesses, true, null, {

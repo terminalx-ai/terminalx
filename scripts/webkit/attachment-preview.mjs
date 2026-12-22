@@ -14,6 +14,7 @@ import { launch } from "./harness.mjs";
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { Markdown } from '/src/components/chat/Markdown.tsx';
 import { EditorPane } from '/src/components/editor/EditorPane.tsx';
 import { setMode } from '/src/lib/theme.ts';
@@ -28,11 +29,11 @@ Object.assign(window.__PW_STUB__.answers, {
   file_mtime: 1,
 });
 const file = { ...entry, id: "file", root: "/repo", rel: "release.md", attachment: undefined };
-createRoot(document.getElementById('root')).render(<div style={{width: 1440}}>
+createRoot(document.getElementById('root')).render(<TooltipProvider><div style={{width: 1440}}>
   <div id="pane" style={{height: 500}}><EditorPane entry={entry} visible /></div>
   <div id="file" style={{height: 500}}><EditorPane entry={file} visible /></div>
   <div id="chat"><Markdown text={text} className="prose-chat-probe"/></div>
-</div>);
+</div></TooltipProvider>);
 `;
 const server = await createCheckServer({
   server: {

@@ -29,6 +29,7 @@ import { liveStatusColor, LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
 import { ScreenHeader } from "@mobile/ui/SessionChrome";
 import { SessionListRow } from "@mobile/ui/SessionListRow";
 import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { Spinner } from "@mobile/ui/Spinner";
 import { TerminalXMark } from "@mobile/ui/TerminalXMark";
 import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor, withTextSizePage } from "@mobile/ui/text-size";
@@ -61,6 +62,8 @@ const noopPoolSubscribe = () => () => undefined;
 function MachinesScreen() {
   const app = useApp();
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const router = useRouter();
   const [pairing, setPairing] = useState<"general" | "server" | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -242,8 +245,8 @@ function MachinesScreen() {
       {/* PRO-643 Host Resources Monitor trigger (capability-gated on statsResources: 1) */}
       {app.activeHost && hasStatsResources ? (
         <Card style={styles.resourcesCard}>
-          <View style={styles.resourcesRow}>
-            <View style={styles.rowCopy}>
+          <View style={[styles.resourcesRow, layout.isSplit && styles.resourcesRowStacked]}>
+            <View style={layout.isSplit ? styles.resourcesCopyStacked : styles.rowCopy}>
               <Text style={[styles.rowTitle, { color: palette.ink }]}>Host resources</Text>
               <Text style={[styles.rowDetail, { color: palette.muted }]}>
                 {`Monitor CPU, RAM, and orphaned processes on ${menu.nameOf(app.activeHost)}.`}
@@ -402,7 +405,10 @@ function MachinesScreen() {
 
             <ScrollView
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.detailSectionList}
+              contentContainerStyle={[
+                styles.detailSectionList,
+                { paddingBottom: Math.max(insets.bottom, tabBarInset) + 28 },
+              ]}
             >
               {selectedSections.length > 0 ? (
                 selectedSections.map((section) => (
@@ -749,6 +755,8 @@ const styles = StyleSheet.create({
   detailEmptyWrap: { paddingHorizontal: 24, alignItems: "center", gap: 12 },
   resourcesCard: { padding: 14 },
   resourcesRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  resourcesRowStacked: { flexDirection: "column", alignItems: "stretch", gap: 10 },
+  resourcesCopyStacked: { gap: 3 },
 });
 
 // Signed out, the heading and its sentence stop growing at a set size, so Sign in stays in sight on an SE (PRO-601).

@@ -34,7 +34,9 @@ fn shell_pty_persists_encrypted_snapshot_on_detach_and_close_and_restores_on_reo
     let sink = Arc::new(BroadcastSink::new(16));
     let pane_id = "sess-snap-wire:1";
     let initial_cwd = initial_dir.path().to_string_lossy().to_string();
-    let moved_cwd = moved_dir.path().to_string_lossy().to_string();
+    // As a file URI names it: with `/`, and one before a Windows drive.
+    let moved_cwd = moved_dir.path().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    let moved_uri = format!("file://localhost/{}", moved_cwd.trim_start_matches('/'));
 
     // 1. Spawn a live shell pane and verify AlacrittyEmulator tracks live output + feed hook.
     terminals
@@ -62,8 +64,7 @@ fn shell_pty_persists_encrypted_snapshot_on_detach_and_close_and_restores_on_reo
 
     // Feed an OSC 7 CWD update and title directly via the emulator feed hook.
     let osc_payload = format!(
-        "\x1b]7;file://localhost{}\x07\x1b]2;Wired Shell\x07secret-snapshot-token\r\n",
-        moved_cwd
+        "\x1b]7;{moved_uri}\x07\x1b]2;Wired Shell\x07secret-snapshot-token\r\n"
     );
     assert!(terminals.feed_emulator(pane_id, osc_payload.as_bytes()));
 

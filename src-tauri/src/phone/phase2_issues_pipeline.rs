@@ -106,6 +106,71 @@ pub(super) fn sanitize_pipeline(pipeline: &crate::issue_pipeline::Pipeline) -> R
     Ok(val)
 }
 
+/// The longest pipeline note a session row carries.
+const SUMMARY_NOTE_CHARS: usize = 280;
+
+/// Free text for a phone: no secret, and no folder of this computer. A path's
+/// last part stays, since that is what names the thing.
+fn phone_text(raw: &str, roots: &[&str], home: Option<&str>) -> String {
+    static FOLDERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(^|[\s'"`(\[=:])(?:file://(?:localhost)?)?(?:~?/(?:[^\s/'"`]+/)+|(?:[A-Za-z]:|~)\\(?:[^\s\\'"`]+\\)+)"#).expect("folder regex")
+    });
+    // Known folders first, the ones inside home before it: a name with a
+    // space in it is one the pattern would stop at.
+    let known = roots.iter().map(|root| (*root, "<workspace>")).chain(home.map(|home| (home, "~")));
+    let text = known.filter(|(root, _)| root.len() > 1).fold(raw.to_string(), |text, (root, name)| name_folder(&text, root, name));
+    crate::verify_pr::runner::redact_secrets(&FOLDERS.replace_all(&text, "$1"))
+}
+
+/// `text` with `folder` called `name`, where the folder's own name ends there.
+fn name_folder(text: &str, folder: &str, name: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(folder) {
+        let after = &rest[at + folder.len()..];
+        let whole = !after.starts_with(|next: char| next.is_alphanumeric() || matches!(next, '-' | '_'));
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { name } else { folder });
+        rest = after;
+    }
+    out + rest
+}
+
+/// Every session's own pipeline, by its author: the newest one made. Empty
+/// when the store cannot be read, and the rows then say what they did before.
+pub(super) fn pipelines_by_author() -> std::collections::HashMap<String, crate::issue_pipeline::Pipeline> {
+    let mut newest = std::collections::HashMap::<String, crate::issue_pipeline::Pipeline>::new();
+    let pipelines = crate::issue_pipeline::store::list().unwrap_or_else(|error| {
+        log::warn!("issue pipelines could not be read for the session list: {error:#}");
+        Vec::new()
+    });
+    for pipeline in pipelines {
+        let session = pipeline.author.session_id.clone();
+        if newest.get(&session).is_none_or(|held| held.created <= pipeline.created) {
+            newest.insert(session, pipeline);
+        }
+    }
+    newest
+}
+
+/// What a session row says of its pipeline: where it stands and why, in the
+/// words the pipeline itself is stored with, and none of its history.
+pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: &str) -> Value {
+    let kind = |reason: &crate::issue_pipeline::StopReason| json!({ "kind": json!(reason)["kind"] });
+    let mut summary = json!({ "state": pipeline.state, "stage": pipeline.stage });
+    if let Some(reason) = &pipeline.reason { summary["reason"] = kind(reason); }
+    if let Some(answered) = &pipeline.answered { summary["answered"] = kind(answered); }
+    if let Some(pr) = &pipeline.pr { summary["pr"] = json!({ "number": pr.number, "url": pr.url }); }
+    if let Some(note) = pipeline.note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
+        let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
+        let text = phone_text(note, &[cwd, &pipeline.project_path], home.as_deref());
+        let mut short: String = text.chars().take(SUMMARY_NOTE_CHARS).collect();
+        if short.len() < text.len() { short.push('…'); }
+        summary["note"] = json!(short);
+    }
+    summary
+}
+
 fn sanitize_pipeline_value(mut val: Value) -> Value {
     if let Some(obj) = val.as_object_mut() {
         if let Some(path) = obj.remove("projectPath").and_then(|v| v.as_str().map(str::to_owned)) {
@@ -870,19 +935,45 @@ pub(super) fn pipeline_configure(connection: &MobileConnection, params: Value) -
         if let Some(v) = p.merge_method {
             settings.merge_method = v;
         }
-        projects::update(
+        let saved = projects::update(
             &project.path,
             projects::ProjectPatch {
-                issue_pipeline: Some(settings.clone()),
+                issue_pipeline: Some(settings),
                 ..Default::default()
             },
         )
-        .map_err(|e| rpc_err(RpcError::internal(e)))?;
-        updated_settings = serde_json::to_value(settings)?;
+        // Said as it reads: the project is in Trial, and a person leaves it on the computer.
+        .map_err(|e| rpc_err(if e.is::<crate::issue_pipeline::engine::Refused>() { RpcError::new("conflict", e.to_string()) } else { RpcError::internal(e) }))?;
+        updated_settings = serde_json::to_value(saved.issue_pipeline.unwrap_or_default())?;
     }
 
     Ok(json!({
         "pipeline": updated_pipeline,
         "settings": updated_settings,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_for_a_phone_names_no_folder_of_this_computer() {
+        let said = |raw: &str| phone_text(raw, &["/Users/Jo Smith/code/api", "/Users/Jo Smith/code/api"], Some("/Users/Jo Smith"));
+        // Home has a space in its name, which a path in a sentence cannot be told to end at.
+        assert_eq!(said("fatal: /Users/Jo Smith/other/hook.sh failed"), "fatal: hook.sh failed");
+        assert_eq!(said("see file:///Users/Jo Smith/other/build.log"), "see build.log");
+        assert_eq!(said("see file:///Users/Jo%20Smith/other/build.log"), "see build.log");
+        assert_eq!(said("see file:///opt/private/tools/build.log"), "see build.log");
+        assert_eq!(said("in /Users/Jo Smith"), "in ~");
+        assert_eq!(said("cannot open /Users/Jo Smith/code/api: denied"), "cannot open <workspace>: denied");
+        // A folder that only begins like one of them is not taken for it.
+        assert_eq!(said("in /srv/Users/Jo Smithson"), "in Jo Smithson");
+        assert_eq!(phone_text("in /srv/api-2/run.sh", &["/srv/api"], None), "in run.sh");
+        assert_eq!(phone_text(r"at C:\Users\Jo Smith\other\run.ps1", &[], Some(r"C:\Users\Jo Smith")), "at run.ps1");
+        // What names nothing here is left as it is.
+        for plain in ["it changes src/lib/format.ts. Review it.", "See https://github.com/acme/widgets/pull/7/files", "Waiting for checks on 1111111111: check and build/linux."] {
+            assert_eq!(said(plain), plain);
+        }
+    }
 }

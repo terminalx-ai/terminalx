@@ -56,5 +56,6 @@
   "accent": "default",
   "colourVision": "default",
   "lowContrast": false,
-  "contrast": "default"
+  "contrast": "default",
+  "onboardingStatus": "pending"
 }

@@ -2463,6 +2463,74 @@ impl ApprovedSecretHandleStore {
         self.has_scrub_targets.load(Ordering::Acquire)
     }
 
+    /// Register a redaction-only secret for `(session_id, tab_id)` (such as an ephemeral
+    /// lent OAuth token) so PTY scrollback, `AgentEvent` streams, and persisted transcripts
+    /// scrub it without re-injecting it into unrelated child environments.
+    pub fn register_redaction_secret_for_tab(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        env_var: &str,
+        secret: RedactedSecret,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) {
+        let handle_id = format!("lent-redact-{}", uuid::Uuid::new_v4());
+        let mut injection = ChildEnvInjection::new();
+        if injection.insert(env_var, secret).is_err() {
+            return;
+        }
+        let entry = StoredSecretHandle {
+            metadata: ResolvedSecretHandleMetadata {
+                handle_id: handle_id.clone(),
+                request_id: format!("lent:{session_id}:{tab_id}"),
+                env_var: env_var.to_string(),
+                op_uri: "auth-relay://ephemeral".to_string(),
+                provider: "auth-relay".to_string(),
+                expires_at_ms: now_ms.saturating_add(ttl_ms.max(60_000)),
+                injected_into_child_env: true,
+            },
+            injection,
+            scope: Some(SecretHandleScope {
+                session_id: session_id.to_string(),
+                tab_id: Some(tab_id.to_string()),
+            }),
+            single_use: true,
+        };
+        let mut map = self.handles.lock();
+        map.insert(handle_id, entry);
+        self.refresh_scrub_flag(&map);
+    }
+
+    /// Snapshot all non-expired secret values scoped to `(session_id, tab_id)` for
+    /// streaming PTY/stdio redaction (including redaction-only lent-grant secrets).
+    pub fn redaction_snapshot_for_tab(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<RedactedSecret> {
+        if !self.has_scrub_targets() {
+            return Vec::new();
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        self.refresh_scrub_flag(&map);
+        let mut out = Vec::new();
+        for entry in map.values() {
+            if entry
+                .scope
+                .as_ref()
+                .is_some_and(|s| s.matches_exact(session_id, tab_id))
+            {
+                for v in entry.injection.vars.values() {
+                    out.push(RedactedSecret::new(v.expose_secret().to_string()));
+                }
+            }
+        }
+        out
+    }
+
     /// Returns whether any non-expired credential handle applies to `(session_id, tab_id)`
     /// (exact tab scope, session-wide scope, or unscoped global redaction handle).
     /// Used by handover admission to ensure sessions with live redaction snapshots are

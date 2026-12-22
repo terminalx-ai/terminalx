@@ -34,9 +34,9 @@ import type {
 } from "./host-api";
 
 export const ISSUES_PIPELINE_UNAVAILABLE_MESSAGE =
-  "Update TerminalX on this computer to browse issues and manage the issue pipeline from your phone.";
+  "Update TerminalX on this computer to browse issues and manage Autopilot from your phone.";
 export const ISSUES_PIPELINE_FORBIDDEN_MESSAGE =
-  "This paired device is view-only and cannot create, edit, or run issue pipelines.";
+  "This paired device is view-only and cannot create, edit, or run Autopilot.";
 export const JIRA_READ_ONLY_MESSAGE =
   "This issue tracker is read-only; create and edit issues in the tracker directly.";
 
@@ -861,7 +861,7 @@ export function useIssuePipeline(
       setSettings(res.settings);
     } catch (cause: unknown) {
       if (seq !== seqRef.current) return;
-      setError(cause instanceof Error ? cause.message : "Could not load issue pipeline status.");
+      setError(cause instanceof Error ? cause.message : "Could not load Autopilot status.");
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }

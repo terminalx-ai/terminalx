@@ -376,7 +376,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
               {/* Issues are a GitHub repository's: a blank project has none. */}
               {!project.blank && project.identity.startsWith("github.com/") && (
                 <DropdownMenuItem onSelect={() => setPipelineOpen(true)}>
-                  <GitPullRequest /> Issue pipeline…
+                  <GitPullRequest /> Autopilot…
                 </DropdownMenuItem>
               )}
               {/* The organization's report, for its owners and admins; one workspace is marked when the project has just one. */}

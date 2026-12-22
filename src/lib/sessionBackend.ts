@@ -293,13 +293,14 @@ export interface SessionBackend {
    * message starts nothing. A workspace that is not running refuses it and
    * nothing is kept, so the caller can ask the person and send again.
    */
+  /** `fromAgent`: an agent sends it (`terminalx send`), so it is no person's answer to an Autopilot run (#725). */
   /** `pressedAt`: when Send was pressed, which a local runtime notes with its own timings of the send (#727). */
   /**
    * `files` (local only, PRO-290): attached files other than images. They are
    * stored in the session's attachments folder first and the message carries
    * their references; a failed store sends nothing. A cloud session refuses them.
    */
-  send(tabId: string, text: string, images: ImageInput[], options?: { wake?: boolean; pressedAt?: number; files?: FileInput[] }): Promise<SendResult>;
+  send(tabId: string, text: string, images: ImageInput[], options?: { wake?: boolean; pressedAt?: number; files?: FileInput[]; fromAgent?: boolean }): Promise<SendResult>;
   steer(tabId: string, text: string): Promise<void>;
   /**
    * Persist and control messages held until the turn ends. A cloud or
@@ -1007,8 +1008,8 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       // Settings chosen while this person could approve are not sent once they cannot: the runtime would ignore them.
       if (!mayConfigure(you)) discardPendingConfig(scope, tabId);
       // Told not to start anything: the server refuses a stopped workspace, and no wake follows from here either.
-      if (options?.wake === false) await sendToCloudAgent(scope, tabId, text, client, images, { wake: false, files });
-      else await interactive(() => sendToCloudAgent(scope, tabId, text, client, images, { files }));
+      if (options?.wake === false) await sendToCloudAgent(scope, tabId, text, client, images, { wake: false, files, fromAgent: options.fromAgent });
+      else await interactive(() => sendToCloudAgent(scope, tabId, text, client, images, { files, fromAgent: options?.fromAgent }));
       return { events: [], queued: true };
     },
     steer: (tabId, text) => interactive(() => steerCloudAgent(scope, tabId, text, client)),

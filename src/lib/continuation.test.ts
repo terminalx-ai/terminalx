@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ list: vi.fn(), add: vi.fn(), start: vi.fn(), s
 vi.mock("@/lib/api", () => ({ api: { listHarnesses: mocks.list, createSession: mocks.create, createQuickChat: mocks.quick, listWorkspaces: mocks.workspaces, addTab: mocks.apiAddTab }, agent: { ensureStarted: mocks.start, send: mocks.send }, errorMessage: String, onPromptDelivery: mocks.delivery }));
 vi.mock("@/lib/sessions", () => ({ addTab: mocks.add, archiveSession: mocks.archive, upsertSession: mocks.upsert, selectSession: mocks.select, patchSession: mocks.patch, getSessionStore: () => mocks.store }));
 vi.mock("@/lib/terminal", () => ({ setSelectedAgent: mocks.selectAgent }));
-vi.mock("@/lib/pipelineLaunch", () => ({ preparePipelineContinuation: mocks.pipeline, preparePipelineLaunch: mocks.pipelineLaunch }));
+vi.mock("@/lib/pipelineLaunch", async (original) => ({ ...(await original<typeof import("@/lib/pipelineLaunch")>()), preparePipelineContinuation: mocks.pipeline, preparePipelineLaunch: mocks.pipelineLaunch }));
 vi.mock("@/lib/agentEvents", () => ({ applyEvent: mocks.apply }));
 vi.mock("@/lib/prefs", () => ({ getPrefs: () => ({ lastModel: { codex: "codex-default" }, lastEffort: { codex: "high" }, lastMode: "default" }) }));
 import { continuationPrompt, IN_INPUT, launchContinuation, launchContinuationInDestination, moveChatToProject, type ContinuationContext } from "./continuation";

@@ -87,17 +87,18 @@ fn jira_child() {
         // Pipeline switches cannot be given with a Jira issue; nothing is created.
         let mut switched = start();
         switched["autoMerge"] = json!(true);
-        assert!(service.execute("sessions.create", switched, "switched").unwrap_err().message.contains("no issue pipeline"));
+        assert!(service.execute("sessions.create", switched, "switched").unwrap_err().message.contains("no Autopilot run"));
         assert!(index::load().unwrap().is_empty());
 
         // Even with the project's pipeline on, a Jira issue's session has none.
+        projects::leave_trial(&project.path).unwrap();
         projects::update(&project.path, projects::ProjectPatch { issue_pipeline: Some(projects::IssuePipelineSettings { auto_merge: Some(true), ..Default::default() }), ..Default::default() }).unwrap();
         let started = service.execute("sessions.create", start(), "start").unwrap();
         assert_eq!(started["session"]["issue"]["provider"], "jira");
         assert_eq!(started["session"]["issue"]["identifier"], "ENG-42");
         assert_eq!(started["session"]["issue"]["url"], "https://acme.atlassian.net/browse/ENG-42");
         assert!(started["pipeline"].is_null(), "{started}");
-        assert!(started["pipelineNote"].as_str().unwrap().contains("no issue pipeline"));
+        assert!(started["pipelineNote"].as_str().unwrap().contains("no Autopilot run"));
         assert!(crate::issue_pipeline::store::list().unwrap().is_empty());
         // Nor through `pipelines start` on its tab afterwards, with or without adopting a pull request.
         for adopt in [false, true] {

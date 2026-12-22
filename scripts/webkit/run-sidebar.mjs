@@ -130,7 +130,7 @@ try {
     await shot(page, "nested");
     const workerRows = await leadA.locator("[data-worker]").evaluateAll((rows) => rows.map((row) => ({
       id: row.dataset.worker,
-      title: row.querySelector("div[title]").getAttribute("title"),
+      title: row.querySelector("[data-row-title]").textContent,
       tier: row.querySelector("[data-row-meta=model]")?.textContent,
       mark: row.querySelector("[data-piece-mark]")?.dataset.pieceMark ?? row.querySelector("[data-session-status]")?.dataset.statusLabel,
       text: row.querySelector("button").innerText,

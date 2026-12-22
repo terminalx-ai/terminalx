@@ -11,6 +11,7 @@ import { followReduceTransparency } from "./lib/glass";
 import { followUiFont } from "./lib/uiFont";
 import { startDraftPersistence } from "./lib/draftPersistence";
 import { startDesktopModelDefaultsSync } from "./lib/modelDefaultsSync";
+import { installRemoteAuthRelayBridge } from "./lib/remoteAuthRelay";
 import { AppErrorScreen, ErrorBoundary } from "./components/ErrorBoundary";
 
 window.addEventListener("error", (e) => {
@@ -30,6 +31,7 @@ const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement)
 void Promise.all([bootDataPrivacy(), bootSettingsFile()]).then(() => {
   void startDraftPersistence();
   startDesktopModelDefaultsSync();
+  installRemoteAuthRelayBridge();
   root.render(
     <React.StrictMode>
       <ErrorBoundary label="TerminalX" fallback={(error) => <AppErrorScreen error={error} />}>

@@ -336,6 +336,17 @@ pub struct IssuePipelineSettings {
     /// Never written as `null`, which an older runtime could not read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_merge: Option<bool>,
+    /// The project is in Trial: its runs stop at Ready to merge and record
+    /// what automatic merge would have done. `auto_merge` is then stored as
+    /// `false`, so a build that does not know Trial never merges either. Set
+    /// for a project that is new (`IssuePipelineSettings::for_new_project`) or
+    /// by a person, and cleared only by [`leave_trial`].
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trial_flag")]
+    pub trial: Option<bool>,
+    /// Which new sessions start in Trial: `issues`, `all` or `off`. Absent or
+    /// unknown is `issues`. Kept apart from `auto_merge`, which Trial overwrites.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "text_or_none")]
+    pub trial_sessions: Option<String>,
     /// The same for "Resolve conflicts automatically" (`resolve_conflicts_at_start`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolve_conflicts: Option<bool>,
@@ -375,6 +386,19 @@ fn blank_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(Option::<String>::deserialize(d)?.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
 }
 
+/// Absent, `null` and `false` are not in Trial. Anything else is, so a value
+/// that cannot be read never lets the project merge by itself.
+fn trial_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => None,
+        _ => Some(true),
+    })
+}
+
+fn text_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str().map(str::to_owned))
+}
+
 pub const DEFAULT_REVIEW_ROUNDS: u32 = 3;
 pub const MAX_REVIEW_ROUNDS: u32 = 10;
 
@@ -394,6 +418,8 @@ impl Default for IssuePipelineSettings {
         Self {
             enabled: true,
             auto_merge: None,
+            trial: None,
+            trial_sessions: None,
             resolve_conflicts: None,
             max_resolutions: 3,
             require_person: false,
@@ -411,12 +437,49 @@ impl Default for IssuePipelineSettings {
 }
 
 impl IssuePipelineSettings {
+    /// What a project starts with when it is first added: Trial. Nothing else
+    /// puts a project in it but a person, so reading, saving or updating
+    /// never changes one that was there before.
+    fn for_new_project() -> Self {
+        Self { auto_merge: Some(false), trial: Some(true), ..Self::default() }
+    }
+
+    pub fn in_trial(&self) -> bool {
+        self.trial == Some(true)
+    }
+
+    /// Whether a new session that nobody chose it for starts in Trial.
+    pub fn trial_at_start(&self, from_issue: bool) -> bool {
+        self.in_trial() && match self.trial_sessions.as_deref() {
+            Some("all") => true,
+            Some("off") => false,
+            _ => from_issue,
+        }
+    }
+
+    /// What is stored when `self` is saved over `current`. A project in Trial
+    /// stays in it, whatever the save says: an older app leaves `trial` out.
+    /// One that leaves automatic merge out has it stored as off, and hears so.
+    fn saved_over(mut self, current: &Self) -> Result<Self> {
+        if current.in_trial() {
+            if self.auto_merge == Some(true) {
+                return Err(crate::issue_pipeline::engine::Refused(crate::issue_pipeline::trial::PROJECT_HELD.into()).into());
+            }
+            if !self.in_trial() && self.trial_sessions.is_none() {
+                self.trial_sessions = current.trial_sessions.clone();
+            }
+            self.trial = Some(true);
+        }
+        if self.in_trial() { self.auto_merge = Some(false); }
+        Ok(self)
+    }
+
     /// What "Merge when green" starts at for a new session that nobody chose
     /// it for: the project's choice, else on for a session started from an
     /// issue (#700) and off for any other. Never on where a person does the
-    /// merge. A cloud workspace, which never merges, is the caller's to rule out.
+    /// merge, or in Trial. A cloud workspace, which never merges, is the caller's to rule out.
     pub fn auto_merge_at_start(&self, from_issue: bool) -> bool {
-        !self.require_person && self.auto_merge.unwrap_or(from_issue)
+        !self.require_person && !self.in_trial() && self.auto_merge.unwrap_or(from_issue)
     }
 
     /// What "Resolve conflicts automatically" starts at, as `auto_merge_at_start`.
@@ -442,7 +505,8 @@ impl IssuePipelineSettings {
     /// Before #700 every save wrote both switches, `false` unless turned on,
     /// so a stored `false` from then is no choice: read it as none made.
     fn forget_unchosen_switches(&mut self) {
-        if self.auto_merge == Some(false) { self.auto_merge = None; }
+        // Trial is newer than that, and stores its `false` on purpose.
+        if self.auto_merge == Some(false) && !self.in_trial() { self.auto_merge = None; }
         if self.resolve_conflicts == Some(false) { self.resolve_conflicts = None; }
     }
 }
@@ -541,6 +605,8 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
             anyhow::bail!("Patterns come from this repository's .worktreeinclude");
         }
     }
+    // Refused before anything is changed.
+    let settings = patch.issue_pipeline.map(|v| v.saved_over(&p.issue_pipeline.clone().unwrap_or_default())).transpose()?;
     if let Some(n) = patch.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
         p.name = n;
     }
@@ -578,7 +644,7 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
     if let Some(v) = patch.archived {
         p.archived = v;
     }
-    if let Some(v) = patch.issue_pipeline {
+    if let Some(v) = settings {
         // Every default is stored as nothing, so a project nobody configured
         // follows the defaults of whichever build reads it.
         p.issue_pipeline = (v != IssuePipelineSettings::default()).then_some(v);
@@ -609,6 +675,31 @@ pub fn update(path: &str, mut patch: ProjectPatch) -> Result<Project> {
     let out = p.clone();
     save(&f)?;
     Ok(out)
+}
+
+/// A person takes a project out of Trial. Automatic merge stays off: what it
+/// was before Trial is not brought back, and the person chooses next. Runs
+/// that are in Trial stay in it. No other save ends a project's Trial.
+pub fn leave_trial(path: &str) -> Result<Project> {
+    let mut f = load()?;
+    let p = f.projects.iter_mut().find(|p| p.path == path).with_context(|| format!("project {path} is not attached"))?;
+    if let Some(settings) = p.issue_pipeline.as_mut().filter(|settings| settings.in_trial()) {
+        settings.trial = None;
+        settings.auto_merge = Some(false);
+    }
+    let out = p.clone();
+    save(&f)?;
+    Ok(out)
+}
+
+/// Keep a cloud project's settings, as the desktop that owns them sent them,
+/// in its workspace. They replace what is there: the workspace has no choice
+/// of its own, and a run there never merges by itself, so none is in Trial.
+pub fn mirror_issue_pipeline(path: &str, settings: IssuePipelineSettings) -> Result<()> {
+    let mut f = load()?;
+    let p = f.projects.iter_mut().find(|p| p.path == path).with_context(|| format!("project {path} is not attached"))?;
+    p.issue_pipeline = (settings != IssuePipelineSettings::default()).then_some(settings);
+    save(&f)
 }
 
 /// A branch renamed in git keeps its sidebar label under its new name.
@@ -829,6 +920,46 @@ pub fn refuse_mirror(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// What always keeps a merge for a person, kept for a project that an agent
+/// or the CLI removed. Removing it and adding it again would otherwise wipe
+/// what a person chose. In a file of its own: an older build rewrites
+/// `projects.json` without what it does not know.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Holds {
+    require_person: bool,
+    protected: ProtectedCategories,
+}
+
+fn holds_path() -> Result<PathBuf> {
+    Ok(super::root()?.join("removed-project-holds.json"))
+}
+
+fn kept_holds() -> Result<BTreeMap<String, Holds>> {
+    Ok(super::read_json(&holds_path()?)?.unwrap_or_default())
+}
+
+/// Forget what was kept for `path`: it is back in the project, or a person removed it.
+fn drop_kept_holds(path: &str) {
+    let dropped = kept_holds().and_then(|mut kept| if kept.remove(path).is_some() { super::write_json(&holds_path()?, &kept) } else { Ok(()) });
+    if let Err(error) = dropped { log::warn!("forget a removed project's holds: {error:#}"); }
+}
+
+/// A project's first entry: in Trial, with what a person had held for its
+/// path when an agent or the CLI removed it.
+fn new_project(path: &str, kind: ProjectKind, now: String) -> Project {
+    let mut settings = IssuePipelineSettings::for_new_project();
+    match kept_holds() {
+        Ok(mut kept) => if let Some(Holds { require_person, protected }) = kept.remove(path) {
+            settings.require_person = require_person;
+            settings.protected = protected;
+        },
+        // It still starts in Trial, where nothing merges by itself.
+        Err(error) => log::warn!("read the removed projects' holds: {error:#}"),
+    }
+    Project { kind, name: project_name(path), path: path.into(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: Some(settings), agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() }
+}
+
 pub fn add(path: &str) -> Result<Project> {
     let path = canonical_directory(path)?;
     refuse_mirror(&path)?;
@@ -843,10 +974,11 @@ pub fn add(path: &str) -> Result<Project> {
         save(&f)?;
         return Ok(out);
     }
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(now), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = new_project(&path, kind, now);
     f.projects.push(p.clone());
     f.last_selected = Some(path);
     save(&f)?;
+    drop_kept_holds(&p.path);
     Ok(p)
 }
 
@@ -884,13 +1016,33 @@ fn ensure_as(path: &str, kind: Option<ProjectKind>) -> Result<Project> {
         return Ok(existing.clone());
     }
     let kind = kind.unwrap_or(if crate::git::is_repo(Path::new(&path)) { ProjectKind::Git } else { ProjectKind::Folder });
-    let p = Project { kind, name: project_name(&path), path: path.clone(), last_opened: Some(chrono::Utc::now().to_rfc3339()), color: None, mascot: None, logo: None, icon: None, pinned: false, hidden: false, archived: false, issue_pipeline: None, agent_issue_updates: false, branch_labels: BTreeMap::new(), scripts: None, actions: Vec::new(), preview_urls: Vec::new(), repository_settings: RepositorySettings::default(), extra: Default::default() };
+    let p = new_project(&path, kind, chrono::Utc::now().to_rfc3339());
     f.projects.push(p.clone());
     save(&f)?;
+    drop_kept_holds(&p.path);
     Ok(p)
 }
 
+/// Remove a project for a person, in the app: everything about it goes.
 pub fn remove(path: &str) -> Result<()> {
+    remove_entry(path)?;
+    drop_kept_holds(path);
+    Ok(())
+}
+
+/// Remove a project for the CLI or an agent. What a person held for
+/// themselves is kept first, and comes back if the same path is added again.
+pub fn remove_for_agent(path: &str) -> Result<()> {
+    let settings = issue_pipeline_settings(path)?;
+    if settings.require_person || settings.protected != ProtectedCategories::default() {
+        let mut kept = kept_holds()?;
+        kept.insert(path.into(), Holds { require_person: settings.require_person, protected: settings.protected });
+        super::write_json(&holds_path()?, &kept)?;
+    }
+    remove_entry(path)
+}
+
+fn remove_entry(path: &str) -> Result<()> {
     let mut f = load()?;
     f.projects.retain(|p| p.path != path);
     if f.last_selected.as_deref() == Some(path) {
@@ -1075,7 +1227,8 @@ mod tests {
         let _home = crate::store::temp_home();
         let dir = tempfile::tempdir().unwrap();
         let project = add(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(issue_pipeline_settings(&project.path).unwrap(), IssuePipelineSettings::default());
+        assert_eq!(issue_pipeline_settings(&project.path).unwrap(), IssuePipelineSettings::for_new_project());
+        leave_trial(&project.path).unwrap();
         let chosen = IssuePipelineSettings { auto_merge: Some(true), require_person: true, ignored_checks: vec!["windows".into()], ..Default::default() };
         let updated = update(&project.path, ProjectPatch { issue_pipeline: Some(chosen.clone()), ..Default::default() }).unwrap();
         assert_eq!(updated.issue_pipeline, Some(chosen.clone()));
@@ -1167,6 +1320,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = add(dir.path().to_str().unwrap()).unwrap();
         assert!(migrations_path().unwrap().exists());
+        leave_trial(&project.path).unwrap();
         let off = IssuePipelineSettings { auto_merge: Some(false), ..Default::default() };
         update(&project.path, ProjectPatch { issue_pipeline: Some(off.clone()), ..Default::default() }).unwrap();
         assert_eq!(issue_pipeline_settings(&project.path).unwrap(), off);
@@ -1248,5 +1402,150 @@ mod tests {
         )
         .unwrap();
         assert_eq!(scripts(dir.path()).unwrap(), saved_scripts);
+    }
+
+    /// A repository's folder and the project it was added as.
+    fn added() -> (tempfile::TempDir, Project) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = add(dir.path().to_str().unwrap()).unwrap();
+        (dir, project)
+    }
+
+    fn save_pipeline(path: &str, settings: serde_json::Value) -> Result<IssuePipelineSettings> {
+        let patch: ProjectPatch = serde_json::from_value(serde_json::json!({ "issuePipeline": settings })).unwrap();
+        update(path, patch).map(|project| project.issue_pipeline.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_new_project_starts_in_trial_and_one_that_was_there_is_never_switched() {
+        let _home = crate::store::temp_home();
+        // One from before Trial, with nothing chosen, and one that merges.
+        let (old, merging) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = |dir: &tempfile::TempDir| canonical(dir.path().to_str().unwrap()).unwrap();
+        let before = serde_json::json!({ "projects": [
+            { "path": path(&old), "name": "old" },
+            { "path": path(&merging), "name": "merging", "issuePipeline": { "autoMerge": true } },
+        ]});
+        std::fs::write(file_path().unwrap(), before.to_string()).unwrap();
+        for dir in [&old, &merging] {
+            for again in [add, ensure, ensure_folder] { again(dir.path().to_str().unwrap()).unwrap(); }
+            update(&path(dir), ProjectPatch { pinned: Some(true), ..Default::default() }).unwrap();
+            assert!(!issue_pipeline_settings(&path(dir)).unwrap().in_trial());
+        }
+        assert!(issue_pipeline_settings(&path(&old)).unwrap().auto_merge_at_start(true));
+        assert_eq!(issue_pipeline_settings(&path(&merging)).unwrap().auto_merge, Some(true));
+        assert_eq!(list().unwrap().0[0].issue_pipeline, None);
+        assert!(!std::fs::read_to_string(file_path().unwrap()).unwrap().contains("trial"));
+        // However a project is first added.
+        for first in [add, add_new, ensure, ensure_folder] {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = first(dir.path().to_str().unwrap()).unwrap().issue_pipeline.unwrap();
+            assert_eq!((settings.trial, settings.auto_merge), (Some(true), Some(false)));
+            assert!(!settings.auto_merge_at_start(true));
+            // Removed and added again, it is new.
+            leave_trial(&path(&dir)).unwrap();
+            remove(&path(&dir)).unwrap();
+            assert!(add(dir.path().to_str().unwrap()).unwrap().issue_pipeline.unwrap().in_trial());
+        }
+    }
+
+    #[test]
+    fn no_save_ends_a_projects_trial_or_turns_automatic_merge_on_in_it() {
+        let _home = crate::store::temp_home();
+        let (_dir, project) = added();
+        save_pipeline(&project.path, serde_json::json!({ "trial": true, "autoMerge": false, "trialSessions": "all" })).unwrap();
+        // What an older app sends: all it knows, and nothing of Trial.
+        for older in [serde_json::json!({ "autoMerge": false, "maxRounds": 5 }), serde_json::json!({ "maxRounds": 5 }), serde_json::json!({ "trial": false, "maxRounds": 5 }), serde_json::json!({ "trial": null, "maxRounds": 5 })] {
+            let saved = save_pipeline(&project.path, older.clone()).unwrap();
+            assert_eq!((saved.trial, saved.auto_merge, saved.trial_sessions.as_deref(), saved.max_rounds), (Some(true), Some(false), Some("all"), 5), "{older}");
+        }
+        let before = list().unwrap().0;
+        for on in [serde_json::json!({ "autoMerge": true }), serde_json::json!({ "autoMerge": true, "trial": true }), serde_json::json!({ "autoMerge": true, "trial": false })] {
+            let error = update(&project.path, serde_json::from_value(serde_json::json!({ "name": "renamed", "issuePipeline": on })).unwrap()).unwrap_err();
+            assert_eq!(error.to_string(), "This project is in Trial. Leave Trial first.");
+        }
+        assert_eq!(list().unwrap().0, before, "a refusal changes nothing");
+        // "A person does the merge" can be set in Trial, and beats it.
+        assert!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "requirePerson": true })).unwrap().require_person);
+        // Its own action ends it, with automatic merge off.
+        let left = leave_trial(&project.path).unwrap().issue_pipeline.unwrap();
+        assert_eq!((left.trial, left.auto_merge, left.require_person), (None, Some(false), true));
+        assert_eq!(leave_trial(&project.path).unwrap().issue_pipeline.unwrap(), left, "leaving twice is leaving once");
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "autoMerge": true })).unwrap().auto_merge, Some(true));
+        // Turned on from Auto: automatic merge is stored off with it, whatever the save says.
+        let on = save_pipeline(&project.path, serde_json::json!({ "trial": true, "autoMerge": true })).unwrap();
+        assert_eq!((on.trial, on.auto_merge), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn a_build_that_does_not_know_trial_reads_the_project_as_off() {
+        let _home = crate::store::temp_home();
+        let (_dir, project) = added();
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file_path().unwrap()).unwrap()).unwrap();
+        // What such a build keeps when it rewrites the file: every field it knows.
+        let mut older = stored.clone();
+        let settings = older["projects"][0]["issuePipeline"].as_object_mut().unwrap();
+        assert_eq!(settings["autoMerge"], false);
+        settings.remove("trial");
+        settings.remove("trialSessions");
+        std::fs::write(file_path().unwrap(), older.to_string()).unwrap();
+        let read = issue_pipeline_settings(&project.path).unwrap();
+        assert!(!read.in_trial() && !read.auto_merge_at_start(true), "Off, not Auto");
+    }
+
+    #[test]
+    fn a_trial_nobody_can_read_holds_the_project_and_does_not_break_the_file() {
+        for (value, trial) in [(serde_json::json!("yes"), true), (serde_json::json!(1), true), (serde_json::json!({}), true), (serde_json::json!(true), true), (serde_json::json!(false), false), (serde_json::Value::Null, false)] {
+            let settings: IssuePipelineSettings = serde_json::from_value(serde_json::json!({ "trial": value, "autoMerge": true, "trialSessions": 7 })).unwrap();
+            assert_eq!((settings.in_trial(), settings.auto_merge_at_start(true)), (trial, !trial), "{value}");
+            assert_eq!(settings.trial_sessions, None);
+        }
+        let starts = |sessions: Option<&str>| {
+            let settings = IssuePipelineSettings { trial_sessions: sessions.map(str::to_owned), ..IssuePipelineSettings::for_new_project() };
+            (settings.trial_at_start(true), settings.trial_at_start(false))
+        };
+        assert_eq!([starts(None), starts(Some("issues")), starts(Some("later")), starts(Some("all")), starts(Some("off"))], [(true, false), (true, false), (true, false), (true, true), (false, false)]);
+        assert!(!IssuePipelineSettings { trial_sessions: Some("all".into()), ..Default::default() }.trial_at_start(true), "only in Trial");
+    }
+
+    #[test]
+    fn a_cloud_workspace_keeps_the_settings_its_desktop_sends_and_not_its_own_trial() {
+        let _home = crate::store::temp_home();
+        let (_dir, project) = added();
+        let sent = IssuePipelineSettings { auto_merge: Some(true), require_person: true, max_rounds: 5, ..Default::default() };
+        mirror_issue_pipeline(&project.path, sent.clone()).unwrap();
+        assert_eq!(issue_pipeline_settings(&project.path).unwrap(), sent);
+        mirror_issue_pipeline(&project.path, IssuePipelineSettings::default()).unwrap();
+        assert_eq!(list().unwrap().0[0].issue_pipeline, None);
+    }
+
+    #[test]
+    fn what_a_person_held_comes_back_when_an_agent_removes_and_adds_a_project() {
+        let _home = crate::store::temp_home();
+        let (dir, project) = added();
+        let path = dir.path().to_str().unwrap();
+        let held = serde_json::json!({ "trial": true, "requirePerson": true, "maxRounds": 7, "protected": { "paths": ["billing/"] } });
+        for again in [add, add_new, ensure, ensure_folder] {
+            save_pipeline(&project.path, held.clone()).unwrap();
+            remove_for_agent(&project.path).unwrap();
+            assert!(list().unwrap().0.is_empty());
+            let back = again(path).unwrap().issue_pipeline.unwrap();
+            assert!(back.in_trial() && back.require_person);
+            assert_eq!((back.protected.paths, back.max_rounds), (vec!["billing/".to_string()], DEFAULT_REVIEW_ROUNDS), "only what holds a merge");
+            assert!(kept_holds().unwrap().is_empty(), "given back once");
+        }
+        // Nothing was held: nothing is kept.
+        save_pipeline(&project.path, serde_json::json!({ "trial": true })).unwrap();
+        remove_for_agent(&project.path).unwrap();
+        assert!(kept_holds().unwrap().is_empty());
+        // A person removing it in the app clears it all.
+        add(path).unwrap();
+        save_pipeline(&project.path, held).unwrap();
+        remove(&project.path).unwrap();
+        assert!(!add(path).unwrap().issue_pipeline.unwrap().require_person);
+        // What was kept and cannot be read stops no project from being added.
+        std::fs::write(holds_path().unwrap(), "not JSON").unwrap();
+        remove(&project.path).unwrap();
+        assert!(add(path).unwrap().issue_pipeline.unwrap().in_trial());
     }
 }

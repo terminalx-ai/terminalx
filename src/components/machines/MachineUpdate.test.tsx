@@ -162,8 +162,8 @@ describe("the machine page (21.10)", () => {
     render(<MachinePage machineId="dev" onBack={() => undefined} />);
     const banner = await screen.findByTestId("machine-version-banner");
     await waitFor(() => expect(banner.textContent).toContain("TerminalX 0.2.29 there, 0.2.33 here"));
-    expect(banner.textContent).toContain("Port forwarding and issue pipelines are hidden for this machine until it is updated.");
-    expect(within(screen.getByTestId("machine-hidden-features")).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Port forwarding", "Issue pipelines"]);
+    expect(banner.textContent).toContain("Port forwarding and autopilot runs are hidden for this machine until it is updated.");
+    expect(within(screen.getByTestId("machine-hidden-features")).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Port forwarding", "Autopilot runs"]);
     expect(screen.getByTestId("machine-page-state").textContent).toBe("Connected");
     expect(within(banner).getByRole("button", { name: "Update dev-server" })).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("machine-page-meta").textContent).toContain("headless"));
@@ -229,7 +229,7 @@ describe("a machine's view (PRO-354)", () => {
     attach(devServer, LIVE, fakeClient(ALL.filter((name) => !["ports/1", "session/3", "pipeline/1"].includes(name)), "0.2.29", updateStatus({ current: "0.2.29" })));
     render(<HiddenLine machineId="dev" />);
     const line = await screen.findByTestId("machine-hidden-features-line");
-    expect(line.textContent).toContain("dev-server runs TerminalX 0.2.29. Update it to forward ports, interrupt agents and run issue pipelines from here.");
+    expect(line.textContent).toContain("dev-server runs TerminalX 0.2.29. Update it to forward ports, interrupt agents and run Autopilot from here.");
     expect(within(line).getByRole("button", { name: "Update" })).toBeTruthy();
   });
 

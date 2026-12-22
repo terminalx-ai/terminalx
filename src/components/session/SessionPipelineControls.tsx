@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync } from "react-dom";
-import { registerSelfUiPanel } from "@/lib/selfUi";
+import { registerSelfUiPanel, SelfUiRefusal } from "@/lib/selfUi";
 import { getIssuePipelines, upsertPipeline } from "@/lib/issuePipeline";
 import type { StartedIssuePipeline } from "@/types/issuePipeline";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -8,9 +8,12 @@ import { agent, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry } from "@/types/session";
+
+/** As the engine says it (`PERSON_TURNS_ON` in issue_pipeline/engine.rs). */
+const PERSON_TURNS_ON = "Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.";
 
 /** Enable the same launch contract later, without interrupting an active turn. */
 export function SessionPipelineControls({ session, project, tabId, pipeline, plain = false }: { session: SessionEntry; project?: Project; tabId?: string; pipeline?: IssuePipeline; plain?: boolean }) {
@@ -18,7 +21,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
   const launch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !tabId ? "Choose an agent conversation first." : undefined, undefined, session.issue ? "issue" : "session");
   const root = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const chosen = launch.value.autoMerge || launch.value.resolveConflicts;
+  const chosen = automates(launch.value);
   const [error, setError] = useState<string | null>(null);
   const enable = async () => {
     if (!tabId) return;
@@ -49,14 +52,18 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         const current = getIssuePipelines().find((p) => p.author.sessionId === session.id) ?? pipeline;
         return { sessionId: session.id, tabId, pipelineId: current?.id ?? null, pipelineState: current?.state ?? null,
         controls: pipeline ? [] : [
-          { id: "toggle-merge", enabled: !unavailable && !launch.settings.requirePerson && !launch.mergeUnavailable, checked: launch.value.autoMerge },
+          { id: "toggle-merge", enabled: !unavailable && !launch.settings.requirePerson && !launch.trial && !launch.mergeUnavailable, checked: launch.value.autoMerge },
           { id: "toggle-conflicts", enabled: !unavailable, checked: launch.value.resolveConflicts },
           { id: "start-autopilot", enabled: !unavailable && chosen, checked: null },
           { id: "adopt-pr", enabled: !unavailable, checked: null },
         ] };
       },
       click: async (request) => {
-        if (request.action === "toggle-merge") flushSync(() => launch.change({ autoMerge: !launch.value.autoMerge }));
+        if (request.action === "toggle-merge") {
+          // An agent may only turn it off: a person who then starts the run would take over a choice they did not make.
+          if (!launch.value.autoMerge) throw new SelfUiRefusal("personTurnsOnMerge", PERSON_TURNS_ON);
+          flushSync(() => launch.change({ autoMerge: false }));
+        }
         else if (request.action === "toggle-conflicts") flushSync(() => launch.change({ resolveConflicts: !launch.value.resolveConflicts }));
         else if (request.action === "start-autopilot" || request.action === "adopt-pr") {
           flushSync(() => setBusy(true));

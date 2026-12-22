@@ -166,6 +166,20 @@ impl LoginCli {
             Self::Kimi => &["kimi.com", "code.kimi.com", "auth.kimi.com", "moonshot.cn", "moonshot.ai"],
         }
     }
+
+    /// Map into the paired-machine `auth-relay/1` CLI catalog.
+    #[allow(dead_code)]
+    pub fn to_relay_cli(self) -> crate::remote::auth_relay::RelayCli {
+        use crate::remote::auth_relay::RelayCli;
+        match self {
+            Self::Claude => RelayCli::Claude,
+            Self::Codex => RelayCli::Codex,
+            Self::Gemini => RelayCli::Gemini,
+            Self::OpenCode => RelayCli::OpenCode,
+            Self::Copilot => RelayCli::Copilot,
+            Self::Kimi => RelayCli::Kimi,
+        }
+    }
 }
 
 /// The CLIs a sign-in runs, as this Mac has them; tests give stand-ins.

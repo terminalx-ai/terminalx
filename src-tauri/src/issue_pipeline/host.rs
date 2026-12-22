@@ -361,6 +361,12 @@ impl LocalHost {
     }
 }
 
+/// Whether no remote branch this checkout knows of has `commit`. Unreadable
+/// counts as pushed: nothing is claimed that git did not say.
+fn unpushed(cwd: &Path, commit: &str) -> bool {
+    crate::git::run(cwd, &["branch", "--remotes", "--contains", commit]).is_ok_and(|branches| branches.trim().is_empty())
+}
+
 impl Host for LocalHost {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
@@ -397,6 +403,18 @@ impl Host for LocalHost {
     fn agent_busy(&self, who: &SessionRef) -> bool {
         let status = index::get(&who.session_id).ok().and_then(|session| session.tab(&who.tab_id).map(|tab| tab.status));
         matches!(status, Some(index::TabStatus::InProgress | index::TabStatus::Waiting)) || !self.manager.pipeline_idle(&who.session_id, &who.tab_id)
+    }
+
+    fn holds_message(&self, who: &SessionRef) -> bool {
+        self.manager.has_held_queue(&who.session_id, &who.tab_id).unwrap_or(false)
+    }
+
+    fn asked_by_person(&self, who: &SessionRef) -> bool {
+        self.manager.turn_by_person(&who.session_id, &who.tab_id)
+    }
+
+    fn unpushed(&self, cwd: &Path, commit: &str) -> bool {
+        unpushed(cwd, commit)
     }
 
     fn background_work(&self, who: &SessionRef) -> Option<String> {

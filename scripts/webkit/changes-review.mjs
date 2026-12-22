@@ -7,6 +7,7 @@ const sha = "a".repeat(40), parent = "b".repeat(40);
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { ChangesPanel } from '/src/components/changes/ChangesPanel.tsx';
 import '/src/styles/app.css';
 const files = ['src/deep/long-file-name.ts', 'src/another.ts', 'README.md'];
@@ -21,7 +22,7 @@ const source = {
   fileContentsAt: async (path, base, head) => ({ before: 'before: ' + base, after: 'after: ' + head }),
   errorMessage: String,
 };
-createRoot(document.getElementById('root')).render(<div style={{width:'100%',height:'100vh'}}><ChangesPanel source={source} events={[]} version={0} active live={false}/></div>);
+createRoot(document.getElementById('root')).render(<TooltipProvider><div style={{width:'100%',height:'100vh'}}><ChangesPanel source={source} events={[]} version={0} active live={false}/></div></TooltipProvider>);
 `;
 
 async function serve() {

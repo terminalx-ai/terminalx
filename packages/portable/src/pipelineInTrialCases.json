@@ -1,0 +1,12 @@
+[
+  { "name": "no Trial", "pipeline": {}, "inTrial": false },
+  { "name": "in Trial, nothing decided yet", "pipeline": { "trial": { "decisions": [] } }, "inTrial": true },
+  { "name": "left Trial", "pipeline": { "trial": { "decisions": [], "leftAt": "2026-12-22T10:00:00Z" } }, "inTrial": false },
+  { "name": "left Trial, with an offset", "pipeline": { "trial": { "decisions": [], "leftAt": "2026-12-22T14:00:00.123456+04:00" } }, "inTrial": false },
+  { "name": "an empty leaving time", "pipeline": { "trial": { "decisions": [], "leftAt": "" } }, "inTrial": true },
+  { "name": "a leaving time that is no time", "pipeline": { "trial": { "decisions": [], "leftAt": "yesterday" } }, "inTrial": true },
+  { "name": "a leaving time with no zone", "pipeline": { "trial": { "decisions": [], "leftAt": "2026-12-22T10:00:00" } }, "inTrial": true },
+  { "name": "a day that does not exist", "pipeline": { "trial": { "decisions": [], "leftAt": "2026-13-45T10:00:00Z" } }, "inTrial": true },
+  { "name": "null as the leaving time", "pipeline": { "trial": { "decisions": [], "leftAt": null } }, "inTrial": true },
+  { "name": "a number as the leaving time", "pipeline": { "trial": { "decisions": [], "leftAt": 1766400000 } }, "inTrial": true }
+]

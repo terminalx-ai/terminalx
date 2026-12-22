@@ -263,6 +263,7 @@ export async function setCloudPipelineResolveConflicts(pipeline: IssuePipeline, 
 }
 
 export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclude<PipelineAction, "merge">): Promise<void> {
+  if (action === "leaveTrial") throw new Error("A cloud workspace never merges by itself, so its runs are not in Trial.");
   if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud workspaces yet.");
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
@@ -299,7 +300,7 @@ function mergedRecord(raw: RuntimeIssuePipeline, outcome: Extract<CloudMerge, { 
     return { ...raw, state: "waiting", note: `GitHub accepted the merge of ${shortCommit(outcome.commit)} and has not completed it yet.`, mergeRequested: { commit: outcome.commit, by: "person", at } };
   }
   const elsewhere = outcome.outcome === "alreadyMerged";
-  const message = `${elsewhere ? "Merged outside this pipeline" : "Merged from the issue page"}: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
+  const message = `${elsewhere ? "Merged outside Autopilot" : "Merged from the issue page"}: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
   const event: PipelineEvent = { at, stage: "merge", kind: "merged", message, commit: outcome.commit, url: pr?.url ?? null };
   return { ...raw, stage: "merge", state: "merged", reason: null, note: message, merged: { commit: outcome.commit, at, by: elsewhere ? "elsewhere" : "person" }, events: [...(pipeline.events ?? []), event], modified: at };
 }

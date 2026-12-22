@@ -160,6 +160,7 @@ mod media_types;
 mod attachments;
 pub mod artifacts;
 pub mod artifact_preview;
+pub mod session_recovery;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
 pub mod os_sandbox;
@@ -208,6 +209,7 @@ mod merge_conflicts;
 mod pr_associations;
 mod github_identity;
 mod ssh_containment;
+pub mod ssh_config_discovery;
 pub mod ssh_fleet;
 mod harness;
 pub mod hooks;
@@ -855,6 +857,11 @@ pub fn run() {
             agent_accounts::commands::agent_accounts_switch_log,
             agent_accounts::commands::agent_accounts_launch_choice,
             agent_accounts::commands::agent_accounts_readiness,
+            agent_accounts::commands::agent_accounts_remote_relay_begin,
+            agent_accounts::commands::agent_accounts_remote_relay_poll,
+            agent_accounts::commands::agent_accounts_remote_relay_cancel,
+            agent_accounts::commands::agent_accounts_remote_grant_prepare,
+            agent_accounts::commands::agent_accounts_remote_grant_mint,
             environment_commands::environment_list,
             environment_commands::environment_reveal,
             environment_commands::environment_copy,
@@ -1557,6 +1564,7 @@ pub fn run() {
             commands::dictation_start,
             commands::dictation_stop,
             commands::update_project,
+            commands::project_leave_trial,
             commands::set_project_logo,
             commands::detect_project_favicons,
             commands::list_workspaces,
@@ -1800,6 +1808,7 @@ pub fn run() {
             computer::computer_permission_status,
             computer::computer_open_permission,
             computer::computer_reset_permissions,
+            ssh_config_discovery::discover_ssh_config_hosts,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
             ssh_fleet::commands::start_ssh_tunnel,
@@ -1901,6 +1910,11 @@ pub fn run() {
             commands::sessions_handoff_fence,
             commands::sessions_handoff_device,
             swarm_board::commands::swarm_remote_turn_completed,
+            session_recovery::commands::session_auto_resume_arm,
+            session_recovery::commands::session_auto_resume_cancel,
+            session_recovery::commands::session_auto_resume_snooze,
+            session_recovery::commands::session_auto_resume_get,
+            session_recovery::commands::session_auto_resume_list,
             mcp_gateway::mcp_gateway_get_config,
             mcp_gateway::mcp_gateway_save_config,
             mcp_gateway::mcp_gateway_set_token,
@@ -2030,6 +2044,7 @@ pub fn run() {
                 // agent PTYs here too so their MCP pipes receive EOF, just as
                 // they do when an individual session is stopped (PRO-116).
                 if let Some(manager) = state.manager() {
+                    manager.auto_resume().shutdown();
                     manager.closing();
                 }
                 state.host.kill_all();

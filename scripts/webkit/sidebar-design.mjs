@@ -263,11 +263,11 @@ try {
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      "top destination list keeps New session, Cloud VMs, Automations, and Plugins without boxed keycaps":
-        JSON.stringify(names) === JSON.stringify(["New session", "Cloud VMs", "Automations", "Plugins"]) && chips.length === 4 && chips.every((chip) => chip === null),
+      "top destination list keeps New session, Overview, Cloud VMs, Automations, and Plugins without boxed keycaps":
+        JSON.stringify(names) === JSON.stringify(["New session", "Overview", "Cloud VMs", "Automations", "Plugins"]) && chips.length === 5 && chips.every((chip) => chip === null),
       "titlebar exposes compact Home and Search icon buttons with active rounded state":
         titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
-      "top chrome height is compacted (<= 196px before conversation list)": topChromeHeight <= 196,
+      "top chrome height is compacted (<= 230px before conversation list, five destinations)": topChromeHeight <= 230,
       "footer is a row led by Settings, Pull requests and Issues, with Account last":
         JSON.stringify(footerButtons.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
         /^(Account|Sign in|Finish signing in)$/.test(footerButtons.at(-1) ?? ""),

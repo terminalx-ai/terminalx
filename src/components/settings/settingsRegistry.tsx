@@ -363,7 +363,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "agents.archiveIdle", section: "agents", title: "Archive conversations idle for",
-    description: "A conversation nobody has written in for this long leaves the sidebar's list for its archive: View → Show archived lists it under its project, and the command palette still finds it. Nothing is deleted, and its next message brings it back. A conversation stays while it is pinned or open, while any of its tabs is working, waiting for you or holding a queued message, while its last reply is unread, while its worktree has uncommitted or unpushed work, and while its issue pipeline's pull request is open.",
+    description: "A conversation nobody has written in for this long leaves the sidebar's list for its archive: View → Show archived lists it under its project, and the command palette still finds it. Nothing is deleted, and its next message brings it back. A conversation stays while it is pinned or open, while any of its tabs is working, waiting for you or holding a queued message, while its last reply is unread, while its worktree has uncommitted or unpushed work, and while its Autopilot pull request is open.",
     searchTerms: ["agents", "archive", "conversations", "idle", "for"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#conversations.archiveIdleDays" },
   }),
@@ -1270,6 +1270,12 @@ export const SETTINGS_ROWS = [
     description: "Inspect suspected child-process startup stalls, adjust thresholds, run one health probe and preview a redacted local report.",
     searchTerms: ["startup", "stall", "diagnostics", "incident", "macos", "health", "report"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/startup/incidents.json" },
+  }),
+  defineSetting({
+    id: "general.quickSetup", section: "general", title: "Quick setup",
+    description: "Run the 60-second guided setup to check coding agents, discover SSH hosts, and choose starter model defaults.",
+    searchTerms: ["general", "quick", "setup", "onboarding", "checklist", "first run", "welcome", "guide"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.onboardingStatus" },
   }),
   defineSetting({
     id: "general.floatingOnTop", section: "general", title: "Keep the floating window on top",

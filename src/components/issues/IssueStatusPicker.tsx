@@ -205,7 +205,7 @@ export function IssueStatusPicker({
         <DropdownMenuContent align="start" className="max-w-[18rem]">
           {mayMove && (
             <>
-              <p className="px-2 py-1 text-2xs leading-snug text-faint">The issue pipeline may move this issue to review when its pull request opens.</p>
+              <p className="px-2 py-1 text-2xs leading-snug text-faint">Autopilot may move this issue to review when its pull request opens.</p>
               <DropdownMenuSeparator />
             </>
           )}

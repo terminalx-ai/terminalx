@@ -27,7 +27,7 @@ const APP_UNAVAILABLE_RECOVERY: &str =
 const LINEAR_INTEGRATION_RECOVERY: &str =
     "Add an API key in TerminalX Settings → Integrations.";
 /// Why a session started from a Jira issue has no pipeline.
-const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no issue pipeline: TerminalX reads Jira issues only.";
+const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no Autopilot run: TerminalX reads Jira issues only.";
 const JIRA_INTEGRATION_RECOVERY: &str =
     "Connect your Jira site in TerminalX Settings → Integrations.";
 
@@ -561,6 +561,12 @@ impl ControlService {
             let _admission = crate::local_vm::supervisor::admit(lifetime).map_err(ControlError::internal)?;
             return crate::local_vm::host::request(method, params["params"].clone()).map_err(ControlError::internal);
         }
+        // Only the runtime a command first reaches knows its caller: what passes it on to a cloud session or
+        // another computer carries this, and never takes it away.
+        let mut params = params;
+        if matches!(command, "cloud.send" | "machine.send") && sender.agent().is_some() && params.is_object() {
+            params[crate::cloud_agents::mailbox::FROM_AGENT] = json!(true);
+        }
         // A run's worker stays within its limits on other machines too (S-08: resolved caller).
         if let Some(action) = command.strip_prefix("machine.") {
             refuse_limited_machine_caller(&caller, action, &params)?;
@@ -766,6 +772,11 @@ impl ControlService {
                     // Bots (PRO-468): what gives a bot more than it has comes from the window, a person, only.
                     let params = {
                         let mut params = params;
+                        if crate::local_runtime::calls::SENDS.contains(&command) {
+                            // Said here, over whatever the request says of itself.
+                            let Some(params) = params.as_object_mut() else { return Err(ControlError::invalid("The parameters must be an object.")) };
+                            params.insert(crate::local_runtime::calls::BY_PERSON.into(), json!(sender == Sender::Person));
+                        }
                         if command == crate::serve_cli::consent::BOTS_COMMAND {
                             #[cfg(unix)]
                             let run = self.endpoint.socket.parent().ok_or_else(|| ControlError::internal("the control socket has no directory"))?.to_owned();
@@ -1047,7 +1058,7 @@ impl ControlService {
                     crate::session_archive::set_archived(self.sink.as_ref(), &open, true, by)
                         .map_err(ControlError::internal)?;
                 }
-                projects::remove(&project.path).map_err(ControlError::internal)?;
+                projects::remove_for_agent(&project.path).map_err(ControlError::internal)?;
                 self.sink.emit("projects_changed", &());
                 Ok(json!({ "project": project, "archivedSessions": open }))
             }
@@ -1133,10 +1144,12 @@ impl ControlService {
             "send" => {
                 let target = resolve_target(&required_string(&params, "target")?)?;
                 let text = required_string(&params, "text")?;
-                let outcome = self
-                    .manager
-                    .send(&target.session.id, &target.tab.id, text, Vec::new())
-                    .map_err(ControlError::internal)?;
+                // As `archive_actor` tells them apart: only a person's message is a person's answer.
+                let outcome = match sender.agent() {
+                    Some(_) => self.manager.send_from_agent(&target.session.id, &target.tab.id, text),
+                    None => self.manager.send_from_person(&target.session.id, &target.tab.id, text, Vec::new(), None, Vec::new(), None),
+                }
+                .map_err(ControlError::internal)?;
                 Ok(
                     json!({"sessionId": target.session.id, "tabId": target.tab.id, "outcome": outcome}),
                 )
@@ -2206,7 +2219,7 @@ impl ControlService {
             }
         }
         if p.experimental_codex_stdio && (p.agent != "codex" || p.issue.is_some()) {
-            return Err(ControlError::invalid("Experimental stdio requires a new Codex session without an issue pipeline."));
+            return Err(ControlError::invalid("Experimental stdio requires a new Codex session without Autopilot."));
         }
         // Settled before anything is created, like the parent.
         let account = p.account.as_deref().map(|selector| resolve_account(&p.agent, selector)).transpose()?;
@@ -2233,6 +2246,10 @@ impl ControlService {
                     if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
                         return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
                     }
+                }
+                if p.auto_merge == Some(true) {
+                    let settings = crate::store::projects::issue_pipeline_settings(&project.path).map_err(ControlError::internal)?;
+                    crate::issue_pipeline::engine::may_start_merging(&settings, p.issue.is_some(), p.auto_merge, &pipeline_actor(&p.caller)).map_err(pipeline_refusal)?;
                 }
                 crate::session_ops::create_named_session_blocking_on(
                     &*self.sink,
@@ -2290,10 +2307,14 @@ impl ControlService {
             pipeline_note = json!(JIRA_NO_PIPELINE);
         }
         // A session not started from an issue gets a pipeline only where the project turned a switch on.
-        let pipeline_default = crate::store::projects::issue_pipeline_settings(&entry.project_path).is_ok_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true)));
+        let settings = crate::store::projects::issue_pipeline_settings(&entry.project_path).ok();
+        let pipeline_default = settings.as_ref().is_some_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true) || settings.trial_at_start(false)));
+        // The project says which new sessions start in Trial.
+        let trial = settings.as_ref().filter(|settings| settings.in_trial()).map(|settings| settings.trial_at_start(issue.is_some()));
+        let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial };
         // A worker hands its result to its lead, not to a pipeline of its own.
         if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
-            match self.start_pipeline(&entry.id, &tab.id, p.auto_merge, p.resolve_conflicts, issue.as_ref().and_then(|issue| issue.body.as_deref())) {
+            match self.start_pipeline(&entry.id, &tab.id, switches, issue.as_ref().and_then(|issue| issue.body.as_deref()), &pipeline_actor(&caller_params["caller"])) {
                 Ok((started, brief)) => {
                     prompt = format!("{prompt}\n\n{brief}");
                     pipeline = started;
@@ -2377,9 +2398,9 @@ impl ControlService {
 
     /// Start the issue pipeline for a new session: the pipeline and what the
     /// author's first prompt must carry for it, or why there is none.
-    fn start_pipeline(&self, session_id: &str, tab_id: &str, auto_merge: Option<bool>, resolve_conflicts: Option<bool>, issue_body: Option<&str>) -> Result<(Value, String), String> {
-        if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Issue pipelines need a local desktop owner.".into()); }
-        let pipeline = crate::issue_pipeline::engine::start_with_switches(&self.pipeline_host(), session_id, tab_id, auto_merge, resolve_conflicts, issue_body).map_err(|error| format!("{error:#}"))?;
+    fn start_pipeline(&self, session_id: &str, tab_id: &str, switches: crate::issue_pipeline::Switches, issue_body: Option<&str>, actor: &crate::issue_pipeline::SwitchActor) -> Result<(Value, String), String> {
+        if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Autopilot needs a local desktop owner.".into()); }
+        let pipeline = crate::issue_pipeline::engine::start_with_switches(&self.pipeline_host(), session_id, tab_id, switches, issue_body, actor).map_err(|error| format!("{error:#}"))?;
         Ok((json!(pipeline), crate::issue_pipeline::prompts::author_brief()))
     }
 
@@ -2396,10 +2417,7 @@ impl ControlService {
             self.manager.accepting_work().map_err(ControlError::internal)?;
             let pipeline = engine::start_existing(&self.pipeline_host(), &target.session.id, &target.tab.id,
                 params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false),
-                crate::issue_pipeline::SwitchActor::Cli {
-                    session_id: params["caller"]["session"].as_str().map(str::to_owned),
-                    tab_id: params["caller"]["tab"].as_str().map(str::to_owned),
-                }).map_err(ControlError::internal)?;
+                pipeline_actor(&params["caller"])).map_err(pipeline_refusal)?;
             return Ok(json!({"pipeline": pipeline, "authorBrief": crate::issue_pipeline::prompts::author_brief()}));
         }
         if command == "pipelines.list" {
@@ -2417,21 +2435,17 @@ impl ControlService {
             "pipelines.show" => Ok(pipeline),
             "pipelines.autoMerge" | "pipelines.resolveConflicts" => {
                 let value = params.get("value").and_then(Value::as_bool).ok_or_else(|| ControlError::invalid("Say on or off."))?;
-                // Caller metadata is attribution only; it grants no merge authority.
-                let actor = crate::issue_pipeline::SwitchActor::Cli {
-                    session_id: params["caller"]["session"].as_str().map(str::to_owned),
-                    tab_id: params["caller"]["tab"].as_str().map(str::to_owned),
-                };
+                let actor = pipeline_actor(&params["caller"]);
                 if command == "pipelines.autoMerge" { engine::set_auto_merge_by(&host, &pipeline.id, value, actor) }
                 else { engine::set_resolve_conflicts_by(&host, &pipeline.id, value, actor) }
             }
             "pipelines.act" => {
                 let action: engine::Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| ControlError::invalid("Unknown pipeline action."))?;
-                engine::act_from_agent(&host, &pipeline.id, action)
+                engine::act_from_agent(&host, &pipeline.id, action, &pipeline_actor(&params["caller"]))
             }
             other => return Err(ControlError::invalid(format!("Unknown control command {other}."))),
         }
-        .map_err(ControlError::internal)?;
+        .map_err(pipeline_refusal)?;
         Ok(json!({"pipeline": changed}))
     }
 
@@ -3203,6 +3217,20 @@ fn issue_for_session(project_path: &str, reference: &str, provider: Option<&str>
         body: issue.body.clone(),
         reference: crate::store::index::IssueRef { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url },
     })
+}
+
+/// Who a CLI or MCP request says it is from. Attribution only: it grants no
+/// authority to merge, or to turn automatic merge on.
+fn pipeline_actor(caller: &Value) -> crate::issue_pipeline::SwitchActor {
+    crate::issue_pipeline::SwitchActor::Cli {
+        session_id: caller["session"].as_str().map(str::to_owned),
+        tab_id: caller["tab"].as_str().map(str::to_owned),
+    }
+}
+
+/// What only a person may ask for is forbidden, not a failure to retry.
+fn pipeline_refusal(error: anyhow::Error) -> ControlError {
+    if error.is::<crate::issue_pipeline::engine::Refused>() { ControlError::new("forbidden", format!("{error}"), None::<String>) } else { ControlError::internal(error) }
 }
 
 /// A pipeline by its id (or the start of it), by its issue (`#433`,
@@ -4667,9 +4695,9 @@ impl Caller {
                 }
                 Ok(())
             }
-            "pipelines.autoMerge" | "pipelines.resolveConflicts" => self.refuse_outward("change how an issue pipeline merges"),
+            "pipelines.autoMerge" | "pipelines.resolveConflicts" => self.refuse_outward("change how an Autopilot run merges"),
             "pipelines.act" if OUTWARD_SAFE_ACTIONS.contains(&params["action"].as_str().unwrap_or_default()) => Ok(()),
-            "pipelines.act" => self.refuse_outward("move an issue pipeline on: it pushes, reviews and merges"),
+            "pipelines.act" => self.refuse_outward("move an Autopilot run on: it pushes, reviews and merges"),
             "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => self.refuse_outward("write to an issue"),
             "artifacts.publish" => self.refuse_outward("publish to everyone in an organization"),
             // Held to the bot's access as its local sessions are (PRO-514): how, in `Self::cloud`.
@@ -4699,7 +4727,7 @@ impl Caller {
             }
             "permissions.deny" => Ok(()),
             "permissions.allow" => Err(self.forbidden("approve permissions: only a person's answer counts")),
-            "pipelines.start" => Err(self.forbidden("start an issue pipeline: its sessions could not be held to the bot's access")),
+            "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
             _ if command.starts_with("machine.") => {
                 Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
             }
@@ -5798,6 +5826,59 @@ mod tests {
             let mut request = json!({"operation": operation, "params": params, crate::serve_cli::consent::PARAM: {"socket": "/nowhere", "nonce": "n"}});
             bots_from_a_person(run.path(), &mut request, &windows[1]).unwrap_or_else(|error| panic!("{operation}: {error:?}"));
             assert!(request.get(crate::serve_cli::consent::PARAM).is_none(), "an unused witness is dropped before the call");
+        }
+    }
+
+    /// Automatic merge and a merge while it is off are a person's, on every
+    /// route the CLI and MCP have: both come here. Nothing is started, the
+    /// run is left as it was, and its history says who asked.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn no_command_turns_automatic_merge_on_merges_or_leaves_trial() {
+        use crate::issue_pipeline::{in_trial, store, trial, Pipeline, Stage, State, SwitchActor};
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let dir = tempfile::tempdir().unwrap();
+        let project = projects::add(dir.path().to_str().unwrap()).unwrap();
+        let caller = json!({"session": "helper", "tab": "t9"});
+        let create = |auto_merge: bool| service.execute("sessions.create", json!({"project": project.path, "agent": "claude", "prompt": "Fix it", "useWorktree": true, "autoMerge": auto_merge, "caller": caller}), "r");
+        for held in [true, false] {
+            if !held { projects::leave_trial(&project.path).unwrap(); }
+            // An agent that is not installed is said first; either way nothing is made.
+            let refused = create(true).unwrap_err();
+            assert!(refused.code == "forbidden" || refused.code == "agent_unavailable", "{refused:?}");
+            if refused.code == "forbidden" { assert_eq!(refused.message == trial::PROJECT_HELD, held, "{refused:?}"); }
+            assert!(index::load().unwrap().is_empty() && store::list().unwrap().is_empty());
+        }
+        for held in [false, true] {
+            let mut run: Pipeline = serde_json::from_str(include_str!("fixtures/issue_pipeline.json")).unwrap();
+            run.id = format!("run-{held}");
+            (run.stage, run.state, run.auto_merge) = (Stage::Merge, State::ReadyToMerge, false);
+            run.trial = held.then(trial::Trial::default);
+            store::insert(&run).unwrap();
+            for (command, params) in [
+                ("pipelines.autoMerge", json!({"value": true})),
+                ("pipelines.act", json!({"action": "merge"})),
+                ("pipelines.act", json!({"action": "leaveTrial"})),
+            ] {
+                let before = store::get(&run.id).unwrap();
+                let mut params = params;
+                params["pipeline"] = json!(run.id);
+                params["caller"] = caller.clone();
+                let refused = service.execute(command, params.clone(), "r").unwrap_err();
+                assert_eq!(refused.code, "forbidden", "{params}: {refused:?}");
+                let after = store::get(&run.id).unwrap();
+                assert_eq!(after.events.len(), before.events.len() + 1, "{params}");
+                assert_eq!(after.events.last().unwrap().actor, Some(SwitchActor::Cli { session_id: Some("helper".into()), tab_id: Some("t9".into()) }));
+                let mut same = after.clone();
+                same.events.pop();
+                assert_eq!(same, before, "{params}");
+                assert_eq!(in_trial(&after), held);
+            }
+        }
+        // There is no command that takes a project out of Trial.
+        for command in ["projects.leaveTrial", "project_leave_trial", "projects.update"] {
+            assert!(service.execute(command, json!({"path": project.path, "project": project.path}), "r").is_err(), "{command}");
         }
     }
 
@@ -7669,6 +7750,34 @@ mod tests {
         assert_eq!(refused.code, "agent_not_approved", "{refused:?}");
         assert!(refused.message.contains("never approved here"), "{refused:?}");
         assert_eq!(index::load().unwrap().len(), before, "no session was made");
+    }
+
+    /// `send` tells a person from an agent as `sessions.archive` does (#725).
+    /// A stand-in is the only agent this starts.
+    #[cfg(unix)]
+    #[test]
+    fn send_knows_an_agents_message_from_a_persons() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude");
+        std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _claude = crate::harness::claude::pty::claude_program_for_tests(program);
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let project = projects::add(checkout.to_str().unwrap()).unwrap();
+        let new = || crate::session_ops::create_session_entry(serde_json::from_value(json!({
+            "projectPath": project.path, "useWorktree": false, "title": "test", "tab": {"harness": "claude"},
+        })).unwrap()).unwrap();
+        let (own, by_agent, by_person) = (new(), new(), new());
+        let (service, _sink) = headless_service();
+        let send = |to: &SessionEntry| service.execute("send", json!({"target": to.id, "text": "The check failed. Fix it."}), "r").unwrap();
+        crate::hooks::with_caller_capability(Some(agent_cap(&own, "bypassPermissions")), || send(&by_agent));
+        send(&by_person);
+        let persons = [&by_agent, &by_person].map(|session| service.manager.turn_by_person(&session.id, &session.tabs[0].id));
+        service.manager.terminals().kill_all();
+        assert_eq!(persons, [false, true]);
     }
 
     /// A tab's agent cannot prompt its own tab, by session or by tab: the

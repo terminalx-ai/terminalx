@@ -1384,11 +1384,12 @@ mod structured_handover_tests {
         .unwrap();
         // Names its own conversation unless told which to resume, as Claude
         // does, keeps a helper of its own as an MCP server is, and does what
-        // each message asks.
+        // each message asks. In dash where there is one: it leaves what died in
+        // the background unreaped while it waits for input.
         let script = dir.join("claude");
         std::fs::write(
             &script,
-            r#"#!/bin/sh
+            r#"#!SHELL
 here=${0%/*}
 id=; was=
 for arg in "$@"; do
@@ -1402,12 +1403,13 @@ printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-opus
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   case "$line" in
-    *'in a shell'*) sh -c 'echo $$ > "$0/left"; sleep 300; :' "$here" & ;;
+    *'in a shell'*) sh -c 'sleep 300 & echo $$ > "$0/left"; wait' "$here" & ;;
     *'outliving its shell'*) sh -c 'sleep 300 & echo $! > "$0/left"' "$here" ;;
   esac
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
 done
-"#,
+"#
+            .replace("SHELL", if std::path::Path::new("/bin/dash").exists() { "/bin/dash" } else { "/bin/sh" }),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1449,11 +1451,24 @@ done
             assert_eq!(held, [WorkKind::Processes], "{asked}");
             // SAFETY: the fixture's own process.
             assert_eq!(unsafe { libc::kill(server, 0) }, 0, "looking stops nothing");
-            // With what it runs itself, which would else be left running in turn.
-            let table = crate::local_runtime::idle::processes().unwrap();
-            for process in table.iter().filter(|process| [process.pid, process.parent].contains(&(server as u32))) {
+            let below = || -> Vec<u32> {
+                let table = crate::local_runtime::idle::processes().unwrap();
+                table.iter().filter(|process| process.parent == server as u32).map(|process| process.pid).collect()
+            };
+            let its_own = below();
+            // SAFETY: as above.
+            unsafe { libc::kill(server, libc::SIGKILL) };
+            // What it ran itself outlives it, and is still work.
+            until("the server to have died", &|| below().is_empty());
+            // The shell stays in the table, dead: its own agent never reaps it.
+            if asked.ends_with("in a shell") {
+                assert!(!its_own.is_empty());
+                assert!(crate::local_runtime::idle::processes().unwrap().iter().any(|process| process.pid == server as u32 && process.dead));
+            }
+            for pid in its_own {
+                assert_eq!(blockers(), [WorkKind::Processes], "{asked}");
                 // SAFETY: as above.
-                unsafe { libc::kill(process.pid as libc::pid_t, libc::SIGKILL) };
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
             }
             std::fs::remove_file(&left).unwrap();
             until("the server to be gone", &|| blockers().is_empty());

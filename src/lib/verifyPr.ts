@@ -1,4 +1,13 @@
 import { invoke } from "@/lib/api";
+import {
+  WorkspaceRpcClientError,
+  resolveUnifiedRpcClient,
+  type UnifiedWorkspaceRoutingInput,
+} from "@/lib/unifiedWorkspace";
+
+export const VERIFY_PR_CAPABILITY = "verify-pr/1" as const;
+
+export type VerifyPrRemoteOptions = UnifiedWorkspaceRoutingInput;
 
 /** Where a PR verification workflow executes. */
 export type VerifyTargetRuntime = "cloudVm" | "localVm" | "localHost";
@@ -463,28 +472,123 @@ export function summarizeVerifyRun(run: VerifyPrRunRecord): VerifyRunSummary {
   };
 }
 
-/** Typed desktop IPC client for the 1-Click "Verify & Record PR" workflow engine. */
+/** Check whether a remote workspace advertises `verify-pr/1`. */
+export async function isRemoteVerifyPrSupported(
+  remote?: VerifyPrRemoteOptions,
+): Promise<boolean> {
+  const ctx = await resolveUnifiedRpcClient(remote);
+  if (!ctx.isRemote) return true;
+  return Boolean(ctx.client && ctx.hasCapability(VERIFY_PR_CAPABILITY));
+}
+
+function requireRemoteVerifyPrClient(
+  ctx: Awaited<ReturnType<typeof resolveUnifiedRpcClient>>,
+  method: string,
+) {
+  if (!ctx.client || !ctx.hasCapability(VERIFY_PR_CAPABILITY)) {
+    throw new WorkspaceRpcClientError(
+      "capability_not_granted",
+      "Remote workspace does not advertise verify-pr/1 capability.",
+      method,
+    );
+  }
+  return ctx.client;
+}
+
+/**
+ * Typed unified local-or-remote client for the 1-Click "Verify & Record PR"
+ * workflow engine. Routes through `verifyPr.*` over `WorkspaceRpcClient` when
+ * a remote target/client is provided, or local Tauri `invoke` otherwise.
+ */
 export const verifyPr = {
-  suggestPlan: (workspaceDir: string, targetRuntime?: VerifyTargetRuntime) =>
-    invoke<SuggestedVerifyPlan>("verify_pr_suggest_plan", {
+  suggestPlan: async (
+    workspaceDir: string,
+    targetRuntime?: VerifyTargetRuntime,
+    remote?: VerifyPrRemoteOptions,
+  ): Promise<SuggestedVerifyPlan> => {
+    if (remote) {
+      const ctx = await resolveUnifiedRpcClient(remote);
+      if (ctx.isRemote) {
+        const client = requireRemoteVerifyPrClient(ctx, "verifyPr.suggest");
+        return client.verifyPr.suggest<SuggestedVerifyPlan>({
+          targetRuntime: targetRuntime ?? null,
+          ...(ctx.repo ? { repo: ctx.repo } : {}),
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+        });
+      }
+    }
+    return invoke<SuggestedVerifyPlan>("verify_pr_suggest_plan", {
       workspaceDir,
       targetRuntime: targetRuntime ?? null,
-    }),
+    });
+  },
 
-  start: (request: VerifyPrRequest) =>
-    invoke<VerifyPrRunRecord>("verify_pr_start", { request }),
+  start: async (
+    request: VerifyPrRequest,
+    remote?: VerifyPrRemoteOptions,
+  ): Promise<VerifyPrRunRecord> => {
+    if (remote) {
+      const ctx = await resolveUnifiedRpcClient(remote);
+      if (ctx.isRemote) {
+        const client = requireRemoteVerifyPrClient(ctx, "verifyPr.run");
+        return client.verifyPr.run<VerifyPrRunRecord>({
+          ...request,
+          ...(ctx.repo ? { repo: ctx.repo } : {}),
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+        });
+      }
+    }
+    return invoke<VerifyPrRunRecord>("verify_pr_start", { request });
+  },
 
-  status: (runId: string) =>
-    invoke<VerifyPrRunRecord>("verify_pr_status", { runId }),
+  status: async (
+    runId: string,
+    remote?: VerifyPrRemoteOptions,
+  ): Promise<VerifyPrRunRecord> => {
+    if (remote) {
+      const ctx = await resolveUnifiedRpcClient(remote);
+      if (ctx.isRemote) {
+        const client = requireRemoteVerifyPrClient(ctx, "verifyPr.status");
+        return client.verifyPr.status<VerifyPrRunRecord>(runId);
+      }
+    }
+    return invoke<VerifyPrRunRecord>("verify_pr_status", { runId });
+  },
 
-  listRuns: (filter?: { repoSlug?: string; prNumber?: number }) =>
-    invoke<VerifyPrRunSummaryItem[]>("verify_pr_list_runs", {
+  listRuns: async (
+    filter?: { repoSlug?: string; prNumber?: number },
+    remote?: VerifyPrRemoteOptions,
+  ): Promise<VerifyPrRunSummaryItem[]> => {
+    if (remote) {
+      const ctx = await resolveUnifiedRpcClient(remote);
+      if (ctx.isRemote) {
+        const client = requireRemoteVerifyPrClient(ctx, "verifyPr.list");
+        return client.verifyPr.list<VerifyPrRunSummaryItem>({
+          repoSlug: filter?.repoSlug ?? null,
+          prNumber: filter?.prNumber ?? null,
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+        });
+      }
+    }
+    return invoke<VerifyPrRunSummaryItem[]>("verify_pr_list_runs", {
       repoSlug: filter?.repoSlug ?? null,
       prNumber: filter?.prNumber ?? null,
-    }),
+    });
+  },
 
-  cancel: (runId: string) =>
-    invoke<VerifyPrRunRecord>("verify_pr_cancel", { runId }),
+  cancel: async (
+    runId: string,
+    remote?: VerifyPrRemoteOptions,
+  ): Promise<VerifyPrRunRecord> => {
+    if (remote) {
+      const ctx = await resolveUnifiedRpcClient(remote);
+      if (ctx.isRemote) {
+        const client = requireRemoteVerifyPrClient(ctx, "verifyPr.cancel");
+        return client.verifyPr.cancel<VerifyPrRunRecord>(runId);
+      }
+    }
+    return invoke<VerifyPrRunRecord>("verify_pr_cancel", { runId });
+  },
 
   renderReport: (runId: string) =>
     invoke<string>("verify_pr_render_report", { runId }),

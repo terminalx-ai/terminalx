@@ -25,6 +25,7 @@
 
 pub mod account_link;
 pub mod agent_commands;
+pub mod auth_relay;
 pub mod bootstrap_link;
 pub mod bots;
 pub mod client;
@@ -42,10 +43,14 @@ pub(crate) mod machine_session;
 pub mod machine_client;
 pub mod machine_update;
 pub mod mirror;
+pub(crate) mod parity_rpc;
+#[cfg(test)]
+mod parity_rpc_tests;
 pub mod port_listeners;
 pub mod ports;
 pub mod protocol;
 pub mod server;
 pub(crate) mod session_target;
+pub mod wake_reconnect;
 #[cfg(test)]
 mod swarm_tests;

@@ -212,10 +212,11 @@ pub trait AgentOps: Send + Sync {
     }
     /// [`Self::send_attached`] for a member's command (PRO-141): the
     /// transcript records `actor_id`, the leased command's verified sender,
-    /// as the message's author. An agent host with no transcript of its own
-    /// sends it as any other.
-    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> Result<()> {
-        let _ = actor_id;
+    /// as the message's author. `from_agent`: an agent sent it in their name
+    /// (#725). An agent host with no transcript of its own sends it as any other.
+    #[allow(clippy::too_many_arguments)]
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str, from_agent: bool) -> Result<()> {
+        let _ = (actor_id, from_agent);
         self.send_attached(session_id, tab_id, text, images, files)
     }
     fn stop(&self, session_id: &str, tab_id: &str) -> Result<()>;
@@ -426,12 +427,15 @@ impl AgentOps for ManagerOps {
         self.manager.send_pressed(session_id, tab_id, text.to_string(), images, None, files).map(|_| ())
     }
 
-    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str) -> Result<()> {
-        // A paired computer's live command names no person.
-        if actor_id.is_empty() {
-            return self.send_attached(session_id, tab_id, text, images, files);
+    fn send_attached_by(&self, session_id: &str, tab_id: &str, text: &str, images: Vec<crate::session::ImageInput>, files: Vec<crate::events::FileRef>, actor_id: &str, from_agent: bool) -> Result<()> {
+        let text = text.to_string();
+        // A paired computer's live command names no person, but is its owner's all the same.
+        match (actor_id.is_empty(), from_agent) {
+            (true, true) => self.manager.send_pressed(session_id, tab_id, text, images, None, files),
+            (true, false) => self.manager.send_from_person(session_id, tab_id, text, images, None, files, None),
+            (false, _) => self.manager.send_from_member(session_id, tab_id, text, images, files, actor_id, !from_agent),
         }
-        self.manager.send_from_member(session_id, tab_id, text.to_string(), images, files, actor_id).map(|_| ())
+        .map(|_| ())
     }
 
     fn interrupt(&self, session_id: &str, tab_id: &str) -> Result<bool> {
@@ -922,7 +926,7 @@ impl CloudAgents {
                     let permit = self.collab.get().map(|collab| collab::v2::Permit::new(collab.clone(), &follow_up.actor_id, follow_up.policy_stamp.clone(), collab::v2::Action::Drive));
                     match self.attachments.load(&follow_up.actor_id, &follow_up.images) {
                         Ok(images) => {
-                            let send = || self.ops.send_attached_by(&follow_up.session_id, &tab_id, &follow_up.text, images, follow_up.files.clone(), &follow_up.actor_id);
+                            let send = || self.ops.send_attached_by(&follow_up.session_id, &tab_id, &follow_up.text, images, follow_up.files.clone(), &follow_up.actor_id, follow_up.from_agent);
                             let result = match permit { Some(permit) => permit.with(send), None => send() };
                             if let Err(error) = result {
                                 log::warn!("send follow-up {}: {error:#}", follow_up.client_command_id);

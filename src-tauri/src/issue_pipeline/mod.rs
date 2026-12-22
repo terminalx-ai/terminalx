@@ -12,7 +12,8 @@
 //!    the reviewer reads the new head. At most `max_rounds` reviews.
 //! 5. **Merge.** By default the pipeline stops at *Ready to merge*. With the
 //!    issue's switch on, TerminalX merges if [`gate::decide`] says every
-//!    condition holds for the pull request's current head.
+//!    condition holds for the pull request's current head. A run in
+//!    [`trial`] stops there too, and records what the switch would have done.
 //!
 //! The pipeline never acts on what a session seems to mean. The author says
 //! "done" in a status block and the reviewer gives its verdict in a review
@@ -42,12 +43,14 @@ pub mod host;
 pub mod prompts;
 pub mod runtime;
 pub mod store;
+pub mod trial;
 pub mod verdict;
 
 use serde::{Deserialize, Serialize};
 
 use crate::store::index::IssueRef;
 pub use gate::StopReason;
+pub use trial::in_trial;
 pub use verdict::Verdict;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,10 @@ pub struct Pipeline {
     /// Never on in a cloud workspace.
     #[serde(default)]
     pub auto_merge: bool,
+    /// What automatic merge would have done, for a run that is or was in
+    /// Trial. Only [`in_trial`] says which of the two.
+    #[serde(default, deserialize_with = "trial::record", skip_serializing_if = "Option::is_none")]
+    pub trial: Option<trial::Trial>,
     #[serde(default)]
     pub resolve_conflicts: bool,
     #[serde(default)]
@@ -276,9 +283,9 @@ pub struct Pipeline {
     pub reminded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<String>,
-    /// The checks the merge stage is waiting on or stopped on, as it last
-    /// read them (#881). Absent when it is neither, or the checks could not
-    /// be read: `note` then says it in words.
+    /// The checks the merge stage is waiting on or stopped on, or that passed
+    /// at *Ready to merge*, as it last read them (#881). Absent at any other
+    /// stop, or when they could not be read: `note` then says it in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<PipelineChecks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +360,25 @@ pub struct LocalCheck {
 pub struct LaunchOptions {
     pub auto_merge: bool,
     pub resolve_conflicts: bool,
+    /// Start in Trial. Left out, the project decides for a new run, and a run
+    /// that is there already stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trial: Option<bool>,
+}
+
+impl LaunchOptions {
+    /// Whether anything is switched on: a launch with everything off starts no run.
+    pub fn automates(&self) -> bool {
+        self.auto_merge || self.resolve_conflicts || self.trial == Some(true)
+    }
+}
+
+/// What a launch says about a run's switches. `None` leaves one to the project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Switches {
+    pub auto_merge: Option<bool>,
+    pub resolve_conflicts: Option<bool>,
+    pub trial: Option<bool>,
 }
 
 /// One verified push destination. Store a digest rather than a URL that may
@@ -398,6 +424,18 @@ pub(crate) enum Succession {
     Active,
     /// The session's most recent agent tab, when the shown one is not one.
     Latest,
+}
+
+/// Whether this pipeline waits for a person to do something. One rule for
+/// everything that counts, lists or announces it: `needsPerson` in
+/// `packages/portable/src` is its twin, and both are checked against
+/// `pipelineNeedsPersonCases.json`. A closed pull request is an ending, not a request.
+pub fn needs_person(pipeline: &Pipeline) -> bool {
+    match pipeline.state {
+        State::ReadyToMerge => true,
+        State::NeedsYou => !matches!(pipeline.reason, Some(StopReason::PullRequestClosed)),
+        State::Working | State::Waiting | State::Merged | State::Stopped => false,
+    }
 }
 
 impl Pipeline {

@@ -1078,6 +1078,12 @@ impl WorkspaceGit {
         }
     }
 
+    /// Resolve the repository checkout directory named by `params["repo"]`
+    /// (or the workspace's sole repository) using `git/1` containment rules.
+    pub(crate) fn repo_dir(&self, params: &Value) -> Result<PathBuf, RpcError> {
+        self.repo(params).map(|repo| repo.dir)
+    }
+
     /// The repository a call names, or the only one there is.
     fn repo(&self, params: &Value) -> Result<Repo, RpcError> {
         // A named machine checkout is resolved against the full registration
@@ -1138,21 +1144,22 @@ impl WorkspaceGit {
         }
     }
 
-    /// A repository-relative path: lexically inside it. Git refuses paths
-    /// outside the repository itself, and pathspec magic is off.
+    /// A repository-relative path: lexically inside it, and written with `/`
+    /// as Git names it, on Windows too. Git refuses paths outside the
+    /// repository itself, and pathspec magic is off.
     fn repo_path(relative: &str) -> Result<String, RpcError> {
         if relative.is_empty() || relative.len() > 4096 || relative.contains('\0') {
             return Err(RpcError::new("path_forbidden", "invalid path"));
         }
-        let mut clean = PathBuf::new();
+        let mut parts = Vec::new();
         for component in Path::new(relative).components() {
             match component {
-                Component::Normal(part) => clean.push(part),
+                Component::Normal(part) => parts.push(part.to_string_lossy()),
                 Component::CurDir => {}
                 _ => return Err(RpcError::new("path_forbidden", "paths are repository-relative and may not leave it")),
             }
         }
-        let clean = clean.to_string_lossy().into_owned();
+        let clean = parts.join("/");
         Ok(if clean.is_empty() { ".".into() } else { clean })
     }
 

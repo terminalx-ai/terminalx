@@ -154,7 +154,7 @@ fn a_prompt_sent_again_carries_its_files_again() {
     rig.logged(3, json!({ "type": "status", "text": "Claude Code exited." }));
     rig.manager.ensure_started(SESSION, TAB).unwrap();
     rig.up();
-    let sent = rig.manager.resend_unsent(SESSION, TAB).unwrap();
+    let sent = rig.manager.resend_unsent(SESSION, TAB, true).unwrap();
     assert!(matches!(&sent.events[0].payload, Payload::UserMessage { text, files: carried, .. } if text == "Use the template" && carried == &files));
     rig.wait("the prompt and its paths to be typed again", || rig.typed().contains("Use the template") && rig.typed().contains(&files[0].path));
 }

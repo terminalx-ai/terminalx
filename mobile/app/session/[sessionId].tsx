@@ -43,6 +43,7 @@ import { useMachines } from "@mobile/state/useMachines";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { canRetry, connectionProblem, isTransportError, mayHaveArrived, problemText, screenMessage } from "@mobile/transport/connection-errors";
 import { Button, Card, EmptyState, StatusDot } from "@mobile/ui/primitives";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 import { useKeyboardShown, keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { showChoices } from "@mobile/ui/choices";
@@ -1410,6 +1411,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const app = useApp();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
+  const composerBottomInset = Math.max(insets.bottom, tabBarInset);
   const isViewer = deviceScope === "viewer";
   const [draft, setDraft] = useConversationState(`${stateKey}:draft`, "");
   const [cursor, setCursor] = useState<number | undefined>(undefined);
@@ -1939,7 +1942,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     // A long press on the line's Stop stops the whole session, after asking.
     const stopSession = controls ? () => Alert.alert("Stop this session?", "The agent stops, and its conversation stays.", [{ text: "Cancel", style: "cancel" }, { text: "Stop", style: "destructive", onPress: controls.stop }]) : undefined;
     // Floating over the conversation, which fades and blurs away under it.
-    return <View onLayout={({ nativeEvent }) => onHeightChange(nativeEvent.layout.height)} style={[styles.composer, styles.dock, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
+    return <View onLayout={({ nativeEvent }) => onHeightChange(nativeEvent.layout.height)} style={[styles.composer, styles.dock, { paddingBottom: (keyboardShown ? 0 : composerBottomInset) + 8 }]}>
       <EdgeFade edge="bottom" height={composerHeight + 32} />
       {controls?.panel}
       {hasComposerExtras ? (
@@ -2272,6 +2275,8 @@ function TerminalPane({
   const [input, setInput] = useConversationState(`${stateKey}:input`, "");
   const [rows, setRows] = useState<ScreenRow[]>([]);
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
+  const composerBottomInset = Math.max(insets.bottom, tabBarInset);
   const keyboardShown = useKeyboardShown();
   const [opening, setOpening] = useState(!isStandaloneShell);
   const [problem, setProblem] = useState<string | null>(null);
@@ -2530,7 +2535,7 @@ function TerminalPane({
           {TERMINAL_SYMBOLS.map((symbol) => <KeyCap key={symbol} label={symbol} name={`Type ${symbol}`} live={interactive} onPress={() => typed(symbol)} />)}
         </ScrollView>
         {/* Clear of the home indicator, until the keyboard covers it. */}
-        <View style={[styles.terminalInputBar, { paddingBottom: (keyboardShown ? 0 : insets.bottom) + 8 }]}>
+        <View style={[styles.terminalInputBar, { paddingBottom: (keyboardShown ? 0 : composerBottomInset) + 8 }]}>
           <Glass style={styles.terminalInputGlass}>
             <TextInput value={input} editable={interactive} onChangeText={(value) => { if (mode === "direct" && interactive) { const addition = value.startsWith(input) ? value.slice(input.length) : value; setInput(""); typed(addition); } else setInput(value); }} onKeyPress={({ nativeEvent }) => { if (mode === "direct" && interactive && nativeEvent.key === "Backspace" && input.length === 0) void write(keySequence("backspace", modes())); }} onSubmitEditing={() => { if (mode === "direct") void write(keySequence("enter", modes())); }} multiline={mode === "buffered"} autoCapitalize="none" autoCorrect={false} spellCheck={false} smartInsertDelete={false} autoComplete="off" placeholder={mode === "direct" ? "Type to the terminal" : "Write, then send"} placeholderTextColor={palette.faint} style={[styles.terminalInput, { color: palette.ink }]} />
             {/* Typing straight in, or writing first and sending it whole: one tap between them. */}

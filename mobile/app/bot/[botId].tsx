@@ -65,6 +65,7 @@ import { Button, Card, EmptyState } from "@mobile/ui/primitives";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
 import { Spinner } from "@mobile/ui/Spinner";
 import { SplitDetailPlaceholder, useSplitPane } from "@mobile/ui/split-pane-context";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 
 const LazySessionDetailView = lazy(() =>
@@ -170,6 +171,8 @@ export function BotDetailView({
   const router = useRouter();
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
+  const bottomInset = Math.max(insets.bottom, isEmbedded ? tabBarInset : 0);
   const host = app.activeHost;
   const home = useBotHome(app.api, host?.id, params.botId, app.connectionEpoch, app.sessions);
   const overview = useBotsOverview(app.api, host?.id, app.connectionEpoch, app.sessions);
@@ -561,23 +564,29 @@ export function BotDetailView({
               ) : null}
 
               {asking.length > 0 ? (
-                <View testID="bot-inline-needs-you" style={styles.needsYouStack}>
-                  <NeedsYouHeading count={asking.length} />
-                  {asking.map((item) => (
-                    <BotQuestionCard
-                      key={item.number}
-                      bot={value.bot}
-                      item={item}
-                      busy={answers.answering === `${value.bot.id}:${item.number}`}
-                      disabled={!connected || answers.answering !== null}
-                      error={answers.errors[`${value.bot.id}:${item.number}`]}
-                      onAnswer={(index) =>
-                        void answers.answer(value.bot, item, { answer: index })
-                      }
-                      onOpen={() => setOpenQuestionNumber(item.number)}
-                    />
-                  ))}
-                </View>
+                <Pressable
+                  testID="bot-inline-needs-you"
+                  accessibilityRole="button"
+                  accessibilityLabel={`${asking.length} pending question${asking.length === 1 ? "" : "s"} from ${value.bot.name}`}
+                  onPress={() => setOpenQuestionNumber(asking[0]!.number)}
+                  style={({ pressed }) => [
+                    styles.teaserBanner,
+                    {
+                      backgroundColor: `${palette.warning}1c`,
+                      borderColor: `${palette.warning}55`,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <BotStatusDot kind="needsYou" size={7} />
+                  <Text numberOfLines={1} style={[styles.teaserText, { color: palette.ink }]}>
+                    {asking.length === 1
+                      ? (asking[0]!.question?.text || asking[0]!.title || `${value.bot.name} needs your answer`)
+                      : `${asking.length} items need your answer`}
+                  </Text>
+                  <Text style={[styles.teaserAction, { color: palette.warning }]}>Answer</Text>
+                  <ChevronRight size={15} color={palette.warning} />
+                </Pressable>
               ) : null}
 
               {openSuggestionsCount > 0 ? (
@@ -633,7 +642,7 @@ export function BotDetailView({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.content,
-            { paddingBottom: manage.supported && manage.canDrive ? 18 : insets.bottom + 32 },
+            { paddingBottom: manage.supported && manage.canDrive ? 18 : bottomInset + 32 },
           ]}
           refreshControl={
             <RefreshControl
@@ -940,7 +949,7 @@ export function BotDetailView({
             {
               backgroundColor: palette.page,
               borderTopColor: palette.border,
-              paddingBottom: Math.max(insets.bottom, 12),
+              paddingBottom: Math.max(bottomInset, 12),
             },
           ]}
         >

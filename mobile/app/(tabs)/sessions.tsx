@@ -832,8 +832,8 @@ function SessionsScreen() {
     <GlassIconButton
       testID="sessions-automations-button"
       label="Automations"
-      size={40}
-      icon={<CalendarClock size={19} color={palette.ink} strokeWidth={1.7} />}
+      size={layout.isSplit ? 36 : 40}
+      icon={<CalendarClock size={layout.isSplit ? 17 : 19} color={palette.ink} strokeWidth={1.7} />}
       onPress={() => router.push("/automations")}
     />
   ) : null;
@@ -841,8 +841,8 @@ function SessionsScreen() {
   const transferShortcut = canTransfer && host && app.sessions.length > 0 ? (
     <GlassIconButton
       label="Transfer workspace"
-      size={40}
-      icon={<ArrowRightLeft size={18} color={palette.ink} strokeWidth={1.7} />}
+      size={layout.isSplit ? 36 : 40}
+      icon={<ArrowRightLeft size={layout.isSplit ? 16 : 18} color={palette.ink} strokeWidth={1.7} />}
       onPress={() => openTransferForSession(app.sessions[0]?.id ?? null)}
     />
   ) : null;
@@ -922,12 +922,14 @@ function SessionsScreen() {
           {!layout.isSplit ? issuesShortcut : null}
           {!layout.isSplit ? automationsShortcut : null}
           {!layout.isSplit ? transferShortcut : null}
-          <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
-          <GlassIconButton testID="new-session" label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} />
-          {!isUnified && host ? <GlassIconButton label="Machine options" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
+          {!layout.isSplit ? <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} /> : null}
+          {!layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} /> : null}
+          {!isUnified && host ? <GlassIconButton label="Machine options" size={layout.isSplit ? 36 : 40} icon={<MoreHorizontal size={layout.isSplit ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
         </View>
-        {layout.isSplit && (issuesShortcut || automationsShortcut || transferShortcut) ? (
-          <View style={styles.splitShortcutsRow}>
+        {layout.isSplit ? (
+          <View testID="sessions-split-actions-row" style={styles.splitShortcutsRow}>
+            <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={36} icon={searching ? <X size={18} color={palette.ink} strokeWidth={1.6} /> : <Search size={18} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
+            <GlassIconButton testID="new-session" label="New session" size={36} prominent icon={<Plus size={18} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />
             {issuesShortcut}
             {automationsShortcut}
             {transferShortcut}

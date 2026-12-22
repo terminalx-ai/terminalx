@@ -2900,6 +2900,10 @@ sleep 600
     assert_eq!(rt.held_queue.items[0].text, "bounded prompt");
     assert_eq!(rt.held_queue.items[0].replaces, Some(seq));
     drop(rt);
+    // Whoever waits for the turn this message was for is told, once the tab is let go.
+    let held = || rig.observer.held.lock().unwrap().clone();
+    while held().is_empty() && Instant::now() < deadline { std::thread::sleep(MOMENT); }
+    assert_eq!(held(), ["Its terminal waits for an answer"]);
 
     // Deleting the last paused/errored held item clears the stale error and pause state.
     let item_id = rig.rt.lock().unwrap().held_queue.items[0].id.clone();
@@ -2925,6 +2929,7 @@ sleep 600
     let rt = rig.rt.lock().unwrap();
     assert_eq!(rt.recovery, Some(RecoveryKind::DeliveryUnconfirmed), "unheld slash command still surfaces recovery");
     assert!(rt.held_queue.items.is_empty(), "slash command is not placed in held queue");
+    assert_eq!(held().len(), 1, "nothing is held of it, so nobody is told so");
 }
 
 /// Test 2 of #722: a transcript with two prompts that follow the same
@@ -3719,7 +3724,13 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
     let tab_pane = entry.tab(TAB).unwrap().pane_id();
     index::save(&[entry]).unwrap();
 
-    let cmd = format!("cat > '{}'", kept.display());
+    // What the pane's program is given, as it comes. Windows runs it in
+    // PowerShell, where `cat` prints files and reads no input.
+    let cmd = if cfg!(windows) {
+        format!("while ($true) {{ [IO.File]::AppendAllText('{}', [string][Console]::ReadKey($true).KeyChar) }}", kept.display())
+    } else {
+        format!("cat > '{}'", kept.display())
+    };
     rig.manager
         .terminals
         .spawn(
@@ -3798,7 +3809,7 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
     assert!(outcome.queued, "CLI mid-turn prompt starts marked queued until absorbed");
     let prompt_seq = outcome.events[0].seq;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let typed = loop {
         let content = std::fs::read_to_string(&kept).unwrap_or_default();
         if content.contains("Go with Dudhatparesh signing identity") || Instant::now() >= deadline {

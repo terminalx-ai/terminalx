@@ -15,9 +15,7 @@ use super::profile::{
     ALLOWLIST_WARN_ADVISORY_WARNING, PRESET_UNRESTRICTED, PRESET_WORKSPACE_NETWORK,
     PRESET_WORKSPACE_STRICT,
 };
-use super::seatbelt::{
-    generate_sbpl, probe_seatbelt_at, validate_and_quote_sbpl_path, SeatbeltProfileFile,
-};
+use super::seatbelt::{generate_sbpl, probe_seatbelt_at};
 #[cfg(target_os = "macos")]
 use super::wrap_tokio_command;
 use super::{wrap_std_command, SandboxLaunchContext};
@@ -337,8 +335,13 @@ fn policy_mcp_and_network_domain_evaluators_are_deterministic() {
     assert!(!evaluate_network_domain(&strict, "api.github.com").allowed);
 }
 
+/// Seatbelt is macOS's. Its profile refuses a backslash in a path, so there is
+/// none to make from a Windows folder.
+#[cfg(unix)]
 #[test]
 fn seatbelt_sbpl_is_deterministic_and_rejects_injection() {
+    use super::seatbelt::{validate_and_quote_sbpl_path, SeatbeltProfileFile};
+
     let ws = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let ctx = SandboxLaunchContext::new(ws.path().to_path_buf())

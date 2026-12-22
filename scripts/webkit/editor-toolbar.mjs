@@ -56,7 +56,7 @@ function App() {
   const [overrides, setOverrides] = useState({});
   window.configureToolbar = setOverrides;
   if (screen) return <TooltipProvider><div style={{width: '100%', height: 700}}><Screens key={screen} screen={screen}/></div></TooltipProvider>;
-  return <><div id="pane" style={{width: 700}}><EditorToolbar
+  return <TooltipProvider><div id="pane" style={{width: 700}}><EditorToolbar
     path="/repos/project/docs/deeply/nested/README.md" relativePath="docs/deeply/nested/README.md"
     markdown viewMode={mode} onViewModeChange={setMode} readOnly dirty truncated
     saveDisabled={false} saveKeys={['⌘', 'S']} onSave={() => { window.saved = true; }}
@@ -77,7 +77,7 @@ function App() {
     ['CloudWorkspaceLifecycle', 'Stop', 'Archive', 'Delete'],
   ].map(([name, ...labels]) => <div key={name} style={{display: 'flex', width: 120}}>
     <Segmented aria-label={name} value={labels[0]} onChange={() => {}} options={labels.map(label => ({value: label, label}))}/><button>Next</button>
-  </div>)}</div></>;
+  </div>)}</div></TooltipProvider>;
 }
 window.actions = [];
 await refreshDataPrivacy();
@@ -112,7 +112,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/toolbar-test`, { waitUntil: 'commit' });
   const toolbar = page.locator('#pane').getByTestId('editor-toolbar');
   await toolbar.waitFor({ timeout: 120_000 });
-  for (const width of [700, 520, 519, 440, 439, 400, 399, 360, 359, 290, 289, 220, 219, 180, 120]) {
+  for (const width of [700, 520, 519, 480, 479, 440, 439, 400, 399, 360, 359, 290, 289, 220, 219, 180, 120]) {
     await page.locator('#pane').evaluate((pane, width) => { pane.style.width = `${width}px`; }, width);
     const modes = width === 700 || width === 359 || width === 180 ? ['Preview', 'Source'] : ['Preview'];
     for (const selected of modes) {
@@ -186,7 +186,7 @@ try {
       assert.equal(result.notes, width >= 290);
       assert.equal(result.reveal, width >= 220);
       // The menu holds Copy and Download too, so their own buttons give way first.
-      assert.equal(result.inlineContents, width >= 400);
+      assert.equal(result.inlineContents, width >= 480);
       assert(result.viewOptions, `View options button hidden at ${width}`);
       if (width >= 180) assert(result.scrollWidth <= result.clientWidth + 1, `unexpected overflow at ${width}`);
       await group.focus();
@@ -196,8 +196,8 @@ try {
       await group.getByRole('radio', { name: selected === 'Preview' ? 'Source' : 'Preview', exact: true, checked: true }).waitFor({ state: 'attached', timeout: 3000 });
       // WebKit on macOS uses Option-Tab to include buttons in keyboard navigation (FOCUS_NEXT).
       await page.keyboard.press(FOCUS_NEXT);
-      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), width >= 400 ? 'Copy file contents' : 'View options');
-      if (width >= 220 && width < 400) {
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), width >= 480 ? 'Copy file contents' : 'View options');
+      if (width >= 220 && width < 480) {
         await page.keyboard.press(FOCUS_NEXT);
         assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Reveal in Finder');
       }
@@ -282,7 +282,7 @@ try {
   await page.evaluate(() => window.configureToolbar({}));
   console.log('ok view options toggles and actions');
   if (process.env.SHOTS) {
-    for (const width of [400, 260]) {
+    for (const width of [480, 260]) {
       await page.locator('#pane').evaluate((pane, width) => { pane.style.width = `${width}px`; }, width);
       await toolbar.getByRole('button', { name: 'View options' }).click();
       await page.getByRole('menu').waitFor();

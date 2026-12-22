@@ -1,0 +1,155 @@
+//! What a run says it waits for: a message held at a terminal prompt, a
+//! person's answer and not an agent's, a branch someone else moved, and
+//! checks GitHub cannot say are all of them.
+
+use super::super::engine::message_held;
+use super::super::gate::{MORE_CHECKS, MORE_CHECKS_NOTE};
+use super::*;
+
+const TRUST: &str = "Its terminal asks \"Trust this repository?\"";
+const HELD: &str = "Its terminal asks \"Trust this repository?\", so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.";
+
+fn held(run: &Run, who: &SessionRef) -> Pipeline {
+    run.host.agent(who, false);
+    run.host.world().holding.insert(key(who));
+    message_held(&run.host, &who.session_id, &who.tab_id, TRUST);
+    run.pipeline()
+}
+
+/// A person presses Send now: the message leaves the queue and starts a turn.
+fn sent(run: &Run, who: &SessionRef) -> Pipeline {
+    run.host.world().holding.clear();
+    run.host.agent(who, true);
+    answered(&run.host, &who.session_id, &who.tab_id);
+    run.pipeline()
+}
+
+#[test]
+fn an_author_whose_message_is_held_needs_a_person_and_works_again_once_it_is_sent() {
+    let run = Run::start(&github_issue(), false);
+    let stopped = held(&run, &author_tab());
+    assert_eq!((stopped.stage, stopped.state), (Stage::Work, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "author".into(), detail: HELD.into() }));
+    assert_eq!(stopped.note, Some(format!("The author session stopped before it finished. {HELD}")));
+    // Still so for whoever comes to look, and said once.
+    let events = run.kinds().len();
+    assert_eq!(run.poll().reason, stopped.reason);
+    message_held(&run.host, "author", "t1", TRUST);
+    assert_eq!(run.kinds().len(), events);
+
+    let working = sent(&run, &author_tab());
+    assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Work, State::Working, None));
+    assert_eq!(run.answered_turn(&done("Pads the minutes.")).stage, Stage::Review);
+}
+
+#[test]
+fn a_reviewer_whose_message_is_held_needs_a_person_and_its_verdict_counts_once_it_is_sent() {
+    let run = Run::start(&github_issue(), false);
+    let reviewer = run.to_review().reviewer.unwrap();
+    let stopped = held(&run, &reviewer);
+    assert_eq!((stopped.stage, stopped.state), (Stage::Review, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "reviewer".into(), detail: HELD.into() }));
+
+    let working = sent(&run, &reviewer);
+    assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Review, State::Working, None));
+    assert_eq!(working.events.last().unwrap().message, "The message held for the reviewer was sent.");
+    run.host.agent(&reviewer, false);
+    assert_eq!(run.reviewer(&reviewed(C1, "merge", "[]")).state, State::ReadyToMerge);
+    drop(run);
+
+    // A reviewer that stopped for another reason is not put back to work by a message.
+    let run = Run::start(&github_issue(), false);
+    let reviewer = run.to_review().reviewer.unwrap();
+    run.host.agent(&reviewer, false);
+    turn_failed(&run.host, &reviewer.session_id, &reviewer.tab_id, "Its turn was interrupted.");
+    assert_eq!(sent(&run, &reviewer).state, State::NeedsYou);
+}
+
+/// The message with the failed check is the one held. Sent at last, it is
+/// still the answer to that check, so its fix is pushed.
+#[test]
+fn a_held_ci_failure_is_still_the_answer_its_fix_is_pushed_for() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    let stopped = held(&run, &author_tab());
+    assert_eq!((stopped.stage, stopped.state, stopped.reason.clone()), (Stage::Merge, State::NeedsYou, Some(test_failed())));
+    assert!(stopped.note.as_deref().unwrap().ends_with(HELD), "{:?}", stopped.note);
+    nothing_pushed(&run);
+
+    assert_eq!(sent(&run, &author_tab()).answered, Some(test_failed()));
+    run.host.commit(C2);
+    assert_eq!(run.answered_turn(&done("Fixed the test.")).stage, Stage::Review);
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
+#[test]
+fn a_message_that_was_sent_meanwhile_or_that_nothing_waits_for_stops_nothing() {
+    let run = Run::start(&github_issue(), false);
+    // Out of the queue before this was heard.
+    message_held(&run.host, "author", "t1", TRUST);
+    assert_eq!(run.pipeline().state, State::Working);
+    // The author's own tab holds a person's note while the reviewer reads.
+    run.to_review();
+    assert_eq!(held(&run, &author_tab()).state, State::Working);
+}
+
+/// The end of a turn finds the tab busy again, with a message nobody knows to be a person's.
+#[test]
+fn a_message_not_known_to_be_a_persons_is_no_answer_and_its_turn_pushes_no_ci_fix() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.world().by_agent.insert(key(&author_tab()));
+    run.host.agent(&author_tab(), true);
+    let after = run.author(&not_done("Which fixture is right?"));
+    assert_eq!((after.state, after.reason, after.answered), (State::NeedsYou, Some(test_failed()), None));
+    assert_eq!(run.kinds().iter().filter(|kind| *kind == "answered").count(), 1, "only the person's");
+    run.host.commit(C2);
+    run.answered_turn(&done("Fixed the test."));
+    nothing_pushed(&run);
+
+    // A person's message after it counts as ever.
+    run.host.world().by_agent.clear();
+    assert_eq!(run.answer().answered, Some(test_failed()));
+    run.answered_turn(&done("Fixed the test."));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
+#[test]
+fn a_branch_moved_by_someone_else_names_the_fix_that_was_not_pushed() {
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.commit(C2);
+    run.host.world().pr.as_mut().unwrap().head_sha = C3.into();
+    let note = format!("The branch moved to {} after the review of {}. The new commit has not been reviewed. The author's fix {} is only in this session's checkout and was not pushed.", &C3[..10], &C1[..10], &C2[..10]);
+    let moved = StopReason::HeadMoved { reviewed: C1.into(), head: C3.into() };
+    let stopped = run.answered_turn(&done("Fixed."));
+    assert_eq!((stopped.reason, stopped.note), (Some(moved.clone()), Some(note.clone())));
+    nothing_pushed(&run);
+    // And still when the issue is opened again, or the poller looks.
+    assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap().note, Some(note.clone()));
+    assert_eq!(run.poll().note, Some(note));
+
+    // With nothing of the author's own, or its commit on GitHub under the new head, nothing is claimed.
+    run.host.commit(C1);
+    assert_eq!(run.poll().note, Some(moved.describe()));
+    run.host.commit(C2);
+    run.host.world().pushes.push(C2.into());
+    assert_eq!(run.poll().note, Some(moved.describe()));
+}
+
+#[test]
+fn passed_checks_github_cannot_call_complete_say_at_once_what_a_person_can_do() {
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    {
+        let mut world = run.host.world();
+        let pr = world.pr.as_mut().unwrap();
+        pr.validation = Some(Vec::new());
+        pr.required_checks = None;
+    }
+    let waiting = run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!((waiting.stage, waiting.state, waiting.reason.clone()), (Stage::Merge, State::Waiting, None));
+    assert_eq!(waiting.note.as_deref(), Some(MORE_CHECKS_NOTE));
+    run.host.world().now += TimeDelta::minutes(60);
+    let stalled = run.poll();
+    assert_eq!((stalled.state, stalled.note.as_deref()), (State::NeedsYou, Some(MORE_CHECKS_NOTE)));
+    assert_eq!(stalled.reason, Some(StopReason::ChecksStalled { names: vec![MORE_CHECKS.into()], minutes: 60 }));
+    assert!(run.merges().is_empty(), "the gate is as strict as before");
+}

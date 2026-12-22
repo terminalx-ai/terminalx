@@ -11,6 +11,16 @@ const store = {
 };
 const live: { client: unknown } = { client: null };
 const reconnect = vi.fn(async (_machineId: string): Promise<void> => undefined);
+const signInPairedMachineFromThisComputer = vi.fn();
+const lendEphemeralAccessGrant = vi.fn();
+const revokeEphemeralAccessGrant = vi.fn();
+
+vi.mock("@/lib/remoteAuthRelay", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/remoteAuthRelay")>()),
+  signInPairedMachineFromThisComputer: (...args: unknown[]) => signInPairedMachineFromThisComputer(...args),
+  lendEphemeralAccessGrant: (...args: unknown[]) => lendEphemeralAccessGrant(...args),
+  revokeEphemeralAccessGrant: (...args: unknown[]) => revokeEphemeralAccessGrant(...args),
+}));
 
 vi.mock("@/lib/machineConnections", () => ({
   getMachineConnections: () => store,
@@ -47,6 +57,9 @@ beforeEach(() => {
   store.attachErrors = {};
   live.client = null;
   reconnect.mockClear();
+  signInPairedMachineFromThisComputer.mockReset();
+  lendEphemeralAccessGrant.mockReset();
+  revokeEphemeralAccessGrant.mockReset();
 });
 
 describe("machine control", () => {
@@ -118,5 +131,61 @@ describe("machine control", () => {
   it("answers an unknown command or a missing machine in the CLI's error shape", async () => {
     expect(await answerMachineControl("exec", { machine })).toMatchObject({ ok: false, error: { code: "unsupported" } });
     expect(await answerMachineControl("read", { target: "s1" })).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+  });
+
+  it("gates paired-machine auth actions on auth-relay/1 and enforces opt-in for ephemeral grants", async () => {
+    live.client = {
+      connection: { state: "connected" },
+      hasCapability: (capability: string) => capability !== "auth-relay/1",
+    };
+    const unsupported = await answerMachineControl("auth.signIn", { machine, cli: "claude" });
+    expect(unsupported).toMatchObject({ ok: false, error: { code: "machine_unsupported" } });
+
+    live.client = {
+      connection: { state: "connected" },
+      hasCapability: () => true,
+      authRelayStatus: vi.fn(async () => ({ phase: "completed" })),
+    };
+    expect(await answerMachineControl("auth.status", { machine })).toMatchObject({
+      ok: true,
+      result: { machine: { id: "m1", name: "Mac mini" }, status: { phase: "completed" } },
+    });
+
+    signInPairedMachineFromThisComputer.mockResolvedValueOnce({
+      status: "completed",
+      machineId: "m1",
+      cli: "claude",
+      attemptId: "att-1",
+    });
+    expect(await answerMachineControl("auth.signIn", { machine, cli: "claude" })).toMatchObject({
+      ok: true,
+      result: { status: "completed", cli: "claude", attemptId: "att-1" },
+    });
+
+    // Path B grant lending must require explicit optIn: true.
+    expect(await answerMachineControl("auth.lendGrant", { machine, provider: "claude" })).toMatchObject({
+      ok: false,
+      error: { code: "confirmation_required" },
+    });
+    expect(lendEphemeralAccessGrant).not.toHaveBeenCalled();
+
+    lendEphemeralAccessGrant.mockResolvedValueOnce({
+      provider: "claude",
+      credentialId: "desktop-claude-local",
+      grantId: "lent-1",
+      epoch: 1,
+      expiresAt: 123456,
+      tmpfsBacked: true,
+    });
+    expect(await answerMachineControl("auth.lendGrant", { machine, provider: "claude", optIn: true })).toMatchObject({
+      ok: true,
+      result: { grant: { provider: "claude", tmpfsBacked: true } },
+    });
+
+    revokeEphemeralAccessGrant.mockResolvedValueOnce({ provider: "claude", revoked: true });
+    expect(await answerMachineControl("auth.revokeGrant", { machine, provider: "claude" })).toMatchObject({
+      ok: true,
+      result: { provider: "claude", revoked: true },
+    });
   });
 });

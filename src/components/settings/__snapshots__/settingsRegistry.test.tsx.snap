@@ -188,6 +188,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "general.copyAgentConfigs",
   "general.browser",
   "general.startupDiagnostics",
+  "general.quickSetup",
   "general.floatingOnTop",
   "general.quickChatRetention",
   "general.computerUse",

@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { heldStill, launch, open, openConversation, report, serve } from "./harness.mjs";
 
 const shots = process.env.TAB_ERRORS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -117,6 +117,11 @@ try {
     await page.waitForFunction(() => window.__ASKED__.inspected.length > 0);
     const inspected = await page.evaluate(() => window.__ASKED__.inspected);
     const keptAfterOpen = (await opening.count()) === 1;
+    // The file opens in the side panel, and the toasts move with the composer: one pressed while they do gets no click.
+    await page.locator('[data-right-panel] [data-testid^="panel-file-view-"]').first().waitFor();
+    await heldStill(page.locator("[data-right-panel]"));
+    await noticeStack.hover();
+    await heldStill(noticeStack);
 
     // Try again, once each works: the toast goes, the tab closes, a new tab opens.
     await page.evaluate(() => { window.__FAIL__.close = false; window.__FAIL__.start = false; });

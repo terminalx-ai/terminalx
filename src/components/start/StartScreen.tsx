@@ -11,6 +11,7 @@ import { attachProject, projectStartDialogOpen } from "@/lib/projectStart";
 import { preloadChatChunks } from "@/lib/preloadChunks";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
+import { openQuickSetup } from "@/lib/quickSetup";
 import { HomeProjects } from "./HomeProjects";
 import { OnboardingChecklist } from "./OnboardingChecklist";
 
@@ -110,6 +111,10 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
             onOpenAgentsSettings={() => {
               setSetupOpen(false);
               onOpenSettings("agents");
+            }}
+            onLaunchQuickSetup={() => {
+              setSetupOpen(false);
+              openQuickSetup();
             }}
           />
         </DialogContent>

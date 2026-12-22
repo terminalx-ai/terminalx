@@ -7,7 +7,9 @@ import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project, ProjectPatch } from "@/types/session";
 import type { CloudProject } from "@/types/target";
 
-const { updateProject } = vi.hoisted(() => ({ updateProject: vi.fn() }));
+const { updateProject, leaveProjectTrial } = vi.hoisted(() => ({ updateProject: vi.fn(), leaveProjectTrial: vi.fn() }));
+const MODE = "When a run is ready to merge";
+const SESSIONS = "Which new sessions start with it";
 
 // What the agents' CLIs list: the reviewer may be put on any of them.
 const MODELS = [
@@ -19,7 +21,7 @@ const MODELS = [
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) => (command === "list_models" ? MODELS : undefined)) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
-vi.mock("@/lib/sessions", () => ({ updateProject }));
+vi.mock("@/lib/sessions", () => ({ updateProject, leaveProjectTrial }));
 
 const { CloudIssuePipelineSettingsDialog, IssuePipelineSettingsDialog } = await import("./IssuePipelineSettingsDialog");
 const { getPrefs, setPrefs } = await import("@/lib/prefs");
@@ -53,10 +55,11 @@ describe("a project's issue pipeline settings", () => {
 
   it("shows the defaults for a project that set nothing, and saves a change at once", async () => {
     render(<IssuePipelineSettingsDialog project={project()} open onOpenChange={() => {}} />);
-    expect(screen.getByRole("dialog", { name: "Issue pipeline · Widgets" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Autopilot · Widgets" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Open a pull request and review it" }).getAttribute("aria-checked")).toBe("true");
-    expect(shown("Merge automatically by default")).toBe("From issues");
-    expect(shown("Resolve conflicts automatically by default")).toBe("From issues");
+    expect(shown(MODE)).toBe("Auto");
+    expect(shown(SESSIONS)).toBe("From issues");
+    expect(shown("Resolve conflicts automatically")).toBe("From issues");
     expect(within(screen.getByRole("radiogroup", { name: "Review rounds" })).getByRole("radio", { name: "3" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "Merge commit" }).getAttribute("aria-checked")).toBe("true");
 
@@ -133,8 +136,8 @@ describe("a project's issue pipeline settings", () => {
 
   it.each([["left to its default", undefined], ["turned on", true]])("holds the default off, and says nothing can merge, where a person does the merge, with the switch %s", (_, autoMerge) => {
     render(<IssuePipelineSettingsDialog project={project({ ...defaults, autoMerge, requirePerson: true })} open onOpenChange={() => {}} />);
-    expect(screen.getByRole("radiogroup", { name: "Merge automatically by default" }).getAttribute("aria-disabled")).toBe("true");
-    expect(shown("Merge automatically by default")).toBe("Off");
+    expect(screen.getByRole("radiogroup", { name: MODE }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(/so every run stops at Ready to merge/)).toBeTruthy();
     expect(screen.getByRole("switch", { name: "A person does the merge" }).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -160,10 +163,15 @@ describe("a project's issue pipeline settings", () => {
       fireEvent.click(within(screen.getByRole("radiogroup", { name })).getByRole("radio", { name: option }));
       await waitFor(() => expect(shown(name)).toBe(option));
     };
-    await choose("Merge automatically by default", label);
-    await choose("Resolve conflicts automatically by default", label);
+    await choose(SESSIONS, label);
+    await choose("Resolve conflicts automatically", label);
     expect(saved()).toEqual({ ...defaults, autoMerge: choice, resolveConflicts: choice });
-    await choose("Merge automatically by default", "From issues");
+    // No session starting with it is the same as Off: the way back is the mode.
+    if (label === "Off") {
+      expect(shown(MODE)).toBe("Off");
+      expect(screen.getByRole("radiogroup", { name: SESSIONS }).getAttribute("aria-disabled")).toBe("true");
+      await choose(MODE, "Auto");
+    } else await choose(SESSIONS, "From issues");
     expect(saved()?.autoMerge).toBeUndefined();
     expect(saved()?.resolveConflicts).toBe(choice);
   });
@@ -252,20 +260,89 @@ describe("a project's issue pipeline settings", () => {
   });
 });
 
+describe("Trial", () => {
+  const trial: IssuePipelineSettings = { ...defaults, autoMerge: false, trial: true };
+  const option = (group: string, name: string) => within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }) as HTMLButtonElement;
+  beforeEach(() => leaveProjectTrial.mockReset());
+
+  it.each([[undefined, "issues"], [true, "all"], [false, "issues"]] as const)("stores automatic merge off with Trial, and keeps which sessions Auto (%s) started on", async (autoMerge, trialSessions) => {
+    render(<IssuePipelineSettingsDialog project={project({ ...defaults, autoMerge })} open onOpenChange={() => {}} />);
+    fireEvent.click(option(MODE, "Trial"));
+    await waitFor(() => expect(saved()).toEqual({ ...defaults, autoMerge: false, trial: true, trialSessions }));
+  });
+
+  it("cannot go to Auto, says why, and changes which sessions start without touching automatic merge", async () => {
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    expect(shown(MODE)).toBe("Trial");
+    expect(option(MODE, "Auto").disabled).toBe(true);
+    expect(option(MODE, "Auto").title).toBe("This project is in Trial. Leave Trial first.");
+    fireEvent.click(option(MODE, "Auto"));
+    expect(updateProject).not.toHaveBeenCalled();
+    expect(shown(SESSIONS)).toBe("From issues");
+    fireEvent.click(option(SESSIONS, "All sessions"));
+    await waitFor(() => expect(saved()).toEqual({ ...trial, trialSessions: "all" }));
+  });
+
+  it.each(["button", "Off"])("is left by its own command, never by a save (%s)", async (way) => {
+    leaveProjectTrial.mockResolvedValue(project({ ...defaults, autoMerge: false }));
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    fireEvent.click(way === "Off" ? option(MODE, "Off") : screen.getByRole("button", { name: "Leave Trial" }));
+    await waitFor(() => expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo"));
+    expect(updateProject).not.toHaveBeenCalled();
+  });
+
+  it.each(["button", "Off"])("is left by one click that also leaves a text box: saved first, then left (%s)", async (way) => {
+    let finish: () => void = () => {};
+    updateProject.mockImplementationOnce(() => new Promise<Project>((resolve) => (finish = () => resolve(project(trial)))));
+    leaveProjectTrial.mockResolvedValue(project({ ...defaults, autoMerge: false }));
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    const paths = screen.getByRole("textbox", { name: "Protected paths" });
+    fireEvent.change(paths, { target: { value: "billing/" } });
+    fireEvent.blur(paths);
+    expect(saved()?.protected.paths).toEqual(["billing/"]);
+    const target = way === "Off" ? option(MODE, "Off") : (screen.getByRole("button", { name: "Leave Trial" }) as HTMLButtonElement);
+    expect(target.disabled).toBe(false);
+    fireEvent.click(target);
+    expect(target.disabled).toBe(true);
+    await act(async () => {});
+    expect(leaveProjectTrial).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo");
+    expect(updateProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not left when the change before it could not be saved, and says when leaving failed", async () => {
+    updateProject.mockRejectedValueOnce("projects.json is locked");
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    const leave = screen.getByRole("button", { name: "Leave Trial" }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
+    fireEvent.click(leave);
+    expect(await screen.findByText("projects.json is locked")).toBeTruthy();
+    await waitFor(() => expect(leave.disabled).toBe(false));
+    expect(leaveProjectTrial).not.toHaveBeenCalled();
+    leaveProjectTrial.mockRejectedValueOnce("projects.json is read-only");
+    fireEvent.click(leave);
+    expect(await screen.findByText("projects.json is read-only")).toBeTruthy();
+    expect(screen.queryByText("projects.json is locked")).toBeNull();
+    expect(shown(MODE)).toBe("Trial");
+    expect(leaveProjectTrial).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a cloud project's issue pipeline settings", () => {
   const cloud: CloudProject = { key: "cloud:org-1:github.com/acme/api", orgId: "org-1", identity: "github.com/acme/api", fullName: "acme/api", selected: true, pinned: false, blank: false, workspaces: [] };
   beforeEach(() => setPrefs({ cloudIssuePipelines: {} }));
 
   it("starts issue sessions resolving conflicts until the project turns it off, and keeps that choice", async () => {
     render(<CloudIssuePipelineSettingsDialog project={cloud} open onOpenChange={() => {}} />);
-    expect(shown("Resolve conflicts automatically by default")).toBe("From issues");
+    expect(shown("Resolve conflicts automatically")).toBe("From issues");
     // A cloud workspace never merges by itself: there is nothing to choose for that.
-    expect(screen.queryByRole("radiogroup", { name: "Merge automatically by default" })).toBeNull();
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically by default" })).getByRole("radio", { name: "Off" }));
-    await waitFor(() => expect(shown("Resolve conflicts automatically by default")).toBe("Off"));
+    expect(screen.queryByRole("radiogroup", { name: MODE })).toBeNull();
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "Off" }));
+    await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("Off"));
     expect(getPrefs().cloudIssuePipelines[cloud.key].resolveConflicts).toBe(false);
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically by default" })).getByRole("radio", { name: "From issues" }));
-    await waitFor(() => expect(shown("Resolve conflicts automatically by default")).toBe("From issues"));
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "From issues" }));
+    await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("From issues"));
     expect(getPrefs().cloudIssuePipelines[cloud.key].resolveConflicts).toBeUndefined();
   });
 });

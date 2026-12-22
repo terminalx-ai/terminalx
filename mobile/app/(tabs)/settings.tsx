@@ -196,12 +196,12 @@ function SettingsScreen() {
     </> : null}
 
     <SectionTitle>Appearance</SectionTitle>
-    <View testID="theme-grid" style={[styles.themeGrid, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
+    <View testID="theme-grid" style={[styles.themeGrid, layout.isSplit && !large && styles.themeGridSplit, large && styles.themeGridStacked]}>{THEMES.map((theme) => {
       const colours = themePalette(theme, scheme);
       const selected = theme === name;
-      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
+      return <Pressable key={theme} accessibilityRole="button" accessibilityLabel={`${theme} theme`} accessibilityState={{ selected }} onPress={() => setName(theme)} style={[styles.theme, layout.isSplit && !large && styles.themeSplit, large && styles.themeStacked, { backgroundColor: palette.raised, borderColor: selected ? palette.accent : palette.border }]}>
         <View testID={`theme-preview-${theme}`} style={[styles.swatch, { backgroundColor: colours.page, borderColor: palette.border }]}><View style={[styles.swatchAccent, { backgroundColor: colours.accent }]} /></View>
-        <View style={styles.themeName}><Text style={[styles.themeLabel, { color: palette.ink }]}>{theme}</Text>{selected ? <Check size={15} color={palette.accent} /> : null}</View>
+        <View style={styles.themeName}><Text numberOfLines={1} style={[styles.themeLabel, { color: palette.ink }]}>{theme}</Text>{selected ? <Check size={15} color={palette.accent} /> : null}</View>
       </Pressable>;
     })}</View>
 
@@ -332,8 +332,10 @@ const styles = StyleSheet.create({
   detail: { fontSize: 13, lineHeight: 18 },
   flex: { flex: 1 },
   themeGrid: { flexDirection: "row", gap: 8 },
+  themeGridSplit: { flexWrap: "wrap" },
   themeGridStacked: { flexDirection: "column" },
   theme: { flex: 1, borderWidth: 1, borderRadius: 12, padding: 8, gap: 6 },
+  themeSplit: { flexGrow: 1, flexBasis: "46%", minWidth: 100 },
   themeStacked: { flex: 0 },
   swatch: { height: 34, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, justifyContent: "flex-end", padding: 6 },
   swatchAccent: { width: 22, height: 6, borderRadius: 3 },

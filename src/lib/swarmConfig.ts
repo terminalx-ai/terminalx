@@ -328,18 +328,34 @@ async function persistStickyToBackend(
   try {
     const resolved = await resolveStickyRpcClient(remoteTarget);
     if (resolved.isRemote) {
-      if (!resolved.client || typeof resolved.client.setSwarmSticky !== "function") {
+      if (!resolved.client) {
         return;
       }
-      const res =
-        op.kind === "reset"
-          ? await resolved.client.setSwarmSticky({ scopeKey: key, reset: true })
-          : await resolved.client.setSwarmSticky({
-              scopeKey: key,
-              config: op.patch as unknown as RuntimeSwarmStickyConfig,
-            });
-      if ((mutationEpoch.get(key) ?? 0) === epoch && res && typeof res === "object" && "config" in res) {
-        applyServerStickyConfig(res.scopeKey || key, res.config);
+      const unifiedSwarm = (resolved.client as unknown as {
+        swarm?: {
+          setSticky?: (params: Record<string, unknown>) => Promise<unknown>;
+        };
+      }).swarm;
+      if (typeof resolved.client.setSwarmSticky === "function") {
+        const res =
+          op.kind === "reset"
+            ? await resolved.client.setSwarmSticky({ scopeKey: key, reset: true })
+            : await resolved.client.setSwarmSticky({
+                scopeKey: key,
+                config: op.patch as unknown as RuntimeSwarmStickyConfig,
+              });
+        if ((mutationEpoch.get(key) ?? 0) === epoch && res && typeof res === "object" && "config" in res) {
+          applyServerStickyConfig(res.scopeKey || key, res.config);
+        }
+      } else if (typeof unifiedSwarm?.setSticky === "function") {
+        const res =
+          op.kind === "reset"
+            ? await unifiedSwarm.setSticky({ scopeKey: key, reset: true })
+            : await unifiedSwarm.setSticky({ scopeKey: key, config: op.patch });
+        if ((mutationEpoch.get(key) ?? 0) === epoch && res && typeof res === "object") {
+          const payload = "config" in res ? (res as { config: unknown }).config : res;
+          applyServerStickyConfig(key, payload);
+        }
       }
       return;
     }
@@ -372,12 +388,25 @@ export async function syncSwarmStickyConfig(
   try {
     const resolved = await resolveStickyRpcClient(remoteTarget);
     if (resolved.isRemote) {
-      if (!resolved.client || typeof resolved.client.getSwarmSticky !== "function") {
+      if (!resolved.client) {
         return getSwarmStickyConfig(key);
       }
-      const res = await resolved.client.getSwarmSticky({ scopeKey: key });
-      if ((mutationEpoch.get(key) ?? 0) === epochBefore && res && typeof res === "object" && "config" in res) {
-        return applyServerStickyConfig(res.scopeKey || key, res.config);
+      const unifiedSwarm = (resolved.client as unknown as {
+        swarm?: {
+          getSticky?: (params: Record<string, unknown>) => Promise<unknown>;
+        };
+      }).swarm;
+      if (typeof resolved.client.getSwarmSticky === "function") {
+        const res = await resolved.client.getSwarmSticky({ scopeKey: key });
+        if ((mutationEpoch.get(key) ?? 0) === epochBefore && res && typeof res === "object" && "config" in res) {
+          return applyServerStickyConfig(res.scopeKey || key, res.config);
+        }
+      } else if (typeof unifiedSwarm?.getSticky === "function") {
+        const res = await unifiedSwarm.getSticky({ scopeKey: key });
+        if ((mutationEpoch.get(key) ?? 0) === epochBefore && res && typeof res === "object") {
+          const payload = "config" in res ? (res as { config: unknown }).config : res;
+          return applyServerStickyConfig(key, payload);
+        }
       }
       return getSwarmStickyConfig(key);
     }

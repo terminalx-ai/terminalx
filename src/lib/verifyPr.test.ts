@@ -4,11 +4,14 @@ const invokeMock = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+  workspaceConnection: vi.fn(async () => null),
 }));
 
 import {
+  VERIFY_PR_CAPABILITY,
   formatVerifyIsolationBadge,
   formatVerifyRuntimeLabel,
+  isRemoteVerifyPrSupported,
   isTerminalVerifyState,
   summarizeVerifyRun,
   supportsWalkthroughRecording,
@@ -17,6 +20,10 @@ import {
   type VerifyPrRequest,
   type VerifyPrRunRecord,
 } from "./verifyPr";
+import {
+  WorkspaceRpcClient,
+  createRemoteWorkspaceTransport,
+} from "./unifiedWorkspace";
 
 function validRequest(): VerifyPrRequest {
   return {
@@ -286,5 +293,81 @@ describe("verifyPr IPC and validation helpers", () => {
     const finishedSummary = summarizeVerifyRun({ ...run, state: "passed" });
     expect(finishedSummary.isTerminal).toBe(true);
     expect(finishedSummary.progressPercent).toBe(100);
+  });
+});
+
+describe("verifyPr unified local/remote parity", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  function makeRemoteClient(capabilities: readonly string[]) {
+    const calls: { method: string; params: Record<string, unknown> }[] = [];
+    const client = new WorkspaceRpcClient(
+      createRemoteWorkspaceTransport({
+        target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-9" },
+        hasCapability: (cap) => capabilities.includes(cap),
+        request: async (method, params) => {
+          const payload = (params ?? {}) as Record<string, unknown>;
+          calls.push({ method, params: payload });
+          if (method === "verifyPr.suggest") {
+            return { workspaceDir: "/workspace", targetRuntime: "localHost", detectedEcosystems: ["node"], checklist: [], warnings: [] } as never;
+          }
+          if (method === "verifyPr.list") {
+            return { runs: [{ runId: "vpr-remote-1", prNumber: 42, state: "passed" }] } as never;
+          }
+          return { runId: "vpr-remote-1", state: method === "verifyPr.cancel" ? "cancelled" : "queued" } as never;
+        },
+        subscribe: () => () => {},
+      }),
+    );
+    return { client, calls };
+  }
+
+  it("routes suggestPlan, start, status, listRuns, and cancel through WorkspaceRpcClient when verify-pr/1 is advertised", async () => {
+    const { client, calls } = makeRemoteClient([VERIFY_PR_CAPABILITY]);
+    expect(await isRemoteVerifyPrSupported({ client })).toBe(true);
+
+    const remote = { client, projectId: "proj-7", repo: "." };
+    const plan = await verifyPr.suggestPlan("/workspace", "localHost", remote);
+    expect(plan.detectedEcosystems).toEqual(["node"]);
+
+    const started = await verifyPr.start(validRequest(), remote);
+    expect(started.runId).toBe("vpr-remote-1");
+
+    const status = await verifyPr.status("vpr-remote-1", remote);
+    expect(status.runId).toBe("vpr-remote-1");
+
+    const runs = await verifyPr.listRuns({ repoSlug: "terminalx-ai/terminalx", prNumber: 42 }, remote);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.runId).toBe("vpr-remote-1");
+
+    const cancelled = await verifyPr.cancel("vpr-remote-1", remote);
+    expect(cancelled.state).toBe("cancelled");
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.method)).toEqual([
+      "verifyPr.suggest",
+      "verifyPr.run",
+      "verifyPr.status",
+      "verifyPr.list",
+      "verifyPr.cancel",
+    ]);
+    expect(calls[0]?.params).toMatchObject({ targetRuntime: "localHost", projectId: "proj-7", repo: "." });
+    expect(calls[1]?.params).toMatchObject({ prNumber: 42, projectId: "proj-7", repo: "." });
+    await client.close();
+  });
+
+  it("refuses remote verifyPr calls cleanly when an older remote runtime lacks verify-pr/1", async () => {
+    const { client } = makeRemoteClient(["git/1"]);
+    expect(await isRemoteVerifyPrSupported({ client })).toBe(false);
+
+    await expect(verifyPr.suggestPlan("/workspace", "localHost", { client })).rejects.toThrow(/verify-pr\/1/);
+    await expect(verifyPr.start(validRequest(), { client })).rejects.toThrow(/verify-pr\/1/);
+    await expect(verifyPr.status("vpr-1", { client })).rejects.toThrow(/verify-pr\/1/);
+    await expect(verifyPr.listRuns(undefined, { client })).rejects.toThrow(/verify-pr\/1/);
+    await expect(verifyPr.cancel("vpr-1", { client })).rejects.toThrow(/verify-pr\/1/);
+    expect(invokeMock).not.toHaveBeenCalled();
+    await client.close();
   });
 });

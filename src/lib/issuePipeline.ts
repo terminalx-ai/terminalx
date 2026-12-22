@@ -1,4 +1,4 @@
-import { pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
+import { inTrial, pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
 import { useMemo, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { issuePipelines as pipelinesApi, type PrCheck } from "@/lib/api";
@@ -6,7 +6,7 @@ import { checkBucket, requiredCheckCounts } from "@/lib/checks";
 import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeCloudPipelines } from "@/lib/cloudPipelines";
 import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
-import type { IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
 
 /**
  * Issue pipelines as the Rust side reports them. The pipeline itself runs
@@ -105,13 +105,13 @@ export function getIssuePipelines(): IssuePipeline[] {
 }
 
 /** Start the pipeline for a session that was just created from an issue. */
-export async function startPipeline(sessionId: string, tabId: string, autoMerge: boolean | null): Promise<StartedIssuePipeline> {
-  const started = await pipelinesApi.start(sessionId, tabId, autoMerge);
+export async function startPipeline(sessionId: string, tabId: string, autoMerge: boolean | null, trial?: boolean): Promise<StartedIssuePipeline> {
+  const started = await pipelinesApi.start(sessionId, tabId, autoMerge, ...(trial === undefined ? [] : [trial]));
   upsertPipeline(started.pipeline);
   return started;
 }
 
-export async function continuePipeline(sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean }): Promise<StartedIssuePipeline | null> {
+export async function continuePipeline(sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean }): Promise<StartedIssuePipeline | null> {
   const started = await pipelinesApi.continue(sessionId, tabId, options);
   if (started) upsertPipeline(started.pipeline);
   return started;
@@ -216,7 +216,7 @@ export function legacyReviewerSessions(pipelines: IssuePipeline[], sessions: rea
   return folded;
 }
 
-export { pipelineHeadline, type PipelineTone };
+export { inTrial, pipelineHeadline, type PipelineTone };
 
 export const PIPELINE_STAGES: { stage: PipelineStage; label: string }[] = [
   { stage: "work", label: "Work" },
@@ -337,13 +337,66 @@ export function checksHeadline(view: PipelineChecksView | null): PipelineHeadlin
   return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
 }
 
-// ---- a pipeline on its session's card and in lists of sessions
+// ---- Trial
 
-/** Said by the chip and the checks beside it, so the card's sentence starts at what is left for the reader. */
+/** Why a run's automatic merge cannot be turned on, as the app refuses it. */
+export const TRIAL_RUN_HELD = "This run is in Trial. Leave Trial first.";
+
+/** What Auto would last have done with a run in Trial; null while nothing it understands is recorded. */
+function trialDecision(pipeline: IssuePipeline): PipelineTrialDecision | null {
+  const known = (pipeline.trial?.decisions ?? []).filter(({ would }) => would === "merge" || would === "wait");
+  return known.reduce<PipelineTrialDecision | null>((last, value) => (!last || Date.parse(value.at) >= Date.parse(last.at) ? value : last), null);
+}
+
+/** Said by the chip and the checks beside it, so a card's sentence and Trial's start at what is left for the reader. */
 const PASSED_LEAD = "Reviewed, checks passed. ";
 
+/** "Trial: would have merged 651103df09.", or why it would have waited; null for a run with no such record. */
+export function trialLine(pipeline: IssuePipeline): string | null {
+  const decision = trialDecision(pipeline);
+  if (!decision) return null;
+  if (decision.would === "merge") return `Trial: would have merged ${decision.commit.slice(0, 10)}.`;
+  // The engine's own sentence: its lead is said beside it already, and one that ends in GitHub's or a command's words may have no full stop.
+  const text = decision.reason?.text.trim() ?? "";
+  const why = text.startsWith(PASSED_LEAD) ? text.slice(PASSED_LEAD.length) : text;
+  return `Trial: would have waited for you.${why && ` ${why}${/[.!?…]$/.test(why) ? "" : "."}`}`;
+}
+
+const TRIAL_OUTCOME: Record<string, string> = {
+  merged: "It was merged as it was.",
+  mergedAfterChanges: "It was merged after more changes.",
+  closed: "The pull request was closed without merging.",
+};
+
+/** What people did after what Trial said, once the pull request ended. */
+export function trialOutcome(pipeline: IssuePipeline): string | null {
+  return TRIAL_OUTCOME[trialDecision(pipeline)?.outcome ?? ""] ?? null;
+}
+
+/**
+ * A project's Trial so far, in a sentence: each run once, by its last
+ * decision. It counts what is on record and says no more than that; how good
+ * the decisions were is the reader's to judge.
+ */
+export function trialSummary(pipelines: readonly IssuePipeline[], projectPath: string): string {
+  const last = pipelines.filter((value) => value.projectPath === projectPath).flatMap((value) => trialDecision(value) ?? []);
+  if (!last.length) return "No run has got as far as a merge yet.";
+  const merge = last.filter(({ would }) => would === "merge");
+  const ended = (outcome: string) => merge.filter((value) => value.outcome === outcome).length;
+  const waited = last.length - merge.length;
+  const did = [merge.length ? `merged ${merge.length}` : "", waited ? `waited for you on ${waited}` : ""].filter(Boolean).join(" and ");
+  const unchanged = ended("merged"), changed = ended("mergedAfterChanges"), closed = ended("closed");
+  const after = [unchanged ? `${unchanged} merged unchanged` : "", changed ? `${changed} merged after more changes` : "", closed ? `${closed} closed` : ""].filter(Boolean).join(", ");
+  return `${countOf(last.length, "run")} so far: it would have ${did}.${after ? ` Of the ${merge.length} it would have merged: ${after}.` : ""}`;
+}
+
+// ---- a pipeline on its session's card and in lists of sessions
+
 /** The one sentence a card has room for. What the author said comes at the end of its stop's note, where two lines would cut it off, so it stands alone. */
-function cardNote({ reason, note }: IssuePipeline): string | null {
+function cardNote(pipeline: IssuePipeline): string | null {
+  const { reason, note } = pipeline;
+  const trial = pipeline.state === "readyToMerge" && inTrial(pipeline) ? trialLine(pipeline) : null;
+  if (trial) return trial;
   const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
   if (said) return said;
   return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
@@ -502,10 +555,15 @@ export function pipelineSettings(project: { issuePipeline?: IssuePipelineSetting
  * What a new session's "Merge when green" and "Resolve conflicts
  * automatically" start at before anyone touches them: the project's choice,
  * else on for a session started from an issue (#700) and off for any other.
- * Never set to merge where a person does the merge. As the app's
+ * Never set to merge where a person does the merge, or in Trial, where
+ * `trial` says whether the session starts in it. As the app's
  * `auto_merge_at_start` and `resolve_conflicts_at_start` decide it.
  */
-export function pipelineLaunchDefaults(settings: IssuePipelineSettings, fromIssue: boolean): { autoMerge: boolean; resolveConflicts: boolean } {
+export function pipelineLaunchDefaults(settings: IssuePipelineSettings, fromIssue: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean } {
+  if (settings.trial) {
+    const which = trialSessionsOf(settings);
+    return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? fromIssue, trial: which === "all" || (which === "issues" && fromIssue) };
+  }
   return { autoMerge: !settings.requirePerson && (settings.autoMerge ?? fromIssue), resolveConflicts: settings.resolveConflicts ?? fromIssue };
 }
 
@@ -514,6 +572,28 @@ export type SwitchDefault = "issues" | "all" | "off";
 
 export function switchDefaultOf(choice: boolean | null | undefined): SwitchDefault {
   return choice == null ? "issues" : choice ? "all" : "off";
+}
+
+/** What a project does with a run that is ready to merge: leave it, record what Auto would do, or merge it. */
+export type PipelineMode = "off" | "trial" | "auto";
+
+export function pipelineMode(settings: IssuePipelineSettings): PipelineMode {
+  return settings.trial ? "trial" : settings.autoMerge === false ? "off" : "auto";
+}
+
+/** Which new sessions start in Trial; a value this build does not know reads as the default. */
+export function trialSessionsOf(settings: IssuePipelineSettings): SwitchDefault {
+  return settings.trialSessions === "all" || settings.trialSessions === "off" ? settings.trialSessions : "issues";
+}
+
+/**
+ * What is saved to put a project in a mode. Trial stores automatic merge off
+ * with it and keeps which sessions Auto started on; Off is not for a project
+ * in Trial, which a person leaves (`leaveProjectTrial`).
+ */
+export function pipelineModePatch(settings: IssuePipelineSettings, mode: PipelineMode): Partial<IssuePipelineSettings> {
+  if (mode === "trial") return { trial: true, autoMerge: false, trialSessions: settings.autoMerge === false ? trialSessionsOf(settings) : switchDefaultOf(settings.autoMerge) };
+  return { autoMerge: mode === "off" ? false : undefined };
 }
 
 /** As stored: nothing for "issues", which leaves it to where the session started. */

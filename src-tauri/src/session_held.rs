@@ -36,6 +36,10 @@ pub struct Item {
     /// message joins the new one, so the chat shows it once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u64>,
+    /// A person wrote it here, or pressed send on it: delivered, it is their
+    /// message (#725).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,7 +221,12 @@ impl SessionManager {
         event
     }
 
+    /// A person's change to the queue: what they add or send on is theirs.
     pub fn change_held(&self, session: &str, tab: &str, change: Change) -> Result<SendOutcome> {
+        self.change_held_by(session, tab, change, true)
+    }
+
+    pub(crate) fn change_held_by(&self, session: &str, tab: &str, change: Change, by_person: bool) -> Result<SendOutcome> {
         self.accepting_work()?;
         let admission = crate::issue_pipeline::admission::lock_for(session, tab);
         let rt_arc = self.runtime(session, tab)?;
@@ -230,9 +239,9 @@ impl SessionManager {
                 // A fresh idle prompt is a normal send, even when an older
                 // queue is paused or the previous turn needs recovery.
                 drop(rt);
-                return self.send_held_admitted(&admission, session, tab, text, images, files, Some(send_now));
+                return self.send_held_admitted(&admission, session, tab, text, images, files, Some(send_now), by_person);
             }
-            return self.enqueue_held(session, tab, &rt_arc, rt, text, images, files, send_now);
+            return self.enqueue_held(session, tab, &rt_arc, rt, text, images, files, send_now, by_person);
         }
         let mut queue = rt.held_queue.clone();
         let mut interrupt = false;
@@ -279,12 +288,14 @@ impl SessionManager {
                 } else {
                     queue.uncertain = None;
                     queue.resume_token = None;
+                    for item in &mut queue.items { item.by_person |= by_person; }
                     if !rt.turn_open_for_prompts() { queue.next = queue.items.first().map(|item| item.id.clone()); }
                 }
                 deliver = !paused;
             }
             Change::SendNow { id } => {
-                queue.position(&id)?;
+                let pos = queue.position(&id)?;
+                queue.items[pos].by_person |= by_person;
                 if queue.uncertain.as_deref() == Some(&id) {
                     queue.uncertain = None;
                     queue.error = None;
@@ -318,11 +329,11 @@ impl SessionManager {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue_held(&self, session: &str, tab: &str, rt_arc: &Arc<Mutex<TabRuntime>>,
-        mut rt: MutexGuard<'_, TabRuntime>, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, send_now: bool) -> Result<SendOutcome> {
+        mut rt: MutexGuard<'_, TabRuntime>, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, send_now: bool, by_person: bool) -> Result<SendOutcome> {
         let (images, _) = Self::archive_images(session, &images)?;
         let mut queue = rt.held_queue.clone();
         let id = uuid::Uuid::now_v7().to_string();
-        queue.items.push(Item { id: id.clone(), text, images, files, replaces: None });
+        queue.items.push(Item { id: id.clone(), text, images, files, replaces: None, by_person });
         if send_now { queue.next = Some(id); }
         let event = self.save_held(&mut rt, queue)?;
         drop(rt);
@@ -345,7 +356,7 @@ impl SessionManager {
     /// The host's normal send semantics, including takeover of a shared tab.
     #[allow(clippy::too_many_arguments)]
     fn send_held_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted,
-        session: &str, tab: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, hold_if_busy: Option<bool>) -> Result<SendOutcome> {
+        session: &str, tab: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, hold_if_busy: Option<bool>, by_person: bool) -> Result<SendOutcome> {
         let mut sharing = self.sharing.lock().unwrap();
         let author = sharing.sessions.get_mut(session).map(|share| {
             share.host_takeover(tab, chrono::Utc::now().timestamp_millis());
@@ -355,7 +366,7 @@ impl SessionManager {
         let prompt = PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files, hold_if_busy, mobile: None, agent: text.clone(), display: text, author, shared_connection: None };
         // As send_pressed does, hold sharing through admission for a shared tab.
         if prompt.author.is_none() { drop(sharing); }
-        self.send_admitted(admission, session, tab, prompt, images, None, crate::recovery_log::Origin::Composer)
+        self.send_admitted(admission, session, tab, prompt, images, None, CameFrom { by_person, ..crate::recovery_log::Origin::Composer.into() })
     }
 
     /// Hold `item` as it is, already archived (PRO-310), and deliver it when
@@ -431,7 +442,7 @@ impl SessionManager {
         // A file deleted while the follow-up was held refuses it, as any send.
         let outcome = item.images.iter().map(unsent::image_input).collect::<Result<Vec<_>>>()
             .and_then(|images| crate::attachments::admit_refs(session, &item.files, images.len()).map(|files| (images, files)))
-            .and_then(|(images, files)| self.send_held_admitted(&admission, session, tab, item.text, images, files, None));
+            .and_then(|(images, files)| self.send_held_admitted(&admission, session, tab, item.text, images, files, None, item.by_person));
         let mut rt = rt_arc.lock().unwrap();
         let mut queue = rt.held_queue.clone();
         queue.sending = None;
