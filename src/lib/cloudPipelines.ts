@@ -300,7 +300,7 @@ function mergedRecord(raw: RuntimeIssuePipeline, outcome: Extract<CloudMerge, { 
     return { ...raw, state: "waiting", note: `GitHub accepted the merge of ${shortCommit(outcome.commit)} and has not completed it yet.`, mergeRequested: { commit: outcome.commit, by: "person", at } };
   }
   const elsewhere = outcome.outcome === "alreadyMerged";
-  const message = `${elsewhere ? "Merged outside this pipeline" : "Merged from the issue page"}: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
+  const message = `${elsewhere ? "Merged outside Autopilot" : "Merged from the issue page"}: pull request #${pr?.number ?? "?"} at ${shortCommit(outcome.commit)} into ${pr?.base ?? "its base"}.`;
   const event: PipelineEvent = { at, stage: "merge", kind: "merged", message, commit: outcome.commit, url: pr?.url ?? null };
   return { ...raw, stage: "merge", state: "merged", reason: null, note: message, merged: { commit: outcome.commit, at, by: elsewhere ? "elsewhere" : "person" }, events: [...(pipeline.events ?? []), event], modified: at };
 }
