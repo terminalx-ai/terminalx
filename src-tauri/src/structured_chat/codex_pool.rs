@@ -1046,6 +1046,13 @@ impl CodexProtocol {
                 out.outbound_frames.push(self.build_open_thread(None));
                 return out;
             }
+            if req_id.is_some() && req_id == self.pending_thread_req_id {
+                // Answered, with a refusal: the next prompt asks for a thread
+                // again instead of waiting for this one. The prompt that waited
+                // failed with it.
+                self.pending_thread_req_id = None;
+                self.pending_prompt = None;
+            }
             if looks_like_auth_error(&msg) {
                 out.events.push(StructuredEvent::AuthRequired {
                     provider: "codex".to_string(),
