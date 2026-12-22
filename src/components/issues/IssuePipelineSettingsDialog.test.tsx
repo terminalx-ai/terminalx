@@ -308,6 +308,25 @@ describe("Trial", () => {
     expect(shown(MODE)).toBe("Trial");
     expect(leaveProjectTrial).toHaveBeenCalledTimes(1);
   });
+
+  it("holds the mode choice while another change is being saved, and dims it only if that takes long", async () => {
+    let finish: () => void = () => {};
+    updateProject.mockImplementationOnce(() => new Promise<Project>((resolve) => (finish = () => resolve(project(trial)))));
+    leaveProjectTrial.mockResolvedValue(project({ ...defaults, autoMerge: false }));
+    render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    const modes = screen.getByRole("radiogroup", { name: MODE });
+    fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
+    expect(modes.getAttribute("aria-disabled")).toBe("true");
+    expect(option(MODE, "Off").disabled).toBe(true);
+    expect(modes.className).toContain("delay-300");
+    fireEvent.keyDown(modes, { key: "ArrowLeft" });
+    expect(leaveProjectTrial).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(modes.getAttribute("aria-disabled")).toBeNull();
+    expect(modes.className).not.toContain("delay-300");
+    fireEvent.click(option(MODE, "Off"));
+    await waitFor(() => expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo"));
+  });
 });
 
 describe("a cloud project's issue pipeline settings", () => {
