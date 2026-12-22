@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineResolveConflicts } from "@/lib/issuePipeline";
+import { pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 
 export interface PipelineLaunch {
@@ -7,6 +7,8 @@ export interface PipelineLaunch {
   resolveConflicts: boolean;
   /** Start in Trial. Set only where the project is in it; automatic merge is then off. */
   trial?: boolean;
+  /** Send failed checks to the author. It starts no run by itself, so `automates` does not ask for it. */
+  fixChecks?: boolean;
 }
 
 /** Whether anything is switched on: a launch with everything off starts no run. */
@@ -34,6 +36,8 @@ export function usePipelineLaunch(projectPath: string | null, settings: IssuePip
       autoMerge: settings.enabled && !unavailable && !mergeUnavailable && !settings.requirePerson && !trial && value.autoMerge,
       resolveConflicts: settings.enabled && !unavailable && value.resolveConflicts,
       ...(trial ? { trial: trial === "held" || (settings.enabled && !unavailable && !!value.trial) } : {}),
+      // A cloud workspace, where nothing merges by itself, does not fix checks either.
+      ...(value.fixChecks !== undefined ? { fixChecks: settings.enabled && !unavailable && !mergeUnavailable && value.fixChecks } : {}),
     } satisfies PipelineLaunch as PipelineLaunch,
     change: (patch: Partial<PipelineLaunch>) => setChoice({ projectPath, value: { ...value, ...patch } }),
   };
@@ -43,6 +47,7 @@ export async function preparePipelineLaunch(sessionId: string, tabId: string, pr
   if (!automates(choice)) return prompt;
   const started = await startPipeline(sessionId, tabId, choice.autoMerge, ...(choice.trial === undefined ? [] : [choice.trial]));
   await setPipelineResolveConflicts(started.pipeline.id, choice.resolveConflicts);
+  if (choice.fixChecks !== undefined && choice.fixChecks !== (started.pipeline.fixChecks ?? false)) await setPipelineFixChecks(started.pipeline.id, choice.fixChecks);
   return `${prompt}\n\n${started.authorBrief}`;
 }
 

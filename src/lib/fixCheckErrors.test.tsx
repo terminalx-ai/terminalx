@@ -2,7 +2,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agent, gh, type PrCheck, type PullRequest } from "./api";
 import { setPrefs } from "./prefs";
-import { fixErrorsPrompt, sendFailedChecks, useFixCheckErrors } from "./fixCheckErrors";
+import promptCases from "../../packages/portable/src/checkFixPromptCases.json";
+import { describedChecks, fixErrorsPrompt, sendFailedChecks, useFixCheckErrors } from "./fixCheckErrors";
 
 const mocks = vi.hoisted(() => ({ shortcut: vi.fn(), merge: vi.fn(), workStatus: vi.fn(), sessionPrs: vi.fn() }));
 vi.mock("./api", () => ({ agent: { send: vi.fn() }, gh: { checkAuthority: vi.fn(), fixAttachment: vi.fn() }, errorMessage: (e: unknown) => String(e) }));
@@ -247,16 +248,6 @@ it.each([
   expect(prompt.split("```").at(-1)).toBe(fixErrorsPrompt(pr.url, null, "", [legacy]).split("```").at(-1));
 });
 
-it("limits what a check can say, and gives only whole web links", () => {
-  const lines = (checks: PrCheck[]) => block(fixErrorsPrompt(pr.url, null, "", checks));
-  const [name, text] = lines([{ name: "n".repeat(500), state: "failure", summary: "😀".repeat(500) }]);
-  expect(name).toBe(`check: ${"n".repeat(120)}…`);
-  expect(text).toBe(`  text: ${"😀".repeat(300)}…`);
-  for (const url of ["file:///etc/passwd", "javascript:alert(1)", "https://user:secret@ci.example.com/", "not a link", `https://ci.example.com/${"a".repeat(600)}`]) {
-    expect(lines([{ name: "ci", state: "failure", url }])).toEqual(["check: ci"]);
-  }
-  expect(lines([{ name: " \u200b ", state: "failure" }])).toEqual(["check: (no name)"]);
-  const many = lines(Array.from({ length: 23 }, (_, index) => ({ name: `ci-${index}`, state: "failure" })));
-  expect(many).toHaveLength(21);
-  expect(many.at(-1)).toBe("(and 3 more)");
+it.each(promptCases)("describes $name as the engine does", ({ checks, lines }) => {
+  expect(describedChecks(checks as PrCheck[])).toBe(["```text", ...lines, "```"].join("\n"));
 });

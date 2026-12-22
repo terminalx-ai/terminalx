@@ -180,9 +180,9 @@ function TimedCheckRow({ check, now }: { check: PrCheck; now: number }) {
  */
 export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now: number }) {
   const [optionalOpen, setOptionalOpen] = useState(false);
-  const failed = view.outcome === "failed";
+  const failed = view.outcome === "failed" || view.outcome === "fixing";
   const progress = failed || view.outcome === "stalled" ? 1 : view.waitedMinutes == null ? 0 : Math.min(1, view.waitedMinutes / view.limitMinutes);
-  const clock = view.waitedMinutes == null ? null : view.outcome === "waiting" ? `Waiting ${minutesLabel(view.waitedMinutes)} · asks you at ${view.limitMinutes} min` : `Waited ${minutesLabel(view.waitedMinutes)}`;
+  const clock = view.waitedMinutes == null ? null : view.outcome === "fixing" ? null : view.outcome === "waiting" ? `Waiting ${minutesLabel(view.waitedMinutes)} · asks you at ${view.limitMinutes} min` : `Waited ${minutesLabel(view.waitedMinutes)}`;
   return <section aria-label="Required checks" data-testid="pipeline-checks" className="min-w-0 overflow-hidden rounded-lg bg-well">
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 pt-2.5">
       <span className="text-xs font-medium">Required checks</span>
@@ -209,7 +209,7 @@ export function PipelineCheckList({ view, now }: { view: PipelineChecksView; now
   </section>;
 }
 
-function CheckLogView({ pr, check, source, onClose }: { pr: PullRequest; check: PrCheck; source: GitSource; onClose: () => void }) {
+export function CheckLogView({ pr, check, source, onClose }: { pr: Pick<PullRequest, "url">; check: PrCheck; source: Pick<GitSource, "checkLog" | "errorMessage">; onClose: () => void }) {
   const [log, setLog] = useState<CheckLog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);

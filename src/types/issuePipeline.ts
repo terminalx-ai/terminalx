@@ -72,6 +72,48 @@ export interface PipelineTrialDecision {
   outcome?: string | null;
 }
 
+/** Why automatic CI fixing stopped. `kind` and the names in `actions` may be newer than this build. */
+export interface CiFixStop {
+  kind: string;
+  /** A whole sentence to show. */
+  text: string;
+  at: string;
+  /** A commit of the author's that was not pushed. */
+  commit?: string | null;
+  /** What a person can do about it, the main thing first. */
+  actions?: string[];
+}
+
+/** One fix of a failed check: what it was for, and what came of it. */
+export interface CiFixRound {
+  round: number;
+  /** The reviewed commit whose checks failed. */
+  commit: string;
+  checks: string[];
+  /** The commit that was pushed. */
+  pushed?: string | null;
+  /** `passed`, `failed` or `notPushed`; absent while it is open. */
+  outcome?: string | null;
+  /** The author's own line on it: untrusted text. */
+  summary?: string | null;
+}
+
+/** Where automatic CI fixing stands on a pull request. Every string may be newer than this build and is then read as unknown. */
+export interface CiFix {
+  round: number;
+  /** The project's limit, and one more for each fix a person allowed. */
+  maxRounds: number;
+  commit: string;
+  checks: string[];
+  /** `settling`, `rerun`, `reading`, `authorBusy`, `fixing` or `waiting`. */
+  phase?: string | null;
+  phaseSince?: string | null;
+  /** A person allowed one more fix, and it has not started yet. */
+  allowed?: boolean;
+  stop?: CiFixStop | null;
+  history?: CiFixRound[];
+}
+
 export interface IssuePipeline {
   id: string;
   projectPath: string;
@@ -86,6 +128,9 @@ export interface IssuePipeline {
   /** The record of a run that is in Trial, or was until a person left it at `leftAt`. Only `inTrial` says which. */
   trial?: { decisions?: PipelineTrialDecision[]; leftAt?: string | null } | null;
   resolveConflicts?: boolean;
+  /** "Fix failed checks", for this run. Never on in a cloud workspace. */
+  fixChecks?: boolean;
+  ciFix?: CiFix | null;
   resolutions?: number;
   /** Carried by a cloud workspace's runtime, which stops at Ready to merge: the merge is made here, with the reader's own `gh`. */
   cloud?: boolean;
@@ -170,6 +215,8 @@ export type CloudMerge =
   | { outcome: "notMerged"; reason: string };
 
 /** What a person can do to a pipeline from the issue page. */
+/** What a person does about a stopped or running CI fix; stopping is anyone's. Never sent to a cloud workspace. */
+export type CiFixAction = "allowCiFix" | "approveCiFix" | "pushCiFix" | "stopCiFix";
 export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "restartResolve" | "leaveTrial";
 
 export interface StartedIssuePipeline {
@@ -193,6 +240,8 @@ export interface IssuePipelineSettings {
   trialSessions?: string;
   /** The same for "Resolve conflicts automatically". */
   resolveConflicts?: boolean;
+  /** Sending failed checks to the author without being asked. Absent is off. */
+  fixChecks?: { enabled: boolean; maxRounds: number; rerunFirst: boolean };
   maxResolutions?: number;
   /** A person merges whatever the switch says. */
   requirePerson: boolean;

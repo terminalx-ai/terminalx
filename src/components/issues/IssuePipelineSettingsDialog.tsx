@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
-import { cloudPipelineSettings, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
+import { cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
@@ -171,6 +171,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   };
   const off = !settings.enabled;
   const mode = pipelineMode(settings);
+  const fixChecks = fixChecksOf(settings);
   const pipelines = useIssuePipelines();
   const [leaving, setLeaving] = useState(false);
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
@@ -308,6 +309,12 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               control={<ReviewerChoice settings={settings} disabled={off} save={save} />}
             />
           )}
+            <SettingRow disabled={off} label="Fix failed checks" description="Sends a failed check to the author session, up to the number of fixes below. Every fix is reviewed again before a merge. Each uses the author's and the reviewer's agent."
+              control={<Switch aria-label="Fix failed checks" disabled={off} checked={fixChecks.enabled} onCheckedChange={(enabled) => void save({ fixChecks: { ...fixChecks, enabled } })} />} />
+            <SettingRow disabled={off || !fixChecks.enabled} label="CI fix rounds" description="Per pull request. Then the run stops and asks you."
+              control={<Segmented aria-label="CI fix rounds" disabled={off || !fixChecks.enabled} value={String(fixChecks.maxRounds)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ fixChecks: { ...fixChecks, maxRounds: Number(value) } })} />} />
+            <SettingRow disabled={off || !fixChecks.enabled} label="Run a failed check again first" description="Once per commit, on GitHub Actions. If it then passes, no fix is made."
+              control={<Switch aria-label="Run a failed check again first" disabled={off || !fixChecks.enabled} checked={fixChecks.rerunFirst} onCheckedChange={(rerunFirst) => void save({ fixChecks: { ...fixChecks, rerunFirst } })} />} />
             <SettingRow disabled={off} label="Resolve conflicts automatically" description="Waits for idle conversations, merges the base, runs checks and reviews the new head. Which new sessions start with it on."
               control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
             <SettingRow disabled={off} label="Conflict resolution limit" description="Attempts per pull request, then the run stops and asks you."

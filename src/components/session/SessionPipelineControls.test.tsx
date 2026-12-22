@@ -61,3 +61,21 @@ it("starts nothing once Trial is switched off for the session", () => {
   fireEvent.click(screen.getByRole("switch", { name: "Start in Trial" }));
   expect(screen.getByRole("button", { name: "Turn on autopilot" }).hasAttribute("disabled")).toBe(true);
 });
+
+it("fixes failed checks for a new run where the project does, only beside a switch that starts one", async () => {
+  invoke.mockImplementation(async (command: string) => command === "issue_pipeline_start" ? { pipeline: { id: "p1", fixChecks: true }, authorBrief: "HANDOFF BRIEF" } : { id: "p1" });
+  const fixing = { ...project, issuePipeline: { enabled: true, fixChecks: { enabled: true, maxRounds: 3, rerunFirst: true } } } as Project;
+  render(<SessionPipelineControls session={session({ issue })} project={fixing} tabId="tab-1" />);
+  const fix = screen.getByRole("switch", { name: "Fix failed checks" }) as HTMLButtonElement;
+  expect([fix.getAttribute("aria-checked"), fix.disabled]).toEqual(["true", false]);
+  // Off for this run alone: the engine started it as the project says, so it is told.
+  fireEvent.click(fix);
+  fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_fix_checks", { id: "p1", value: false }));
+  // It starts no run by itself.
+  for (const name of ["Resolve conflicts automatically", "Merge when green"]) fireEvent.click(screen.getByRole("switch", { name }));
+  await waitFor(() => expect(fix.disabled).toBe(true));
+  expect(fix.closest("label")!.title).toBe("Turn on another Autopilot switch first. This one does not start a run.");
+  expect((screen.getByRole("button", { name: "Turn on autopilot" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
