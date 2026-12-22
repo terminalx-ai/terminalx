@@ -100,6 +100,8 @@
   "portForwarding.rangeFrom": "Inclusive local port range used when allocating ports or falling back from a busy port.",
   "portForwarding.rangeTo": "Inclusive local port range used when allocating ports or falling back from a busy port.",
   "portForwarding.strategy": "Try the same port as the remote and fall back to the local range when busy, or always allocate from the range.",
+  "portfolio.agentSidebarControl": "Allow agents to organize scoped sidebar workstreams and sections (scoped by default, or off).",
+  "portfolio.quotaReservePercent": "Percentage of each provider quota window kept in reserve at reset when calculating hourly pace budgets (0 to 50%, default 5%).",
   "preferences.accent": "Buttons, focus rings and the working indicator.",
   "preferences.aiEditor": "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
   "preferences.aiEditorModel": "Writing model used when you check your text. Only providers whose CLI has a verified no-tools, one-shot mode are offered. Your draft is sent to that provider.",

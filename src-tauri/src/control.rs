@@ -1023,6 +1023,7 @@ impl ControlService {
                 let resolved = crate::store::configuration::view(project.as_ref().map(|p| p.path.as_str())).map_err(ControlError::internal)?;
                 serde_json::to_value(resolved).map_err(ControlError::internal)
             }
+            "quota.pace" => crate::quota_pace_control::handle(&self.manager, params),
             "projects.list" => {
                 let (projects, last_selected) = projects::list().map_err(ControlError::internal)?;
                 Ok(json!({"projects": projects, "lastSelected": last_selected}))
@@ -3731,7 +3732,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
         return match method {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
             "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou")),
-            "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage"
+            "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
             | "activity" | "events" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.
             _ => false,
@@ -3931,6 +3932,7 @@ struct Caller {
 const READ_ONLY_COMMANDS: &[&str] = &[
     "status",
     "config.show",
+    "quota.pace",
     "projects.list",
     "sessions.list",
     "sessions.show",

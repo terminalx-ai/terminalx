@@ -922,15 +922,19 @@ pub fn install(app: &tauri::AppHandle) -> Result<()> {
             let _ = ui.emit("experimental_settings_changed", &settings.experimental.clone().supported_only());
             let _ = ui.emit("merged_cleanup_settings", &settings.merged_cleanup);
             let _ = ui.emit("security_profiles_changed", &settings.security_profiles);
-            let (floating_changed, claims_changed) = {
+            let (floating_changed, claims_changed, portfolio_changed) = {
                 let mut before = applied.lock().unwrap_or_else(|e| e.into_inner());
                 let floating_changed = settings.floating != before.floating;
                 let claims_changed = settings.work_status != before.work_status || settings.machine_name != before.machine_name;
+                let portfolio_changed = settings.portfolio != before.portfolio;
                 *before = settings;
-                (floating_changed, claims_changed)
+                (floating_changed, claims_changed, portfolio_changed)
             };
             if floating_changed { crate::floating::reload_settings(&ui); }
             if claims_changed { ui.state::<crate::AppState>().work_claims.nudge(); }
+            if portfolio_changed {
+                let _ = ui.emit(crate::status::usage::pace::EVENT, serde_json::json!({ "reason": "settings" }));
+            }
         });
     }));
     app.manage(Watcher::start(Arc::new(app.clone()))?);

@@ -1254,6 +1254,26 @@
       },
       "type": "object"
     },
+    "portfolio": {
+      "additionalProperties": false,
+      "properties": {
+        "agentSidebarControl": {
+          "description": "Allow agents to organize scoped sidebar workstreams and sections (scoped by default, or off).",
+          "enum": [
+            "scoped",
+            "off"
+          ],
+          "type": "string"
+        },
+        "quotaReservePercent": {
+          "description": "Percentage of each provider quota window kept in reserve at reset when calculating hourly pace budgets (0 to 50%, default 5%).",
+          "maximum": 50.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "preferences": {
       "additionalProperties": false,
       "properties": {

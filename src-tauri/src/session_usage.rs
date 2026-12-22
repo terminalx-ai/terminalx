@@ -244,6 +244,85 @@ pub fn read_tab(cwd: &str, tab: &TabEntry, homes: &dyn Transcripts) -> Option<Ta
     readable.then(|| TabUsage { models: merge(models.values()), updated: index::now() })
 }
 
+/// Timestamped request usage read from a tab's transcripts for hourly
+/// quota-pace attribution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedTabRequest {
+    pub harness: String,
+    pub timestamp_ms: i64,
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Read requests on `tab` with `timestamp_ms >= since_ms`, skipping transcript
+/// files whose modification time predates `since_ms` so idle sessions cost only
+/// a metadata stat.
+pub fn read_tab_requests_since(
+    cwd: &str,
+    tab: &TabEntry,
+    homes: &dyn Transcripts,
+    since_ms: i64,
+) -> Vec<TimedTabRequest> {
+    let cutoff = (since_ms > 0)
+        .then(|| std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms as u64));
+    let written_since = |file: &Path| match (cutoff, std::fs::metadata(file).and_then(|m| m.modified())) {
+        (Some(since), Ok(modified)) => modified >= since,
+        _ => true,
+    };
+    let mut out = Vec::new();
+    for (harness, id, _) in tab.conversations() {
+        match harness {
+            "claude" => {
+                let Some(transcript) = homes.claude(cwd, id) else { continue };
+                let skip = inherited_fork_uuids(cwd, tab, id, homes);
+                for file in claude_files(&transcript).into_iter().filter(|f| written_since(f)) {
+                    if let Ok(requests) = stats::claude_requests(&file, &skip) {
+                        for req in requests {
+                            if req.timestamp_ms >= since_ms {
+                                out.push(TimedTabRequest {
+                                    harness: "claude".into(),
+                                    timestamp_ms: req.timestamp_ms,
+                                    model: req.model,
+                                    input_tokens: req.input,
+                                    output_tokens: req.output,
+                                    cache_read_tokens: req.cache_read,
+                                    cache_write_tokens: req.cache_write,
+                                    cost_usd: req.cost_usd,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            "codex" => {
+                let Some(rollout) = homes.codex(id).filter(|r| written_since(r)) else { continue };
+                if let Ok(requests) = stats::codex_requests(&rollout) {
+                    for req in requests {
+                        if req.timestamp_ms >= since_ms {
+                            out.push(TimedTabRequest {
+                                harness: "codex".into(),
+                                timestamp_ms: req.timestamp_ms,
+                                model: req.model,
+                                input_tokens: req.input,
+                                output_tokens: req.output,
+                                cache_read_tokens: req.cache_read,
+                                cache_write_tokens: req.cache_write,
+                                cost_usd: req.cost_usd,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// What a tab's conversations spent on local `day`, at Stats' prices
 /// (PRO-468: a bot's spend today). Read from the same files as [`read_tab`];
 /// a file not written since the day began holds none of its requests, and is
