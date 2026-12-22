@@ -1,0 +1,609 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IssuePipeline } from "@/types/issuePipeline";
+import type { SessionEntry } from "@/types/session";
+import type { MachineDashboardSession } from "@/lib/machineDashboard";
+import type { CloudDashboardSession } from "@/lib/cloudDashboard";
+import {
+  buildUnifiedPortfolioSessions,
+  collectHostFilterOptions,
+  resetPortfolioStoresForTests,
+  selectWorkstreamRows,
+  type ChangelogEntry,
+  type QuotaPaceSnapshot,
+  type WorkstreamReportsState,
+  type WorkstreamSection,
+} from "./portfolioData";
+import { PortfolioView } from "./PortfolioView";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  selectSession: vi.fn(),
+  openMachineSession: vi.fn(),
+  openCloudSession: vi.fn(),
+  archiveSessions: vi.fn(async (_ids: string[], _archived: boolean) => undefined),
+  createChat: vi.fn(async (_req: unknown) => ({ id: "new-pm-session" })),
+  openNewSessionWithPrompt: vi.fn(),
+  setSelectedPortfolioWorkstreamId: vi.fn(),
+  refreshLocalSections: vi.fn(async () => undefined),
+}));
+
+let mockSections: WorkstreamSection[] = [];
+let mockLocalSessions: SessionEntry[] = [];
+let mockMachineSessions: MachineDashboardSession[] = [];
+let mockCloudSessions: CloudDashboardSession[] = [];
+let mockPipelines: IssuePipeline[] = [];
+let mockSelectedPortfolioWorkstreamId: string | null = null;
+
+vi.mock("@/lib/api", () => ({
+  invoke: (...args: unknown[]) => mocks.invoke(...args),
+  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+vi.mock("@/lib/localSections", () => ({
+  useLocalSections: () => ({ revision: 1, sections: mockSections, error: null, dialog: null }),
+  refreshLocalSections: () => mocks.refreshLocalSections(),
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  useSessionStore: () => ({
+    sessions: mockLocalSessions,
+    selectedPortfolioWorkstreamId: mockSelectedPortfolioWorkstreamId,
+    navigationVersion: 1,
+  }),
+  conversationTitle: (s: SessionEntry) => s.title,
+  selectSession: (id: string) => mocks.selectSession(id),
+  archiveSessions: (ids: string[], archived: boolean) => mocks.archiveSessions(ids, archived),
+  createChat: (req: unknown) => mocks.createChat(req),
+  openNewSessionWithPrompt: (prompt: string, opts?: unknown) => mocks.openNewSessionWithPrompt(prompt, opts),
+  setSelectedPortfolioWorkstreamId: (id: string | null) => mocks.setSelectedPortfolioWorkstreamId(id),
+}));
+
+vi.mock("@/lib/sessionRowStatus", () => ({
+  useSessionRowFacts: () => ({}),
+}));
+
+vi.mock("@/lib/machineDashboard", () => ({
+  useMachineDashboard: () => mockMachineSessions,
+  openMachineSession: (key: string) => mocks.openMachineSession(key),
+}));
+
+vi.mock("@/lib/cloudDashboard", () => ({
+  useCloudDashboard: () => mockCloudSessions,
+  openCloudSession: (key: string) => mocks.openCloudSession(key),
+}));
+
+vi.mock("@/lib/issuePipeline", () => ({
+  useIssuePipelines: () => mockPipelines,
+}));
+
+function makeLocalSession(id: string, title: string, status: "idle" | "in_progress" | "completed" | "waiting", extra: Partial<SessionEntry> = {}): SessionEntry {
+  const now = new Date().toISOString();
+  return {
+    id,
+    projectPath: "/repos/terminalx-app",
+    cwd: "/repos/terminalx-app",
+    title,
+    created: now,
+    modified: now,
+    lastMessageAt: now,
+    archived: false,
+    pinned: false,
+    worktreeRemoved: false,
+    activeTab: `${id}-t1`,
+    tabs: [
+      {
+        id: `${id}-t1`,
+        harness: "claude",
+        model: "claude-sonnet-4",
+        permissionMode: "auto",
+        status,
+        created: now,
+        modified: now,
+      },
+    ],
+    ...extra,
+  };
+}
+
+function makeMachineSession(id: string, title: string, status: "idle" | "in_progress" | "completed" | "waiting"): MachineDashboardSession {
+  const now = new Date().toISOString();
+  return {
+    kind: "machine",
+    id: id as MachineDashboardSession["id"],
+    key: id as MachineDashboardSession["key"],
+    machineId: "gpu-1",
+    machineName: "Linux GPU",
+    projectId: "proj-1",
+    projectKey: "machine:gpu-1:proj-1" as MachineDashboardSession["projectKey"],
+    projectPath: "machine:gpu-1:proj-1",
+    projectName: "terminalx-app",
+    sessionId: "remote-1",
+    cwd: "terminalx-app",
+    title,
+    modified: now,
+    created: now,
+    lastMessageAt: now,
+    hasMessages: true,
+    pinned: false,
+    archived: false,
+    ownerId: null,
+    connected: true,
+    tabs: [
+      {
+        tabId: "rt-1",
+        harness: "codex",
+        title,
+        status,
+        lastMessageAt: now,
+        pendingApprovals: status === "waiting" ? 1 : 0,
+        live: true,
+      },
+    ],
+  };
+}
+
+function makeCloudSession(id: string, title: string, status: "idle" | "in_progress" | "completed" | "waiting"): CloudDashboardSession {
+  const now = new Date().toISOString();
+  return {
+    kind: "cloud",
+    id,
+    key: id,
+    orgId: "org-1",
+    orgName: "Acme Cloud",
+    workspaceId: "ws-1",
+    workspaceName: "evals-box",
+    sessionId: "cs-1",
+    projectPath: "cloud:org-1:acme/repo",
+    projectKey: "cloud:org-1:acme/repo",
+    projectName: "acme/repo",
+    repository: "github.com/acme/repo",
+    cwd: "evals-box",
+    title,
+    modified: now,
+    created: now,
+    lastMessageAt: now,
+    pinned: false,
+    hasMessages: true,
+    archived: false,
+    ownerId: null,
+    connected: true,
+    stopped: false,
+    fresh: true,
+    reportedAt: Date.now(),
+    tabs: [
+      {
+        tabId: "ct-1",
+        harness: "gemini",
+        title,
+        status,
+        requestIds: [],
+        waitingOn: null,
+        from: "live",
+      },
+    ],
+  };
+}
+
+const SAMPLE_REPORTS: WorkstreamReportsState = {
+  portfolioManagerSessionId: "pm-1",
+  reports: {
+    "ws-schema": {
+      sectionId: "ws-schema",
+      goal: "One v3 schema for results, subgroups, and evals.",
+      finishLine: "Schema v3 landed on main with zero regression.",
+      milestones: [
+        {
+          id: "m-1",
+          title: "Wave 3: content-ID keys",
+          status: "in_progress",
+          estHoursLeft: 0.75,
+          basis: "PR #846 draft",
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: "m-2",
+          title: "Wave 1 foundations",
+          status: "done",
+          estHoursLeft: null,
+          basis: "Landed on main",
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: "m-3",
+          title: "Cross-region backfill",
+          status: "blocked",
+          estHoursLeft: 2,
+          basis: "Waiting on schema approval",
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+      updatedByLabel: "Schema v3 Program Manager",
+    },
+    "ws-evals": {
+      sectionId: "ws-evals",
+      goal: "Continuous quality regression loop.",
+      finishLine: "Keep floors green across all suites.",
+      cadenceNote: "Loop every 3 h · no estimate",
+      milestones: [],
+      updatedAt: new Date().toISOString(),
+    },
+  },
+};
+
+const SAMPLE_QUOTA: QuotaPaceSnapshot = {
+  generatedAt: new Date().toISOString(),
+  range: "6h",
+  reservePct: 5,
+  overBudgetCount: 1,
+  windows: [
+    {
+      agent: "claude",
+      providerLabel: "Claude Code",
+      accountId: "personal",
+      accountLabel: "Personal",
+      windowKey: "7d",
+      windowLabel: "7d",
+      usedPercent: 11,
+      leftPct: 89,
+      hoursToReset: 156,
+      budgetPctPerHr: 0.56,
+      burnPctPerHr: 2.27,
+      xBudget: 4.1,
+      emptyInHours: 39,
+      emptyBeforeReset: true,
+      status: "over",
+      sparkline: [
+        { ts: "2026-12-22T12:00:00Z", xBudget: 0.9, burnPctPerHr: 0.5 },
+        { ts: "2026-12-22T18:00:00Z", xBudget: 4.1, burnPctPerHr: 2.27 },
+      ],
+    },
+    {
+      agent: "agy-claude",
+      providerLabel: "Claude / GPT (agy)",
+      accountId: "pool",
+      accountLabel: "Antigravity pool",
+      windowKey: "7d",
+      usedPercent: 45,
+      leftPct: 55,
+      hoursToReset: 157,
+      budgetPctPerHr: 0.34,
+      burnPctPerHr: 0.27,
+      xBudget: 0.8,
+      emptyInHours: 204,
+      emptyBeforeReset: false,
+      status: "headroom",
+      sparkline: [
+        { ts: "2026-12-22T12:00:00Z", xBudget: 0.5, burnPctPerHr: 0.17 },
+        { ts: "2026-12-22T18:00:00Z", xBudget: 0.8, burnPctPerHr: 0.27 },
+      ],
+    },
+  ],
+  attribution: [
+    {
+      id: "attr-schema",
+      sectionId: "ws-schema",
+      label: "Schema v3",
+      priority: 1,
+      agent: "claude",
+      providerLabel: "Claude Code",
+      modelEffort: "Sonnet · H",
+      lastHourPctPerHr: 1.4,
+      avgPctPerHr: 0.8,
+      xProviderBudget: 2.5,
+      pctOfBurn: 62,
+      costUsdEstimate: 14.5,
+      hourlyBars: [0, 0, 0.2, 0.4, 0.8, 1.4],
+    },
+    {
+      id: "attr-other",
+      sectionId: null,
+      label: "Other threads in terminalx-app",
+      priority: null,
+      agent: "claude",
+      providerLabel: "Claude Code",
+      modelEffort: "—",
+      lastHourPctPerHr: 0.87,
+      avgPctPerHr: 0.2,
+      xProviderBudget: 1.55,
+      pctOfBurn: 38,
+      costUsdEstimate: 6.2,
+      hourlyBars: [0, 0, 0, 0.1, 0.3, 0.87],
+    },
+  ],
+};
+
+const SAMPLE_CHANGELOG: ChangelogEntry[] = [
+  {
+    id: "cl-1",
+    ts: new Date().toISOString(),
+    sectionId: "ws-schema",
+    kind: "quota_rebalance",
+    summary: "Rebalanced weekly quota across Schema v3 & Evals",
+    detail: "Shifted 2 workers onto Antigravity pool headroom.",
+    actorSessionId: "pm-1",
+    actorLabel: "Portfolio Manager",
+  },
+  {
+    id: "cl-2",
+    ts: new Date().toISOString(),
+    sectionId: "ws-schema",
+    kind: "sidebar_edit",
+    summary: "Tidied sidebar section Schema v3: archived 4 finished workers",
+    detail: "Restorable anytime.",
+    actorSessionId: "mgr-1",
+    actorLabel: "Schema v3 Program Manager",
+    revertEditId: "edit-42",
+  },
+];
+
+beforeEach(() => {
+  resetPortfolioStoresForTests();
+  mocks.invoke.mockReset();
+  mocks.selectSession.mockReset();
+  mocks.openMachineSession.mockReset();
+  mocks.openCloudSession.mockReset();
+  mocks.archiveSessions.mockReset();
+  mocks.createChat.mockReset().mockResolvedValue({ id: "new-pm-session" });
+  mocks.openNewSessionWithPrompt.mockReset();
+  mocks.setSelectedPortfolioWorkstreamId.mockReset();
+  mocks.refreshLocalSections.mockReset().mockResolvedValue(undefined);
+  mockSelectedPortfolioWorkstreamId = null;
+
+  mockSections = [
+    {
+      id: "ws-schema",
+      name: "Schema v3",
+      sessions: ["mgr-1", "w-local-1", "w-local-done", "machine:gpu-1:proj-1:remote-1"],
+      workstream: {
+        priority: 1,
+        previousPriority: 2,
+        priorityBasis: "set by owner",
+        priorityUpdatedAt: new Date().toISOString(),
+        managerSessionIds: ["mgr-1"],
+        state: "active",
+        compactSidebar: true,
+        quotaShareTarget: 0.3,
+      },
+    },
+    {
+      id: "ws-evals",
+      name: "Evals & quality loop",
+      sessions: ["cloud:org-1:ws-1:cs-1"],
+      workstream: {
+        priority: 2,
+        previousPriority: 2,
+        managerSessionIds: [],
+        state: "paused",
+        compactSidebar: false,
+      },
+    },
+  ];
+
+  mockLocalSessions = [
+    makeLocalSession("pm-1", "Portfolio Manager", "in_progress"),
+    makeLocalSession("mgr-1", "Schema v3 Program Manager", "in_progress"),
+    makeLocalSession("w-local-1", "ProtocolSpec migration", "in_progress"),
+    makeLocalSession("w-local-done", "Finished worker", "completed"),
+  ];
+  mockMachineSessions = [makeMachineSession("machine:gpu-1:proj-1:remote-1", "Convex backfill worker", "in_progress")];
+  mockCloudSessions = [makeCloudSession("cloud:org-1:ws-1:cs-1", "Nightly eval suite", "idle")];
+  mockPipelines = [
+    {
+      id: "pipe-1",
+      projectPath: "/repos/terminalx-app",
+      author: { sessionId: "w-local-1", tabId: "w-local-1-t1" },
+      state: "readyToMerge",
+      stage: "merge",
+      round: 1,
+      maxRounds: 3,
+      created: new Date().toISOString(),
+      updated: new Date().toISOString(),
+    } as unknown as IssuePipeline,
+  ];
+
+  mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "workstreams_reports_get") return SAMPLE_REPORTS;
+    if (command === "quota_pace_get") return { ...SAMPLE_QUOTA, range: (args?.range as string) ?? "6h" };
+    if (command === "workstreams_changelog_list") {
+      return SAMPLE_CHANGELOG.filter((e) => {
+        if (args?.kind && e.kind !== args.kind) return false;
+        if (args?.sectionId && e.sectionId !== args.sectionId) return false;
+        return true;
+      });
+    }
+    if (command === "edit_local_section") return { revision: 2, sections: mockSections };
+    if (command === "workstreams_portfolio_manager_set") return null;
+    return null;
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("portfolioData pure selectors", () => {
+  it("aggregates local, paired machine, and cloud sessions with needsPerson attention badges", () => {
+    const unified = buildUnifiedPortfolioSessions({
+      localSessions: mockLocalSessions,
+      machineSessions: mockMachineSessions,
+      cloudSessions: mockCloudSessions,
+      pipelines: mockPipelines,
+    });
+    const hostOptions = collectHostFilterOptions(unified);
+    expect(hostOptions.map((h) => h.id)).toEqual(["all", "local", "machine:gpu-1", "cloud:org-1"]);
+
+    const rows = selectWorkstreamRows({
+      sections: mockSections,
+      reportsState: SAMPLE_REPORTS,
+      sessions: unified,
+      hostFilter: "all",
+    });
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0].name).toBe("Schema v3");
+    expect(rows[0].rank).toBe(1);
+    expect(rows[0].priorityDelta).toBe("up");
+    // w-local-1 has a readyToMerge pipeline -> needsPerson === true
+    expect(rows[0].needsAttentionCount).toBe(1);
+    // mgr-1 (local) + remote-1 (machine) are running; w-local-1 is needs_attention
+    expect(rows[0].runningCount).toBe(2);
+    expect(rows[0].doneMilestones).toBe(1);
+    expect(rows[0].totalMilestones).toBe(3);
+    expect(rows[0].shippedThisWeek).toBeGreaterThanOrEqual(2);
+    expect(rows[0].providerMix.length).toBeGreaterThan(0);
+
+    // Host filter narrows to only Linux GPU machine
+    const gpuOnly = selectWorkstreamRows({
+      sections: mockSections,
+      reportsState: SAMPLE_REPORTS,
+      sessions: unified,
+      hostFilter: "machine:gpu-1",
+    });
+    expect(gpuOnly[0].runningCount).toBe(1);
+    expect(gpuOnly[0].openCount).toBe(1);
+  });
+});
+
+describe("PortfolioView 4-view control room", () => {
+  it("renders ranked Workstreams overview with attention badge, host filter, reorder, and manager deep-link", async () => {
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("workstream-row-ws-schema")).toBeTruthy());
+
+    // Priority delta + needsPerson attention badge
+    expect(screen.getByTestId("workstream-attention-ws-schema").textContent).toContain("1 needs you");
+    // Header quota alert pill
+    expect(screen.getByTestId("overview-quota-pill").textContent).toContain("4.1×");
+
+    // Host filter switches cleanly
+    fireEvent.change(screen.getByTestId("portfolio-host-filter"), { target: { value: "machine:gpu-1" } });
+    expect(screen.getByTestId("workstream-row-ws-schema").textContent).toContain("1 running · 1 open");
+
+    // Reorder invokes edit_local_section
+    fireEvent.click(screen.getByRole("button", { name: "Move Schema v3 down" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
+        edit: { kind: "reorder", id: "ws-schema", by: 1 },
+      }),
+    );
+
+    // Clicking manager link opens that manager session
+    fireEvent.click(screen.getByRole("button", { name: /Schema v3 Program Manager/ }));
+    expect(mocks.selectSession).toHaveBeenCalledWith("mgr-1");
+  });
+
+  it("switches to Quota & pace, toggles 6h/24h/7d ranges, sorts attribution, and jumps to workstream detail", async () => {
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("rail-quota-alert-dot")).toBeTruthy());
+
+    const rail = screen.getByRole("navigation", { name: "Portfolio navigation" });
+    fireEvent.click(within(rail).getByRole("button", { name: /Quota & pace/ }));
+    await waitFor(() => expect(screen.getByTestId("portfolio-quota-pace")).toBeTruthy());
+
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("4.1×");
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("39h / 156h");
+    expect(screen.getByTestId("quota-advisor-callout")).toBeTruthy();
+
+    // Switch range to 24h
+    fireEvent.click(screen.getByRole("button", { name: "24 h" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("quota_pace_get", { range: "24h" }));
+
+    // Click attributed workstream to jump into detail view
+    const attrRow = screen.getByTestId("quota-attr-row-attr-schema");
+    fireEvent.click(within(attrRow).getByRole("button", { name: "Schema v3" }));
+    await waitFor(() => expect(screen.getByTestId("portfolio-workstream-detail")).toBeTruthy());
+  });
+
+  it("renders WorkstreamDetailView with milestone filters, collapsible threads strip, and 1-click Archive finished", async () => {
+    mockSelectedPortfolioWorkstreamId = "ws-schema";
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("portfolio-workstream-detail")).toBeTruthy());
+
+    expect(screen.getByTestId("detail-attention-pill").textContent).toContain("1 needs you");
+    expect(screen.getByTestId("milestone-row-m-1")).toBeTruthy();
+    expect(screen.getByTestId("milestone-row-m-2")).toBeTruthy();
+    expect(screen.getByTestId("milestone-row-m-3")).toBeTruthy();
+
+    // Filter milestones to Blocked only
+    fireEvent.click(screen.getByRole("button", { name: /Blocked 1/ }));
+    expect(screen.queryByTestId("milestone-row-m-1")).toBeNull();
+    expect(screen.getByTestId("milestone-row-m-3")).toBeTruthy();
+
+    // Expand threads strip and open a remote machine thread
+    fireEvent.click(screen.getByRole("button", { name: /Inspect threads/ }));
+    expect(screen.getByText("Needs you")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Convex backfill worker" }));
+    expect(mocks.openMachineSession).toHaveBeenCalledWith("machine:gpu-1:proj-1:remote-1");
+
+    // 1-click Archive finished archives w-local-done (not managers or running/needs-attention threads)
+    fireEvent.click(screen.getByRole("button", { name: /Archive finished \(1\)/ }));
+    await waitFor(() => expect(mocks.archiveSessions).toHaveBeenCalledWith(["w-local-done"], true));
+  });
+
+  it("renders PortfolioChangelog with kind/workstream filters, actor links, and 1-click Revert sidebar edit", async () => {
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("portfolio-overview")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /Changelog/ }));
+    await waitFor(() => expect(screen.getByTestId("changelog-entry-cl-2")).toBeTruthy());
+
+    // Filter by Sidebar edits
+    fireEvent.click(screen.getByRole("button", { name: "Sidebar edits" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("workstreams_changelog_list", {
+        limit: 100,
+        kind: "sidebar_edit",
+      }),
+    );
+
+    // Click Revert sidebar edit
+    fireEvent.click(screen.getByTestId("revert-sidebar-edit-cl-2"));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
+        edit: { kind: "revert", editId: "edit-42" },
+      }),
+    );
+    expect(screen.getByTestId("revert-sidebar-edit-cl-2").textContent).toContain("Reverted");
+  });
+
+  it("jumps to live Portfolio Manager on Ask the manager, or creates one when none exists", async () => {
+    const { unmount } = render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("portfolio-ask-manager")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
+    expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
+    unmount();
+
+    // When no portfolio manager is set yet, clicking Ask the manager creates one and registers it
+    resetPortfolioStoresForTests();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "workstreams_reports_get") return { portfolioManagerSessionId: null, reports: {} };
+      if (command === "quota_pace_get") return null;
+      if (command === "workstreams_changelog_list") return [];
+      return null;
+    });
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByText("Creates a briefed Portfolio Manager thread")).toBeTruthy());
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("portfolio-ask-manager"));
+    });
+    expect(mocks.createChat).toHaveBeenCalledWith({ title: "Portfolio Manager" });
+    expect(mocks.invoke).toHaveBeenCalledWith("workstreams_portfolio_manager_set", {
+      sessionId: "new-pm-session",
+    });
+    expect(mocks.selectSession).toHaveBeenCalledWith("new-pm-session");
+  });
+
+  it("shows a clean empty state when no workstreams exist yet", async () => {
+    mockSections = [];
+    render(<PortfolioView />);
+    await waitFor(() => expect(screen.getByTestId("portfolio-empty-state")).toBeTruthy());
+    expect(screen.getByText("No workstreams yet")).toBeTruthy();
+  });
+});
