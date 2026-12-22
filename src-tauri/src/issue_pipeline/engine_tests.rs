@@ -1036,7 +1036,7 @@ fn a_failed_workflow_behind_passing_checks_is_said_by_the_note_not_listed() {
     assert!(stopped.note.as_deref().is_some_and(|note| note.contains("CI (check_suites #9)")), "{:?}", stopped.note);
 }
 
-fn checks_are_carried_only_while_the_merge_waits_on_them_or_stops_on_them() {
+fn checks_are_carried_while_the_merge_waits_on_them_stops_on_them_or_is_ready() {
     // Unreadable: no list, and the note says what it can.
     let host = FakeHost::new(&github_issue());
     host.world().checks = vec![check("build", "in_progress")];
@@ -1047,14 +1047,23 @@ fn checks_are_carried_only_while_the_merge_waits_on_them_or_stops_on_them() {
     assert_eq!(unread.checks, None);
     assert!(unread.note.is_some());
     drop(run);
-    // Passed and merged, or waiting on something else: nothing listed.
+    // Passed, and a person's to merge: listed as they passed.
     let host = FakeHost::new(&github_issue());
     host.world().checks = vec![check("build", "in_progress")];
     let run = Run::start_in(host, false);
     assert!(run.to_gate().checks.is_some());
     run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "success")];
     let ready = run.poll();
-    assert_eq!((ready.state, ready.checks), (State::ReadyToMerge, None));
+    let checks = ready.checks.clone().expect("the checks that passed");
+    assert_eq!((ready.state, checks.commit.as_str(), checks.required), (State::ReadyToMerge, C1, vec!["build".to_string()]));
+    assert_eq!(checks.checks, vec![check("build", "success")]);
+    // Looked at again with nothing new, nothing is written.
+    let announced = run.host.world().announced;
+    assert_eq!(run.poll(), ready);
+    assert_eq!(run.host.world().announced, announced);
+    // Merged: nothing listed.
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    assert_eq!((run.poll().state, run.pipeline().checks), (State::Merged, None));
 }
 
 fn a_head_that_moved_after_the_verdict_is_not_merged_until_it_is_reviewed() {
@@ -5296,6 +5305,107 @@ fn a_phone_is_told_once_that_checks_failed_and_once_that_it_merged() {
     assert!(notice.detail.contains("merged pull request"), "{}", notice.detail);
 }
 
+#[test]
+fn a_phone_is_told_once_for_each_commit_that_is_ready_to_merge() {
+    let run = Run::start(&github_issue(), false);
+    let ready = run.to_gate();
+    let notice = engine::phone_notice(&ready, Some("Work"), run.host.now()).expect("ready to merge is news");
+    assert_eq!((notice.kind, notice.detail.as_str()), (engine::PhoneNoticeKind::ReadyToMerge, "Reviewed, checks passed. Automatic merge is off for this issue."));
+    // The base moved: GitHub works out again whether it merges, and it does. The same news.
+    run.host.world().pr.as_mut().unwrap().mergeable = "UNKNOWN".into();
+    assert_eq!(run.poll().state, State::Waiting);
+    run.host.world().pr.as_mut().unwrap().mergeable = "MERGEABLE".into();
+    let again = run.poll();
+    assert_eq!(again.state, State::ReadyToMerge);
+    assert_eq!(engine::phone_notice(&again, Some("Work"), run.host.now()).unwrap().key, notice.key);
+    // Long after, it is old news.
+    assert_eq!(engine::phone_notice(&again, Some("Work"), run.host.now() + TimeDelta::minutes(engine::PHONE_NOTICE_MINUTES + 1)), None);
+    // Another commit, reviewed and ready, is news of its own.
+    run.host.commit(C2);
+    run.host.world().pr.as_mut().unwrap().head_sha = C2.into();
+    run.poll();
+    let next = run.reviewer(&reviewed(C2, "merge", "[]"));
+    assert_eq!(next.state, State::ReadyToMerge);
+    assert_ne!(engine::phone_notice(&next, Some("Work"), run.host.now()).unwrap().key, notice.key);
+}
+
+/// Back-dates a pipeline as one nobody has touched for `days`.
+fn untouched_for(run: &Run, days: i64) {
+    let path = crate::store::root().unwrap().join("issue-pipelines.json");
+    let mut file: serde_json::Value = crate::store::read_json(&path).unwrap().unwrap();
+    let at = run.host.now() - TimeDelta::days(days);
+    file["pipelines"][0]["modified"] = serde_json::json!(at.to_rfc3339());
+    crate::store::write_json(&path, &file).unwrap();
+}
+
+#[test]
+fn a_long_parked_pipeline_is_looked_at_once_a_day_until_it_ends() {
+    let run = Run::start(&github_issue(), false);
+    assert_eq!(run.to_gate().state, State::ReadyToMerge);
+    run.poll();
+    untouched_for(&run, 20);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    // Looked at minutes ago: not again until a day has passed.
+    assert_eq!(run.poll().state, State::ReadyToMerge);
+    run.host.world().now += TimeDelta::hours(20);
+    assert_eq!(run.poll().state, State::ReadyToMerge);
+    run.host.world().now += TimeDelta::hours(4);
+    assert_eq!(run.poll().state, State::Merged);
+    drop(run);
+
+    // Closed long ago, it waits for nobody and is not asked about for ever.
+    let run = Run::start(&github_issue(), false);
+    run.to_gate();
+    run.host.world().pr.as_mut().unwrap().state = "CLOSED".into();
+    assert_eq!(run.poll().reason, Some(StopReason::PullRequestClosed));
+    untouched_for(&run, 20);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    run.host.world().now += TimeDelta::days(3);
+    assert_eq!(run.poll().reason, Some(StopReason::PullRequestClosed));
+}
+
+#[test]
+fn check_again_notices_a_merge_or_a_close_at_every_stage_and_nothing_else() {
+    for cloud in [false, true] {
+        for (state, ended) in [("MERGED", (State::Merged, None)), ("CLOSED", (State::NeedsYou, Some(StopReason::PullRequestClosed)))] {
+            for stage in [Stage::Review, Stage::Address, Stage::Merge] {
+                let host = if cloud { cloud_host(&github_issue()) } else { FakeHost::new(&github_issue()) };
+                let run = Run::start_in(host, false);
+                run.to_review();
+                match stage {
+                    Stage::Address => { run.reviewer(&reviewed(C1, "changes", HIGH)); }
+                    Stage::Merge => { run.reviewer(&reviewed(C1, "merge", "[]")); }
+                    _ => {}
+                }
+                let before = run.pipeline();
+                assert_eq!(before.stage, stage);
+                // Open still: nothing changes, and nothing is sent or pushed.
+                let done_so_far = || { let world = run.host.world(); (world.sent.len(), world.pushes.len()) };
+                let had_done = done_so_far();
+                assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap(), before, "{stage:?}");
+                assert_eq!(done_so_far(), had_done);
+                run.host.world().pr.as_mut().unwrap().state = state.into();
+                let after = act(&run.host, &run.id, Action::Refresh).unwrap();
+                assert_eq!((after.state, after.reason), ended, "{stage:?} {state} cloud {cloud}");
+                drop(run);
+            }
+        }
+    }
+    // Before there is a pull request there is nothing to look at.
+    let run = Run::start(&github_issue(), false);
+    let working = run.pipeline();
+    assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap(), working);
+    drop(run);
+
+    // While the author works on a failure it was sent, a look does not put the stop back.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    let working = run.pipeline();
+    assert_eq!(act(&run.host, &run.id, Action::Refresh).unwrap(), working);
+    run.host.commit(C2);
+    assert_eq!(run.answered_turn(&done("Fixed the test.")).stage, Stage::Review);
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
 fn a_pull_request_without_an_issue_is_named_by_its_session() {
     let host = FakeHost::new(&github_issue());
     host.world().sessions.get_mut("author").unwrap().issue = None;
@@ -5325,7 +5435,7 @@ fn issue_pipeline_engine_batch_1() {
     a_wait_on_checks_carries_each_check_the_names_it_waits_on_and_its_clock();
     a_failed_required_check_is_listed_with_the_wait_it_ended_and_a_rerun_starts_a_new_one();
     a_failed_workflow_behind_passing_checks_is_said_by_the_note_not_listed();
-    checks_are_carried_only_while_the_merge_waits_on_them_or_stops_on_them();
+    checks_are_carried_while_the_merge_waits_on_them_stops_on_them_or_is_ready();
 }
 
 #[test]
@@ -5570,6 +5680,34 @@ fn issue_pipeline_engine_batch_14() {
     a_ci_fix_is_pushed_only_from_the_pipelines_branch_with_everything_committed();
     a_refused_ci_fix_push_says_so_and_is_never_forced_or_repeated_unasked();
     a_ci_fix_past_the_review_limit_is_pushed_and_left_for_a_person_to_have_reviewed();
+}
+
+/// The same cases `needsPerson` in `packages/portable` is checked against.
+#[test]
+fn needs_person_agrees_with_the_shared_cases() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../packages/portable/src/pipelineNeedsPersonCases.json")).unwrap();
+    assert!(!cases.is_empty());
+    let home = Run::start(&github_issue(), false);
+    let mut seen = BTreeSet::new();
+    for case in &cases {
+        let (name, shared) = (case["name"].as_str().unwrap(), &case["pipeline"]);
+        let expected = case["needsPerson"].as_bool().unwrap();
+        // A state this build does not know is one it cannot hold: it needs nobody.
+        let Ok(state) = serde_json::from_value::<State>(shared["state"].clone()) else {
+            assert!(!expected, "{name}");
+            continue;
+        };
+        seen.insert(shared["state"].as_str().unwrap().to_string());
+        let mut pipeline = home.pipeline();
+        pipeline.state = state;
+        // The cases name a reason by its kind alone; the ones with more to them are not told apart by the rule.
+        pipeline.reason = shared["reason"]["kind"].as_str().map(|kind| match kind {
+            "pullRequestClosed" => StopReason::PullRequestClosed,
+            _ => serde_json::from_value(serde_json::json!({ "kind": kind })).unwrap_or(StopReason::ChecksFailed { names: vec!["test".into()] }),
+        });
+        assert_eq!(super::needs_person(&pipeline), expected, "{name}");
+    }
+    assert_eq!(seen.len(), 6, "every state has a case: {seen:?}");
 }
 
 /// A Jira issue's session gets no pipeline through any way one starts: a

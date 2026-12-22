@@ -351,7 +351,8 @@ pub fn waits_on_pull_request(pipeline: &Pipeline) -> bool {
     }
 }
 
-/// How long after a pipeline stopped on failed checks, or merged, a phone is
+/// How long after a pipeline stopped on failed checks, became ready to merge,
+/// or merged, a phone is
 /// still told so (#990). A pipeline announced again later, by a step that
 /// changed something else, is old news; whoever sends it also drops news
 /// from before it started (`PhoneNotice::at`), which it may have sent already.
@@ -361,11 +362,13 @@ pub const PHONE_NOTICE_MINUTES: i64 = 15;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneNoticeKind {
     ChecksFailed,
+    /// Reviewed and green: a person merges it.
+    ReadyToMerge,
     Merged,
 }
 
 /// A pipeline's news for a paired phone: its pull request's checks failed,
-/// or it merged. `key` is the same for every announcement of the same news,
+/// it is ready to merge, or it merged. `key` is the same for every announcement of the same news,
 /// so whoever sends it sends it once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneNotice {
@@ -382,7 +385,7 @@ pub struct PhoneNotice {
 }
 
 /// The news in a pipeline just announced, if it has any a phone is told:
-/// it stopped because its checks failed, or it merged, within
+/// it stopped because its checks failed, waits for a person to merge it, or merged, within
 /// [`PHONE_NOTICE_MINUTES`] of `now`. `author_title` is the author session's
 /// title, the pull request's title when the issue gave none, as
 /// `open_pull_request` titles it.
@@ -394,6 +397,7 @@ pub fn phone_notice(pipeline: &Pipeline, author_title: Option<&str>, now: DateTi
             let detail = (!names.is_empty()).then(|| format!("Failed: {}.", list(names)));
             (PhoneNoticeKind::ChecksFailed, "needsYou", detail)
         }
+        (State::ReadyToMerge, _) => (PhoneNoticeKind::ReadyToMerge, "readyToMerge", None),
         _ => return None,
     };
     let event = pipeline.events.iter().rev().find(|event| event.kind == event_kind)?;
@@ -406,8 +410,15 @@ pub fn phone_notice(pipeline: &Pipeline, author_title: Option<&str>, now: DateTi
         .filter(|title| !title.trim().is_empty())
         .unwrap_or(&pipeline.branch)
         .to_string();
+    // Ready is news once for each reviewed commit: GitHub works out again
+    // whether the branch merges each time its base moves, and the pipeline
+    // waits and is ready again with nothing new to say.
+    let news = match (kind, &pipeline.verdict) {
+        (PhoneNoticeKind::ReadyToMerge, Some(verdict)) => verdict.commit.as_str(),
+        _ => event.at.as_str(),
+    };
     Some(PhoneNotice {
-        key: format!("{}:{event_kind}:{}", pipeline.id, event.at),
+        key: format!("{}:{event_kind}:{news}", pipeline.id),
         kind,
         pull_request: title,
         detail: detail.unwrap_or_else(|| event.message.clone()),
@@ -2296,6 +2307,7 @@ impl Step<'_> {
                 }
             }
             Gate::ReadyToMerge(reason) => {
+                self.note_checks(&pr, previous_checks, waited_since, false);
                 let note = reason.describe();
                 self.settle(State::ReadyToMerge, Some(reason), note);
             }
@@ -3227,7 +3239,13 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, person: bool) -
         Action::Advance => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.advance(person) } else { Ok(()) }),
         Action::Review => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.request_review(person) } else { Ok(()) }),
         Action::Merge => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.evaluate(if person { Merger::Person } else { Merger::Agent }) } else { Ok(()) }),
-        Action::Refresh => run(host, id, false, OnError::Report, |step| if step.p.stage == Stage::Merge && step.p.pr.is_some() { step.evaluate(Merger::Pipeline) } else { Ok(()) }),
+        Action::Refresh => run(host, id, false, OnError::Report, |step| {
+            if step.p.pr.is_none() { return Ok(()); }
+            // Before the merge stage, or while the author works on a person's
+            // answer, only an end is looked for: merged or closed by someone.
+            let answering = step.p.answered.is_some() && step.host.agent_busy(&step.p.author);
+            if step.p.stage == Stage::Merge && !answering { step.evaluate(Merger::Pipeline) } else { step.notice_outcome() }
+        }),
     }
 }
 
@@ -3281,9 +3299,10 @@ pub fn note_tracker(host: &dyn Host, id: &str, message: &str) -> Result<Pipeline
 /// How often a pipeline that is parked on a person is looked at again, for a
 /// merge made elsewhere or a head that moved.
 const PARKED_EVERY_MINUTES: i64 = 5;
-/// A parked pipeline nobody has touched for this long is only looked at when
-/// its issue is opened.
+/// A parked pipeline nobody has touched for this long is looked at once every
+/// [`LONG_PARKED_EVERY_MINUTES`], so one merged or closed meanwhile still ends.
 const PARKED_FOR_DAYS: i64 = 14;
+const LONG_PARKED_EVERY_MINUTES: i64 = 24 * 60;
 /// Parked pipelines looked at per pass, so a long list is not one burst of calls.
 const PARKED_PER_PASS: usize = 3;
 
@@ -3331,7 +3350,10 @@ pub fn poll(host: &dyn Host) {
                 let recent = DateTime::parse_from_rfc3339(&pipeline.modified).is_ok_and(|modified| (now - modified.with_timezone(&Utc)).num_days() < PARKED_FOR_DAYS);
                 let looked = LOOKED.lock().unwrap_or_else(|error| error.into_inner()).get(&pipeline.id).copied();
                 let resolving = pipeline.resolve_conflicts && matches!(pipeline.reason, Some(StopReason::Conflicts | StopReason::Behind));
-                let due = resolving || (recent && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= PARKED_EVERY_MINUTES));
+                let every = if recent { PARKED_EVERY_MINUTES } else { LONG_PARKED_EVERY_MINUTES };
+                // One whose pull request was closed waits for nobody: once old, it is left alone.
+                let wanted = recent || super::needs_person(&pipeline);
+                let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
                 due
             }
