@@ -38,6 +38,7 @@ import {
   verifyPr,
   type PrCommentPublication,
   type SuggestedVerifyPlan,
+  type VerifyPrRemoteOptions,
   type VerifyPrRequest,
   type VerifyPrRunRecord,
   type VerifyPrRunState,
@@ -215,6 +216,10 @@ export interface VerifyPrCardProps {
   githubHost?: string | null;
   defaultRuntime?: VerifyTargetRuntime;
   isRemoteWorkspace?: boolean;
+  /** Optional remote workspace routing context when the remote runtime advertises `verify-pr/1`. */
+  remoteVerify?: VerifyPrRemoteOptions;
+  /** True when the connected remote runtime advertises `verify-pr/1`. */
+  remoteVerifyCapable?: boolean;
   cloudVmId?: string | null;
   localVmId?: string | null;
   pollIntervalMs?: number;
@@ -238,6 +243,8 @@ export function VerifyPrCard({
   githubHost = null,
   defaultRuntime,
   isRemoteWorkspace = false,
+  remoteVerify,
+  remoteVerifyCapable = false,
   cloudVmId = null,
   localVmId = null,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -258,19 +265,23 @@ export function VerifyPrCard({
     }),
     [cloudVmId, isRemoteWorkspace, localVmId, plan?.runtimeAvailability?.localVmId],
   );
+  const useRemoteVerifyRpc = Boolean(remoteVerifyCapable && remoteVerify);
   const isRuntimeAvailable = useCallback(
     (target: VerifyTargetRuntime) => {
+      if (useRemoteVerifyRpc) {
+        return target === "localHost" || Boolean(boundVmIds[target]);
+      }
       if (isRemoteWorkspace && target !== "cloudVm") return false;
       return target === "localHost" || Boolean(boundVmIds[target]);
     },
-    [boundVmIds, isRemoteWorkspace],
+    [boundVmIds, isRemoteWorkspace, useRemoteVerifyRpc],
   );
   const [runtime, setRuntime] = useState<VerifyTargetRuntime>(() =>
     pickInitialRuntime(
       defaultRuntime,
       isRemoteWorkspace ? null : localVmId?.trim() || null,
       cloudVmId?.trim() || null,
-      isRemoteWorkspace,
+      isRemoteWorkspace && !useRemoteVerifyRpc,
     ),
   );
   const userSelectedRuntimeRef = useRef(false);
@@ -331,8 +342,10 @@ export function VerifyPrCard({
     setPlanLoading(true);
     setPlanError(null);
 
-    verifyPr
-      .suggestPlan(workspaceDir, runtime)
+    const suggestPromise = useRemoteVerifyRpc
+      ? verifyPr.suggestPlan(workspaceDir, runtime, remoteVerify)
+      : verifyPr.suggestPlan(workspaceDir, runtime);
+    suggestPromise
       .then((suggested) => {
         if (cancelled) return;
         setPlan(suggested);
@@ -348,7 +361,7 @@ export function VerifyPrCard({
     return () => {
       cancelled = true;
     };
-  }, [workspaceDir, runtime, planAttempt, isRunning]);
+  }, [workspaceDir, runtime, planAttempt, isRunning, useRemoteVerifyRpc, remoteVerify]);
 
   // Poll live status while a verification run is in-flight, retrying transient
   // errors with bounded exponential backoff instead of stopping permanently.
@@ -363,8 +376,10 @@ export function VerifyPrCard({
       if (cancelled || !mountedRef.current) return;
       timer = window.setTimeout(() => {
         timer = null;
-        verifyPr
-          .status(activeRunId)
+        const statusPromise = useRemoteVerifyRpc
+          ? verifyPr.status(activeRunId, remoteVerify)
+          : verifyPr.status(activeRunId);
+        statusPromise
           .then((next) => {
             if (cancelled || !mountedRef.current) return;
             consecutiveErrors = 0;
@@ -398,7 +413,7 @@ export function VerifyPrCard({
         window.clearTimeout(timer);
       }
     };
-  }, [activeRunId, pollIntervalMs]);
+  }, [activeRunId, pollIntervalMs, useRemoteVerifyRpc, remoteVerify]);
 
   const frames: WalkthroughFrame[] = useMemo(
     () => run?.walkthrough?.frames ?? [],
@@ -495,7 +510,9 @@ export function VerifyPrCard({
 
     setStarting(true);
     try {
-      const started = await verifyPr.start(request);
+      const started = useRemoteVerifyRpc
+        ? await verifyPr.start(request, remoteVerify)
+        : await verifyPr.start(request);
       if (!mountedRef.current) return;
       setRun(started);
       setActiveFrameIndex(0);
@@ -519,6 +536,8 @@ export function VerifyPrCard({
     boundVmIds,
     plan,
     githubHost,
+    useRemoteVerifyRpc,
+    remoteVerify,
   ]);
 
   const handleCancel = useCallback(async () => {
@@ -526,7 +545,9 @@ export function VerifyPrCard({
     setCancelling(true);
     setActionError(null);
     try {
-      const cancelledRun = await verifyPr.cancel(run.runId);
+      const cancelledRun = useRemoteVerifyRpc
+        ? await verifyPr.cancel(run.runId, remoteVerify)
+        : await verifyPr.cancel(run.runId);
       if (!mountedRef.current) return;
       setRun(cancelledRun);
     } catch (error) {
@@ -535,7 +556,7 @@ export function VerifyPrCard({
     } finally {
       if (mountedRef.current) setCancelling(false);
     }
-  }, [run]);
+  }, [run, useRemoteVerifyRpc, remoteVerify]);
 
   const handleCopyMarkdown = useCallback(async () => {
     if (!run) return;

@@ -1,5 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@/lib/api";
+import {
+  WorkspaceRpcClientError,
+  resolveUnifiedRpcClient,
+  type UnifiedWorkspaceRoutingInput,
+} from "@/lib/unifiedWorkspace";
+
+export const AUTOMATION_REVIEWS_CAPABILITY = "automation-reviews/1" as const;
+
+export type AutomationReviewsRemoteOptions = UnifiedWorkspaceRoutingInput;
 
 /** Tauri event emitted when an untrusted automation event is held by `ReviewBeforeSend`. */
 export const AUTOMATION_REVIEW_PENDING_EVENT = "automation_review_pending" as const;
@@ -147,19 +156,68 @@ export function isTauriUnavailableError(error: unknown): boolean {
   return /__TAURI_INTERNALS__|reading ['"]invoke['"]|reading ['"]transformCallback['"]|tauri/i.test(message);
 }
 
+/** Check whether a remote workspace advertises `automation-reviews/1`. */
+export async function isRemoteAutomationReviewsSupported(
+  remote?: AutomationReviewsRemoteOptions,
+): Promise<boolean> {
+  const ctx = await resolveUnifiedRpcClient(remote);
+  if (!ctx.isRemote) return true;
+  return Boolean(ctx.client && ctx.hasCapability(AUTOMATION_REVIEWS_CAPABILITY));
+}
+
+/** Detect capability-not-granted errors when talking to an older remote runtime. */
+export function isAutomationReviewsCapabilityError(error: unknown): boolean {
+  if (error instanceof WorkspaceRpcClientError && error.code === "capability_not_granted") {
+    return true;
+  }
+  if (error && typeof error === "object" && (error as { code?: unknown }).code === "capability_not_granted") {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /automation-reviews\/1|capability_not_granted/i.test(message);
+}
+
 /** Detect stale-version conflict errors returned by approve/reject pending review commands. */
 export function isStaleVersionConflictError(error: unknown): boolean {
+  if (error instanceof WorkspaceRpcClientError && error.code === "conflict") {
+    return true;
+  }
+  if (error && typeof error === "object" && (error as { code?: unknown }).code === "conflict") {
+    return true;
+  }
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /version changed since inspection|refresh and re-(?:approve|review)|expected_version/i.test(message);
 }
 
-/** List pending human-approval events queued for one automation. */
+/**
+ * List pending human-approval events queued for one automation locally, or via
+ * `automations.pendingReviews.list` on a remote workspace advertising
+ * `automation-reviews/1`.
+ */
 export async function listPendingReviews(
   input: ListPendingReviewsInput | string,
+  remote?: AutomationReviewsRemoteOptions,
 ): Promise<PendingReviewEvent[]> {
   const automationId = typeof input === "string" ? input : input.automationId;
   const trimmed = automationId.trim();
   if (!trimmed) return [];
+  if (remote) {
+    const ctx = await resolveUnifiedRpcClient(remote);
+    if (ctx.isRemote) {
+      if (!ctx.client || !ctx.hasCapability(AUTOMATION_REVIEWS_CAPABILITY)) {
+        throw new WorkspaceRpcClientError(
+          "capability_not_granted",
+          "Remote workspace does not advertise automation-reviews/1 capability.",
+          "automations.pendingReviews.list",
+        );
+      }
+      const res = await ctx.client.automations.pendingReviews.list<
+        PendingReviewEvent[] | { reviews?: PendingReviewEvent[] }
+      >({ automationId: trimmed });
+      if (Array.isArray(res)) return res;
+      return Array.isArray(res?.reviews) ? res.reviews : [];
+    }
+  }
   const result = await invoke<PendingReviewEvent[]>("automation_list_pending_reviews", {
     automationId: trimmed,
   });
@@ -169,9 +227,11 @@ export async function listPendingReviews(
 /**
  * Explicitly approve one pending `ReviewBeforeSend` event ONLY if its version matches
  * `expectedVersion` (prevents stale approval of a replacement event payload).
+ * Routes to `automations.pendingReviews.approve` (Manager-only) on remote workspaces.
  */
 export async function approvePendingReview(
   input: ApprovePendingReviewInput,
+  remote?: AutomationReviewsRemoteOptions,
 ): Promise<PendingReviewEvent> {
   const automationId = input.automationId.trim();
   const reviewId = input.reviewId.trim();
@@ -179,6 +239,24 @@ export async function approvePendingReview(
   if (!automationId) throw new Error("automationId is required to approve a pending review.");
   if (!reviewId) throw new Error("reviewId is required to approve a pending review.");
   if (!expectedVersion) throw new Error("expectedVersion is required to approve a pending review.");
+
+  if (remote) {
+    const ctx = await resolveUnifiedRpcClient(remote);
+    if (ctx.isRemote) {
+      if (!ctx.client || !ctx.hasCapability(AUTOMATION_REVIEWS_CAPABILITY)) {
+        throw new WorkspaceRpcClientError(
+          "capability_not_granted",
+          "Remote workspace does not advertise automation-reviews/1 capability.",
+          "automations.pendingReviews.approve",
+        );
+      }
+      return ctx.client.automations.pendingReviews.approve<PendingReviewEvent>({
+        automationId,
+        reviewId,
+        expectedVersion,
+      });
+    }
+  }
 
   return invoke<PendingReviewEvent>("automation_approve_pending_review", {
     automationId,
@@ -190,9 +268,11 @@ export async function approvePendingReview(
 /**
  * Explicitly reject one pending `ReviewBeforeSend` event ONLY if its version matches
  * `expectedVersion`, marking it seen so it is never dispatched.
+ * Routes to `automations.pendingReviews.reject` (Manager-only) on remote workspaces.
  */
 export async function rejectPendingReview(
   input: RejectPendingReviewInput,
+  remote?: AutomationReviewsRemoteOptions,
 ): Promise<boolean> {
   const automationId = input.automationId.trim();
   const reviewId = input.reviewId.trim();
@@ -200,6 +280,24 @@ export async function rejectPendingReview(
   if (!automationId) throw new Error("automationId is required to reject a pending review.");
   if (!reviewId) throw new Error("reviewId is required to reject a pending review.");
   if (!expectedVersion) throw new Error("expectedVersion is required to reject a pending review.");
+
+  if (remote) {
+    const ctx = await resolveUnifiedRpcClient(remote);
+    if (ctx.isRemote) {
+      if (!ctx.client || !ctx.hasCapability(AUTOMATION_REVIEWS_CAPABILITY)) {
+        throw new WorkspaceRpcClientError(
+          "capability_not_granted",
+          "Remote workspace does not advertise automation-reviews/1 capability.",
+          "automations.pendingReviews.reject",
+        );
+      }
+      return ctx.client.automations.pendingReviews.reject({
+        automationId,
+        reviewId,
+        expectedVersion,
+      });
+    }
+  }
 
   const rejected = await invoke<boolean>("automation_reject_pending_review", {
     automationId,
@@ -271,11 +369,18 @@ export function onAutomationReviewPending(
  */
 export async function listPendingReviewsForAutomations(
   automations: readonly { id: string; name: string }[],
+  remote?: AutomationReviewsRemoteOptions,
 ): Promise<PendingReviewsBatchResult> {
   if (automations.length === 0) return { items: [], errors: [] };
+  if (remote) {
+    const ctx = await resolveUnifiedRpcClient(remote);
+    if (ctx.isRemote && (!ctx.client || !ctx.hasCapability(AUTOMATION_REVIEWS_CAPABILITY))) {
+      return { items: [], errors: [] };
+    }
+  }
   const settled = await Promise.allSettled(
     automations.map(async (automation) => {
-      const reviews = await listPendingReviews({ automationId: automation.id });
+      const reviews = await listPendingReviews({ automationId: automation.id }, remote);
       return reviews.map<AutomationPendingReview>((review) => ({
         automationId: automation.id,
         automationName: automation.name,

@@ -42,6 +42,7 @@ import {
   type PostInlineReviewCommentParams,
   type ReviewFinding,
 } from "@/lib/semanticReview";
+import type { UnifiedWorkspaceRoutingInput } from "@/lib/unifiedWorkspace";
 
 export type BugCatcherSeverityFilter = "all" | FindingSeverity;
 
@@ -52,6 +53,10 @@ export interface BugCatcherPanelProps {
   workspaceDir?: string | null;
   /** Optional alias for local workspace path used by inline PR comment posting. */
   workspacePath?: string | null;
+  /** Optional remote workspace routing context for `semantic-review/1` RPC calls. */
+  remoteSemanticRouting?: UnifiedWorkspaceRoutingInput;
+  /** True when the connected remote runtime advertises `semantic-review/1`. */
+  remoteSemanticCapable?: boolean;
   /** Controlled set of finding IDs already dispatched for autofix. */
   dispatchedIds?: ReadonlySet<string>;
   /** Whether semantic analysis is currently running. */
@@ -109,6 +114,8 @@ export interface InlinePrCommentComposerProps {
   workspacePath?: string | null;
   /** Active PR head commit SHA validated before enabling submission. */
   commitSha?: string | null;
+  /** True when the connected remote runtime advertises `semantic-review/1`. */
+  remoteCapable?: boolean;
 }
 
 /**
@@ -132,12 +139,13 @@ export function InlinePrCommentComposer({
   placeholder,
   workspacePath,
   commitSha,
+  remoteCapable = false,
 }: InlinePrCommentComposerProps) {
   const byteLength = useMemo(() => getInlinePrCommentByteLength(draft), [draft]);
   const exceedsByteLimit = byteLength > MAX_INLINE_PR_COMMENT_BYTES;
   const contextValid =
     workspacePath !== undefined || commitSha !== undefined
-      ? isPrReviewContextReady(prNumber, commitSha, workspacePath)
+      ? isPrReviewContextReady(prNumber, commitSha, workspacePath, { remoteCapable })
       : true;
   const canSubmit = !posting && contextValid && isInlinePrCommentBodyValid(draft);
   const byteLimitError = exceedsByteLimit
@@ -381,6 +389,8 @@ export function BugCatcherPanel({
   findings,
   workspaceDir,
   workspacePath,
+  remoteSemanticRouting,
+  remoteSemanticCapable = false,
   dispatchedIds: controlledDispatchedIds,
   loading = false,
   error = null,
@@ -420,6 +430,7 @@ export function BugCatcherPanel({
     prNumber,
     effectiveCommitSha,
     effectiveWorkspacePath,
+    { remoteCapable: remoteSemanticCapable },
   );
   const prRevisionContext = useMemo(
     () => ({ prRepo, prNumber, prCommitSha: effectiveCommitSha }),
@@ -527,7 +538,7 @@ export function BugCatcherPanel({
   const handleSubmitPrComment = async (finding: ReviewFinding) => {
     const cleanWorkspace = effectiveWorkspacePath?.trim() ?? "";
     const cleanSha = effectiveCommitSha?.trim() ?? "";
-    if (!prContextReady || !cleanWorkspace || !prNumber || !cleanSha) return;
+    if (!prContextReady || (!cleanWorkspace && !remoteSemanticCapable) || !prNumber || !cleanSha) return;
 
     const revisionKey = buildPrCommentRevisionKey(finding.id, prRevisionContext);
     const requestRevisionId = activeRevisionIdRef.current;
@@ -555,6 +566,7 @@ export function BugCatcherPanel({
         side: "RIGHT",
         body,
         repo: prRepo ?? null,
+        ...(remoteSemanticCapable && remoteSemanticRouting ? { remote: remoteSemanticRouting } : {}),
       });
       // Discard stale responses if the active PR revision changed while in flight.
       if (activeRevisionIdRef.current !== requestRevisionId) return;
@@ -883,6 +895,7 @@ export function BugCatcherPanel({
                     side="RIGHT"
                     workspacePath={effectiveWorkspacePath}
                     commitSha={effectiveCommitSha}
+                    remoteCapable={remoteSemanticCapable}
                     draft={commentDrafts[revisionKey] ?? formatFindingInlineCommentDraft(finding)}
                     onDraftChange={(next) =>
                       setCommentDrafts((prev) => ({ ...prev, [revisionKey]: next }))

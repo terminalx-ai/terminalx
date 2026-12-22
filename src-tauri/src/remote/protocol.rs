@@ -118,14 +118,28 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   `swarm.create`, `swarm.postMessage`, `swarm.addWorker`,
 ///   `swarm.killWorker`, `swarm.getSticky`, `swarm.setSticky`), and the
 ///   `swarm.event` notification.
+/// - `semantic-review/1`: remote semantic diff analysis (`semanticReview.analyze`)
+///   and inline PR review comment posting (`semanticReview.postComment`).
+/// - `verify-pr/1`: remote 1-click PR verification (`verifyPr.suggest`,
+///   `verifyPr.run`, `verifyPr.status`, `verifyPr.cancel`, `verifyPr.list`).
+/// - `automation-reviews/1`: remote `ReviewBeforeSend` approval queue
+///   (`automations.pendingReviews.list`, `automations.pendingReviews.approve`,
+///   `automations.pendingReviews.reject`).
 ///
 /// `machine/1` ([`super::machine::MACHINE`], PRO-340) is offered only by a
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
     "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
-    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
+    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
+
+/// Semantic PR review analysis and inline PR review comments.
+pub const SEMANTIC_REVIEW: &str = "semantic-review/1";
+/// 1-Click Verify & Record PR workflow execution and status queries.
+pub const VERIFY_PR: &str = "verify-pr/1";
+/// Automation `ReviewBeforeSend` pending review queue and Manager decisions.
+pub const AUTOMATION_REVIEWS: &str = "automation-reviews/1";
 
 /// Per-workspace Google Antigravity sign-in via the VM's own `agy acp --login`.
 pub const ANTIGRAVITY_LOGIN: &str = "antigravity-login/1";
@@ -518,6 +532,19 @@ pub const METHODS: &[Method] = &[
     method("swarm.killWorker", "swarm/1", Manage, true, Served),
     method("swarm.getSticky", "swarm/1", Participate, false, Served),
     method("swarm.setSticky", "swarm/1", Manage, true, Served),
+    // Semantic PR review (`semantic-review/1`).
+    method("semanticReview.analyze", "semantic-review/1", Participate, false, Served),
+    method("semanticReview.postComment", "semantic-review/1", Participate, true, Served),
+    // 1-Click Verify & Record PR (`verify-pr/1`).
+    method("verifyPr.suggest", "verify-pr/1", Participate, false, Served),
+    method("verifyPr.run", "verify-pr/1", Participate, true, Served),
+    method("verifyPr.status", "verify-pr/1", Participate, false, Served),
+    method("verifyPr.cancel", "verify-pr/1", Participate, true, Served),
+    method("verifyPr.list", "verify-pr/1", Participate, false, Served),
+    // Automation ReviewBeforeSend approval queue (`automation-reviews/1`).
+    method("automations.pendingReviews.list", "automation-reviews/1", Participate, false, Served),
+    method("automations.pendingReviews.approve", "automation-reviews/1", Manage, true, Served),
+    method("automations.pendingReviews.reject", "automation-reviews/1", Manage, true, Served),
 ];
 
 /// Method prefixes of a namespace: `collab/1` spans presence, notes and
@@ -567,6 +594,9 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "agent-commands/1" => &["session.steer", "session.stop", "session.decide"],
         FOLLOW_UPS => &[FOLLOW_UP_METHOD],
         SWARM => &["swarm."],
+        SEMANTIC_REVIEW => &["semanticReview."],
+        VERIFY_PR => &["verifyPr."],
+        AUTOMATION_REVIEWS => &["automations.pendingReviews."],
         _ => &[],
     }
 }

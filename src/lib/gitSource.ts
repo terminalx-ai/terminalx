@@ -1,6 +1,6 @@
 import { reviewFileReader } from "./reviewThreads";
 import { cloudWorkspaceKey, machineProjectKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
-import { WorkspaceRpcError, type WorkspaceConnectionState } from "@terminalx/portable/workspace";
+import { WorkspaceRpcError, type WorkspaceConnectionState, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit, gitErrorMessage, type GitAuthor, type PrConversationAccess, type RemotePrCreateInput } from "@terminalx/portable/workspaceGit";
 import { api, errorMessage, gh, git, type CheckAuthority, type GitHubConnectionStatus, type CheckLog, type MergeStackResult, type PrStack, type PullRequest, type PrAssociation, type PrScope, type StackMergeEntry } from "@/lib/api";
 import type { BranchInfo, ChangedFile, CommitInfo, ConflictChoice, ConflictFile, UnfinishedMerge, WorkStatus } from "@/types/session";
@@ -26,6 +26,10 @@ export interface GitSource {
   cloud: boolean;
   /** False for a read-only (participate) attachment. */
   canWrite: boolean;
+  /** Underlying remote RPC client for cloud workspaces and paired machines. */
+  remoteClient?: WorkspaceRpcClient;
+  /** Repository checkout selector on the remote runtime (e.g. `.` or subdir). */
+  remoteRepo?: string;
   workingChanges(hideWhitespace?: boolean): Promise<{ head: string | null; files: ChangedFile[] }>;
   workingChangeSets?(hideWhitespace?: boolean): Promise<{ head: string | null; index: string | null; staged: ChangedFile[]; unstaged: ChangedFile[] }>;
   stagePaths?(paths: string[]): Promise<void>;
@@ -259,6 +263,8 @@ export function cloudGitSource(input: { workspaceKey: string; remote: RemoteGit;
     key: `${input.workspaceKey}|${remote.repo}`,
     cloud: true,
     canWrite: input.canWrite,
+    remoteClient: remote.client,
+    remoteRepo: remote.repo,
     workingChanges: (hideWhitespace) => remote.workingChanges(hideWhitespace).then(({ head, files }) => ({ head, files })),
     workingChangeSets: async (hideWhitespace) => {
       const [{ head, files }, st] = await Promise.all([

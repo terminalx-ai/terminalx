@@ -13,6 +13,7 @@ const { invokeMock, listenMock } = vi.hoisted(() => ({
 
 vi.mock("@/lib/api", () => ({
   invoke: invokeMock,
+  workspaceConnection: vi.fn(async () => null),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -20,6 +21,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const {
+  AUTOMATION_REVIEWS_CAPABILITY,
   AUTOMATION_REVIEW_PENDING_EVENT,
   approvePendingReview,
   filterAndSortPendingReviews,
@@ -30,6 +32,8 @@ const {
   formatTriggerSourceKind,
   formatTriggerTrust,
   groupPendingReviewsByAutomation,
+  isAutomationReviewsCapabilityError,
+  isRemoteAutomationReviewsSupported,
   isStaleVersionConflictError,
   isUnapprovedPendingReview,
   listPendingReviews,
@@ -40,6 +44,11 @@ const {
   sanitizePayloadPreview,
   sanitizeUntrustedText,
 } = await import("./automationReviews");
+const {
+  WorkspaceRpcClient,
+  WorkspaceRpcClientError,
+  createRemoteWorkspaceTransport,
+} = await import("./unifiedWorkspace");
 
 function makeAssessment(overrides: Partial<TaintAssessment> = {}): TaintAssessment {
   return {
@@ -438,5 +447,120 @@ describe("taint formatting and payload preview sanitization", () => {
       originalLength: 0,
       isJson: false,
     });
+  });
+});
+
+describe("automationReviews unified local/remote parity", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  function makeRemoteClient(
+    capabilities: readonly string[],
+    handler: (method: string, params: Record<string, unknown>) => unknown,
+  ) {
+    const calls: { method: string; params: Record<string, unknown> }[] = [];
+    const client = new WorkspaceRpcClient(
+      createRemoteWorkspaceTransport({
+        target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-auto" },
+        hasCapability: (cap) => capabilities.includes(cap),
+        request: async (method, params) => {
+          const payload = (params ?? {}) as Record<string, unknown>;
+          calls.push({ method, params: payload });
+          return handler(method, payload) as never;
+        },
+        subscribe: () => () => {},
+      }),
+    );
+    return { client, calls };
+  }
+
+  it("routes list, approve, and reject over WorkspaceRpcClient with expectedVersion when automation-reviews/1 is advertised", async () => {
+    const sample = makeReview({ reviewId: "pr:77", version: "sha-v3" });
+    const { client, calls } = makeRemoteClient([AUTOMATION_REVIEWS_CAPABILITY], (method, params) => {
+      if (method === "automations.pendingReviews.list") {
+        return { automationId: params.automationId, reviews: [sample] };
+      }
+      if (method === "automations.pendingReviews.approve") {
+        return { review: { ...sample, approved: true } };
+      }
+      if (method === "automations.pendingReviews.reject") {
+        return { rejected: true };
+      }
+      return {};
+    });
+
+    expect(await isRemoteAutomationReviewsSupported({ client })).toBe(true);
+
+    const listed = await listPendingReviews({ automationId: "auto-remote" }, { client });
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.reviewId).toBe("pr:77");
+
+    const batch = await listPendingReviewsForAutomations(
+      [{ id: "auto-remote", name: "Remote Guard" }],
+      { client },
+    );
+    expect(batch.errors).toEqual([]);
+    expect(batch.items).toHaveLength(1);
+
+    const approved = await approvePendingReview(
+      { automationId: "auto-remote", reviewId: "pr:77", expectedVersion: "sha-v3" },
+      { client },
+    );
+    expect(approved.approved).toBe(true);
+
+    const rejected = await rejectPendingReview(
+      { automationId: "auto-remote", reviewId: "pr:77", expectedVersion: "sha-v3" },
+      { client },
+    );
+    expect(rejected).toBe(true);
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.method)).toEqual([
+      "automations.pendingReviews.list",
+      "automations.pendingReviews.list",
+      "automations.pendingReviews.approve",
+      "automations.pendingReviews.reject",
+    ]);
+    expect(calls[2]?.params).toMatchObject({
+      automationId: "auto-remote",
+      reviewId: "pr:77",
+      expectedVersion: "sha-v3",
+    });
+    expect(typeof calls[2]?.params.clientRequestId).toBe("string");
+    await client.close();
+  });
+
+  it("recognizes remote conflict errors and degrades gracefully when automation-reviews/1 is absent", async () => {
+    const conflictErr = new WorkspaceRpcClientError(
+      "conflict",
+      "Pending review changed",
+      "automations.pendingReviews.approve",
+    );
+    expect(isStaleVersionConflictError(conflictErr)).toBe(true);
+
+    const { client } = makeRemoteClient(["session/1"], () => ({}));
+    expect(await isRemoteAutomationReviewsSupported({ client })).toBe(false);
+
+    // Batch list returns empty queue gracefully on older remote runtimes.
+    const batch = await listPendingReviewsForAutomations(
+      [{ id: "auto-old", name: "Old Runtime Guard" }],
+      { client },
+    );
+    expect(batch).toEqual({ items: [], errors: [] });
+
+    // Direct approve/reject fail closed with capability_not_granted.
+    let caught: unknown;
+    try {
+      await approvePendingReview(
+        { automationId: "auto-old", reviewId: "pr:1", expectedVersion: "v1" },
+        { client },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(isAutomationReviewsCapabilityError(caught)).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalled();
+    await client.close();
   });
 });

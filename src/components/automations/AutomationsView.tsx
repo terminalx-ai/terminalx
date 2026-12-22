@@ -34,7 +34,7 @@ import {
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AutomationPendingReviewsPanel, useAutomationPendingReviews } from "./AutomationPendingReviewsPanel";
-import { formatPendingReviewLoadErrors } from "@/lib/automationReviews";
+import { formatPendingReviewLoadErrors, type AutomationReviewsRemoteOptions } from "@/lib/automationReviews";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
@@ -227,7 +227,15 @@ function needsAttention(
 }
 
 /** One full workspace surface at a time: list, selected automation, or editor. */
-export function AutomationsView({ initialAutomationId = null, organizationId }: { initialAutomationId?: string | null; organizationId?: string }) {
+export function AutomationsView({
+  initialAutomationId = null,
+  organizationId,
+  remoteTarget,
+}: {
+  initialAutomationId?: string | null;
+  organizationId?: string;
+  remoteTarget?: AutomationReviewsRemoteOptions;
+}) {
   const store = useAutomationStore();
   const botStore = useBotStore();
   // A bot's duties are listed on its bot's Duties tab (PRO-471); one whose bot was deleted is listed here.
@@ -272,6 +280,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   // Include ALL loaded automations (including bot duties) so held untrusted bot-duty
   // events always surface in the Approval Queue UI.
   const pendingReviews = useAutomationPendingReviews(store.automations, {
+    remote: remoteTarget,
     onMutated: async (automationId) => {
       await refreshAutomations().catch(() => {});
       if (selectedId === automationId) {

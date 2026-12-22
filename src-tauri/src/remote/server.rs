@@ -651,6 +651,22 @@ pub struct WorkspaceRpc {
     /// Live swarm host runtime (`swarm/1`), either injected explicitly (tests)
     /// or lazily resolved from `sessions`.
     swarm_host: OnceLock<Arc<crate::swarm_host::SwarmHost>>,
+    /// Optional per-instance `VerifyPrCoordinator` override (used in tests for isolated runs).
+    verify_pr_coordinator: OnceLock<Arc<crate::verify_pr::VerifyPrCoordinator>>,
+    /// Test hook for `semanticReview.postComment` to avoid shelling out to `gh`.
+    #[cfg(test)]
+    post_inline_comment_for_tests: Mutex<
+        Option<
+            Arc<
+                dyn Fn(
+                        &crate::semantic_review::InlineReviewCommentRequest,
+                    )
+                        -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult>
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
     /// Monotonic sequence number for `swarm.event` notifications.
     swarm_event_seq: AtomicU64,
     /// Connections that said hello, for workspace-wide notifications.
@@ -788,6 +804,9 @@ impl WorkspaceRpc {
             agents: OnceLock::new(),
             agent_commands: OnceLock::new(),
             swarm_host: OnceLock::new(),
+            verify_pr_coordinator: OnceLock::new(),
+            #[cfg(test)]
+            post_inline_comment_for_tests: Mutex::new(None),
             swarm_event_seq: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
             ports: Arc::new(super::ports::Ports::default()),
@@ -936,6 +955,54 @@ impl WorkspaceRpc {
 
     fn is_machine(&self) -> bool {
         matches!(self.scope, Scope::Machine { .. })
+    }
+
+    /// Accessors used by `super::parity_rpc`.
+    pub(super) fn project_for_parity(&self, peer: &Peer, params: &Value) -> Result<Arc<ServedProject>, RpcError> {
+        self.project(peer, params)
+    }
+
+    pub(super) fn served_projects_for_parity(&self) -> Vec<Arc<ServedProject>> {
+        self.served_projects()
+    }
+
+    pub(super) fn owns_project_path(&self, project_path: &str) -> bool {
+        self.owns(project_path, None)
+    }
+
+    pub(super) fn authority_for_parity(&self, peer: &Peer) -> Authority {
+        self.authority(peer)
+    }
+
+    pub(super) fn verify_pr_coordinator_override(&self) -> Option<Arc<crate::verify_pr::VerifyPrCoordinator>> {
+        self.verify_pr_coordinator.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_verify_pr_coordinator_for_tests(&self, coordinator: Arc<crate::verify_pr::VerifyPrCoordinator>) {
+        let _ = self.verify_pr_coordinator.set(coordinator);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_post_inline_comment_for_tests<F>(&self, handler: F)
+    where
+        F: Fn(&crate::semantic_review::InlineReviewCommentRequest) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult>
+            + Send
+            + Sync
+            + 'static,
+    {
+        *self.post_inline_comment_for_tests.lock().unwrap() = Some(Arc::new(handler));
+    }
+
+    pub(super) fn run_inline_comment_post(
+        &self,
+        req: &crate::semantic_review::InlineReviewCommentRequest,
+    ) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult> {
+        #[cfg(test)]
+        if let Some(handler) = self.post_inline_comment_for_tests.lock().unwrap().clone() {
+            return handler(req);
+        }
+        crate::semantic_review::post_inline_review_comment(req)
     }
 
     /// The project a call names: a workspace's one root, or on a machine the
@@ -1917,13 +1984,14 @@ impl WorkspaceRpc {
             // PRO-546: a session or an agent tab is started by a manager,
             // from a phone as from a desktop. The list is the dispatcher's.
             start if protocol::MANAGER_START.contains(&start) => Role::Manager,
-            _ => Role::Viewer,
+            other => super::parity_rpc::required_participant_role(other).unwrap_or(Role::Viewer),
         };
         let access = self.access(peer);
         if (matches!(
             method,
             "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode" | "swarm.postMessage"
-        ) || protocol::MANAGER_START.contains(&method))
+        ) || protocol::MANAGER_START.contains(&method)
+            || super::parity_rpc::requires_explicit_share(method))
             && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
         {
             return Err(everyone_configuration_refusal());
@@ -2223,7 +2291,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2255,7 +2323,7 @@ impl WorkspaceRpc {
                 | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
-        );
+        ) || super::parity_rpc::is_configuration_method(method);
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
         // block acknowledgement of a queued request behind a partial write.
@@ -2361,6 +2429,7 @@ impl WorkspaceRpc {
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
+            parity if super::parity_rpc::handles_method(parity) => self.handle_parity_rpc(peer, parity, params),
             git if git.starts_with("git.") => project()?
                 .git
                 .handle_negotiated(git, &params, peer.granted(protocol::GIT_PR_TARGET))
