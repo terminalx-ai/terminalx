@@ -145,7 +145,8 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
       aria-hidden={collapsed || reviewShown}
       aria-label={editors.find((e) => e.id === activeId)?.name ?? "Open files"}
       className={cn(
-        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-card outline-none",
+        // Cards are translucent: the opaque ground under this one keeps the chat it covers from showing through.
+        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-background bg-[image:linear-gradient(var(--card),var(--card))] outline-none",
         (collapsed || reviewShown) && "hidden",
         // Beside a transcript it takes a resizable share; alone (a cloud workspace's files) it fills.
         !fullWidth && "@min-[768px]/editor-host:relative @min-[768px]/editor-host:w-(--editor-w) @min-[768px]/editor-host:max-w-[calc(100%-360px)]",

@@ -1594,7 +1594,8 @@ export const RightPanel = memo(function RightPanel({
 
   useEffect(() => {
     const selectedEl = tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    selectedEl?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    // With its close button, which stands beside it.
+    (selectedEl?.parentElement ?? selectedEl)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [
     effectiveCoreTab,
     activeAuxTab,

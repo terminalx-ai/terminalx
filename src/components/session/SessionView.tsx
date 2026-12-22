@@ -1826,7 +1826,8 @@ export const SessionView = memo(function SessionView({
           )}
           <div className="@container/editor-host relative flex min-h-0 flex-1">
             <div
-              className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
+              // Its own stacking context, so the composer does not draw over the editor pane that covers the chat.
+              className={cn("relative flex h-full min-h-0 min-w-0 flex-1 flex-col", compact && "isolate")}
               onPointerDownCapture={() => setLastFocused("chat")}
               onFocusCapture={() => setLastFocused("chat")}
             >
