@@ -15,6 +15,7 @@ import type { CheckAuthority, PrCheck } from "@/lib/api";
 import { PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import type { IssuePipeline, IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
+import noteCases from "../../../packages/portable/src/pipelineStopNoteCases.json";
 
 const { invoke, openUrl, selectSession, sessionStore } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -303,6 +304,12 @@ describe("the checks a merge waits on (#881)", () => {
     expect(fold.textContent).toBe("Optional1 of 2 failed");
     fireEvent.click(fold);
     expect(rows("Optional")).toEqual(["lintFailed1 min", "docsPassed"]);
+  });
+
+  it("says what to do beside a failed check whose message waits at the author's terminal", () => {
+    const { checkNote, card } = noteCases.held[0]!;
+    render(<IssuePipelinePanel pipeline={waiting([check("e2e", "failure")], ["e2e"], { state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: checkNote, waitingSince: null })} />);
+    expect(screen.getByTestId("pipeline-check-failed").textContent).toBe(`e2e failed on 1111111. Nothing is merged. ${card}`);
   });
 
   it("names and links a failed required check, and offers to send it to the author, run it again, or open it", async () => {

@@ -5,6 +5,7 @@ import type { IssuePipeline } from "@/types/issuePipeline";
 import type { CloudDashboardSession } from "@/lib/cloudDashboard";
 import type { MachineDashboardSession } from "@/lib/machineDashboard";
 import { pipelineSummary } from "@/lib/issuePipeline";
+import noteCases from "../../../packages/portable/src/pipelineStopNoteCases.json";
 import { AgentCard, CloudAgentCard, MachineAgentCard } from "./AgentCard";
 import { askingFor } from "./AutopilotCard";
 
@@ -62,6 +63,24 @@ it("lets an agent's own question speak before the run", () => {
     { lastPrompt: "Do the ticket", lastReply: null, waitingOn: "Which failed deliveries should be retried?" } as never);
   expect([chip().textContent, chip().dataset.tone, note()]).toEqual(["Needs answer", "warning", "Which failed deliveries should be retried?"]);
   expect(screen.getByRole("img", { name: "Stage 1 of 5: Work" }).firstElementChild?.getAttribute("data-stage-mark")).toBe("attention");
+});
+
+it("says what to do where the agent waits at a question in its terminal, which it cannot name", () => {
+  const { checkNote, card } = noteCases.held[0]!;
+  const held = run({ state: "needsYou", reason: { kind: "checksFailed", names: ["e2e"] }, note: checkNote });
+  const waiting = (activity?: "setting_up" | "needs_answer") => ({ tabs: [{ ...session.tabs[0], status: "waiting" as const }], rowStatus: { tabs: [{ status: "waiting" as const, ...(activity ? { activity } : {}) }] } });
+  for (const activity of [undefined, "setting_up"] as const) {
+    local(held, waiting(activity), { lastPrompt: "Do the ticket", lastReply: "Pushed the first commit." } as never);
+    expect([chip().textContent, note()]).toEqual(["Needs you", card]);
+    cleanup();
+  }
+  // A question it can name is still the one to answer.
+  local(held, waiting("needs_answer"), { lastPrompt: "Do the ticket", lastReply: null, waitingOn: "Which fixture is right?" } as never);
+  expect([chip().textContent, note()]).toEqual(["Needs answer", "Which fixture is right?"]);
+  cleanup();
+  // And a run that is not stopped has nothing to add to it.
+  local(run({ stage: "work", state: "working", reason: null, note: "The author session is working on the issue.", pr: null, checks: null }), waiting(), { lastPrompt: "Do the ticket", lastReply: "Reading." } as never);
+  expect([chip().textContent, note()]).toEqual(["Needs you", "Reading."]);
 });
 
 it("asks in the status's words only while a tab waits", () => {

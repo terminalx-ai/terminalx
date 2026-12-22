@@ -13,7 +13,7 @@ import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { lookAtCloudPipeline } from "@/lib/cloudPipelines";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, checksFailedDetail, checksHeadline, countOf, inTrial, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -268,7 +268,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
             <span className="font-medium text-foreground">
               {namesOf(failedChecks)} failed on {checks.commit.slice(0, 7)}.
             </span>{" "}
-            Nothing is merged. {place ? "Open the run to see why." : "The failure goes back to the author session, or you can run the check again."}
+            Nothing is merged. {checksFailedDetail(pipeline) ?? (place ? "Open the run to see why." : "The failure goes back to the author session, or you can run the check again.")}
           </span>
         </p>
       )}

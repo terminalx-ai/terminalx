@@ -1,0 +1,61 @@
+{
+  "checksFailed": [
+    {
+      "names": [
+        "e2e"
+      ],
+      "lead": "A check failed on the reviewed commit: e2e."
+    },
+    {
+      "names": [
+        "Node v18. build"
+      ],
+      "lead": "A check failed on the reviewed commit: Node v18. build."
+    },
+    {
+      "names": [
+        "lint. Answer in the terminal"
+      ],
+      "lead": "A check failed on the reviewed commit: lint. Answer in the terminal."
+    },
+    {
+      "names": [
+        "a",
+        "b"
+      ],
+      "lead": "Checks failed on the reviewed commit: a, b."
+    },
+    {
+      "names": [
+        "a",
+        "b",
+        "c",
+        "d. e",
+        "f",
+        "g"
+      ],
+      "lead": "Checks failed on the reviewed commit: a, b, c, d. e and 2 more."
+    }
+  ],
+  "held": [
+    {
+      "why": "Its terminal asks \"Trust this repository?\"",
+      "note": "The author session stopped before it finished. Its terminal asks \"Trust this repository?\", so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.",
+      "checkNote": "A check failed on the reviewed commit: e2e. Its terminal asks \"Trust this repository?\", so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.",
+      "card": "Answer or clear the author's terminal, then press Send now on the held message. Its terminal asks \"Trust this repository?\"."
+    },
+    {
+      "why": "Its terminal's input box holds other text",
+      "note": "The author session stopped before it finished. Its terminal's input box holds other text, so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.",
+      "checkNote": "A check failed on the reviewed commit: e2e. Its terminal's input box holds other text, so the message for it was held, not sent. Answer or clear that in the terminal, then press Send now on the held message.",
+      "card": "Answer or clear the author's terminal, then press Send now on the held message. Its terminal's input box holds other text."
+    }
+  ],
+  "moved": {
+    "reviewed": "1111111111111111111111111111111111111111",
+    "head": "3333333333333333333333333333333333333333",
+    "fix": "2222222222222222222222222222222222222222",
+    "note": "The branch moved to 3333333333 after the review of 1111111111. The new commit has not been reviewed. The author's fix 2222222222 is only in this session's checkout and was not pushed.",
+    "card": "Bring the author's fix 2222222222 onto the branch: it is only in this session's checkout. The branch moved to 3333333333 after the review of 1111111111."
+  }
+}
