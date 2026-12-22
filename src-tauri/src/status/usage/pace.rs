@@ -456,6 +456,33 @@ pub fn save_history_to(path: &Path, history: &UsagePaceHistory) -> Result<()> {
     crate::store::write_atomic(path, &bytes).context("persist usage pace history atomically")
 }
 
+/// Clear persisted pace samples for a single `(agent, account_id)` when a local
+/// account identity switches so samples from the previous account are never
+/// attributed as quota burn on the new account.
+pub fn reset_account_series(agent: &str, account_id: &str) {
+    if !crate::store::settings::load_arc().experimental.portfolio {
+        return;
+    }
+    let Some(path) = history_path() else {
+        return;
+    };
+    let prefix = format!("{agent}::{account_id}::");
+    let mut cache = HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let history = match cache.as_mut() {
+        Some((cached_path, history)) if *cached_path == path => history,
+        _ => {
+            let loaded = load_history_from(&path).unwrap_or_default();
+            *cache = Some((path.clone(), loaded));
+            &mut cache.as_mut().unwrap().1
+        }
+    };
+    let before = history.series.len();
+    history.series.retain(|key, _| !key.starts_with(&prefix));
+    if history.series.len() != before {
+        let _ = save_history_to(&path, history);
+    }
+}
+
 /// Record windows from an existing usage poll into the persistent 7-day ring
 /// buffer. Returns `true` when at least one new sample was recorded.
 pub fn record_poll_windows(

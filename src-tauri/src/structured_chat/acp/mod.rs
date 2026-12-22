@@ -207,6 +207,7 @@ impl AcpStdioDriver {
                     let mut p = proto_reader.lock().unwrap_or_else(|e| e.into_inner());
                     p.parse_frame(&value, now_ms)
                 };
+                let mut events = parsed.events;
                 if !parsed.outbound_frames.is_empty() {
                     if let Some(stdin) = stdin_reader
                         .lock()
@@ -214,11 +215,36 @@ impl AcpStdioDriver {
                         .clone()
                     {
                         for frame in parsed.outbound_frames {
+                            let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
+                            if is_prompt {
+                                if let Some(ref pm_session) = parsed.portfolio_guard_session {
+                                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
+                                        Ok(guard)
+                                    }) {
+                                        Ok(_guard) => {
+                                            let _ = stdin.write_json(&frame);
+                                        }
+                                        Err(err) => {
+                                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                                proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
+                                            }
+                                            events.push(StructuredEvent::TurnCompleted {
+                                                turn_id: None,
+                                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                                final_text: Some(err.to_string()),
+                                                usage: None,
+                                            });
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             let _ = stdin.write_json(&frame);
                         }
                     }
                 }
-                for ev in parsed.events {
+                for ev in events {
                     on_event_reader(ev);
                 }
             },
@@ -301,6 +327,7 @@ impl AcpStdioDriver {
                     let mut p = proto_reader.lock().unwrap_or_else(|e| e.into_inner());
                     p.parse_frame(&value, now_ms)
                 };
+                let mut events = parsed.events;
                 if !parsed.outbound_frames.is_empty() {
                     if let Some(stdin) = stdin_reader
                         .lock()
@@ -308,11 +335,36 @@ impl AcpStdioDriver {
                         .clone()
                     {
                         for frame in parsed.outbound_frames {
+                            let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
+                            if is_prompt {
+                                if let Some(ref pm_session) = parsed.portfolio_guard_session {
+                                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
+                                        Ok(guard)
+                                    }) {
+                                        Ok(_guard) => {
+                                            let _ = stdin.write_json(&frame);
+                                        }
+                                        Err(err) => {
+                                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                                proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
+                                            }
+                                            events.push(StructuredEvent::TurnCompleted {
+                                                turn_id: None,
+                                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                                final_text: Some(err.to_string()),
+                                                usage: None,
+                                            });
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             let _ = stdin.write_json(&frame);
                         }
                     }
                 }
-                for ev in parsed.events {
+                for ev in events {
                     on_event_reader(ev);
                 }
             },
@@ -406,17 +458,81 @@ impl StructuredProvider for AcpStdioDriver {
         Ok(())
     }
 
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
+        // Verify before queueing or building any `session/prompt` frame.
+        crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+        let out = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_prompt_output_guarded(prompt, images, Some(session_id.to_string()));
+        for frame in out.outbound_frames {
+            let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
+            if is_prompt {
+                let guard = match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                    crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                    Ok(guard)
+                }) {
+                    Ok(guard) => guard,
+                    Err(err) => {
+                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                            self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
+                        }
+                        return Err(err);
+                    }
+                };
+                let write_res = self.child.stdin.write_json(&frame);
+                drop(guard);
+                write_res?;
+            } else {
+                self.child.stdin.write_json(&frame)?;
+            }
+        }
+        self.dispatch_events_async(out.events);
+        Ok(())
+    }
+
     fn respond_request(
         &self,
         request_id: &str,
         resolution: &RuntimeRequestResolution,
     ) -> anyhow::Result<()> {
-        let out = self
+        let mut out = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .respond_request_output(request_id, resolution);
         for frame in out.outbound_frames {
+            let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
+            if is_prompt {
+                if let Some(ref pm_session) = out.portfolio_guard_session {
+                    match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                        crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
+                        Ok(guard)
+                    }) {
+                        Ok(_guard) => {
+                            self.child.stdin.write_json(&frame)?;
+                        }
+                        Err(err) => {
+                            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
+                            }
+                            out.events.push(StructuredEvent::TurnCompleted {
+                                turn_id: None,
+                                status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                final_text: Some(err.to_string()),
+                                usage: None,
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
             self.child.stdin.write_json(&frame)?;
         }
         self.dispatch_events_async(out.events);

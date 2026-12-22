@@ -794,8 +794,8 @@ mod tests {
         assert!(meta_err.to_string().contains("archived"));
         assert!(index::get(&other_sess.id).unwrap().archived);
 
-        // 5. External settings file edit disabling `experimental.portfolio` is observed
-        // immediately via fresh disk verification without waiting for the file watcher.
+        // 5. External settings file edit disabling `experimental.portfolio` (and malformed
+        // settings.json) fail closed immediately via fresh disk verification.
         let (third_sess, _d3) = make_session("Third Manager");
         workstreams::set_portfolio_manager(Some(third_sess.id.clone())).unwrap();
         assert!(workstreams::verify_live_portfolio_manager(&third_sess.id).is_ok());
@@ -803,49 +803,87 @@ mod tests {
         std::fs::write(&settings_path, r#"{"experimental":{"portfolio":false}}"#).unwrap();
         let ext_err = workstreams::verify_live_portfolio_manager(&third_sess.id).unwrap_err();
         assert!(ext_err.to_string().contains("turned off"));
+        std::fs::write(&settings_path, r#"{"experimental":{"portfolio":true}}"#).unwrap();
+        assert!(workstreams::verify_live_portfolio_manager(&third_sess.id).is_ok());
+        std::fs::write(&settings_path, "{not valid json").unwrap();
+        let bad_err = workstreams::verify_live_portfolio_manager(&third_sess.id).unwrap_err();
+        assert!(bad_err.to_string().contains("could not be verified"));
 
         // 6. Concurrent contention: holding `lock_portfolio_delivery()` blocks concurrent
-        // manager replacement, archival, and `settings::save`, and acquiring `admission::lock()`
-        // before archival never deadlocks with a concurrent guarded send verification.
+        // archival, manager replacement, AND `settings::save`.
         std::fs::write(&settings_path, r#"{"experimental":{"portfolio":true}}"#).unwrap();
+        let (fourth_sess, _d4) = make_session("Fourth Manager");
         let guard = workstreams::lock_portfolio_delivery().unwrap();
         let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_arch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_swap = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_save = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let entered_c = entered.clone();
-        let finished_c = finished.clone();
+        let fa = finished_arch.clone();
+        let fs = finished_swap.clone();
+        let fsave = finished_save.clone();
         let target_id = third_sess.id.clone();
-        let handle = std::thread::spawn(move || {
+        let swap_id = fourth_sess.id.clone();
+        let h_arch = std::thread::spawn(move || {
             entered_c.store(true, std::sync::atomic::Ordering::SeqCst);
             let patch = crate::session_ops::SessionPatch { archived: Some(true), ..Default::default() };
             crate::session_ops::update_session_meta(&target_id, &patch).unwrap();
-            finished_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            fa.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let h_swap = std::thread::spawn(move || {
+            workstreams::set_portfolio_manager(Some(swap_id)).unwrap();
+            fs.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let h_save = std::thread::spawn(move || {
+            let mut s = crate::store::settings::load();
+            s.experimental.portfolio = true;
+            crate::store::settings::save(&s).unwrap();
+            fsave.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         while !entered.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::yield_now();
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
-        assert!(
-            !finished.load(std::sync::atomic::Ordering::SeqCst),
-            "archival must wait for active portfolio delivery guard"
-        );
+        assert!(!finished_arch.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!finished_swap.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!finished_save.load(std::sync::atomic::Ordering::SeqCst));
         drop(guard);
-        handle.join().unwrap();
-        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        h_arch.join().unwrap();
+        h_swap.join().unwrap();
+        h_save.join().unwrap();
+        assert!(finished_arch.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(finished_swap.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(finished_save.load(std::sync::atomic::Ordering::SeqCst));
         assert!(workstreams::verify_live_portfolio_manager(&third_sess.id).is_err());
 
-        // 7. Lock-order sanity: holding `admission::lock()` while calling `session_archive::set_archived`
-        // (matching `stop_all_confirmed` -> `stop` -> bot duty cleanup) completes without deadlocking.
-        let (fourth_sess, _d4) = make_session("Fourth Manager");
+        // 7. Lock-order concurrency sanity: holding `admission::lock()` while calling
+        // `session_archive::set_archived` (matching `stop_all_confirmed` -> `stop` -> bot
+        // duty cleanup) racing against a competing `runtime.session.sendPortfolioManager`
+        // call completes cleanly without deadlocking.
+        let (fifth_sess, _d5) = make_session("Fifth Manager");
+        workstreams::set_portfolio_manager(Some(fifth_sess.id.clone())).unwrap();
+        let manager_c = manager.clone();
+        let sink_c = event_sink.clone();
+        let params_c = send_params(&fifth_sess);
+        let h_send = std::thread::spawn(move || {
+            crate::local_runtime::calls::execute(
+                &manager_c,
+                &sink_c,
+                "runtime.session.sendPortfolioManager",
+                params_c,
+            )
+        });
         {
             let _admission = crate::issue_pipeline::admission::lock();
             crate::session_archive::set_archived(
                 sink.as_ref(),
-                &[fourth_sess.id.clone()],
+                &[fifth_sess.id.clone()],
                 true,
                 crate::session_archive::By::Person,
             )
             .unwrap();
         }
-        assert!(index::get(&fourth_sess.id).unwrap().archived);
+        let _ = h_send.join().unwrap();
+        assert!(index::get(&fifth_sess.id).unwrap().archived);
     }
 }

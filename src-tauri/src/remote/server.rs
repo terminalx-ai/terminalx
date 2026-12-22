@@ -6454,6 +6454,7 @@ impl WorkspaceRpc {
                 let agent_ids: Vec<_> = closing.iter().map(|id| format!("{AGENT_PTY_PREFIX}{id}")).collect();
                 self.close_selected_ptys_waiting(&agent_ids, std::time::Duration::from_secs(5)).map_err(RpcError::internal)?;
             }
+            let _delivery = crate::store::workstreams::lock_portfolio_delivery().map_err(RpcError::internal)?;
             index::update(|sessions| {
                 if let Some(entry) = sessions.iter_mut().find(|entry| entry.id == session.id) {
                     entry.tabs.retain(|tab| !closing.contains(&tab.id));

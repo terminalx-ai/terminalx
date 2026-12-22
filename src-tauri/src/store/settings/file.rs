@@ -525,6 +525,9 @@ pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
     let state = files.entry(path.clone()).or_default();
     refresh(&path, state);
+    if state.error.is_some() {
+        anyhow::bail!("Settings file could not be verified; refusing guarded Portfolio request.");
+    }
     Ok(state.good.experimental.portfolio)
 }
 

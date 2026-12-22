@@ -154,6 +154,7 @@ pub struct Delivery {
     pub privacy: Option<crate::data_privacy::Ticket>,
     pub mobile: Option<crate::local_runtime::mobile::WritePermit>,
     pub shared: Option<crate::local_sharing::WritePermit>,
+    pub portfolio_manager: bool,
 }
 
 pub struct PromptWrite {

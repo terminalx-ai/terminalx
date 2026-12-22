@@ -919,6 +919,20 @@ pub trait StructuredProvider: Send + Sync {
         self.send_prompt(prompt)
     }
 
+    /// Send a user prompt that requires live Portfolio Manager authorization
+    /// verified atomically under `lock_portfolio_delivery()` right up to the
+    /// physical wire write (including any deferred initialization/queue flush).
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> anyhow::Result<()> {
+        let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
+        crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+        self.send_prompt_with_images(prompt, images)
+    }
+
     /// Deliver an approval or question resolution over the live structured wire.
     fn respond_request(
         &self,

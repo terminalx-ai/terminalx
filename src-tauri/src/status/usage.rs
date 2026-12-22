@@ -1039,6 +1039,9 @@ pub fn claude_account_identity() -> Option<String> {
 
 fn select_claude_account(inner: &mut Inner, account: Option<String>) -> bool {
     if inner.claude_account == account { return false; }
+    if inner.claude_account.is_some() {
+        pace::reset_account_series("claude", crate::agent_accounts::LOCAL);
+    }
     inner.claude_account = account;
     inner.claude_generation += 1;
     inner.windows.retain(|(agent, _), _| agent != "claude");

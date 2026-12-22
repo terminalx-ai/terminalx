@@ -2221,6 +2221,28 @@ impl StructuredChatEngine {
         prompt: &str,
         images: &[PromptImage],
     ) -> anyhow::Result<()> {
+        self.send_prompt_with_images_for_instance_guarded(
+            session_id,
+            tab_id,
+            expected_instance_id,
+            prompt,
+            images,
+            false,
+        )
+    }
+
+    /// Send a prompt pinned to an optional entry `expected_instance_id`,
+    /// optionally enforcing atomic Portfolio Manager authorization right up to
+    /// the driver's physical wire write (and any deferred flush).
+    pub fn send_prompt_with_images_for_instance_guarded(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        expected_instance_id: Option<u64>,
+        prompt: &str,
+        images: &[PromptImage],
+        require_live_portfolio_manager: bool,
+    ) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
         // Fail closed before sending or respawning if this session was launched with
         // an ephemeral lent grant that has since been revoked, replaced, or expired.
@@ -2286,7 +2308,11 @@ impl StructuredChatEngine {
                 Arc::clone(guard.as_ref().unwrap())
             }
         };
-        driver.send_prompt_with_images(&effective_prompt, images)
+        if require_live_portfolio_manager {
+            driver.send_portfolio_manager_prompt_with_images(session_id, &effective_prompt, images)
+        } else {
+            driver.send_prompt_with_images(&effective_prompt, images)
+        }
     }
 
     /// Answer a pending approval or question request.

@@ -601,6 +601,9 @@ impl<S> CodexServerPool<S> {
 pub struct CodexParseOutput {
     pub events: Vec<StructuredEvent>,
     pub outbound_frames: Vec<Value>,
+    /// When a deferred Portfolio Manager prompt is flushed in `outbound_frames`,
+    /// the session id that must still be authorized before writing to the wire.
+    pub portfolio_guard_session: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -625,6 +628,8 @@ pub struct CodexProtocolSnapshot {
     pub pending_thread_req_id: Option<u64>,
     pub pending_turn_req_ids: Vec<u64>,
     pub pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    #[serde(default)]
+    pub pending_prompt_portfolio_manager: Option<String>,
     pub awaiting_completion: bool,
     messages: Vec<(String, CodexMessage)>,
     pub pending_requests: HashMap<String, (Value, String, Value)>,
@@ -670,6 +675,7 @@ pub struct CodexProtocol {
     pending_thread_req_id: Option<u64>,
     pending_turn_req_ids: std::collections::HashSet<u64>,
     pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    pending_prompt_portfolio_manager: Option<String>,
     /// Includes a first prompt waiting for thread/start. An idle prewarm
     /// or an already completed turn must never fail when its server exits.
     awaiting_completion: bool,
@@ -705,6 +711,7 @@ impl CodexProtocol {
             pending_thread_req_id: None,
             pending_turn_req_ids: std::collections::HashSet::new(),
             pending_prompt: None,
+            pending_prompt_portfolio_manager: None,
             awaiting_completion: false,
             messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
@@ -743,6 +750,7 @@ impl CodexProtocol {
             pending_thread_req_id: self.pending_thread_req_id,
             pending_turn_req_ids: self.pending_turn_req_ids.iter().copied().collect(),
             pending_prompt: self.pending_prompt.clone(),
+            pending_prompt_portfolio_manager: self.pending_prompt_portfolio_manager.clone(),
             awaiting_completion: self.awaiting_completion,
             messages: self
                 .messages
@@ -772,6 +780,7 @@ impl CodexProtocol {
             pending_thread_req_id: snap.pending_thread_req_id,
             pending_turn_req_ids: snap.pending_turn_req_ids.into_iter().collect(),
             pending_prompt: snap.pending_prompt,
+            pending_prompt_portfolio_manager: snap.pending_prompt_portfolio_manager,
             awaiting_completion: snap.awaiting_completion,
             messages: snap.messages.into_iter().collect(),
             pending_requests: snap.pending_requests,
@@ -1052,6 +1061,7 @@ impl CodexProtocol {
                 // failed with it.
                 self.pending_thread_req_id = None;
                 self.pending_prompt = None;
+                self.pending_prompt_portfolio_manager = None;
             }
             if looks_like_auth_error(&msg) {
                 out.events.push(StructuredEvent::AuthRequired {
@@ -1089,7 +1099,9 @@ impl CodexProtocol {
                             model,
                         });
                         if let Some((prompt, images)) = self.pending_prompt.take() {
+                            let guard_session = self.pending_prompt_portfolio_manager.take();
                             if let Some(frame) = self.build_turn_start_with_images(&prompt, &images) {
+                                out.portfolio_guard_session = guard_session;
                                 out.outbound_frames.push(frame);
                             }
                         }
@@ -1995,11 +2007,41 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let parsed = p.receive(frame, now_ms);
-                for out_frame in parsed.outbound_frames {
+                let (parsed_outbound, parsed_guard, mut events) = {
+                    let parsed = p.receive(frame, now_ms);
+                    (parsed.outbound_frames, parsed.portfolio_guard_session, parsed.events)
+                };
+                drop(p);
+                for out_frame in parsed_outbound {
+                    let is_prompt_frame = matches!(
+                        out_frame.get("method").and_then(Value::as_str),
+                        Some("turn/start" | "turn/steer")
+                    );
+                    if is_prompt_frame {
+                        if let Some(ref pm_session) = parsed_guard {
+                            match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
+                                Ok(guard)
+                            }) {
+                                Ok(_guard) => {
+                                    let _ = server_for_cb.send(&out_frame);
+                                }
+                                Err(err) => {
+                                    proto_for_cb.lock().unwrap_or_else(|e| e.into_inner()).awaiting_completion = false;
+                                    events.push(StructuredEvent::TurnCompleted {
+                                        turn_id: None,
+                                        status: StructuredTurnStatus::Interrupted,
+                                        final_text: Some(err.to_string()),
+                                        usage: None,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let _ = server_for_cb.send(&out_frame);
                 }
-                parsed.events
+                events
             };
             for ev in events {
                 on_event(ev);
@@ -2079,11 +2121,41 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let parsed = p.receive(frame, now_ms);
-                for out_frame in parsed.outbound_frames {
+                let (parsed_outbound, parsed_guard, mut events) = {
+                    let parsed = p.receive(frame, now_ms);
+                    (parsed.outbound_frames, parsed.portfolio_guard_session, parsed.events)
+                };
+                drop(p);
+                for out_frame in parsed_outbound {
+                    let is_prompt_frame = matches!(
+                        out_frame.get("method").and_then(Value::as_str),
+                        Some("turn/start" | "turn/steer")
+                    );
+                    if is_prompt_frame {
+                        if let Some(ref pm_session) = parsed_guard {
+                            match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                crate::store::workstreams::verify_live_portfolio_manager_locked(pm_session)?;
+                                Ok(guard)
+                            }) {
+                                Ok(_guard) => {
+                                    let _ = server_for_cb.send(&out_frame);
+                                }
+                                Err(err) => {
+                                    proto_for_cb.lock().unwrap_or_else(|e| e.into_inner()).awaiting_completion = false;
+                                    events.push(StructuredEvent::TurnCompleted {
+                                        turn_id: None,
+                                        status: StructuredTurnStatus::Interrupted,
+                                        final_text: Some(err.to_string()),
+                                        usage: None,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let _ = server_for_cb.send(&out_frame);
                 }
-                parsed.events
+                events
             };
             for ev in events {
                 on_event(ev);
@@ -2173,6 +2245,7 @@ impl PooledCodexDriver {
                 return Ok(());
             }
             p.pending_prompt = None;
+            p.pending_prompt_portfolio_manager = None;
             let interrupt = p.build_turn_interrupt();
             let keep_listener = interrupt.is_none()
                 && !self.dedicated
@@ -2202,6 +2275,62 @@ impl PooledCodexDriver {
         }
         Ok(())
     }
+
+    fn send_prompt_inner(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+        portfolio_manager_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if let Some(session_id) = portfolio_manager_session_id {
+            crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+        }
+        let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+        // Pair admission with close() and exit under the protocol lock so a
+        // Stop racing with an automatic continuation can never transmit after close.
+        anyhow::ensure!(
+            !self.closed.load(Ordering::SeqCst),
+            "Codex session was closed before receiving the prompt."
+        );
+        anyhow::ensure!(
+            self.lease.server.alive.load(Ordering::SeqCst),
+            "Codex exited before receiving the prompt."
+        );
+        p.awaiting_completion = true;
+        let (frame, is_direct_prompt) = if p.pending_thread_req_id.is_some() {
+            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
+            p.pending_prompt_portfolio_manager = portfolio_manager_session_id.map(str::to_string);
+            return Ok(());
+        } else if p.thread_id.is_some() && p.initialized {
+            let f = if p.active_turn_id.is_some() {
+                p.build_turn_steer_with_images(prompt, images)
+                    .ok_or_else(|| anyhow::anyhow!("Codex active turn id unavailable"))?
+            } else {
+                p.build_turn_start_with_images(prompt, images)
+                    .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
+            };
+            (f, true)
+        } else if p.initialized {
+            let f = p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())));
+            p.pending_prompt_portfolio_manager = portfolio_manager_session_id.map(str::to_string);
+            (f, false)
+        } else {
+            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
+            p.pending_prompt_portfolio_manager = portfolio_manager_session_id.map(str::to_string);
+            return Ok(());
+        };
+        if is_direct_prompt {
+            if let Some(session_id) = portfolio_manager_session_id {
+                let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
+                if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_locked(session_id) {
+                    p.awaiting_completion = false;
+                    return Err(err);
+                }
+                return self.lease.server.send_after_init(frame);
+            }
+        }
+        self.lease.server.send_after_init(frame)
+    }
 }
 
 impl StructuredProvider for PooledCodexDriver {
@@ -2222,36 +2351,16 @@ impl StructuredProvider for PooledCodexDriver {
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
-        let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-        // Pair admission with close() and exit under the protocol lock so a
-        // Stop racing with an automatic continuation can never transmit after close.
-        anyhow::ensure!(
-            !self.closed.load(Ordering::SeqCst),
-            "Codex session was closed before receiving the prompt."
-        );
-        anyhow::ensure!(
-            self.lease.server.alive.load(Ordering::SeqCst),
-            "Codex exited before receiving the prompt."
-        );
-        p.awaiting_completion = true;
-        let frame = if p.pending_thread_req_id.is_some() {
-            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
-            return Ok(());
-        } else if p.thread_id.is_some() && p.initialized {
-            if p.active_turn_id.is_some() {
-                p.build_turn_steer_with_images(prompt, images)
-                    .ok_or_else(|| anyhow::anyhow!("Codex active turn id unavailable"))?
-            } else {
-                p.build_turn_start_with_images(prompt, images)
-                    .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
-            }
-        } else if p.initialized {
-            p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())))
-        } else {
-            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
-            return Ok(());
-        };
-        self.lease.server.send_after_init(frame)
+        self.send_prompt_inner(prompt, images, None)
+    }
+
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
+        self.send_prompt_inner(prompt, images, Some(session_id))
     }
 
     fn respond_request(

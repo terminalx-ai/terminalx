@@ -63,6 +63,8 @@ pub(crate) struct TabRecord {
     #[serde(default)]
     pub queued: Vec<PendingMessage>,
     #[serde(default)]
+    pub portfolio_manager_prompts: Vec<u64>,
+    #[serde(default)]
     pub held_queue: held::Queue,
     #[serde(default)]
     pub turn_open: bool,
@@ -267,6 +269,8 @@ pub(crate) struct TailRecord {
 pub(crate) struct EchoRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collaboration_required: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub portfolio_manager_required: bool,
     pub text: String,
     pub image_count: usize,
     pub sent_ms: u64,
@@ -713,6 +717,7 @@ impl SessionManager {
                 },
             }).collect(),
             queued: rt.queued.clone(),
+            portfolio_manager_prompts: rt.portfolio_manager_prompts.iter().copied().collect(),
             held_queue: rt.held_queue.clone(),
             turn_open: rt.turn_open,
             turn_generation: rt.turn_generation,
@@ -790,7 +795,7 @@ impl SessionManager {
                 None => None,
             },
             echoed: p.echoed.iter().map(|echo| EchoRecord {
-                collaboration_required: echo.collaboration_required, text: echo.text.clone(), image_count: echo.image_count, sent_ms: ago(echo.sent_at), typing: echo.typing, submitted: echo.submitted,
+                collaboration_required: echo.collaboration_required, portfolio_manager_required: echo.portfolio_manager_required, text: echo.text.clone(), image_count: echo.image_count, sent_ms: ago(echo.sent_at), typing: echo.typing, submitted: echo.submitted,
                 queued: echo.queued, command: echo.command, seq: echo.seq, overtaken: echo.overtaken, continuation: echo.continuation,
             }).collect(),
             held: p.held.clone(),
@@ -851,6 +856,7 @@ impl SessionManager {
             tool_use_id: ask.tool_use_id.clone(), tool_name: ask.tool_name.clone(), input: ask.input.clone(), suggestions: ask.suggestions.clone(),
         })).collect();
         rt.queued = record.queued;
+        rt.portfolio_manager_prompts = record.portfolio_manager_prompts.into_iter().collect();
         rt.held_queue = record.held_queue;
         rt.turn_open = record.turn_open;
         rt.turn_generation = record.turn_generation;
@@ -939,7 +945,7 @@ impl SessionManager {
             recorded: cli.recorded,
             tail: tail.clone(),
             echoed: cli.echoed.into_iter().map(|echo| ComposerEcho {
-                collaboration_required: echo.collaboration_required, text: echo.text, image_count: echo.image_count, sent_at: back(echo.sent_ms), receipt: None, typing: echo.typing, submitted: echo.submitted,
+                collaboration_required: echo.collaboration_required, portfolio_manager_required: echo.portfolio_manager_required, text: echo.text, image_count: echo.image_count, sent_at: back(echo.sent_ms), receipt: None, typing: echo.typing, submitted: echo.submitted,
                 queued: echo.queued, command: echo.command, seq: echo.seq, overtaken: echo.overtaken, continuation: echo.continuation,
             }).collect(),
             // Not carried over: what lapsed before the handover is not waited on.
@@ -1517,6 +1523,7 @@ done
             status: TabStatus::InProgress,
             pending: Vec::new(),
             queued: Vec::new(),
+            portfolio_manager_prompts: Vec::new(),
             held_queue: Default::default(),
             turn_open: true,
             turn_generation: 3,
@@ -1753,6 +1760,7 @@ sleep 5
                 session_command: None,
             }],
             queued: Vec::new(),
+            portfolio_manager_prompts: Vec::new(),
             held_queue: Default::default(),
             turn_open: true,
             turn_generation: 2,
