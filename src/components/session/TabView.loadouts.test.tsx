@@ -645,6 +645,79 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(pendingHandoff(session.tabs[0].id)).toBeUndefined();
   });
 
+  describe("switching again before the first message", () => {
+    const HELD = "Continue work from the prior TerminalX conversation using the context below.\n\nHISTORY";
+
+    beforeEach(() => {
+      resetPendingHandoffs();
+      setPrefs({ favourites: [], favouritesMigrated: true });
+      addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+      addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+      holdHandoff(session.tabs[0].id, HELD);
+    });
+
+    const renderTab = () => render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+
+    it("hands the held history to the next agent before the waiting tab is closed", async () => {
+      let heldAtRemoval: string | undefined;
+      historyInvoke({
+        load_tab_events: () => [],
+        add_tab: newCodexTab,
+        remove_tab: () => {
+          heldAtRemoval = pendingHandoff("tab-codex");
+          return null;
+        },
+      });
+      renderTab();
+      await waitFor(() => expect(document.querySelector("[data-composer]")).toBeTruthy());
+
+      fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("remove_tab", { sessionId: session.id, tabId: session.tabs[0].id }));
+      expect(heldAtRemoval).toBe(HELD);
+      expect(pendingHandoff("tab-codex")).toBe(HELD);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("send_message", expect.anything());
+    });
+
+    it("hands on the held history, not the command, when only a command was sent", async () => {
+      historyInvoke({
+        load_tab_events: () => [
+          { id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", payload: { type: "user_message", text: "/compact", queued: false } },
+        ],
+        add_tab: newCodexTab,
+      });
+      renderTab();
+      await screen.findByText("/compact");
+
+      fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+      await waitFor(() => expect(pendingHandoff("tab-codex")).toBeTruthy());
+      expect(pendingHandoff("tab-codex")).toBe(HELD);
+      // The tab the command ran in stays, and still has its own history to send.
+      expect(mocks.invoke).not.toHaveBeenCalledWith("remove_tab", expect.anything());
+      expect(pendingHandoff(session.tabs[0].id)).toBe(HELD);
+    });
+
+    it("reads the chat again once the message carrying the held history is in it", async () => {
+      historyInvoke({
+        load_tab_events: () => [
+          { id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", payload: { type: "user_message", text: HELD, queued: false } },
+          { id: "ev-2", seq: 2, ts: "2026-12-01T10:00:01.000Z", sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", payload: { type: "assistant_text", text: "Picking it up." } },
+        ],
+        add_tab: newCodexTab,
+      });
+      renderTab();
+      await screen.findByText("Picking it up.");
+
+      fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+      await waitFor(() => expect(pendingHandoff("tab-codex")).toBeTruthy());
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_continuation", { sessionId: session.id, tabId: session.tabs[0].id });
+      expect(pendingHandoff("tab-codex")).not.toBe(HELD);
+    });
+  });
+
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {
     setPrefs({ favourites: [], favouritesMigrated: true });
     addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
