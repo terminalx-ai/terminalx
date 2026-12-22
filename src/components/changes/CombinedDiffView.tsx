@@ -329,12 +329,14 @@ export function CombinedDiffView({
 
   const semanticActivated = reviewViewMode === "guide" || bugCatcherOpen;
   const effectiveSemanticReport = externalSemanticReport ?? loadedSemanticReport;
+  const semanticPending = semanticLoading || (loadingContents && !effectiveSemanticReport);
 
+  // Null until every file's text is read: the hashes change as each one arrives, and each change would analyze again.
   const semanticFingerprint = useMemo(() => {
-    if (!semanticActivated || externalSemanticReport !== undefined) return null;
+    if (!semanticActivated || externalSemanticReport !== undefined || loadingContents) return null;
     const filesKey = model.files.map((f) => `${f.path}:${f.contentHash}`).join(",");
     return `${localWorkspaceDir ?? ""}|${base ?? ""}|${head ?? ""}|${filesKey}|${semanticRetrySeq}`;
-  }, [semanticActivated, externalSemanticReport, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
+  }, [semanticActivated, externalSemanticReport, loadingContents, model.files, localWorkspaceDir, base, head, semanticRetrySeq]);
 
   // Lazily invoke semantic diff analysis ONLY after the user switches to Guide View or opens Bug Catcher.
   useEffect(() => {
@@ -986,7 +988,7 @@ export function CombinedDiffView({
             report={effectiveSemanticReport}
             viewMode="guide"
             hideModeToggle
-            loading={semanticLoading}
+            loading={semanticPending}
             error={semanticError}
             onRetry={() => {
               lastAnalyzedKeyRef.current = null;
@@ -1107,7 +1109,7 @@ export function CombinedDiffView({
             workspaceDir={localWorkspaceDir}
             workspacePath={localWorkspaceDir}
             dispatchedIds={dispatchedFindingIds}
-            loading={semanticLoading}
+            loading={semanticPending}
             error={semanticError}
             onRetry={() => {
               lastAnalyzedKeyRef.current = null;

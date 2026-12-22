@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn();
@@ -1056,6 +1056,10 @@ describe("CombinedDiffView semantic review integration", () => {
       "inline-comment-pr-fnd-crit-1",
     )) as HTMLButtonElement;
     expect(commentBtn.disabled).toBe(false);
+    // Analyzed once, after the files' text was read: a second run would replace the guide under the reader.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(invokeMock.mock.calls.filter(([command]) => command === "semantic_review_analyze_diff")).toHaveLength(1);
+    expect(commentBtn.isConnected).toBe(true);
 
     fireEvent.click(commentBtn);
     fireEvent.click(screen.getByTestId("inline-pr-submit-fnd-crit-1"));
