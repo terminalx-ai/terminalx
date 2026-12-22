@@ -2585,7 +2585,7 @@ export function TabView({
               variant="ghost"
               disabled={fencedForHandoff}
               onClick={() => setDeviceHandoffOpen(true)}
-              className="h-6 gap-1.5 text-2xs text-muted-foreground hover:text-foreground"
+              className="h-6 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
               data-testid="tab-continue-on-device"
             >
               <ArrowLeftRight className="size-3" aria-hidden />
