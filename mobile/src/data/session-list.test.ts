@@ -1,3 +1,4 @@
+import needsPersonCases from "../../../packages/portable/src/pipelineNeedsPersonCases.json";
 import { describe, expect, it } from "vitest";
 import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusTab } from "@terminalx/portable/sessionStatus";
 import type { SessionSummary } from "./host-api";
@@ -493,5 +494,28 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     });
     expect(one(unreadSwarm).unread).toBe(true);
     expect(liveStatusOf(unreadSwarm)).toBe("unread");
+  });
+});
+
+describe("a session with an Autopilot pipeline", () => {
+  const finished = (pipeline?: SessionSummary["pipeline"]) => session("run", { tabs: [{ id: "t", harness: "claude", status: "completed" }], pipeline });
+
+  it.each(needsPersonCases)("$name: the filters and groups agree with the desktop", ({ pipeline, needsPerson }) => {
+    const row = one(finished(pipeline));
+    const working = pipeline.state === "working" || pipeline.state === "waiting";
+    expect(row.needsYou).toBe(needsPerson);
+    expect(row.liveStatus).toBe(needsPerson ? "needs_attention" : working ? "running" : "unread");
+    expect(filterCounts([row])).toEqual({ all: 1, needs: needsPerson ? 1 : 0, working: working ? 1 : 0 });
+  });
+
+  it("reads what the run is at, and an agent's own question before it", () => {
+    expect(one(finished({ state: "needsYou", stage: "merge", reason: { kind: "checksFailed" }, pr: { number: 427, url: "https://github.com/orchard/web/pull/427" } })).status).toMatchObject({ words: "Needs you · PR #427", mark: "failed" });
+    expect(one(finished({ state: "needsYou", reason: { kind: "pullRequestClosed" } })).status).toMatchObject({ words: "Pull request closed", mark: "idle" });
+    const asks = reported("asks", [{ status: "waiting", activity: "needs_answer" }], {}, { pipeline: { state: "working", stage: "work" } });
+    expect(one(asks)).toMatchObject({ needsYou: true, liveStatus: "needs_attention", status: { words: "Needs your answer", mark: "answer" } });
+  });
+
+  it("changes nothing for a computer that sends no pipeline", () => {
+    expect(one(finished())).toMatchObject({ needsYou: false, liveStatus: "unread" });
   });
 });
