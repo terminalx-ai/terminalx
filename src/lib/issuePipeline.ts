@@ -348,12 +348,18 @@ function trialDecision(pipeline: IssuePipeline): PipelineTrialDecision | null {
   return known.reduce<PipelineTrialDecision | null>((last, value) => (!last || Date.parse(value.at) >= Date.parse(last.at) ? value : last), null);
 }
 
+/** Said by the chip and the checks beside it, so a card's sentence and Trial's start at what is left for the reader. */
+const PASSED_LEAD = "Reviewed, checks passed. ";
+
 /** "Trial: would have merged 651103df09.", or why it would have waited; null for a run with no such record. */
 export function trialLine(pipeline: IssuePipeline): string | null {
   const decision = trialDecision(pipeline);
   if (!decision) return null;
   if (decision.would === "merge") return `Trial: would have merged ${decision.commit.slice(0, 10)}.`;
-  return decision.reason?.text ? `Trial: would have waited for you: ${decision.reason.text}` : "Trial: would have waited for you.";
+  // The engine's own sentence: its lead is said beside it already, and one that ends in GitHub's or a command's words may have no full stop.
+  const text = decision.reason?.text.trim() ?? "";
+  const why = text.startsWith(PASSED_LEAD) ? text.slice(PASSED_LEAD.length) : text;
+  return `Trial: would have waited for you.${why && ` ${why}${/[.!?…]$/.test(why) ? "" : "."}`}`;
 }
 
 const TRIAL_OUTCOME: Record<string, string> = {
@@ -385,9 +391,6 @@ export function trialSummary(pipelines: readonly IssuePipeline[], projectPath: s
 }
 
 // ---- a pipeline on its session's card and in lists of sessions
-
-/** Said by the chip and the checks beside it, so the card's sentence starts at what is left for the reader. */
-const PASSED_LEAD = "Reviewed, checks passed. ";
 
 /** The one sentence a card has room for. What the author said comes at the end of its stop's note, where two lines would cut it off, so it stands alone. */
 function cardNote(pipeline: IssuePipeline): string | null {
