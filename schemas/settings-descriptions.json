@@ -139,6 +139,7 @@
   "preferences.optionAsMeta": "On a Mac, Option in a terminal works as Meta, for the shell's Option-B and Option-F. Off, Option types the characters your keyboard layout puts on it, such as @, [ or | on many European layouts.",
   "preferences.organizationDisplay": "Local is always shown. These display preferences are saved on this desktop. Showing or switching organizations never wakes a workspace.",
   "preferences.promptMap": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
+  "preferences.readyToMergeNotifications": "When Autopilot has a pull request ready for you to merge.",
   "preferences.renameSessionWithBranch": "Also update an unpinned session title when its placeholder branch is automatically named.",
   "preferences.restartToUpdateWhenIdle": "Install a downloaded update once no tab is working or holding a queued message.",
   "preferences.richComposer": "Show file mentions, slash commands, skills and linked folders as inline chips in the composer. Off uses a plain text box.",
