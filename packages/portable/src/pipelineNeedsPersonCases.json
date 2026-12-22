@@ -1,0 +1,14 @@
+[
+  { "name": "working", "pipeline": { "state": "working" }, "needsPerson": false },
+  { "name": "waiting for checks or GitHub", "pipeline": { "state": "waiting" }, "needsPerson": false },
+  { "name": "ready to merge", "pipeline": { "state": "readyToMerge" }, "needsPerson": true },
+  { "name": "ready to merge, automatic merge off", "pipeline": { "state": "readyToMerge", "reason": { "kind": "autoMergeOff" } }, "needsPerson": true },
+  { "name": "ready to merge, a protected change", "pipeline": { "state": "readyToMerge", "reason": { "kind": "protectedCategory" } }, "needsPerson": true },
+  { "name": "needs you, no reason given", "pipeline": { "state": "needsYou" }, "needsPerson": true },
+  { "name": "needs you, a check failed", "pipeline": { "state": "needsYou", "reason": { "kind": "checksFailed" } }, "needsPerson": true },
+  { "name": "needs you, a step failed", "pipeline": { "state": "needsYou", "reason": { "kind": "failed" } }, "needsPerson": true },
+  { "name": "pull request closed without merging", "pipeline": { "state": "needsYou", "reason": { "kind": "pullRequestClosed" } }, "needsPerson": false },
+  { "name": "merged", "pipeline": { "state": "merged" }, "needsPerson": false },
+  { "name": "stopped by a person", "pipeline": { "state": "stopped" }, "needsPerson": false },
+  { "name": "a state this build does not know", "pipeline": { "state": "somethingNewer" }, "needsPerson": false }
+]

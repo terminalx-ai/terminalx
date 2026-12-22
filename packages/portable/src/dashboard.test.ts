@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { dashboardPreferences, DEFAULT_DASHBOARD_PREFERENCES, filterSessions, nextDashboardSort, NO_FILTERS, sortDashboardRows, TABLE_COLUMNS, tableColumns, toggleTableColumn, WHERE_COLUMN, type DashboardSession, type DashboardTableRow } from "./dashboard";
+import { pipelineGroup, type PipelineFacts } from "./pipelineSummary";
+import { dashboardPreferences, DEFAULT_DASHBOARD_PREFERENCES, filterSessions, isUnread, nextDashboardSort, NO_FILTERS, sessionColumn, sortDashboardRows, TABLE_COLUMNS, tableColumns, toggleTableColumn, WHERE_COLUMN, type ColumnId, type DashboardSession, type DashboardTableRow, type SessionActivityInput } from "./dashboard";
 
 const row = (id: string, patch: Partial<DashboardTableRow> = {}): DashboardTableRow => ({
   id, status: "Needs you", name: "Task 2", project: "Api", where: "Cloud", branch: "feature/2", agent: "Claude", pr: 2, changes: 9, owner: "Amy",
@@ -88,5 +89,48 @@ describe("the Where column (PRO-346)", () => {
     expect(toggleTableColumn(allButWhere, "where", tableColumns(true))).toEqual(allButWhere);
     // Where hidden too still leaves Name, as Where is not always offered.
     expect(dashboardPreferences({ hiddenColumns: [...allButWhere, "where"] }).hiddenColumns).not.toContain("name");
+  });
+});
+
+describe("a session's column with an Autopilot pipeline", () => {
+  const TABS = {
+    waiting: { tabs: [{ harness: "claude", status: "waiting" }] },
+    running: { tabs: [{ harness: "claude", status: "in_progress" }] },
+    background: { tabs: [{ harness: "claude", status: "completed" }], rowStatus: { tabs: [{ activity: "background" }] } },
+    finished: { tabs: [{ harness: "claude", status: "completed" }] },
+    read: { tabs: [{ harness: "claude", status: "idle" }], hasMessages: true },
+    empty: { tabs: [{ harness: "claude", status: "idle" }] },
+  } satisfies Record<string, SessionActivityInput>;
+  const TODAY = { waiting: "needs", running: "working", background: "working", finished: "done", read: "done", empty: "not-started" } as const;
+  const all = <T,>(column: T) => ({ waiting: "needs" as const, running: column, background: column, finished: column, read: column, empty: column });
+  const EXPECTED: [string, PipelineFacts | null, Record<keyof typeof TABS, ColumnId>][] = [
+    ["no pipeline", null, TODAY],
+    ["working", { state: "working" }, all("working")],
+    ["waiting", { state: "waiting" }, all("working")],
+    ["readyToMerge", { state: "readyToMerge", reason: { kind: "autoMergeOff" } }, all("needs")],
+    ["needsYou", { state: "needsYou", reason: { kind: "checksFailed" } }, all("needs")],
+    ["needsYou, no reason", { state: "needsYou" }, all("needs")],
+    ["needsYou, pull request closed", { state: "needsYou", reason: { kind: "pullRequestClosed" } }, TODAY],
+    ["merged", { state: "merged" }, TODAY],
+    ["stopped", { state: "stopped" }, TODAY],
+    ["a state this build does not know", { state: "somethingNewer" }, TODAY],
+  ];
+  const PAIRS = EXPECTED.flatMap(([name, pipeline, columns]) => (Object.keys(TABS) as (keyof typeof TABS)[]).map((tab) => ({ name, tab, pipeline, column: columns[tab] })));
+
+  it.each(PAIRS)("$name with a $tab tab is in $column", ({ tab, pipeline, column }) => {
+    const session: SessionActivityInput = TABS[tab];
+    expect(sessionColumn(pipeline ? { ...session, pipeline: { group: pipelineGroup(pipeline) } } : session)).toBe(column);
+  });
+
+  it("leaves an unread answer unread wherever the pipeline puts the session", () => {
+    for (const group of ["needs", "working", null] as const) {
+      expect(isUnread({ ...TABS.finished, pipeline: { group } })).toBe(true);
+      expect(isUnread({ ...TABS.read, pipeline: { group } })).toBe(false);
+    }
+  });
+
+  it("sorts a run that waits for a person with Needs you, before a pull request that is merely ready", () => {
+    const rows = [row("github", { status: "Ready to merge · PR #1" }), row("run", { status: "Ready to merge · PR #2", needsPerson: true }), row("busy", { status: "Addressing findings · PR #3" }), row("asks", { status: "Needs approval" })];
+    expect(sortDashboardRows(rows, { column: "status", direction: "asc" }).map((r) => r.id)).toEqual(["asks", "run", "busy", "github"]);
   });
 });

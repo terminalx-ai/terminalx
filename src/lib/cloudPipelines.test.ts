@@ -284,6 +284,20 @@ describe("merging a cloud workspace's pull request from this computer", () => {
     expect(again.calls).toEqual(["list"]);
   });
 
+  it("shows a pull request already merged elsewhere as merged at once, and has a sleeping runtime look when it wakes", async () => {
+    await connect(runtime());
+    mocks.invoke.mockImplementation(async (command: string) => (command === "issue_pipeline_merge_cloud" ? { outcome: "alreadyMerged", commit: C1 } : undefined));
+    expect(await mergeCloudPipeline(shown()!, SETTINGS)).toBeNull();
+    expect(shown()).toMatchObject({ state: "merged", merged: { commit: C1, by: "elsewhere" }, note: "Merged outside this pipeline: pull request #7 at 1111111111 into main." });
+    const woken = runtime();
+    woken.listed = [raw({ state: "merged", merged: { commit: C1, by: "elsewhere" } })];
+    await connect(woken);
+    expect(woken.calls).toEqual(["act:refresh", "list"]);
+    const again = runtime();
+    await connect(again);
+    expect(again.calls).toEqual(["list"]);
+  });
+
   it("says why nothing was merged, and has the runtime look again", async () => {
     const fake = runtime();
     await connect(fake);

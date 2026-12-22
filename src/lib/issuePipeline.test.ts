@@ -20,7 +20,8 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("@/lib/api", () => ({ issuePipelines: { list, start, setAutoMerge, act } }));
-vi.mock("@/lib/notify", () => ({ notePipelineState }));
+const { notePipelinesWaiting } = vi.hoisted(() => ({ notePipelinesWaiting: vi.fn() }));
+vi.mock("@/lib/notify", () => ({ notePipelineState, notePipelinesWaiting }));
 
 const C1 = "1111111111111111111111111111111111111111";
 
@@ -353,7 +354,7 @@ describe("what the window knows of the pipelines", () => {
     const again = pipeline({ state: "needsYou", reason: { kind: "authorNotDone", detail: "No owner column." } });
     listeners.get("issue_pipeline")!({ payload: again });
     expect(headline()).toBe("Needs you");
-    expect(notePipelineState).toHaveBeenLastCalledWith(again);
+    expect(notePipelineState).toHaveBeenLastCalledWith(again, expect.objectContaining({ id: again.id }));
   });
 
   it("raises a notice when a pipeline comes to rest, not on every line of its record", async () => {
@@ -365,7 +366,7 @@ describe("what the window knows of the pipelines", () => {
     expect(notePipelineState).not.toHaveBeenCalled();
     const ready = pipeline({ stage: "merge", state: "readyToMerge" });
     upsertPipeline(ready);
-    expect(notePipelineState).toHaveBeenCalledExactlyOnceWith(ready);
+    expect(notePipelineState).toHaveBeenCalledExactlyOnceWith(ready, expect.objectContaining({ id: ready.id }));
     expect(getIssuePipelines()).toEqual([ready]);
   });
 
@@ -410,7 +411,7 @@ describe("after a gap in the live connection", () => {
     expect(p2.note).toBe("announced");
     expect(p3.note).toBe("started meanwhile");
     expect(notePipelineState).toHaveBeenCalledOnce();
-    expect(notePipelineState).toHaveBeenCalledWith(expect.objectContaining({ id: "p1", state: "readyToMerge" }));
+    expect(notePipelineState).toHaveBeenCalledWith(expect.objectContaining({ id: "p1", state: "readyToMerge" }), expect.objectContaining({ id: "p1" }));
   });
 });
 
@@ -509,5 +510,69 @@ describe("legacy reviewer sessions (PRO-331)", () => {
     expect(legacyReviewerSessions([pipeline({ reviewer: { sessionId: "elsewhere", tabId: "t" } })], sessions).size).toBe(0);
     expect(legacyReviewerSessions([pipeline({ reviewer: { sessionId: "author", tabId: "t2" } })], sessions).size).toBe(0);
     expect(legacyReviewerSessions([pipeline({ reviewer: { sessionId: "gone", tabId: "t" } })], sessions).size).toBe(0);
+  });
+});
+
+describe("a pipeline on its session's card", () => {
+  const check = (name: string, state: string) => ({ name, state, url: null, workflow: null });
+  const checks = (...states: string[]) => ({ commit: C1, checks: states.map((state, index) => check(`c${index}`, state)) as never, required: states.map((_, index) => `c${index}`), limitMinutes: 60 });
+  const marks = (value: { stages: { mark: string }[] }) => value.stages.map(({ mark }) => mark).join(" ");
+
+  it("says what is left for the person at Ready to merge, with the checks counted beside it", async () => {
+    const { pipelineSummary } = await load();
+    const summary = pipelineSummary(pipeline({ stage: "merge", state: "readyToMerge", pr, reason: { kind: "protectedCategory" }, checks: checks("success", "success"), note: "Reviewed, checks passed. A person merges this one: it changes database migrations (db/7.sql)." }));
+    expect(summary).toMatchObject({ group: "needs", headline: { label: "Ready to merge", tone: "add" }, note: "A person merges this one: it changes database migrations (db/7.sql).", pr: { number: 7, state: "open" }, checks: { passed: 2, total: 2, failed: false }, issue: { identifier: "#433" } });
+    expect(marks(summary)).toBe("done done done done ready");
+    // The runtime does not always hold the checks there: then none are counted.
+    expect(pipelineSummary(pipeline({ stage: "merge", state: "readyToMerge", pr })).checks).toBeNull();
+  });
+
+  it("names a failed required check, and any other stop as Needs you, at the stage it stopped", async () => {
+    const { pipelineSummary } = await load();
+    const failed = pipelineSummary(pipeline({ stage: "merge", state: "needsYou", pr, reason: { kind: "checksFailed", names: ["c1"] }, checks: checks("success", "failure"), note: "A check failed on the reviewed commit: c1." }));
+    expect(failed).toMatchObject({ group: "needs", headline: { label: "A required check failed", tone: "failed" }, note: "A check failed on the reviewed commit: c1.", checks: { passed: 1, total: 2, failed: true } });
+    expect(marks(failed)).toBe("done done done done failed");
+    const asked = pipelineSummary(pipeline({ stage: "work", state: "needsYou", reason: { kind: "authorNotDone", detail: "Which deliveries?" }, note: "The author session has not reported the work done. Which deliveries?" }));
+    expect(asked).toMatchObject({ note: "Which deliveries?", group: "needs", headline: { label: "Needs you", tone: "warning" }, pr: null, checks: null });
+    expect(marks(asked)).toBe("attention pending pending pending pending");
+  });
+
+  it("shows a closed pull request as an ending, not a request", async () => {
+    const { pipelineSummary } = await load();
+    const closed = pipelineSummary(pipeline({ stage: "merge", state: "needsYou", pr, reason: { kind: "pullRequestClosed" }, note: "The pull request was closed without merging." }));
+    expect(closed).toMatchObject({ group: null, headline: { label: "Pull request closed", tone: "faint" }, pr: { state: "closed" }, note: "The pull request was closed without merging." });
+    expect(marks(closed)).toBe("done done done done stopped");
+  });
+
+  it("keeps five parts while conflicts are resolved, and fills them all once merged", async () => {
+    const { pipelineSummary } = await load();
+    const resolving = pipelineSummary(pipeline({ stage: "resolve", state: "working", pr }));
+    expect(resolving).toMatchObject({ group: "working", headline: { label: "Resolving conflicts", tone: "info" } });
+    expect(marks(resolving)).toBe("done done done done current");
+    const merged = pipelineSummary(pipeline({ stage: "merge", state: "merged", pr, checks: checks("success") }));
+    expect(merged).toMatchObject({ group: null, headline: { label: "Merged", tone: "merged" }, pr: { state: "merged" }, checks: null });
+    expect(marks(merged)).toBe("done done done done done");
+  });
+
+  it("goes to the author's session only, the newest of several", async () => {
+    const { sessionPipelines, withPipelines } = await load();
+    const list = [pipeline({ state: "readyToMerge", stage: "merge", reviewer: { sessionId: "reviewer", tabId: "r" } }), pipeline({ id: "p2", state: "merged", stage: "merge", created: "2026-10-13T10:00:00.000Z" })];
+    const byId = sessionPipelines(list);
+    expect([...byId.keys()]).toEqual(["author"]);
+    expect(byId.get("author")?.headline.label).toBe("Merged");
+    expect(sessionPipelines(list)).toBe(byId);
+    const sessions = [{ id: "author" }, { id: "reviewer" }];
+    const given = withPipelines(sessions, byId);
+    expect(given[0].pipeline?.headline.label).toBe("Merged");
+    expect(given[1]).toBe(sessions[1]);
+  });
+
+  it("tells the dock badge which sessions wait, once the list is read and as it changes", async () => {
+    list.mockResolvedValue([pipeline({ stage: "merge", state: "readyToMerge" })]);
+    const { bootIssuePipelines } = await load();
+    await bootIssuePipelines();
+    expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual(["author"]);
+    listeners.get("issue_pipeline")!({ payload: pipeline({ stage: "merge", state: "merged" }) });
+    expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([]);
   });
 });

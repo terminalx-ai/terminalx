@@ -232,7 +232,7 @@ vi.mock("@/lib/pairing", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn() }));
+vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn(), notePipelinesWaiting: vi.fn() }));
 vi.mock("@/lib/tabViews", () => ({ subscribeTabPty: vi.fn() }));
 vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: () => null,

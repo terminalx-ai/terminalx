@@ -126,7 +126,8 @@
   --surface-terminal: oklch(0.13 0 0);
   --surface-thumb: color-mix(in oklab, var(--surface-card) 70%, white 30%);
   --shadow-surface: none;
-  --shadow-card: none;
+  /* An empty shadow, not `none`: `none` in a list of shadows voids the whole list, a card's focus ring with it. */
+  --shadow-card: 0 0 #0000;
   --shadow-button: 0 1px 4px oklch(0 0 0 / 40%);
   --vibrancy-alpha: 80%;
   --scrollbar-thumb: rgb(255 255 255 / 0.20);

@@ -354,3 +354,33 @@ it("renders a single owner filter without duplicate By Anyone controls and yield
     dialog.remove();
   }
 });
+
+it("moves a session with its Autopilot run through the columns, the rail's counts and the table alike", async () => {
+  const { upsertPipeline } = await import("@/lib/issuePipeline");
+  const finished = session("Roles table", { id: "author" });
+  state.sessions = [{ ...finished, tabs: [{ ...finished.tabs[0], status: "completed" }] }, session("Plain chat")];
+  const open = vi.fn();
+  render(<div><AppDestinations onOpenHome={open} onNewSession={open} onSearch={open} onOpenIssues={open} onOpenAgents={open} onOpenAutomations={open} /><AgentDashboard /></div>);
+  const run = (patch: object) => act(() => upsertPipeline({
+    id: "p1", projectPath: "/api", issue: null, branch: "roles", author: { sessionId: "author", tabId: "t" }, autoMerge: false, stopped: false, stage: "merge", state: "working", round: 1, maxRounds: 3,
+    pr: { number: 433, url: "https://github.com/orchard/api/pull/433", base: "main" }, securityAreas: [], events: [], created: at, modified: at, ...patch }));
+  const COLUMNS = ["Needs you", "Working", "Done", "Not started"];
+  const agree = (column: string) => {
+    expect(within(screen.getByRole("region", { name: column })).getByText("Roles table")).toBeTruthy();
+    const counts = COLUMNS.map((name) => `${screen.getByRole("region", { name }).querySelector("header span:last-child")!.textContent} ${name.toLowerCase()}`);
+    expect(screen.getByRole("button", { name: `Overview, ${counts.join(", ")}` })).toBeTruthy();
+  };
+  agree("Done");
+  run({});
+  agree("Working");
+  run({ state: "readyToMerge" });
+  agree("Needs you");
+  await showView("Table");
+  const table = within(screen.getByRole("table", { name: "Sessions" }));
+  expect(table.getByText("Ready to merge · PR #433")).toBeTruthy();
+  fireEvent.click(table.getByRole("button", { name: "Status" }));
+  expect(rowNames()).toEqual(["Roles table", "Plain chat"]);
+  await showView("Board");
+  run({ state: "merged" });
+  agree("Done");
+});

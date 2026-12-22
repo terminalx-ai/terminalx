@@ -13,7 +13,7 @@ import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { lookAtCloudPipeline } from "@/lib/cloudPipelines";
 import { sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, countOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, type PipelineChecksView, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, checksHeadline, countOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineResolveConflicts, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -121,12 +121,6 @@ function useNow(ticking: boolean): number {
     return () => window.clearInterval(timer);
   }, [ticking]);
   return now;
-}
-
-/** The headline while the merge waits on checks or stopped on one: what the check list adds to the pipeline's own. */
-function checksHeadline(view: PipelineChecksView | null): { label: string; tone: PipelineTone } | undefined {
-  if (view?.outcome !== "failed") return undefined;
-  return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
 }
 
 /**
