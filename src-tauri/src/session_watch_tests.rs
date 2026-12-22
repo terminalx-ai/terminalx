@@ -5701,6 +5701,7 @@ fn a_new_process_does_not_inherit_the_work_of_the_one_before() {
         rt.open_turn();
         rt.agent_worked_in_turn = true;
         rt.open_tool_calls.insert("lost".into());
+        rt.structured_active_subagents.insert("lost".into());
     }
     rig.manager.send(SESSION, TAB, "go on".into(), Vec::new()).unwrap();
     assert!(rig.manager.structured_chat.is_alive(SESSION, TAB));

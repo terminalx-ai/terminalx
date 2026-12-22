@@ -4736,6 +4736,11 @@ impl SessionManager {
             // process exited without a word. They were that process's, not this one's.
             rt.agent_worked_in_turn = false;
             rt.open_tool_calls.clear();
+            // A live agent's workers do go on from one turn to the next.
+            if needs_start && !rt.structured_active_subagents.is_empty() {
+                rt.structured_active_subagents.clear();
+                self.row_prs.clear_background(&rt.key());
+            }
             rt.turn_started_at = Some(ActiveInstant::now());
         }
         drop(rt);
