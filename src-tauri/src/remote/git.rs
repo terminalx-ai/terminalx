@@ -930,6 +930,37 @@ impl WorkspaceGit {
         (found, truncated)
     }
 
+    /// The worktree of this workspace `path` is in, by the name a call gives
+    /// it: a linked worktree inside the workspace's folder, registered with a
+    /// repository that is inside it too. Read from git's own link files, both
+    /// ways, so it costs no process and finds one `repositories` skips.
+    pub(super) fn workspace_worktree_of(&self, path: &Path) -> Option<String> {
+        if self.project {
+            return None;
+        }
+        let root = crate::paths::canonicalize(&self.root).ok()?;
+        let path = crate::paths::canonicalize(path).ok()?;
+        let top = path.ancestors().take_while(|dir| *dir != root && dir.starts_with(&root)).find(|dir| dir.join(".git").exists())?;
+        // The worktree says which registration is its own...
+        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let registration = crate::paths::canonicalize(top.join(link.trim().strip_prefix("gitdir:")?.trim())).ok()?;
+        // ...the registration names the worktree back, and sits in a repository of this workspace.
+        let back = std::fs::read_to_string(registration.join("gitdir")).ok()?;
+        let named = crate::paths::canonicalize(registration.join(back.trim())).ok()?;
+        let registered = registration.parent().and_then(Path::file_name).is_some_and(|dir| dir == "worktrees") && registration.starts_with(&root);
+        if !registered || named != crate::paths::canonicalize(top.join(".git")).ok()? {
+            return None;
+        }
+        let relative = top.strip_prefix(&root).ok()?;
+        Some(relative.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// Whether `name` is exactly one of this workspace's worktrees
+    /// ([`Self::workspace_worktree_of`]), not a folder in one or a path to one.
+    fn is_workspace_worktree(&self, name: &str) -> bool {
+        self.workspace_worktree_of(&self.root.join(name)).as_deref() == Some(name)
+    }
+
     /// A machine project: its checkout, then each of its worktrees. The ones
     /// outside its folder are also the only absolute paths `fs/1` takes for it.
     fn project_repositories(&self) -> Vec<String> {
@@ -1048,7 +1079,14 @@ impl WorkspaceGit {
         let (names, truncated) = if self.project {
             self.listed_project_repositories(params["preferredRepo"].as_str())
         } else {
-            self.repositories()
+            let (mut names, truncated) = self.repositories();
+            // A session's own worktree, for a client that asks for it.
+            if let Some(preferred) = params["preferredRepo"].as_str().filter(|name| !names.iter().any(|known| known == name)) {
+                if self.is_workspace_worktree(preferred) {
+                    names.push(preferred.to_string());
+                }
+            }
+            (names, truncated)
         };
         let repositories: Vec<Value> = names
             .iter()
@@ -1105,9 +1143,10 @@ impl WorkspaceGit {
             Some(Value::String(name)) => {
                 let name = if name.is_empty() { "." } else { name.trim_end_matches('/') };
                 names
-                    .iter()
-                    .find(|known| known.as_str() == name)
-                    .and_then(|known| self.machine_repo(known))
+                    .into_iter()
+                    .find(|known| known == name)
+                    .or_else(|| self.is_workspace_worktree(name).then(|| name.to_string()))
+                    .and_then(|known| self.machine_repo(&known))
                     .ok_or_else(|| RpcError::not_found(format!("{name} is not a repository in this workspace")))
             }
             Some(_) => Err(RpcError::invalid("repo must be a string")),

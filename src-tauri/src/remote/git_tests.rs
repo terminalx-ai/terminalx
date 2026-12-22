@@ -2641,3 +2641,68 @@ fn remote_git_batch_7() {
     oversized_file_contents_keep_actual_revision_byte_sizes();
     mention_lookups_read_the_workspaces_pull_requests_with_its_gh();
 }
+
+#[test]
+fn a_workspace_serves_the_worktree_a_session_runs_in_by_name() {
+    let f = fixture();
+    let remote = f.remote("origin");
+    f.clone(&remote, ".");
+    let own = ".raccoon/worktrees/fix-build";
+    // As the app leaves it: its worktrees' folder is no change of the checkout it is in.
+    std::fs::write(f.root.join(".git/info/exclude"), "/.raccoon/worktrees/\n").unwrap();
+    git(&f.root, &["worktree", "add", "-q", "-b", "fix-build", own]);
+    std::fs::write(f.root.join(own).join("new.txt"), "x").unwrap();
+    let names = |params: Value| -> Vec<String> {
+        f.call("git.repositories", params).unwrap()["repositories"].as_array().unwrap().iter().map(|repo| repo["repo"].as_str().unwrap().to_owned()).collect()
+    };
+
+    // Not listed unasked, as before; listed for the session that names it.
+    assert_eq!(names(json!({})), ["."]);
+    assert_eq!(names(json!({ "preferredRepo": own })), [".", own]);
+    let status = f.call("git.status", json!({ "repo": own })).unwrap();
+    assert_eq!(status["branch"], "fix-build");
+    assert_eq!(status["files"][0]["path"], "new.txt");
+    // The workspace's own checkout is not touched by it.
+    assert_eq!(f.call("git.status", json!({ "repo": "." })).unwrap()["files"], json!([]));
+
+    // A session in a folder of the worktree is in that worktree; one in the
+    // workspace's folder is in none.
+    std::fs::create_dir_all(f.root.join(own).join("src")).unwrap();
+    assert_eq!(f.git.workspace_worktree_of(&f.root.join(own).join("src")).as_deref(), Some(own));
+    assert_eq!(f.git.workspace_worktree_of(&f.root), None);
+
+    // Its repository may be in a folder the listing skips.
+    f.clone(&remote, "vendor/app");
+    git(&f.root.join("vendor/app"), &["worktree", "add", "-q", "-b", "deep", ".raccoon/worktrees/deep"]);
+    let deep = "vendor/app/.raccoon/worktrees/deep";
+    assert_eq!(f.git.workspace_worktree_of(&f.root.join(deep)).as_deref(), Some(deep));
+    assert_eq!(f.call("git.status", json!({ "repo": deep })).unwrap()["branch"], "deep");
+}
+
+#[test]
+fn a_workspace_serves_no_folder_that_is_not_its_own_registered_worktree() {
+    let f = fixture();
+    let remote = f.remote("origin");
+    f.clone(&remote, ".");
+    // A worktree of its repository, but outside the workspace.
+    git(&f.root, &["worktree", "add", "-q", "-b", "outside", "../outside"]);
+    // Another repository, where session worktrees live but registered nowhere.
+    f.clone(&remote, ".raccoon/worktrees/stranger");
+    for name in ["../outside", ".raccoon/worktrees/stranger", ".raccoon/worktrees", ".raccoon/worktrees/../../../outside", ".git"] {
+        assert_eq!(f.code("git.status", json!({ "repo": name })), "not_found", "{name}");
+        let listed = f.call("git.repositories", json!({ "preferredRepo": name })).unwrap();
+        assert_eq!(listed["repositories"].as_array().unwrap().len(), 1, "{name}: {listed}");
+    }
+    assert_eq!(f.git.workspace_worktree_of(&f.base.join("outside")), None);
+    assert_eq!(f.git.workspace_worktree_of(&f.root.join(".raccoon/worktrees/stranger")), None);
+
+    // A folder that says it is a worktree of a repository outside, or one no
+    // repository registered, is neither.
+    let forged = f.root.join(".raccoon/worktrees/forged");
+    std::fs::create_dir_all(&forged).unwrap();
+    for target in [f.base.join("outside/.git"), f.root.join(".git"), f.root.join(".git/worktrees/outside")] {
+        std::fs::write(forged.join(".git"), format!("gitdir: {}\n", target.display())).unwrap();
+        assert_eq!(f.git.workspace_worktree_of(&forged), None, "{}", target.display());
+        assert_eq!(f.code("git.status", json!({ "repo": ".raccoon/worktrees/forged" })), "not_found");
+    }
+}

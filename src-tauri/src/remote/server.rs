@@ -1084,6 +1084,17 @@ impl WorkspaceRpc {
             fields.insert("fileRoot".into(), json!(file_root));
             fields.insert("fileRepository".into(), json!(repository));
         }
+        // A workspace's session in a worktree of its own: Files and Changes are
+        // that checkout's, not the workspace root's. Null once it is gone; not
+        // said for one kept outside the workspace, whose files are not served.
+        if let (Scope::Workspace { project, .. }, Some(_), Some(fields)) = (&self.scope, &session.worktree_name, value.as_object_mut()) {
+            let gone = session.worktree_removed || !Path::new(&session.cwd).is_dir();
+            let checkout = if gone { None } else { project.git.workspace_worktree_of(Path::new(&session.cwd)) };
+            if gone || checkout.is_some() {
+                fields.insert("fileRoot".into(), json!(checkout));
+                fields.insert("fileRepository".into(), json!(checkout));
+            }
+        }
         if let Some(accounts) = accounts {
             super::machine_session::account_labels(&mut value, session, accounts);
         }

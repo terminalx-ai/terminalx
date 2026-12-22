@@ -464,6 +464,8 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
               ? cloud.connected
                 ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
                 : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
+              : cloud.connected && cloud.checkout === "gone"
+              ? "This session’s worktree is no longer in the workspace."
               : cloud.locked === "deleted"
               ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
               : cloud.locked
@@ -511,7 +513,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         fixBusy={checkFix?.busy}
         machineWorkspace={cloud.machine ? cloud.removableWorkspace : undefined}
         repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
-        readOnlyReason={cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
+        readOnlyReason={cloud.checkout === "unnamed" ? "This is the workspace’s own folder, not this session’s worktree, so it is view only here." : cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
         ports={ports ? () => ports(true) : undefined}
         portsCount={portsCount}
         computer={!!cloudDesktop}
