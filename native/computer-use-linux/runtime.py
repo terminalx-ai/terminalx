@@ -301,6 +301,9 @@ def is_descendant_pid(target_pid, ancestor_pid, max_depth=32):
 
 
 def is_own_app_identity(*, pid=0, names=(), own_app=None):
+    if own_app and bool(own_app.get("allowOwnApp")):
+        return False
+
     normalized_names = [str(value or "").strip().lower() for value in names if str(value or "").strip()]
     target_pid = int(pid or 0)
     target_exe = ""

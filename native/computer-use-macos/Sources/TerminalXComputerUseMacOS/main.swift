@@ -661,7 +661,7 @@ final class Provider {
                     "ocr": false,
                 ],
                 "safety": [
-                    "ownAppProtection": true,
+                    "ownAppProtection": !ownAppAllowedBySetting,
                     "ownWindowsAllowedForTests": ownWindowsAllowedForTests,
                     "ownAppAllowedBySetting": ownAppAllowedBySetting,
                 ],

@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 33] = [
+pub const TOOL_NAMES: [&str; 35] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -43,6 +43,8 @@ pub const TOOL_NAMES: [&str; 33] = [
     "sessions_show",
     "worktrees_list",
     "issues_list",
+    "automations_list",
+    "automations_create",
     "manage_swarm",
     "post_message",
     "read_board",
@@ -72,12 +74,39 @@ pub const TOOL_NAMES: [&str; 33] = [
 /// under its own name, so the app holds it to the rules it holds
 /// `terminalx projects list` and the rest to when a tab's agent runs them.
 /// An argument that is not listed is dropped, not forwarded.
-const LISTING_TOOLS: [(&str, &str, &[&str]); 5] = [
+const LISTING_TOOLS: [(&str, &str, &[&str]); 6] = [
     ("projects_list", "projects.list", &[]),
     ("sessions_list", "sessions.list", &["project", "archived", "quick"]),
     ("sessions_show", "sessions.show", &["session"]),
     ("worktrees_list", "worktrees.list", &["project"]),
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
+    ("automations_list", "automations.list", &["project", "includeDuties"]),
+];
+
+/// Arguments forwarded by in-tab `automations_create` directly to `automations.create`.
+/// Left out on purpose (matching `SESSION_TOOLS`): raw `projectPath` (must name a registered
+/// `project`), `mode` (clamped to the calling tab's effective permission mode), shell `precheck`,
+/// and Autopilot `pipeline` merge switches.
+const AUTOMATION_CREATE_ARGS: &[&str] = &[
+    "name",
+    "enabled",
+    "project",
+    "harness",
+    "agent",
+    "model",
+    "effort",
+    "prompt",
+    "workspace",
+    "sessionId",
+    "reuseSession",
+    "archiveOnComplete",
+    "keepLatestRunVisible",
+    "baseRef",
+    "schedule",
+    "missedRunGraceMinutes",
+    "runTimeoutMinutes",
+    "issueTrigger",
+    "eventTrigger",
 ];
 
 /// Tools that start, prompt, rename or archive sessions. They are offered only
@@ -613,6 +642,55 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "automations_list",
+            "description": "List saved TerminalX automations (scheduled, GitHub issue, Linear issue, Jira issue, or GitHub PR triggers), as `terminalx automations list` does. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "type": "string",
+                        "description": "Only this project's automations: its id, name or folder."
+                    },
+                    "includeDuties": {
+                        "type": "boolean",
+                        "description": "Include bot duties alongside standalone automations (default false)."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "automations_create",
+            "description": "Create a new TerminalX automation through the live app, as `terminalx automations create` does (holds the live write lock, refreshes the UI via `automations_changed`, and clears source seen state so the live scheduler initializes \"Start from now\" PR/event baselines on its next poll). Only a tab in auto or bypass-permissions mode may use it.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name", "prompt"],
+                "properties": {
+                    "name": { "type": "string", "description": "Automation display name." },
+                    "enabled": { "type": "boolean", "description": "Start enabled (default true)." },
+                    "project": { "type": "string", "description": "Registered project id, name, or folder path." },
+                    "harness": { "type": "string", "description": "Agent harness id (e.g. `claude`, `codex`, `opencode`, `gemini`)." },
+                    "agent": { "type": "string", "description": "Alias for `harness`." },
+                    "model": { "type": "string", "description": "Optional model id override." },
+                    "effort": { "type": "string", "description": "Optional reasoning effort." },
+                    "prompt": { "type": "string", "description": "Prompt sent to the agent when the automation runs." },
+                    "workspace": { "type": "string", "enum": ["newWorktree", "session"], "description": "Workspace mode (default `newWorktree`, or `session` when `sessionId` is provided)." },
+                    "sessionId": { "type": "string", "description": "Target session id when `workspace` is `session`." },
+                    "reuseSession": { "type": "boolean", "description": "Reuse the target session across runs (`workspace: session` only)." },
+                    "archiveOnComplete": { "type": "boolean", "description": "Archive each run's session when it completes." },
+                    "keepLatestRunVisible": { "type": "boolean", "description": "Keep the newest completed run's session visible in the sidebar." },
+                    "baseRef": { "type": "string", "description": "Optional git base ref for new worktrees." },
+                    "schedule": { "type": "object", "description": "Schedule object (`kind`: `preset`|`cron`|`once`, `preset`, `cron`, `hour`, `minute`, `weekdays`, `timezone`, `dtstart`). Auto-defaulted when `eventTrigger` or `issueTrigger` is provided." },
+                    "eventTrigger": { "type": "object", "description": "Event trigger (`source`: `{ kind: \"githubPullRequest\"|\"linearIssue\"|\"githubIssue\"|\"jiraIssue\", ... }`, `pollIntervalMinutes`, `maxRunsPerTick`, `maxRunsPerDay`)." },
+                    "issueTrigger": { "type": "object", "description": "GitHub issue search trigger (`provider`: \"github\", `repo`, `query`, `pollIntervalMinutes`, `maxRunsPerTick`, `runOnExisting`, `report`, `maxRunsPerDay`)." },
+                    "missedRunGraceMinutes": { "type": "integer", "minimum": 0, "description": "Grace window in minutes for missed scheduled runs (default 60)." },
+                    "runTimeoutMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Optional per-run timeout in minutes (1–1440)." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "manage_swarm",
             "description": "Manage a live TerminalX swarm: inspect live roster status (`status`), spawn a new worker tab with an assignment brief and optional heterogeneous `agent`/`model`/`effort`/`machine`/`project` (`add`, coordinator only), permanently kill a worker and cancel its active turn (`kill`, coordinator only), publish a validated structured overview (`publish_overview`, coordinator only), rename the swarm (`title`, coordinator only), or switch a member's `model`, `agent`, or `effort` (`model`). Batching guidance: avoid batching `publish_overview` together with multiple large `action='add'` worker briefs in one parallel turn (prefer 1-2 worker spawns per turn) to prevent oversized streaming function-call payloads.",
             "inputSchema": {
@@ -1143,6 +1221,13 @@ fn control_request(name: &str, arguments: Value, caller: Value) -> (String, Valu
         }
         return (command.to_string(), Value::Object(params));
     }
+    if name == "automations_create" {
+        let params: serde_json::Map<String, Value> = given
+            .into_iter()
+            .filter(|(key, _)| AUTOMATION_CREATE_ARGS.contains(&key.as_str()))
+            .collect();
+        return ("automations.create".to_string(), Value::Object(params));
+    }
     let mut params = Value::Object(given);
     params["caller"] = caller;
     (format!("mcp.{name}"), params)
@@ -1271,7 +1356,7 @@ impl ToolExecutor for ControlExecutor {
                 "ask_user_question" => QUESTION_CALL_TIMEOUT,
                 // As `terminalx sessions create --issue` allows: the tracker is read
                 // and a worktree made before the session exists.
-                "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
+                "sessions_create" | "manage_swarm" | "automations_create" => CREATE_CALL_TIMEOUT,
                 "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => MEDIA_CONTROL_TIMEOUT,
                 _ => DEFAULT_CALL_TIMEOUT,
             };
@@ -1919,28 +2004,30 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "sessions_show", "arguments": {"session": "0198"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "worktrees_list", "arguments": {}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "issues_list", "arguments": {"project": "terminalx", "provider": "linear"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "automations_list", "arguments": {"project": "terminalx"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "automations_create", "arguments": {"name": "PR Review", "project": "terminalx", "agent": "claude", "prompt": "Review PR"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 38, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -2051,6 +2138,27 @@ mod tests {
         );
         // Arguments that are not an object are no arguments.
         assert_eq!(sent("projects_list", json!("everything")), ("projects.list".to_string(), json!({})));
+        assert_eq!(
+            sent("automations_list", json!({"project": "api", "includeDuties": true, "extra": 1})),
+            ("automations.list".to_string(), json!({"project": "api", "includeDuties": true})),
+        );
+        assert_eq!(
+            sent(
+                "automations_create",
+                json!({
+                    "name": "PR Review",
+                    "project": "api",
+                    "agent": "claude",
+                    "prompt": "Review PR",
+                    "mode": "bypassPermissions",
+                    "projectPath": "/etc",
+                    "precheck": {"command": "id"},
+                    "pipeline": {"autoMerge": true},
+                    "bogus": true
+                })
+            ),
+            ("automations.create".to_string(), json!({"name": "PR Review", "project": "api", "agent": "claude", "prompt": "Review PR"})),
+        );
     }
 
     #[test]
