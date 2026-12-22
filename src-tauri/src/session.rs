@@ -1543,6 +1543,10 @@ pub struct TabRuntime {
     /// shared guest, or bot) touches this tab, preventing an in-flight desktop prompt
     /// delivery from restoring `turn_local_owner_generation` after a concurrent invalidation.
     non_local_input_rev: u64,
+    /// Monotonic counter incremented under the runtime lock on every `stop_with`,
+    /// fencing in-flight foreground startups, prewarms, and queued dispatches even
+    /// after `stop_with` finishes and resets `rt.stopping = false`.
+    stop_rev: u64,
     /// Ephemeral lent grant ID (`auth-relay/1`) bound to this tab's running agent so
     /// revocation, replacement, or expiry retires live processes and blocks further prompts.
     lent_grant_id: Option<String>,
@@ -2168,6 +2172,9 @@ struct PromptDelivery {
     /// Display text and archived attachments to preserve if waiting on an
     /// occupied CLI input box times out and moves the prompt to `held_queue`.
     held_fallback: Option<(String, Vec<ImageRef>, Vec<FileRef>)>,
+    /// Optional automatic-continuation fencing tuple `(session_id, tab_id, dispatch_id, expected_non_local_rev)`
+    /// checked under `TabRuntime` lock before typing and right before submitting Enter.
+    auto_resume: Option<(String, String, String, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3674,7 +3681,7 @@ impl SessionManager {
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
-        let mut next_queued: Option<(PendingMessage, u64)> = None;
+        let mut next_queued: Option<(PendingMessage, u64, u64)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
         let retire_signed_out = {
@@ -3998,9 +4005,16 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen)| {
-            self.dispatch_structured_queued(rt_arc, session_id, tab_id, next, expected_turn_gen)
-                .err()
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev)| {
+            self.dispatch_structured_queued(
+                rt_arc,
+                session_id,
+                tab_id,
+                next,
+                expected_turn_gen,
+                expected_stop_rev,
+            )
+            .err()
         });
         if let Some(message) = queued_send_error {
             self.observer.automation_failed(session_id, tab_id, &message);
@@ -4097,6 +4111,7 @@ impl SessionManager {
                 let Ok(rt_arc) = mgr.runtime(&entry.id, &tab.id) else {
                     return;
                 };
+                let prewarm_stop_rev = rt_arc.lock().unwrap().stop_rev;
                 // Re-read the freshest tab entry so a permission-mode toggle
                 // racing with background pre-warm is never clobbered.
                 let fresh_tab = index::get(&entry.id)
@@ -4113,9 +4128,9 @@ impl SessionManager {
                     };
                 match mgr
                     .structured_chat
-                    .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
+                    .prewarm_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
                 {
-                    Ok(info) => {
+                    Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
                             let _ = index::update_tab(&entry.id, &tab.id, |t| {
                                 if t.provider_session_id.is_none() {
@@ -4140,6 +4155,7 @@ impl SessionManager {
                         }
                         let mut rt = rt_arc.lock().unwrap();
                         if !rt.stopping
+                            && rt.stop_rev == prewarm_stop_rev
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                         {
                             rt.lent_grant_id = lent_grant_id;
@@ -4155,7 +4171,17 @@ impl SessionManager {
                                 provider,
                                 provider_session_id,
                             });
+                        } else {
+                            drop(rt);
+                            mgr.structured_chat.stop_session_if_instance(
+                                &entry.id,
+                                &tab.id,
+                                info.instance_id,
+                            );
                         }
+                    }
+                    Ok(None) => {
+                        // A live foreground driver already exists; leave it untouched.
                     }
                     Err(err) => {
                         log::debug!(
@@ -4189,6 +4215,7 @@ impl SessionManager {
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
         let expected_turn_gen = rt.turn_generation;
+        let stop_rev_before = rt.stop_rev;
 
         let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
@@ -4213,6 +4240,21 @@ impl SessionManager {
                         return Err(err);
                     }
                 };
+            // Fence against a Stop that started or completed during launch preparation.
+            {
+                let mut rt = rt_arc.lock().unwrap();
+                if rt.stopping || rt.stop_rev != stop_rev_before {
+                    let err = anyhow!("Turn was stopped during provider startup.");
+                    if let Some(tx) = receipt {
+                        let _ = tx.send(Err(err.to_string()));
+                    }
+                    if rt.stop_rev == stop_rev_before {
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
+                    return Err(err);
+                }
+            }
             let info = match self
                 .structured_chat
                 .start_session_with_lent_grant(config, Some(on_event), lent_grant_id.clone())
@@ -4233,8 +4275,10 @@ impl SessionManager {
                         let _ = tx.send(Err(err.to_string()));
                     }
                     let mut rt = rt_arc.lock().unwrap();
-                    rt.turn_open = false;
-                    self.set_status(&mut rt, TabStatus::Idle);
+                    if rt.stop_rev == stop_rev_before {
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
                     return Err(err);
                 }
             };
@@ -4245,19 +4289,23 @@ impl SessionManager {
                 }
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
+                drop(rt);
+                self.structured_chat
+                    .stop_session_if_instance(&session_id, &tab_id, info.instance_id);
                 return Err(err);
             }
-            // Revalidate Stop and automatic continuation dispatch AFTER reacquiring
-            // `TabRuntime` post-startup so a concurrent Stop or account switch retires
-            // the newly spawned provider instead of delivering a cancelled continuation.
+            // Revalidate Stop (including completed Stops via `stop_rev`) and automatic
+            // continuation dispatch AFTER reacquiring `TabRuntime` post-startup so a
+            // concurrent Stop or account switch retires ONLY this instance (never a
+            // newer replacement launch) and refuses delivery.
             let cancelled_auto_resume = auto_resume_dispatch_id.is_some_and(|dispatch_id| {
                 !self.auto_resume.confirm_dispatch_active(&session_id, &tab_id, dispatch_id)
                     || rt.turn_local_owner_generation != Some(expected_turn_gen)
             });
-            if rt.stopping || cancelled_auto_resume {
-                let err = if rt.stopping {
+            if rt.stopping || rt.stop_rev != stop_rev_before || cancelled_auto_resume {
+                let err = if rt.stopping || rt.stop_rev != stop_rev_before {
                     anyhow!(
-                        "Stop has not confirmed local process exit. Retry Stop before resuming."
+                        "Stop has not confirmed local process exit or turn was stopped during startup."
                     )
                 } else {
                     anyhow!(
@@ -4267,10 +4315,13 @@ impl SessionManager {
                 if let Some(tx) = receipt {
                     let _ = tx.send(Err(err.to_string()));
                 }
-                rt.turn_open = false;
-                self.set_status(&mut rt, TabStatus::Idle);
+                if rt.stop_rev == stop_rev_before {
+                    rt.turn_open = false;
+                    self.set_status(&mut rt, TabStatus::Idle);
+                }
                 drop(rt);
-                let _ = self.structured_chat.stop_session(&session_id, &tab_id);
+                self.structured_chat
+                    .stop_session_if_instance(&session_id, &tab_id, info.instance_id);
                 return Err(err);
             }
             let provider_session_id = info.provider_session_id.or_else(|| {
@@ -4582,6 +4633,8 @@ impl SessionManager {
                 let weak_tabs = Arc::downgrade(&manager.tabs);
                 let weak_terms = Arc::downgrade(&manager.terminals);
                 let weak_host = Arc::downgrade(&manager.host);
+                let weak_sink = Arc::downgrade(&manager.sink);
+                let weak_secrets = Arc::downgrade(&manager.secret_handles);
                 crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
                     move |provider: &str, grant_id: &str| {
                         if let Some(sc) = weak_sc.upgrade() {
@@ -4601,18 +4654,115 @@ impl SessionManager {
                                         && rt.lent_grant_id.as_deref() == Some(grant_id)
                                     {
                                         rt.lent_grant_id = None;
+                                        rt.turn_local_owner_generation = None;
                                         let pane = match &rt.engine {
                                             Engine::Cli(p) => Some(p.pane_id.clone()),
                                             _ => None,
                                         };
                                         let had_child = rt.child.take().is_some();
                                         let host_key = key_of(&rt.session_id, &rt.tab_id);
-                                        Some((pane, had_child, host_key))
+                                        let mut emitted: Vec<AgentEvent> = Vec::new();
+                                        // Drain all pending asks & MCP questions so structured
+                                        // questions never stay permanently stuck after retirement.
+                                        let pending_ids: Vec<String> =
+                                            rt.pending.drain().map(|(id, _)| id).collect();
+                                        rt.mcp_questions.clear();
+                                        for request_id in pending_ids {
+                                            if let Some(secrets) = weak_secrets.upgrade() {
+                                                secrets.revoke_for_request(&request_id);
+                                            }
+                                            rt.seq += 1;
+                                            let ev = AgentEvent {
+                                                id: uuid::Uuid::now_v7().to_string(),
+                                                session_id: rt.session_id.clone(),
+                                                tab_id: rt.tab_id.clone(),
+                                                harness: rt.harness.clone(),
+                                                seq: rt.seq,
+                                                ts: index::now(),
+                                                message_ts: None,
+                                                prompt_request_id: None,
+                                                subagent: None,
+                                                payload: Payload::PermissionDecided {
+                                                    request_id,
+                                                    tool_use_id: None,
+                                                    allowed: false,
+                                                    label: "Cancelled".into(),
+                                                    automatic: true,
+                                                },
+                                            };
+                                            if let Ok(line) = serde_json::to_string(&ev) {
+                                                let _ = store::append_line(&rt.log_path, &line);
+                                            }
+                                            emitted.push(ev);
+                                        }
+                                        if rt.turn_open {
+                                            let duration_ms = rt
+                                                .turn_started_at
+                                                .map(|t| t.elapsed().as_millis() as u64);
+                                            rt.turn_open = false;
+                                            rt.open_tool_calls.clear();
+                                            rt.structured_active_subagents.clear();
+                                            rt.seq += 1;
+                                            let ev = AgentEvent {
+                                                id: uuid::Uuid::now_v7().to_string(),
+                                                session_id: rt.session_id.clone(),
+                                                tab_id: rt.tab_id.clone(),
+                                                harness: rt.harness.clone(),
+                                                seq: rt.seq,
+                                                ts: index::now(),
+                                                message_ts: None,
+                                                prompt_request_id: None,
+                                                subagent: None,
+                                                payload: Payload::TurnCompleted {
+                                                    status: TurnStatus::Error,
+                                                    final_text: Some(
+                                                        "Temporary lent credential expired or was revoked. Sign in again to continue."
+                                                            .into(),
+                                                    ),
+                                                    detail: None,
+                                                    duration_ms,
+                                                    usage: None,
+                                                    auth_failed: true,
+                                                    head: None,
+                                                },
+                                            };
+                                            if let Ok(line) = serde_json::to_string(&ev) {
+                                                let _ = store::append_line(&rt.log_path, &line);
+                                            }
+                                            emitted.push(ev);
+                                        }
+                                        if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                                            rt.engine = Engine::None;
+                                        }
+                                        let status_change = if rt.status != TabStatus::Idle {
+                                            rt.status = TabStatus::Idle;
+                                            Some((rt.session_id.clone(), rt.tab_id.clone(), rt.status))
+                                        } else {
+                                            None
+                                        };
+                                        Some((pane, had_child, host_key, emitted, status_change))
                                     } else {
                                         None
                                     }
                                 };
-                                if let Some((pane_opt, had_child, host_key)) = retire_target {
+                                if let Some((pane_opt, had_child, host_key, emitted, status_change)) =
+                                    retire_target
+                                {
+                                    if let Some(sink) = weak_sink.upgrade() {
+                                        for ev in emitted {
+                                            sink.emit("agent_event", &ev);
+                                        }
+                                        if let Some((sid, tid, status)) = status_change {
+                                            sink.emit(
+                                                "tab_status",
+                                                &serde_json::json!({
+                                                    "sessionId": sid,
+                                                    "tabId": tid,
+                                                    "status": status,
+                                                }),
+                                            );
+                                        }
+                                    }
                                     if let Some(pane_id) = pane_opt {
                                         if let Some(terms) = weak_terms.upgrade() {
                                             let _ = terms.kill(&pane_id);
@@ -5492,6 +5642,7 @@ impl SessionManager {
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
             non_local_input_rev: 0,
+            stop_rev: 0,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
@@ -7898,6 +8049,7 @@ impl SessionManager {
                 prompt,
                 refs,
                 receipt,
+                auto_resume_dispatch_id,
             );
         }
 
@@ -8790,7 +8942,7 @@ impl SessionManager {
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
-    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64)> {
+    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64, u64)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
@@ -8812,15 +8964,17 @@ impl SessionManager {
         );
         rt.open_turn();
         let expected_turn_gen = rt.turn_generation;
+        let expected_stop_rev = rt.stop_rev;
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some((next, expected_turn_gen))
+        Some((next, expected_turn_gen, expected_stop_rev))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
     /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
     /// entry is missing and the tab exists in `index`, while fencing against
-    /// concurrent Stop via `expected_turn_gen` and `rt.turn_open`.
+    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)` and pinning
+    /// both cleanup and final delivery to the exact engine `instance_id`.
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -8828,15 +8982,21 @@ impl SessionManager {
         tab_id: &str,
         next: PendingMessage,
         expected_turn_gen: u64,
+        expected_stop_rev: u64,
     ) -> std::result::Result<(), String> {
         // Fence against Stop that completed after `claim_next_structured_queued` released `rt`.
         {
             let rt = rt_arc.lock().unwrap();
-            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
                 return Ok(());
             }
         }
-        if !self.structured_chat.is_alive(session_id, tab_id) {
+        let mut target_instance_id = self.structured_chat.current_instance_id(session_id, tab_id);
+        if target_instance_id.is_none() || !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
                     let ((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id) =
@@ -8845,7 +9005,11 @@ impl SessionManager {
                     // Re-check before spawning so a Stop during launch prep never starts a driver.
                     {
                         let rt = rt_arc.lock().unwrap();
-                        if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                        if rt.stopping
+                            || rt.stop_rev != expected_stop_rev
+                            || !rt.turn_open
+                            || rt.turn_generation != expected_turn_gen
+                        {
                             return Ok(());
                         }
                     }
@@ -8863,11 +9027,21 @@ impl SessionManager {
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
-                            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                            if rt.stopping
+                                || rt.stop_rev != expected_stop_rev
+                                || !rt.turn_open
+                                || rt.turn_generation != expected_turn_gen
+                            {
+                                // Only stop if this exact instance was NOT already replaced by a fresh launch.
                                 drop(rt);
-                                let _ = self.structured_chat.stop_session(session_id, tab_id);
+                                self.structured_chat.stop_session_if_instance(
+                                    session_id,
+                                    tab_id,
+                                    info.instance_id,
+                                );
                                 return Ok(());
                             }
+                            target_instance_id = Some(info.instance_id);
                             rt.lent_grant_id = lent_grant_id;
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -8885,7 +9059,11 @@ impl SessionManager {
                         Err(err) => {
                             let message = err.to_string();
                             let mut rt = rt_arc.lock().unwrap();
-                            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+                            if rt.stopping
+                                || rt.stop_rev != expected_stop_rev
+                                || !rt.turn_open
+                                || rt.turn_generation != expected_turn_gen
+                            {
                                 return Ok(());
                             }
                             self.publish(
@@ -8909,10 +9087,14 @@ impl SessionManager {
                 }
             }
         }
-        // Final Stop fence immediately before delivering the prompt to the driver.
+        // Final Stop fence immediately before delivering the prompt pinned to `target_instance_id`.
         {
             let rt = rt_arc.lock().unwrap();
-            if rt.stopping || !rt.turn_open || rt.turn_generation != expected_turn_gen {
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
                 return Ok(());
             }
         }
@@ -8926,9 +9108,10 @@ impl SessionManager {
                 path: None,
             })
             .collect();
-        if let Err(err) = self.structured_chat.send_prompt_with_images(
+        if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance(
             session_id,
             tab_id,
+            target_instance_id,
             &next.message.text,
             &prompt_images,
         ) {
@@ -9006,8 +9189,15 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some((next, expected_turn_gen)) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next, expected_turn_gen) {
+                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(
+                                &rt_arc,
+                                session_id,
+                                tab_id,
+                                next,
+                                expected_turn_gen,
+                                expected_stop_rev,
+                            ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -9037,8 +9227,15 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some((next, expected_turn_gen)) = next {
-                            if let Err(message) = self.dispatch_structured_queued(&rt_arc, session_id, tab_id, next, expected_turn_gen) {
+                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                            if let Err(message) = self.dispatch_structured_queued(
+                                &rt_arc,
+                                session_id,
+                                tab_id,
+                                next,
+                                expected_turn_gen,
+                                expected_stop_rev,
+                            ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
                         }
@@ -9531,9 +9728,11 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         {
             let mut rt = rt_arc.lock().unwrap();
-            // Clear local-owner turn provenance under the tab runtime lock BEFORE
-            // bumping invalidation revision so a concurrent quota-failure observer
-            // can never capture the post-Stop revision against the old turn.
+            // Clear local-owner turn provenance and advance `stop_rev` under the tab
+            // runtime lock BEFORE bumping invalidation revision so any in-flight
+            // foreground startup, prewarm, queued dispatch, or quota-failure observer
+            // is deterministically fenced even after `stop_with` completes.
+            rt.stop_rev = rt.stop_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             self.pause_held_for_stop(&mut rt);
         }
@@ -13174,6 +13373,7 @@ impl SessionManager {
         prompt: PromptText,
         images: Vec<ImageRef>,
         receipt: Option<DeliveryReceipt>,
+        auto_resume_dispatch_id: Option<&str>,
     ) -> Result<SendOutcome> {
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
@@ -13181,6 +13381,14 @@ impl SessionManager {
             Engine::Cli(p) => (p.pane_id.clone(), p.ready.clone(), p.input.stops),
             _ => bail!("the agent is not running"),
         };
+        let auto_resume_fence = auto_resume_dispatch_id.map(|did| {
+            (
+                entry.id.clone(),
+                tab.id.clone(),
+                did.to_string(),
+                rt.non_local_input_rev,
+            )
+        });
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
         let agent = prompt.agent.clone();
         let tab_cwd = tab.effective_cwd(&entry.cwd);
@@ -13211,6 +13419,7 @@ impl SessionManager {
             mobile: prompt.mobile.map(|permit| (permit, entry.id.clone(), tab.id.clone(), ev.seq)),
             shared: prompt.shared_connection.map(|connection| (connection, entry.id.clone(), tab.id.clone(), ev.seq)),
             held_fallback,
+            auto_resume: auto_resume_fence,
         });
         Ok(SendOutcome { queued, events: vec![ev], in_input: false })
     }
@@ -13303,7 +13512,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback } = delivery;
+        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -13335,10 +13544,22 @@ impl SessionManager {
                     }
                 }
             };
-            // The reader has stopped the turn since this message was sent. A
-            // command the app types for itself is not part of a turn, and is
-            // only held to a stop while it waits on the input box (#722).
-            let stopped = |rt: &TabRuntime| seq.is_some() && matches!(&rt.engine, Engine::Cli(p) if p.input.stops != stops);
+            // The reader has stopped the turn since this message was sent, OR an
+            // automatic continuation was superseded/cancelled by concurrent mobile
+            // or non-local input before Enter submission. A command the app types
+            // for itself is not part of a turn, and is only held to a stop while
+            // it waits on the input box (#722).
+            let stopped = |rt: &TabRuntime| {
+                let user_stopped =
+                    seq.is_some() && matches!(&rt.engine, Engine::Cli(p) if p.input.stops != stops);
+                let auto_resume_superseded = auto_resume.as_ref().is_some_and(
+                    |(sid, tid, dispatch_id, expected_non_local_rev)| {
+                        rt.non_local_input_rev != *expected_non_local_rev
+                            || !manager.auto_resume.confirm_dispatch_active(sid, tid, dispatch_id)
+                    },
+                );
+                user_stopped || auto_resume_superseded
+            };
             // Let go of only while waiting on the input box, so an earlier
             // prompt's Enter can still be written again (`enter_again`).
             let mut held = Some(ticket.take());

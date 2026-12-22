@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -108,6 +108,10 @@ pub struct StructuredSessionInfo {
     pub provider_session_id: Option<String>,
     pub alive: bool,
     pub spool: SpoolCursorSnapshot,
+    /// Monotonic engine entry identifier used for compare-and-swap cleanup and
+    /// instance-pinned prompt delivery (never serialized over IPC).
+    #[serde(skip)]
+    pub instance_id: u64,
 }
 
 /// Lightweight per-tab state held inside `session::Engine::StructuredStdio`.
@@ -145,6 +149,8 @@ struct StructuredSessionEntry {
     /// that `lent_grant` and `config` can never diverge and stale retirements for an old
     /// grant can never terminate a replacement grant's session.
     lent_grant: Option<(String, String)>,
+    /// Monotonic identifier unique to this entry instance.
+    instance_id: u64,
 }
 
 type StartGate = Arc<(Mutex<bool>, Condvar)>;
@@ -161,6 +167,7 @@ pub struct StructuredChatEngine {
     sidekick_settings_override: Mutex<Option<sidekick::DualModelLoadoutSettings>>,
     sidekick_options_override: Mutex<Option<sidekick::SidekickExecutionOptions>>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
+    next_instance_id: AtomicU64,
     /// Tracks structured sessions launched with an ephemeral lent grant
     /// `tab_key -> (session_id, tab_id, provider, grant_id)` so revocation,
     /// replacement, or expiration retires ONLY sessions still bound to that exact grant.
@@ -206,6 +213,7 @@ impl StructuredChatEngine {
             sidekick_settings_override: Mutex::new(None),
             sidekick_options_override: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            next_instance_id: AtomicU64::new(1),
             lent_grants: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),
             #[cfg(unix)]
@@ -253,6 +261,66 @@ impl StructuredChatEngine {
             }
         }
         Ok(())
+    }
+
+    /// Compare-and-swap stop by entry instance ID: stops `(session_id, tab_id)` ONLY
+    /// if the currently registered entry still has `instance_id`, so a cancelled
+    /// startup or queued dispatch can never terminate a newer replacement session.
+    pub fn stop_session_if_instance(&self, session_id: &str, tab_id: &str, instance_id: u64) {
+        let key = tab_key(session_id, tab_id);
+        let removed_entry = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(&key).is_some_and(|e| e.instance_id == instance_id) {
+                map.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed_entry {
+            if let Some((ref provider, ref gid)) = entry.lent_grant {
+                let mut lg_map = self.lent_grants.lock().unwrap_or_else(|e| e.into_inner());
+                if lg_map
+                    .get(&key)
+                    .is_some_and(|(_, _, p, g)| p == provider && g == gid)
+                {
+                    lg_map.remove(&key);
+                }
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let _ = self
+                .requests
+                .cancel_session(&key, "session_stopped", now_ms);
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
+            self.sidekick.reset_session(&key);
+            if let Some(cancel_flag) = entry
+                .active_sidekick_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                cancel_flag.store(true, Ordering::SeqCst);
+            }
+            let driver = {
+                let mut guard = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+                entry.stopped.store(true, Ordering::SeqCst);
+                guard.take()
+            };
+            if let Some(driver) = driver {
+                let _ = driver.close();
+            }
+        }
+    }
+
+    /// Return the monotonic entry instance ID of the currently registered live
+    /// session for `(session_id, tab_id)`, if any.
+    pub fn current_instance_id(&self, session_id: &str, tab_id: &str) -> Option<u64> {
+        let key = tab_key(session_id, tab_id);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|e| !e.stopped.load(Ordering::SeqCst))
+            .map(|e| e.instance_id)
     }
 
     /// Compare-and-swap stop: stops `(session_id, tab_id)` ONLY if the currently
@@ -1046,7 +1114,8 @@ impl StructuredChatEngine {
         config: StructuredSessionConfig,
         on_event: Option<EventCallback>,
     ) -> anyhow::Result<StructuredSessionInfo> {
-        self.start_session_inner(config, Vec::new(), on_event, None)
+        self.start_session_inner(config, Vec::new(), on_event, None, false)
+            .map(|opt| opt.expect("non-prewarm start always returns info"))
     }
 
     /// Start a structured stdio session bound atomically to an ephemeral lent grant
@@ -1057,7 +1126,20 @@ impl StructuredChatEngine {
         on_event: Option<EventCallback>,
         lent_grant_id: Option<String>,
     ) -> anyhow::Result<StructuredSessionInfo> {
-        self.start_session_inner(config, Vec::new(), on_event, lent_grant_id)
+        self.start_session_inner(config, Vec::new(), on_event, lent_grant_id, false)
+            .map(|opt| opt.expect("non-prewarm start always returns info"))
+    }
+
+    /// Background pre-warm helper: warms an idle/unstarted tab ONLY. If ANY non-stopped
+    /// live driver already exists for this tab (ordinary or lent), returns `Ok(None)`
+    /// immediately without ever closing or replacing the active foreground session.
+    pub fn prewarm_session_with_lent_grant(
+        &self,
+        config: StructuredSessionConfig,
+        on_event: Option<EventCallback>,
+        lent_grant_id: Option<String>,
+    ) -> anyhow::Result<Option<StructuredSessionInfo>> {
+        self.start_session_inner(config, Vec::new(), on_event, lent_grant_id, true)
     }
 
     /// Start a structured stdio session while injecting any explicitly supplied
@@ -1068,7 +1150,8 @@ impl StructuredChatEngine {
         secret_handle_ids: Vec<String>,
         on_event: Option<EventCallback>,
     ) -> anyhow::Result<StructuredSessionInfo> {
-        self.start_session_inner(config, secret_handle_ids, on_event, None)
+        self.start_session_inner(config, secret_handle_ids, on_event, None, false)
+            .map(|opt| opt.expect("non-prewarm start always returns info"))
     }
 
     fn start_session_inner(
@@ -1077,7 +1160,8 @@ impl StructuredChatEngine {
         secret_handle_ids: Vec<String>,
         on_event: Option<EventCallback>,
         lent_grant_id: Option<String>,
-    ) -> anyhow::Result<StructuredSessionInfo> {
+        prewarm_only: bool,
+    ) -> anyhow::Result<Option<StructuredSessionInfo>> {
         if self.shutting_down.load(Ordering::Acquire) {
             anyhow::bail!("structured chat engine is shutting down");
         }
@@ -1121,6 +1205,10 @@ impl StructuredChatEngine {
                 .get(&key)
                 .cloned();
             if let Some(entry) = existing_entry {
+                if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
+                    // Never disturb or replace an already-live session from a late prewarm.
+                    return Ok(None);
+                }
                 if entry.lent_grant == lent_binding && !entry.stopped.load(Ordering::SeqCst) {
                     if let Some((ref provider, ref gid)) = lent_binding {
                         if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
@@ -1149,7 +1237,7 @@ impl StructuredChatEngine {
                                 let _ = driver.set_permission_mode(mode);
                             }
                         }
-                        return Ok(info);
+                        return Ok(Some(info));
                     }
                 }
             }
@@ -1183,6 +1271,9 @@ impl StructuredChatEngine {
                         .get(&key)
                         .cloned();
                     if let Some(entry) = existing_entry {
+                        if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
+                            return Ok(None);
+                        }
                         if entry.lent_grant == lent_binding
                             && !entry.stopped.load(Ordering::SeqCst)
                         {
@@ -1204,7 +1295,7 @@ impl StructuredChatEngine {
                                     *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) =
                                         on_event;
                                 }
-                                return Ok(info);
+                                return Ok(Some(info));
                             }
                         }
                     }
@@ -1264,6 +1355,9 @@ impl StructuredChatEngine {
                 .get(&key)
                 .cloned();
             if let Some(entry) = existing_entry {
+                if prewarm_only && !entry.stopped.load(Ordering::SeqCst) && Self::live_info(&key, &entry).is_some() {
+                    return Ok(None);
+                }
                 if entry.lent_grant == lent_binding && !entry.stopped.load(Ordering::SeqCst) {
                     if let Some((ref provider, ref gid)) = lent_binding {
                         if !crate::remote::auth_relay::is_lent_grant_active(provider, gid) {
@@ -1282,7 +1376,7 @@ impl StructuredChatEngine {
                         if on_event.is_some() {
                             *entry.callback.lock().unwrap_or_else(|e| e.into_inner()) = on_event;
                         }
-                        return Ok(info);
+                        return Ok(Some(info));
                     }
                 }
             }
@@ -1333,6 +1427,7 @@ impl StructuredChatEngine {
                 e.stopped.load(Ordering::SeqCst) || e.lent_grant != lent_binding
             });
             if need_fresh {
+                let instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
                 let fresh = Arc::new(StructuredSessionEntry {
                     config: Mutex::new(config.clone()),
                     driver: Mutex::new(None),
@@ -1343,6 +1438,7 @@ impl StructuredChatEngine {
                     stopped: AtomicBool::new(false),
                     active_sidekick_cancel: Mutex::new(None),
                     lent_grant: lent_binding.clone(),
+                    instance_id,
                 });
                 map.insert(key.clone(), Arc::clone(&fresh));
                 fresh
@@ -1446,14 +1542,15 @@ impl StructuredChatEngine {
             let _ = prev.close_sync(Duration::from_millis(200));
         }
 
-        Ok(StructuredSessionInfo {
+        Ok(Some(StructuredSessionInfo {
             session_key: key,
             provider: caps.provider,
             transport: caps.transport,
             provider_session_id,
             alive: true,
             spool: entry.spool.snapshot(),
-        })
+            instance_id: entry.instance_id,
+        }))
     }
 
     fn live_info(
@@ -1476,6 +1573,7 @@ impl StructuredChatEngine {
             provider_session_id: existing.provider_session_id(),
             alive: true,
             spool: entry.spool.snapshot(),
+            instance_id: entry.instance_id,
         })
     }
 
@@ -1514,7 +1612,7 @@ impl StructuredChatEngine {
             _ => Some(build_acp_command(config)),
         };
 
-        let injected_secrets: Arc<Vec<RedactedSecret>> = if let Some(cmd) = prepared_cmd.as_mut() {
+        let mut redaction_secrets: Vec<RedactedSecret> = if let Some(cmd) = prepared_cmd.as_mut() {
             let (_env_names, snapshot) = self
                 .secret_handles
                 .apply_bound_handles_to_command(
@@ -1525,10 +1623,24 @@ impl StructuredChatEngine {
                     now_ms,
                 )
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
-            Arc::new(snapshot)
+            snapshot
         } else {
-            Arc::new(Vec::new())
+            Vec::new()
         };
+        // Always include ephemeral lent-grant secret env tokens (e.g. `CLAUDE_CODE_OAUTH_TOKEN`)
+        // in the streaming output redaction snapshot so provider output, tool results, relay
+        // spools, and persisted transcripts can never leak a borrowed OAuth token.
+        if has_lent_grant {
+            for (k, v) in &config.env {
+                if v != crate::structured_chat::provider::ENV_UNSET_SENTINEL
+                    && !v.trim().is_empty()
+                    && crate::structured_chat::provider::is_secret_like_env_key(k)
+                {
+                    redaction_secrets.push(RedactedSecret::new(v.clone()));
+                }
+            }
+        }
+        let injected_secrets: Arc<Vec<RedactedSecret>> = Arc::new(redaction_secrets);
         let has_injected_secrets = !injected_secrets.is_empty();
         entry
             .has_redaction_snapshot
@@ -1978,6 +2090,19 @@ impl StructuredChatEngine {
         prompt: &str,
         images: &[PromptImage],
     ) -> anyhow::Result<()> {
+        self.send_prompt_with_images_for_instance(session_id, tab_id, None, prompt, images)
+    }
+
+    /// Send a prompt pinned to an optional entry `expected_instance_id` so a
+    /// cancelled queued dispatch can never deliver into a newer replacement session.
+    pub fn send_prompt_with_images_for_instance(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        expected_instance_id: Option<u64>,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
         // Fail closed before sending or respawning if this session was launched with
         // an ephemeral lent grant that has since been revoked, replaced, or expired.
@@ -1989,6 +2114,9 @@ impl StructuredChatEngine {
             .get(&key)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("structured session '{key}' is not started"))?;
+        if expected_instance_id.is_some_and(|id| entry.instance_id != id) {
+            anyhow::bail!("structured session '{key}' was replaced before delivery");
+        }
 
         let effective_prompt = if images.is_empty() {
             self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)?
@@ -2877,6 +3005,7 @@ impl StructuredChatEngine {
                         DEFAULT_SPOOL_MAX_EVENTS,
                         DEFAULT_SPOOL_MAX_BYTES,
                     ));
+                    let instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
                     let entry = Arc::new(StructuredSessionEntry {
                         config: Mutex::new(session_cfg.clone()),
                         driver: Mutex::new(None),
@@ -2887,6 +3016,7 @@ impl StructuredChatEngine {
                         stopped: AtomicBool::new(false),
                         active_sidekick_cancel: Mutex::new(None),
                         lent_grant: None,
+                        instance_id,
                     });
 
                     let (dispatch_event, on_exit) =

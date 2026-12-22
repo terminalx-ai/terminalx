@@ -434,6 +434,7 @@ impl Rig {
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
             non_local_input_rev: 0,
+            stop_rev: 0,
             lent_grant_id: None,
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
@@ -4259,7 +4260,7 @@ while True:
         hold_if_busy: None,
     };
     rig.manager
-        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None)
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None, None)
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(10);
