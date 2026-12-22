@@ -6,6 +6,8 @@ import type { SessionEntry } from "@/types/session";
 import type { TerminalPane } from "@/lib/terminal";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { clearNewSessionOverview, prepareNewSessionOverview } from "@/lib/newSessionOverview";
+import { registerReconciledSessionKey } from "@/lib/optimisticSession";
 
 const mocks = vi.hoisted(() => ({
   showPanelTab: vi.fn(),
@@ -167,9 +169,12 @@ function renderMenu(props: Partial<React.ComponentProps<typeof SessionOverviewMe
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearNewSessionOverview();
+  setPrefs({ panelOpen: false });
 });
 
 afterEach(() => {
+  clearNewSessionOverview();
   cleanup();
 });
 
@@ -445,6 +450,89 @@ describe("SessionOverviewMenu", () => {
     fireEvent.click(trigger);
     expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
     fireEvent.pointerDown(screen.getByTestId("outside-area"), { pointerType: "mouse", button: 0 });
+    await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
+  });
+
+  it("auto-opens in the clicked state for a newly started session, keeps right panel closed, and tolerates composer autofocus", async () => {
+    setPrefs({ panelOpen: true });
+    prepareNewSessionOverview("optimistic:new-1");
+    expect(getPrefs().panelOpen).toBe(false);
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <input data-testid="composer-input" />
+        <SessionOverviewMenu
+          session={makeSession({ id: "optimistic:new-1" })}
+          isGit
+          local
+          pullRequests={[]}
+          subagents={[]}
+          backgroundTasks={[]}
+          goals={[]}
+          artifacts={[]}
+          uploads={[]}
+        />
+      </TooltipProvider>,
+    );
+
+    const trigger = screen.getByTestId("session-overview-menu-button");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.className).toContain("bg-veil-strong");
+    expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
+
+    // Composer autofocusing outside the popover must not dismiss the auto-opened overview.
+    const composer = screen.getByTestId("composer-input");
+    composer.focus();
+    fireEvent.focusIn(composer);
+    expect(screen.getByTestId("session-overview-menu")).toBeTruthy();
+
+    // Reconciling optimistic -> real session keeps the overview open seamlessly.
+    registerReconciledSessionKey("real-new-1", "optimistic:new-1");
+    rerender(
+      <TooltipProvider>
+        <input data-testid="composer-input" />
+        <SessionOverviewMenu
+          session={makeSession({ id: "real-new-1" })}
+          isGit
+          local
+          pullRequests={[]}
+          subagents={[]}
+          backgroundTasks={[]}
+          goals={[]}
+          artifacts={[]}
+          uploads={[]}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("session-overview-menu")).toBeTruthy();
+
+    // Switching to an unrelated existing session closes it.
+    rerender(
+      <TooltipProvider>
+        <input data-testid="composer-input" />
+        <SessionOverviewMenu
+          session={makeSession({ id: "existing-session" })}
+          isGit
+          local
+          pullRequests={[]}
+          subagents={[]}
+          backgroundTasks={[]}
+          goals={[]}
+          artifacts={[]}
+          uploads={[]}
+        />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
+    expect(screen.getByTestId("session-overview-menu-button").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes the auto-opened menu when the right panel opens", async () => {
+    prepareNewSessionOverview("sess-panel-open");
+    renderMenu({ session: makeSession({ id: "sess-panel-open" }) });
+
+    expect(await screen.findByTestId("session-overview-menu")).toBeTruthy();
+    setPrefs({ panelOpen: true });
     await waitFor(() => expect(screen.queryByTestId("session-overview-menu")).toBeNull());
   });
 });

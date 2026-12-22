@@ -3,6 +3,7 @@ import { thisComputer } from "@/lib/platform";
 import { newCloudAgentTab } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { selectCloudSession } from "@/lib/sessions";
+import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { machineSessionKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { seenText } from "@/components/machines/machineText";
@@ -220,6 +221,9 @@ export async function createMachineSession(client: WorkspaceRpcClient, request: 
   }
   const created = await newCloudAgentTab(machineAgentScope(request.machineId), client, { ...params, clientRequestId });
   const key = machineSessionKey(request.machineId, request.projectId, created.sessionId);
-  if (options.select !== false) selectCloudSession(key);
+  if (options.select !== false) {
+    prepareNewSessionOverview(key);
+    selectCloudSession(key);
+  }
   return { key, sessionId: created.sessionId, tabId: created.tabId, startError: created.startError, pipelineNote: created.pipelineNote };
 }

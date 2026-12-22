@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInfo, Project, SessionEntry } from "@/types/session";
 
-const { invoke, listen, dragDropListener } = vi.hoisted(() => ({
+const { invoke, listen, dragDropListener, prefsMock } = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(async () => () => {}),
   dragDropListener: vi.fn(async () => () => {}),
+  prefsMock: { panelOpen: false, setPrefs: vi.fn() },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -51,7 +52,7 @@ vi.mock("@/lib/prefs", () => ({
     lastMode: "bypassPermissions",
     lastProject: "/repos/demo",
     sidebarOpen: false,
-    panelOpen: false,
+    panelOpen: prefsMock.panelOpen,
     zenMode: false,
     tabStrip: false,
     promptMap: false,
@@ -67,7 +68,7 @@ vi.mock("@/lib/prefs", () => ({
     lastMode: "bypassPermissions",
     lastProject: "/repos/demo",
     sidebarOpen: false,
-    panelOpen: false,
+    panelOpen: prefsMock.panelOpen,
     zenMode: false,
     tabStrip: false,
     promptMap: false,
@@ -78,7 +79,10 @@ vi.mock("@/lib/prefs", () => ({
     fixErrorsInstructions: "",
     createPrInstructions: "",
   }),
-  setPrefs: vi.fn(),
+  setPrefs: (patch: { panelOpen?: boolean }) => {
+    prefsMock.setPrefs(patch);
+    if (typeof patch.panelOpen === "boolean") prefsMock.panelOpen = patch.panelOpen;
+  },
   subscribePrefs: () => () => {},
   forgetSidebarWindow: vi.fn(),
   pruneSidebarWindows: vi.fn(),
@@ -93,6 +97,7 @@ const sessionsMod = await import("@/lib/sessions");
 const agentEventsMod = await import("@/lib/agentEvents");
 const agentReadinessMod = await import("@/lib/agentReadiness");
 const optimisticMod = await import("@/lib/optimisticSession");
+const newSessionOverviewMod = await import("@/lib/newSessionOverview");
 const startupCacheMod = await import("@/lib/startupCache");
 const sessionBackendMod = await import("@/lib/sessionBackend");
 const preloadMod = await import("@/lib/preloadChunks");
@@ -159,6 +164,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  prefsMock.panelOpen = false;
+  prefsMock.setPrefs.mockReset();
+  newSessionOverviewMod.clearNewSessionOverview();
   cleanup();
 });
 
@@ -448,5 +456,60 @@ describe("instant new conversation frontend performance", () => {
     preloadMod.preloadChatChunks();
     await waitFor(() => expect(preloadMod.areChatChunksPreloaded()).toBe(true), { timeout: 500 });
     expect(performance.now() - t0).toBeLessThan(500);
+  });
+
+  it("closes an open right panel and arms Session Overview when sending the first message in a new session", async () => {
+    prefsMock.panelOpen = true;
+    const realSession: SessionEntry = {
+      id: "real-session-overview",
+      kind: "project",
+      projectPath: project.path,
+      cwd: `${project.path}/.worktrees/overview-check`,
+      worktreeName: "overview-check",
+      branch: "overview-check",
+      baseRef: "main",
+      worktreeRemoved: false,
+      title: "Check overview landing state",
+      created: "2026-12-05T00:00:00Z",
+      modified: "2026-12-05T00:00:00Z",
+      archived: false,
+      pinned: false,
+      activeTab: "real-tab-overview",
+      tabs: [
+        {
+          id: "real-tab-overview",
+          harness: "claude",
+          model: "sonnet",
+          effort: null,
+          permissionMode: "bypassPermissions",
+          status: "in_progress",
+          created: "2026-12-05T00:00:00Z",
+          modified: "2026-12-05T00:00:00Z",
+        },
+      ],
+    };
+
+    const baseImpl = invoke.getMockImplementation()!;
+    invoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "create_session") return Promise.resolve(realSession);
+      return baseImpl(cmd, args);
+    });
+
+    const onCreated = vi.fn();
+    render(<PerfTransitionHarness onCreated={onCreated} />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check overview landing state" } });
+    const createBtn = screen.getByRole("button", { name: "Create" });
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+
+    fireEvent.click(createBtn);
+
+    // Right panel is immediately closed so it does not auto-open in the new session.
+    expect(prefsMock.setPrefs).toHaveBeenCalledWith({ panelOpen: false });
+    expect(prefsMock.panelOpen).toBe(false);
+
+    // After backend reconciliation, an unconsumed Session Overview request migrates to the real session id.
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("real-session-overview", "real-tab-overview", "Check overview landing state", []));
+    expect(newSessionOverviewMod.consumeNewSessionOverview("real-session-overview")).toBe(true);
   });
 });
