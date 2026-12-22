@@ -255,7 +255,13 @@ impl Step<'_> {
             self.keep_stop();
             return Ok(true);
         }
-        if !on || self.p.stopped { return Ok(false); }
+        if !on || self.p.stopped {
+            // Nothing follows a fix that did not help, but that is what became of it.
+            if let Some(fix) = self.p.ci_fix.as_mut().filter(|_| matches!(assessment, Assessment::Fix(_))) {
+                if fix.history.last().and_then(|round| round.pushed.as_deref()).is_some_and(|pushed| same_commit(pushed, &pr.head_sha)) { fix.ended(ci_fix::FAILED); }
+            }
+            return Ok(false);
+        }
         let Some(known) = count(&self.p) else {
             self.stop_fixing("unknownCount", ci_fix::UNKNOWN_COUNT.into(), None)?;
             return Ok(true);
@@ -475,7 +481,10 @@ impl Step<'_> {
                     let fix = self.fix();
                     fix.unread += 1;
                     if !fix.allowed && fix.unread >= ci_fix::LOG_TRIES {
-                        return self.stop_fixing("unreadable", format!("The logs of {} could not be read, so nothing was sent to the author session: {}", list(names), sentence(&format!("{error:#}"))), None);
+                        let why = format!("{error:#}");
+                        // The error names its job, which with one job was just said.
+                        let why = why.strip_prefix(&format!("{}: ", list(names))).unwrap_or(&why);
+                        return self.stop_fixing("unreadable", format!("The logs of {} could not be read, so nothing was sent to the author session: {}", list(names), sentence(why)), None);
                     }
                     if !fix.allowed {
                         return self.wait_in(ci_fix::READING, "the logs of the failed checks", reading_note(names, &pr.head_sha));
@@ -652,6 +661,8 @@ impl Step<'_> {
         fix.allowed = false;
         fix.fingerprint = None;
         fix.ended(ci_fix::PASSED);
+        // Failed there once, and passes now: the fix that is on the head helped after all.
+        if let Some(last) = fix.history.last_mut().filter(|round| round.pushed.as_deref().is_some_and(|pushed| same_commit(pushed, head))) { last.outcome = Some(ci_fix::PASSED.into()); }
         fix.leave();
         if settled && again { self.record("ciRerun", format!("The failed checks passed on a second try of {}. No fix was needed.", short(head))).commit = Some(head.to_string()); }
     }

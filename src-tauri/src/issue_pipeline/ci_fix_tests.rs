@@ -287,6 +287,7 @@ fn three_fixes_and_then_a_person_who_can_allow_one_more() {
     run.checks(vec![job("test", "success")]);
     assert_eq!(run.poll().state, State::Merged);
     assert!(run.fix().stop.is_none() && run.fix().round == 4);
+    assert_eq!(run.fix().history.iter().map(|round| round.outcome.clone().unwrap()).collect::<Vec<_>>(), ["failed", "failed", "failed", "passed"], "the last one is on the merged commit");
 }
 
 #[test]
@@ -471,6 +472,7 @@ fn stopping_ci_fixing_holds_against_every_step_of_it() {
     act(&run.host, &run.id, Action::StopCiFix).unwrap();
     let after = run.reviewer(&reviewed(C2, "merge", "[]"));
     assert_eq!((after.state, after.reason.clone(), run.sent_to_author()), (State::NeedsYou, Some(test_failed()), 1));
+    assert_eq!(run.fix().history[0].outcome.as_deref(), Some("failed"), "said, though nothing follows");
     drop(run);
     // Turning it on is a person's, unless the project has it on.
     let host = failing();
@@ -554,7 +556,7 @@ fn what_cannot_be_read_or_helped_is_not_sent() {
     run.poll();
     run.poll();
     let stop = run.stopped_for("unreadable");
-    assert_eq!(stop.text, "The logs of test could not be read, so nothing was sent to the author session: test: GitHub returned an empty log.");
+    assert_eq!(stop.text, "The logs of test could not be read, so nothing was sent to the author session: GitHub returned an empty log.");
     run.poll();
     assert_eq!(run.sent_to_author(), 0);
     // Check again looks again, and they can be read now.
