@@ -374,7 +374,9 @@ fn resolve_safe_include_paths(
     let Some(file_pattern) = expanded.file_name().and_then(|s| s.to_str()) else {
         return Vec::new();
     };
-    if parent_dir.to_string_lossy().contains('*') || parent_dir.to_string_lossy().contains('?') {
+    // Asked of the pattern as written: the folder it is in may have such a name
+    // itself, and on Windows every canonical path starts with `\\?\`.
+    if Path::new(trimmed).parent().is_some_and(|parent| parent.to_string_lossy().contains(['*', '?'])) {
         return Vec::new();
     }
 
@@ -679,6 +681,22 @@ Host *
                 },
             ]
         );
+    }
+
+    /// Only the pattern decides what is a wildcard, not the folder it is in.
+    #[cfg(unix)]
+    #[test]
+    fn include_finds_files_below_a_folder_with_a_wildcard_in_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("what?");
+        let conf_d = home.join(".ssh/config.d");
+        fs::create_dir_all(&conf_d).unwrap();
+        fs::write(conf_d.join("fleet.conf"), "Host build-runner\n  HostName 10.10.0.5\n").unwrap();
+        fs::write(home.join(".ssh/config"), "Include config.d/*.conf\nInclude conf*/fleet.conf\n").unwrap();
+        let hosts = discover_safe_ssh_hosts_from_path(&home.join(".ssh/config"), &home).unwrap();
+        assert_eq!(hosts.iter().map(|host| host.alias.as_str()).collect::<Vec<_>>(), ["build-runner"]);
+        fs::write(home.join(".ssh/config"), "Include conf*/fleet.conf\n").unwrap();
+        assert!(discover_safe_ssh_hosts_from_path(&home.join(".ssh/config"), &home).unwrap().is_empty(), "a folder is never matched");
     }
 
     #[test]
