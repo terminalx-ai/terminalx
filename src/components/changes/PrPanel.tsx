@@ -26,7 +26,7 @@ import { pipelineSettings } from "@/lib/issuePipeline";
 import { openWorkspaceDelete } from "@/lib/dialogs";
 import { canDeleteMergedWorkspace, offersWorkspaceDelete, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { Landed, WorkspaceDisposition, WorkStatus } from "@/types/session";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { isRemotePath, parseCloudWorkspaceKey } from "@/types/target";
 import { Deployments, PrChecks, webUrl } from "./PrChecks";
 import { actionsRuns, checkCounts, isFailingCheck, runSignature, withPendingChecks, type PendingCheckRun } from "@/lib/checks";
 import type { PrCheck } from "@/lib/api";
@@ -789,7 +789,7 @@ export function PrPanel({
         const verifyWorkspaceDir = !source.cloud
           ? (cwd ?? null)
           : boundCloudVmId
-            ? (cwd && !cwd.startsWith("cloud:") ? cwd : "/workspace")
+            ? (cwd && !isRemotePath(cwd) ? cwd : "/workspace")
             : null;
         const verifyTarget = githubOnly && pr.state === "OPEN" && verifyWorkspaceDir
           ? parseGithubPrTarget(pr.url)
@@ -840,7 +840,7 @@ export function PrPanel({
               ) : (
                 <X className="mt-0.5 size-4 shrink-0 text-destructive" />
               )}
-              {openInTab && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
+              {openInTab && <WithTooltip label={`Open PR #${pr.number} in its own tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in its own tab`} onClick={() => openInTab(row)}><Maximize2 /></Button></WithTooltip>}
               {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={!!working} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
               <div className="min-w-0 flex-1">
                 <button type="button" onClick={() => void openPrExternally(pr.url).catch((e) => showError(`Open ${noun}`, e))} className="group flex items-center gap-1 text-left text-xs font-medium hover:underline">
@@ -882,6 +882,7 @@ export function PrPanel({
                     variant={verifyOpen ? "secondary" : "outline"}
                     aria-expanded={verifyOpen}
                     data-testid="pr-verify-toggle"
+                    className="text-xs"
                     onClick={toggleVerify}
                   >
                     <VideoCamera className="size-3" />
@@ -1112,7 +1113,7 @@ function PrHeader({ pr, commits, summary, linked, onOpen, onOpenExternal, openPr
         <span className="shrink-0 font-mono text-xs text-faint">#{pr.number}</span>
         {linked && <LinkedTag />}
         <span className="ml-auto flex shrink-0 items-center">
-          {onOpen && <WithTooltip label={`Open PR #${pr.number} in centre tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in centre tab`} onClick={onOpen}><Maximize2 /></Button></WithTooltip>}
+          {onOpen && <WithTooltip label={`Open PR #${pr.number} in its own tab`}><Button size="icon-xs" variant="ghost" aria-label={`Open PR #${pr.number} in its own tab`} onClick={onOpen}><Maximize2 /></Button></WithTooltip>}
           {onUnlink && <WithTooltip label={`Unlink #${pr.number}`}><Button size="icon-xs" variant="ghost" aria-label={`Unlink #${pr.number}`} disabled={unlinkDisabled} onClick={onUnlink}><Unplug /></Button></WithTooltip>}
           <WithTooltip label={externalLabel}><Button size="icon-xs" variant="ghost" aria-label={`${externalLabel.replace(/^Open/, `Open #${pr.number}`)}`} onClick={externalAction}><ExternalLink /></Button></WithTooltip>
         </span>
@@ -1171,6 +1172,7 @@ function InlinePr({ pr, ready, held, actions, checks, reviews, linked, onOpen, o
               variant={verifyOpen ? "secondary" : "outline"}
               aria-expanded={verifyOpen}
               data-testid="pr-verify-toggle"
+              className="text-xs"
               onClick={onToggleVerify}
             >
               <VideoCamera className="size-3" />

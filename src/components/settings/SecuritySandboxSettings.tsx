@@ -8,7 +8,6 @@ import {
   GitBranch,
   Lock,
   Plus,
-  RefreshCw,
   Server,
   ShieldCheck,
   ShieldOff,
@@ -16,6 +15,7 @@ import {
   X,
   type LucideIcon,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { OnyxSelect, type OnyxSelectOption } from "@/components/ui/select";
@@ -652,7 +652,7 @@ export function SecuritySandboxSettings() {
               className="shrink-0"
             >
               {verifying ? (
-                <RefreshCw aria-hidden className="size-3.5 animate-spin" />
+                <ProcessingMark size={14} tone="current" decorative />
               ) : (
                 <Activity aria-hidden className="size-3.5" />
               )}

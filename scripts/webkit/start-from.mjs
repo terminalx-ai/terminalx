@@ -74,7 +74,7 @@ try {
   assert.match(await page.getByRole("option", { name: /#14 Continue parser work/ }).textContent(), /In use · Open session/);
   assert.equal(await page.getByRole("option", { name: /#15 Session overview table/ }).locator("[data-pr-state]").getAttribute("data-pr-state"), "draft");
   assert.equal(await page.getByTestId("start-from-keys").textContent(), "↑↓ move↵ selectTab next listesc close");
-  assert.equal(await page.getByRole("group", { name: "Issue tracker" }).getByRole("button").count(), 2, "Linear and GitHub are two buttons, not a select");
+  assert.equal(await page.getByRole("group", { name: "Issue tracker" }).getByRole("button").count(), 3, "GitHub, Linear and Jira are three buttons, not a select");
   assert.equal(await page.locator("select").count(), 0);
   await capture("start-from-pull-requests");
 

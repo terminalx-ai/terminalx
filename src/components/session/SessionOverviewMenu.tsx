@@ -54,7 +54,7 @@ import { sessionPrs } from "@/lib/sessionPrs";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getSwarmSnapshot, listSwarms, type SwarmSnapshot } from "@/lib/swarmClient";
-import { useActiveSwarmId } from "@/lib/swarmCommand";
+import { resolveEffectiveSwarmId, useActiveSwarmId, useSessionSwarmInfo } from "@/lib/swarmCommand";
 import { useTerminals, type TerminalPane } from "@/lib/terminal";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, Goal } from "@/types/events";
@@ -670,6 +670,18 @@ export function SessionOverviewMenu({
   const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
   const terminals = useTerminals();
   const activeSwarmId = useActiveSwarmId();
+  const wantsSwarmOverview =
+    open && local && !cloud && !optimistic && !(subagentsProp !== undefined && goalsProp !== undefined);
+  const sessionTabIds = useMemo(() => session.tabs.map((t) => t.id), [session.tabs]);
+  const sessionSwarm = useSessionSwarmInfo(
+    wantsSwarmOverview ? session.id : undefined,
+    wantsSwarmOverview ? sessionTabIds : undefined,
+  );
+  const resolvedSessionSwarmId = resolveEffectiveSwarmId(
+    activeSwarmId,
+    local && !cloud && !optimistic ? session.id : undefined,
+    sessionSwarm.swarmId,
+  );
 
   const wantsLiveRun =
     open && local && !cloud && !optimistic && (subagentsProp === undefined || goalsProp === undefined);
@@ -785,12 +797,14 @@ export function SessionOverviewMenu({
 
   // Lazy-fetch live swarm snapshot when open.
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
+  const swarmWorkerCount = sessionSwarm.workerTabIds.size;
   useEffect(() => {
     if (!open || (subagentsProp !== undefined && goalsProp !== undefined)) return;
+    if (!resolvedSessionSwarmId && sessionSwarm.resolving) return;
     let cancelled = false;
     const loadSwarm = async () => {
       try {
-        let targetSwarmId = activeSwarmId;
+        let targetSwarmId = resolvedSessionSwarmId;
         if (!targetSwarmId && local && !cloud && !optimistic) {
           const swarms = await listSwarms().catch(() => []);
           const matched = swarms.find(
@@ -812,7 +826,7 @@ export function SessionOverviewMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, subagentsProp, goalsProp, activeSwarmId, local, cloud, optimistic, session.cwd, session.projectPath, refreshTick]);
+  }, [open, subagentsProp, goalsProp, resolvedSessionSwarmId, sessionSwarm.resolving, swarmWorkerCount, local, cloud, optimistic, session.cwd, session.projectPath, refreshTick]);
 
   const pullRequests = pullRequestsProp ?? livePrs;
 

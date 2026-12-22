@@ -17,7 +17,7 @@
 // Usage:
 //   pnpm build && node scripts/webkit/right-panel-parity.mjs
 
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve, sidebar } from "./harness.mjs";
 
 function setup({ mode, panelWidth }) {
   // Playwright initScript runs inside sandboxed artifact:// iframes too; skip non-top frames so opaque-origin localStorage never throws.
@@ -433,9 +433,12 @@ try {
       };
     });
 
-    // 3. Measure 0px hover shift on inactive WorkspaceTabStrip tab.
+    // 3. Measure 0px hover shift on an inactive tab of the panel's own row (the centre strip is gone since 3a43c2eda).
+    await openRightPanelTab(page, "files");
+    await openRightPanelTab(page, "changes");
+    await page.mouse.move(0, 0);
     const inactiveTabBefore = await page.evaluate(() => {
-      const tab = document.querySelector('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]');
+      const tab = document.querySelector('[data-right-panel] [role="tab"][data-testid^="panel-core-tab-"][aria-selected="false"]');
       const title = tab?.querySelector("span.truncate");
       return {
         tabW: tab?.getBoundingClientRect().width ?? 0,
@@ -443,10 +446,10 @@ try {
         titleX: title?.getBoundingClientRect().left ?? 0,
       };
     });
-    await page.locator('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]').first().hover();
+    await page.locator('[data-right-panel] [role="tab"][data-testid^="panel-core-tab-"][aria-selected="false"]').first().hover();
     await page.waitForTimeout(100);
     const inactiveTabAfter = await page.evaluate(() => {
-      const tab = document.querySelector('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]');
+      const tab = document.querySelector('[data-right-panel] [role="tab"][data-testid^="panel-core-tab-"][aria-selected="false"]');
       const title = tab?.querySelector("span.truncate");
       return {
         tabW: tab?.getBoundingClientRect().width ?? 0,
@@ -495,11 +498,12 @@ try {
     await page.getByTestId("side-question-msg-assistant").waitFor();
     const hasInsertBtn = (await page.getByRole("button", { name: "Insert into chat" }).count()) === 1;
 
-    // 7. SplitPaneTree active shows slim workspace tab strip with sibling tabs reachable.
+    // 7. The two-way workbench draws two panes; the slim strip above them went with the centre strip (3a43c2eda).
     await page.getByTestId("split-pane-trigger").click();
     await page.getByTestId("split-preset-2way").click();
-    await page.getByTestId("split-tree-tab-strip").waitFor();
-    const splitTabsCount = await page.locator('[data-testid="split-tree-tab-strip"] [role="tab"]').count();
+    const splitPanes = page.locator('main [data-testid^="split-pane-header-"]');
+    await splitPanes.nth(1).waitFor();
+    const splitPaneCount = await splitPanes.count();
     await page.getByTestId("split-pane-trigger").click();
     await page.getByText("Exit split layout").click();
 
@@ -564,10 +568,9 @@ try {
     await page.locator('[data-testid="panel-browser"] [role="tab"]').first().waitFor();
     const browserTabCount = await page.locator('[data-testid="panel-browser"] [role="tab"]').count();
 
-    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list via More overflow menu.
+    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list, a row of the + hub.
     await page.getByTestId("right-panel-new-tab").click();
-    await page.getByTestId("hub-overflow-menu").click();
-    await page.getByTestId("hub-menu-plugins").click();
+    await page.getByTestId("hub-open-plugins").click();
     const pluginsInstalled = page.getByTestId("hub-plugins-installed");
     await pluginsInstalled.waitFor();
     await page.getByTestId("hub-plugin-item").first().waitFor();
@@ -695,8 +698,8 @@ try {
         !narrow300.panelOverflow && !narrow300.sheetOverflow && narrow300.plusInside,
       "Side Question tab captures snapshot, answers, and offers Insert into chat":
         snapText.includes("Stabilize right panel hover geometry") && hasInsertBtn,
-      "SplitPaneTree keeps sibling tabs visible in slim workspace tab strip":
-        splitTabsCount >= 2,
+      "SplitPaneTree draws the two-way workbench as two panes, each with its header":
+        splitPaneCount === 2,
       "Artifacts tab shows Session | Team toggle when local + org coexist":
         hasSessionTeam,
       "Terminal opens first-class multi-tab right-panel terminals (#1829)":
@@ -733,7 +736,7 @@ try {
       inactiveTabBefore,
       inactiveTabAfter,
       narrow300,
-      splitTabsCount,
+      splitPaneCount,
       terminalTabCount,
       terminalViewCount,
       treeRest,

@@ -15,14 +15,15 @@ import {
   deriveSwarmTitle,
   MAX_SWARM_WORKERS,
   notifySwarmLaunched,
+  parseSwarmCommand,
   runningAgentsBeforeSwarmLaunch,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
 } from "@/lib/swarmCommand";
 import {
   commitSwarmTaskLaunchToStickyConfig,
   resolveEffectiveSwarmConfig,
   resolveSwarmTaskLaunch,
-  setSwarmStickyConfig,
   useCachedOrchestratorSettings,
   useSyncedSwarmStickyConfig,
 } from "@/lib/swarmConfig";
@@ -1296,12 +1297,10 @@ export function Composer({
       effectiveConfig: effectiveSwarm,
     });
     if (swarmLaunch !== null) {
-      if (swarmLaunch.explicitCommand) {
-        const problem = swarmCommandProblem(text, !!sendable.length);
-        if (problem) {
-          setSwarmError(problem);
-          return;
-        }
+      const problem = swarmCommandProblem(text, !!sendable.length);
+      if (problem) {
+        setSwarmError(problem);
+        return;
       }
       setSwarmError(null);
       const parsedSwarm = swarmLaunch.parsed;
@@ -1343,13 +1342,11 @@ export function Composer({
             remoteSwarmClient ?? undefined,
           );
           notifySwarmLaunched(snapshot);
-          if (swarmLaunch.explicitCommand) {
-            commitSwarmTaskLaunchToStickyConfig(
-              launchScopeKey,
-              parsedSwarm,
-              remoteSwarmClient ?? undefined,
-            );
-          }
+          commitSwarmTaskLaunchToStickyConfig(
+            launchScopeKey,
+            parsedSwarm,
+            remoteSwarmClient ?? undefined,
+          );
           onSwarmCreated?.(snapshot);
 
           const effectiveRootDir = snapshot.rootDir || (remoteSwarmClient ? explicitRemoteRootDir : localRootDir);
@@ -1405,13 +1402,12 @@ export function Composer({
       );
       if (running.currentTabRunning || running.otherRunningTabs.length > 0) {
         const otherCount = running.otherRunningTabs.length;
-        const subject = swarmLaunch.explicitCommand ? "Your /swarm command" : "Your prompt";
         const detail =
           running.currentTabRunning && otherCount > 0
-            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
+            ? `This tab and ${otherCount} other background ${otherCount === 1 ? "agent is" : "agents are"} still running. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer.`
             : running.currentTabRunning
-              ? `This tab is still running an active turn. Starting a swarm now may interrupt running work. ${subject} is still in the composer.`
-              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. ${subject} is still in the composer.`;
+              ? "This tab is still running an active turn. Starting a swarm now may interrupt running work. Your /swarm command is still in the composer."
+              : `${otherCount} background ${otherCount === 1 ? "agent" : "agents"} in this session ${otherCount === 1 ? "is" : "are"} still running. Your /swarm command is still in the composer.`;
         showError(detail, undefined, {
           title: "Agents are still running",
           copy: false,
@@ -1796,6 +1792,19 @@ export function Composer({
       setCaret(pos);
     });
   }, [draft, onDraftChange]);
+  const swarmDraftActive =
+    swarmAllowed && parseSwarmCommand(expandPasteChipsForSend(draft, pasteChips)) !== null;
+  const toggleSwarmDraft = useCallback(() => {
+    const next = toggleSwarmSlashPrefix(latestDraft.current);
+    onDraftChange(next);
+    setSwarmError(null);
+    setDismissedToken(null);
+    ref.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      ref.current?.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [onDraftChange]);
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
@@ -2275,17 +2284,13 @@ export function Composer({
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
             onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
-            swarmActive={swarmAllowed && effectiveSwarm.enabled}
+            swarmActive={swarmDraftActive}
             swarmSummary={
-              swarmAllowed && effectiveSwarm.enabled
+              swarmDraftActive
                 ? `${effectiveSwarm.workers ? `${effectiveSwarm.workers}w` : "Auto"} · ${effectiveSwarm.workspaceMode === "branch" ? "branch" : effectiveSwarm.workspaceMode === "share" ? "same" : "coord"}`
                 : undefined
             }
-            onToggleSwarm={
-              swarmAllowed
-                ? () => setSwarmStickyConfig(swarmScopeKey, { enabled: !effectiveSwarm.enabled }, stickyRemoteTarget)
-                : undefined
-            }
+            onToggleSwarm={swarmAllowed ? toggleSwarmDraft : undefined}
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}

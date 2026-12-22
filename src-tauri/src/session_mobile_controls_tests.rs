@@ -285,15 +285,16 @@ fn a_resend_to_a_busy_tab_waits_for_its_turn() {
 
 /// Codex's stand-in (#746): it answers `--help` as a Codex with
 /// `--no-daemon` does and refuses to be an app server. Started in a pane, it
-/// notes how it was launched and then every byte typed at it, as a TUI reads
-/// them. It never goes quiet, so it is never ready unless the test says so:
-/// a Codex a settings restart has just started, still drawing.
+/// notes how it was launched, on one line whatever its arguments hold, and
+/// then every byte typed at it, as a TUI reads them. It never goes quiet, so
+/// it is never ready unless the test says so: a Codex a settings restart has
+/// just started, still drawing.
 const CODEX: &str = r#"#!/bin/sh
 case "$1" in
   --help) printf '  --no-daemon  Run without the daemon\n'; exit 0;;
   app-server) exit 1;;
 esac
-printf 'LAUNCH %s\n' "$*" >> "$0.typed"
+printf 'LAUNCH %s\n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$0.typed"
 (while :; do printf '.'; sleep 0.2; done) &
 stty raw -echo
 exec cat >> "$0.typed"

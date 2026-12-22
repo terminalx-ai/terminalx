@@ -693,7 +693,7 @@ export function ContinueOnDeviceDialog({
                   className="h-6 gap-1 px-1.5 text-2xs text-muted-foreground"
                   data-testid="handoff-refresh-fleet"
                 >
-                  <RefreshCw className={cn("size-3", loadingPreview && "animate-spin")} aria-hidden />
+                  {loadingPreview ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" aria-hidden />}
                   Refresh
                 </Button>
               </div>

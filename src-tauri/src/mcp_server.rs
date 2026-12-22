@@ -238,7 +238,7 @@ pub fn session_tool_definitions() -> Vec<Value> {
                     "model": { "type": "string", "description": "The model to use; the agent's default when absent." },
                     "effort": { "type": "string", "description": "The reasoning effort, where the agent has one." },
                     "issue": { "type": "string", "description": "An issue to work on: its number, key or URL." },
-                    "provider": { "type": "string", "enum": ["github", "linear", "jira"], "description": "Where the issue lives. Only with `issue`. A Jira issue's session has no issue pipeline." }
+                    "provider": { "type": "string", "enum": ["github", "linear", "jira"], "description": "Where the issue lives. Only with `issue`. A Jira issue's session has no Autopilot run." }
                 },
                 "additionalProperties": false
             }
@@ -696,7 +696,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Optional for `add`: an existing worktree of the same repository for the worker to work in, instead of the coordinator's workspace (no need to tell it to cd)."
+                        "description": "Optional for `add`: an existing worktree of the same repository (for git swarms) or a child directory/repository inside the swarm's root (for non-git / multi-repo parent folders) for the worker to work in, instead of the coordinator's workspace (no need to tell it to cd)."
                     },
                     "base": {
                         "type": "string",

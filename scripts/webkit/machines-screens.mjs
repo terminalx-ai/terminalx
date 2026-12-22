@@ -22,7 +22,7 @@
 //
 // Pictures, per theme:
 //   21.01-sidebar-overview-<theme>.png    sidebar sections and the overview (Table), all machines
-//   21.08-session-<theme>.png             a Mac mini session: header chip, "Runs on Mac mini" strip, transcript, changes panel, "Mac mini terminal 1"
+//   21.08-session-<theme>.png             a Mac mini session: header chip, transcript, changes panel, "Mac mini terminal 1"
 //   21.02-settings-machines-<theme>.png   Settings → Machines
 //   21.02-first-run-<theme>.png           Settings → Machines with no machine paired (PRO-360)
 //   21.07-new-session-where-<theme>.png   the new-session form's Where it runs menu
@@ -350,16 +350,12 @@ try {
 
       // 21.08: the Mac mini session, its changes and a terminal on the machine.
       await page.locator(`[data-testid="machine-session-row"][title="read-markers · ${TITLE}"]`).click();
-      const strip = page.locator('main [data-testid="machine-tab-strip"]');
-      await strip.waitFor();
       await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
       if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
       await openRightPanelTab(page, "changes");
       await showLegacyBottomDock(page);
-      await strip.getByRole("button", { name: "New tab" }).click();
-      const menu = page.getByRole("menu");
-      await menu.waitFor();
-      await menu.getByRole("menuitem").filter({ hasText: "on Mac mini" }).click();
+      // The header's "+" went with the centre strip (3a43c2eda): the dock opens a terminal on the machine.
+      await page.getByRole("button", { name: "New terminal on Mac mini", exact: true }).click();
       await page.locator('main [data-testid="machine-terminal-dock"] [role="tab"]').filter({ hasText: "Mac mini terminal 1" }).waitFor();
       await page.locator("main aside").getByText("cloudCatalog.ts").first().waitFor({ timeout: 5_000 }).catch(() => undefined);
       await page.waitForTimeout(400);

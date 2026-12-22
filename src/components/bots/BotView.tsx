@@ -419,7 +419,7 @@ function BotHeader({
   const statusDotClass = bot.paused
     ? "bg-warning"
     : working
-      ? "bg-info animate-pulse"
+      ? "bg-info"
       : "bg-muted-foreground/75";
 
   return (

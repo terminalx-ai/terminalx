@@ -7,13 +7,13 @@ import {
   ChevronRight,
   ExternalLink,
   Link2,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage, gh, issues } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -1429,7 +1429,7 @@ export function AddBotAppsModal({
               title="Finish in your browser"
               line={
                 <span className="inline-flex items-center justify-center gap-1.5">
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                  <ProcessingMark size={14} tone="current" decorative />
                   <span>Sign in to {view.item.name} and allow access.</span>
                 </span>
               }
@@ -1728,7 +1728,7 @@ export function AddBotAppsModal({
                   disabled={!customUrl.trim() || busyId === "custom"}
                   className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90 disabled:opacity-40"
                 >
-                  {busyId === "custom" && <Loader2 className="size-3.5 animate-spin" />}
+                  {busyId === "custom" && <ProcessingMark size={14} tone="current" decorative />}
                   {customAuth === "oauth" ? "Add & sign in" : "Add server"}
                 </button>
               </div>
@@ -1745,7 +1745,7 @@ export function AddBotAppsModal({
               title="Finish in your browser"
               line={
                 <span className="inline-flex items-center justify-center gap-1.5">
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                  <ProcessingMark size={14} tone="current" decorative />
                   <span>Sign in to {view.server.name} and allow access.</span>
                 </span>
               }
@@ -1907,7 +1907,7 @@ export function AddBotAppsModal({
                         <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-foreground">
                           {status === "checking" ? (
                             <>
-                              <Loader2 className="size-3 animate-spin" /> Checking…
+                              <ProcessingMark size={12} tone="current" decorative /> Checking…
                             </>
                           ) : status && status.state === "connected" ? (
                             <>
@@ -2556,7 +2556,7 @@ function AppRow({
         data-testid={`bot-app-toggle-${item.id}`}
       >
         {busy ? (
-          <Loader2 className="size-3 animate-spin" />
+          <ProcessingMark size={12} tone="current" decorative />
         ) : added ? (
           <span>Manage</span>
         ) : (

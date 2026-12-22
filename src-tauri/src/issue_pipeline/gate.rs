@@ -137,7 +137,7 @@ pub(super) fn some(items: &[String]) -> String {
     text
 }
 
-fn category_phrase(hit: &ProtectedHit) -> String {
+pub(super) fn category_phrase(hit: &ProtectedHit) -> String {
     let what = match hit.category.as_str() {
         "migrations" => "database migrations",
         "deploy" => "deploy configuration",

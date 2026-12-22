@@ -65,7 +65,9 @@ try {
   await dialog.waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent === "Link and Start" && !b.disabled));
   assert.deepEqual(await page.evaluate(() => window.__PW_CALLS__), [], "picking a place moves nothing");
-  const pills = () => Promise.all(["Agent", "Model", "Effort", "Permissions"].map((title) => dialog.getByTitle(title).textContent()));
+  // One button holds the agent, model and effort (866b66997), each part named by its title; permissions keep their own.
+  const agentPill = dialog.getByTestId("session-agent-pill");
+  const pills = async () => [...await Promise.all(["Agent", "Model", "Effort"].map((title) => agentPill.getByTitle(title, { exact: true }).textContent())), await dialog.getByRole("button", { name: /^Permissions: / }).textContent()];
   assert.deepEqual(await pills(), ["Claude Code", "Sonnet", "Low", "Plan"]);
   assert.equal(await dialog.getByRole("switch", { name: "Start on a new branch in a worktree" }).getAttribute("aria-checked"), "true");
   assert.ok(await dialog.getByText(/new session in local-0/).isVisible());
@@ -82,10 +84,12 @@ try {
   }
   console.log("ok  picking a project opens the dialog with the destination and the chat's own launch settings; nothing moves yet");
 
-  await dialog.getByTitle("Agent").click();
+  await agentPill.click();
   await page.getByRole("menuitem", { name: "Codex" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
   assert.deepEqual(await pills(), ["Codex", "GPT-6", "Medium", "Plan"]);
-  await dialog.getByTitle("Permissions").click();
+  await dialog.getByRole("button", { name: /^Permissions: / }).click();
   await page.getByRole("menuitemradio", { name: /^Bypass permissions/ }).click();
   const bypass = page.getByRole("dialog", { name: "Let Codex run without asking?" });
   await bypass.waitFor();
@@ -101,18 +105,28 @@ try {
   await dialog.waitFor({ state: "hidden" });
   const calls = await page.evaluate(() => window.__PW_CALLS__);
   const commands = calls.map((call) => call.cmd);
-  // The opened tab starts its agent too; starting is idempotent, so only the order around it matters.
-  assert.deepEqual(commands.filter((cmd) => cmd !== "ensure_tab_started"), ["create_session", "set_session_archived", "send_message"], `one session, one archive, one handoff: ${commands}`);
-  assert.ok(commands.indexOf("ensure_tab_started") > 0 && commands.indexOf("ensure_tab_started") < commands.indexOf("set_session_archived"), `archived only once started: ${commands}`);
+  // No agent starts until the reader sends something (1fbd06b2f).
+  assert.deepEqual(commands.filter((cmd) => cmd !== "ensure_tab_started"), ["create_session", "set_session_archived"], `one session and one archive, and nothing sent for the reader: ${commands}`);
+  assert.ok(commands.indexOf("create_session") < commands.indexOf("set_session_archived"), `archived only once its new session exists: ${commands}`);
   const call = (cmd) => calls.find((entry) => entry.cmd === cmd).args;
   assert.deepEqual(call("create_session"), { projectPath: "/repos/p0", title: "Plan the login page", useWorktree: true, onMain: false, tab: { harness: "codex", model: "gpt-6", effort: "medium", permissionMode: "bypassPermissions" } });
   assert.deepEqual(call("set_session_archived"), { sessionId: "chat-1", archived: true });
-  assert.match(call("send_message").text, /into the project at \/repos\/p0/);
   // The chat left the Chats list for the project's, where its new session is the open one.
   await rail.getByRole("region", { name: "Chats" }).waitFor({ state: "detached" });
   // Alone on its branch, the row is named "<branch>, <title>".
   assert.match(await rail.getByRole("region", { name: "Projects" }).locator('[aria-current="true"]').getAttribute("aria-label"), /, Plan the login page$/);
-  console.log("ok  the new session starts with exactly what was chosen, and the chat is archived after it has started");
+  console.log("ok  the new session starts with exactly what was chosen, and the chat is archived after that session exists");
+
+  // The chat's context waits for the reader and goes with their first message, in one turn (1fbd06b2f).
+  const composer = page.locator('[role="tabpanel"]:not([aria-hidden="true"]) textarea[data-composer]');
+  await composer.fill("Start with the form");
+  await composer.press("Enter");
+  await page.waitForFunction(() => window.__PW_CALLS__.some((entry) => entry.cmd === "send_message"));
+  const sent = await page.evaluate(() => window.__PW_CALLS__.filter((entry) => entry.cmd === "send_message").map((entry) => entry.args));
+  assert.equal(sent.length, 1, "one message carries both");
+  assert.match(sent[0].text, /into the project at \/repos\/p0/);
+  assert.match(sent[0].text, /Start with the form/);
+  console.log("ok  the chat's context is held until the reader's first message and goes with it");
 } finally {
   await browser?.close();
   server.close();

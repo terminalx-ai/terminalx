@@ -549,7 +549,7 @@ try {
     await orgPage.close();
     console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px Onyx CloudSchedulesDialog (0 native checkboxes)`);
 
-    // IssuePipelineSettingsDialog Onyx check (24px radius, 0 native selects, Reviewer OnyxSelect comboboxes)
+    // IssuePipelineSettingsDialog Onyx check (24px radius, 0 native selects, Reviewer AgentModelField)
     const issueDlgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
     const issueDlgErrors = [];
     issueDlgPage.on("pageerror", (error) => issueDlgErrors.push(error.message));
@@ -561,15 +561,15 @@ try {
       borderRadius: getComputedStyle(el).borderRadius,
       nativeSelects: el.querySelectorAll("select").length,
       nativeCheckboxes: el.querySelectorAll('input[type="checkbox"]').length,
-      comboboxes: el.querySelectorAll('button[role="combobox"]').length,
+      reviewerField: el.querySelectorAll('button[data-testid="reviewer-model"][aria-haspopup="menu"]').length,
     }));
     assert.equal(issueDlgAudit.borderRadius, "24px", `${mode} IssuePipelineSettingsDialog 24px radius`);
     assert.equal(issueDlgAudit.nativeSelects, 0, `${mode} IssuePipelineSettingsDialog zero native selects`);
     assert.equal(issueDlgAudit.nativeCheckboxes, 0, `${mode} IssuePipelineSettingsDialog zero native checkboxes`);
-    assert.equal(issueDlgAudit.comboboxes >= 2, true, `${mode} IssuePipelineSettingsDialog OnyxSelect comboboxes present`);
+    assert.equal(issueDlgAudit.reviewerField, 1, `${mode} IssuePipelineSettingsDialog has the shared agent, model and effort field for the reviewer`);
     assert.deepEqual(issueDlgErrors, [], `${mode} IssuePipelineSettingsDialog zero page errors`);
     await issueDlgPage.close();
-    console.log(`ok automations-parity ${mode} issue-pipeline: 24px Onyx dialog, 0 native selects, Reviewer OnyxSelects`);
+    console.log(`ok automations-parity ${mode} issue-pipeline: 24px Onyx dialog, 0 native selects, Reviewer AgentModelField`);
   }
 } finally {
   await browser?.close();

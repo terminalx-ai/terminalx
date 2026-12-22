@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openConversation, serve, tab } from "./harness.mjs";
+import { launch, open, openAgentTab, openConversation, serve } from "./harness.mjs";
 
 const SIZE = 10; // --scrollbar-size
 // The thumb against the chat ground, in the largest RGB channel step (0–255). The old 14–16 % thumbs
@@ -72,7 +72,7 @@ try {
   for (const scheme of ["dark", "light"]) {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1100, height: 800 }, { extra, colorScheme: scheme });
     await openConversation(page, "Local long session");
-    await tab(page, "gemini tab").click();
+    await openAgentTab(page, "gemini tab");
     const scroller = page.locator("[data-chat-scroller]:visible");
     await scroller.getByText("Explain module 39", { exact: true }).waitFor();
     await page.getByTestId("prompt-map").filter({ visible: true }).waitFor();

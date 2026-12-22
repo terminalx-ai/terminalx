@@ -15,6 +15,7 @@
   "sendKey": "enter",
   "hideSycophanticOpener": false,
   "mentionNotifications": true,
+  "readyToMergeNotifications": true,
   "animations": true,
   "fontScale": "md",
   "appZoom": 100,

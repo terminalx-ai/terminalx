@@ -114,6 +114,10 @@ try {
       await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").waitFor();
       check(await release.getByTestId("cloud-workspace-group").count() === 0, `${width}px keyboard moves only the selected workspace`);
       const target = page.getByRole("group", { name: "Review section", exact: true });
+      // The keyboard drop's own movement ends first: a press while it lasts picks nothing up.
+      await page.waitForFunction(() => !document.querySelector('[aria-label="Move workspace Owned workspace"]')?.hasAttribute("aria-pressed"));
+      await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
       await handle.scrollIntoViewIfNeeded();
       const from = await handle.boundingBox(), to = await target.boundingBox();
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

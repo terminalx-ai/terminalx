@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  FileCode2,
   FileDiff,
   FolderTree,
   GitPullRequest,
@@ -13,9 +14,11 @@ import {
   Plug,
   Plus,
   Puzzle,
+  ScrollText,
   Smartphone,
   Sparkles,
   SquareTerminal,
+  TriangleAlert,
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -57,7 +60,7 @@ import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from
 import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
-import { openSwarmWorkerTab } from "@/lib/tabActions";
+import { closeReview, confirmEndShells, openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
@@ -69,14 +72,19 @@ import {
   closeEditor,
   getEditors,
   isPanelEditor,
+  isPanelTabEntry,
   isReviewEditor,
   openPanelFile,
   openArtifactTab,
   setActiveEditor,
+  setLastFocused,
   setPaneCollapsed,
   useEditors,
-  type FileEditorEntry,
+  type PanelTabEntry,
 } from "@/lib/editors";
+import { useFileTabShortcuts } from "@/components/editor/useFileTabShortcuts";
+import { isFailingCheck } from "@/lib/checks";
+import { tabPanelId } from "@/lib/sessionTabIds";
 import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
 import {
@@ -86,7 +94,7 @@ import {
   extractOverviewSubagents,
   extractOverviewUploads,
 } from "@/lib/rightPanelOverview";
-import { closeTerminal, dockPanes, openDockTerminal, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, getTerminalState, openDockTerminal, useTerminals } from "@/lib/terminal";
 import { showError } from "@/lib/errorToasts";
 import {
   RightPanelNewTabHub,
@@ -102,7 +110,7 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelBackgroundTask, onPanelFile, onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelBackgroundTask, takePanelFile, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { onPanelBackgroundTask, onPanelFile, onPanelOverview, onPanelTab, onPanelTerminal, panelItemClosed, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelBackgroundTask, takePanelDock, takePanelFile, takePanelTab, takePanelTerminal, type PanelTab } from "@/lib/panelTab";
 import { RightPanelBackgroundTaskTab, useBackgroundTaskKillState } from "@/components/session/BackgroundTaskOutputView";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
@@ -139,6 +147,8 @@ let normalizedInitialDockPref = false;
  */
 const persistedPanelTerminalIdsBySession = new Map<string, string[]>();
 const persistedActiveAuxTabBySession = new Map<string, AuxPanelTab | null>();
+/** The scopes this panel has been drawn for since launch: the first time, it opens on the review that was last on screen. */
+const shownScopes = new Set<string>();
 
 function savePersistedTerminalIds(sessionId: string | undefined, ids: string[]): void {
   if (!sessionId) return;
@@ -151,6 +161,7 @@ export function resetRightPanelDockInit(): void {
   normalizedInitialDockPref = false;
   persistedPanelTerminalIdsBySession.clear();
   persistedActiveAuxTabBySession.clear();
+  shownScopes.clear();
 }
 
 function readSidebarWidth(): number {
@@ -180,6 +191,10 @@ type OpenableHubTabId = Exclude<RightPanelHubTabId, "hub">;
 
 const LazyFileViewer = lazy(() =>
   import("@/components/editor/EditorSplit").then((m) => ({ default: m.FileViewer })),
+);
+
+const LazyReviewTab = lazy(() =>
+  import("@/components/editor/EditorSplit").then((m) => ({ default: m.ReviewTab })),
 );
 
 const LazyTerminalView = lazy(() =>
@@ -215,6 +230,29 @@ const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: Sho
 ];
 
 const TAB_BY_ID = new Map(TABS.map((item) => [item.id, item]));
+
+/** What a file or review tab holds, at a glance. */
+function PanelEntryIcon({ entry }: { entry: PanelTabEntry }) {
+  const className = "size-3.5 shrink-0";
+  if (entry.kind === "diff") return <FileDiff aria-hidden className={className} />;
+  if (entry.kind === "pr") return <GitPullRequest aria-hidden className={className} />;
+  if (entry.kind === "conflict") return <TriangleAlert aria-hidden className={cn(className, "text-warning")} />;
+  if (entry.kind === "checkLog") return <ScrollText aria-hidden className={cn(className, isFailingCheck(entry.check) && "text-destructive")} />;
+  if (entry.kind === "artifact") return <FileCode2 aria-hidden className={className} />;
+  return <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />;
+}
+
+/** What the tooltip of a file or review tab says: the file's path, or the whole name where there is no path. */
+function panelEntryTitle(entry: PanelTabEntry): string {
+  if (!isReviewEditor(entry)) return entry.rel;
+  return entry.kind === "conflict" || (entry.kind === "diff" && !entry.diff.stack) ? `${entry.name} · ${entry.rel}` : entry.name;
+}
+
+/** Names a file or review tab in test ids. A review can be of a file that is open too, so it carries its kind. */
+function panelEntryTestId(entry: PanelTabEntry, part: "tab" | "tab-close" | "view"): string {
+  if (!isReviewEditor(entry)) return `panel-file-${part}-${entry.rel}`;
+  return `panel-review-${part}-${entry.kind === "diff" && entry.diff.stack ? "stack" : `${entry.kind}-${entry.rel}`}`;
+}
 
 /**
  * Delete a workspace from the PR panel. Opened from a session, it goes through the settling dialog, which also offers
@@ -262,6 +300,7 @@ export const RightPanel = memo(function RightPanel({
   ports,
   portsCount = 0,
   terminals = false,
+  agentPanes,
   computer = false,
   cloudDesktop,
   browser = false,
@@ -317,6 +356,8 @@ export const RightPanel = memo(function RightPanel({
   portsCount?: number;
   /** A local session's panel: shells in its folder, available via the Terminal tab or opt-in bottom dock. */
   terminals?: boolean;
+  /** Terminals that are an agent tab's own: drawn by its chat, never as a shell here. */
+  agentPanes?: readonly string[];
   /** A local session's panel: the Computer tab, a desktop to watch and that agents can use. */
   computer?: boolean;
   /** A cloud session's side-by-side live desktop, rendered inside the panel's Desktop tab when active. */
@@ -425,9 +466,14 @@ export const RightPanel = memo(function RightPanel({
   const openPanelFiles = useMemo(
     () =>
       editorsState.editors.filter(
-        (entry): entry is FileEditorEntry => entry.sessionId === editorScopeId && isPanelEditor(entry),
+        (entry): entry is PanelTabEntry => entry.sessionId === editorScopeId && isPanelTabEntry(entry),
       ),
     [editorsState.editors, editorScopeId],
+  );
+  // The session's shells outside the dock: each has a tab here for as long as it lives.
+  const shellPanes = useMemo(
+    () => (sessionId ? terminalsState.panes.filter((pane) => pane.sessionId === sessionId && !pane.hidden && !agentPanes?.includes(pane.id)) : []),
+    [terminalsState.panes, sessionId, agentPanes],
   );
   const sessionDockPanes = useMemo(
     () => (sessionId ? dockPanes(sessionId, terminalsState.panes) : []),
@@ -448,17 +494,23 @@ export const RightPanel = memo(function RightPanel({
   if (initialFileRef.current === undefined) {
     const asked = takePanelFile();
     initialFileRef.current =
-      asked && editorsState.editors.some((entry) => entry.id === asked && entry.sessionId === editorScopeId && isPanelEditor(entry))
+      asked && editorsState.editors.some((entry) => entry.id === asked && entry.sessionId === editorScopeId && isPanelTabEntry(entry))
         ? asked
         : null;
   }
+  // A review just opened takes the keyboard; one that is only shown again does not.
+  const [askedFile, setAskedFile] = useState<string | null>(initialFileRef.current);
+  // A shell asked for before this panel was drawn, or before the window has heard of it.
+  const wantedTerminal = useRef<string | null | undefined>(undefined);
+  if (wantedTerminal.current === undefined) wantedTerminal.current = takePanelTerminal();
   const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(() => {
     if (initialFileRef.current) return `file:${initialFileRef.current}`;
     if (initialCoreTab) return null;
-    const saved = persistedActiveAuxTabBySession.get(editorScopeId);
+    const lastPick = shownScopes.has(editorScopeId) ? undefined : terminalsState.selected[editorScopeId];
+    const saved = persistedActiveAuxTabBySession.get(editorScopeId) ?? (lastPick?.kind === "review" ? (`file:${lastPick.id}` as const) : null);
     if (saved?.startsWith("file:")) {
       const targetId = saved.slice("file:".length);
-      if (editorsState.editors.some((entry) => entry.sessionId === editorScopeId && isPanelEditor(entry) && entry.id === targetId)) {
+      if (editorsState.editors.some((entry) => entry.sessionId === editorScopeId && isPanelTabEntry(entry) && entry.id === targetId)) {
         return saved;
       }
     }
@@ -466,18 +518,20 @@ export const RightPanel = memo(function RightPanel({
       const targetId = saved.slice("terminal:".length);
       const liveIds = new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id));
       const persistedIds = persistedPanelTerminalIdsBySession.get(sessionId) ?? [];
-      if (liveIds.has(targetId) && persistedIds.includes(targetId)) {
+      if ((liveIds.has(targetId) && persistedIds.includes(targetId)) || shellPanes.some((pane) => pane.id === targetId)) {
         return saved;
       }
     }
     return "hub";
   });
-  const visibleOpenTerminals = useMemo(() => {
+  useEffect(() => { shownScopes.add(editorScopeId); }, [editorScopeId]);
+  const openDockTabs = useMemo(() => {
     const byId = new Map(sessionDockPanes.map((pane) => [pane.id, pane]));
     return openTerminalIds
       .map((id) => byId.get(id))
       .filter((pane): pane is (typeof sessionDockPanes)[number] => Boolean(pane));
   }, [openTerminalIds, sessionDockPanes]);
+  const visibleOpenTerminals = useMemo(() => [...shellPanes, ...openDockTabs], [shellPanes, openDockTabs]);
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [artifactsScope, setArtifactsScope] = useState<"session" | "team">("session");
@@ -490,12 +544,14 @@ export const RightPanel = memo(function RightPanel({
   const activeSetup = useWorkspaceSetup(terminals && sessionId ? sessionId : null);
   const hasRunningSetup = !!activeSetup && setupActive(activeSetup);
   const dockPrefEnabled = prefs.panelTerminalDock !== false;
+  const dockAsked = useRef<boolean | undefined>(undefined);
+  if (dockAsked.current === undefined) dockAsked.current = takePanelDock();
   const staleOpenOnMountRef = useRef<boolean>(
-    !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup,
+    !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup && !dockAsked.current,
   );
   const prevPanelTerminalOpenRef = useRef<boolean>(prefs.panelTerminalOpen === true);
   const [dockUnfoldedInSession, setDockUnfoldedInSession] = useState(
-    () => normalizedInitialDockPref && prefs.panelTerminalOpen === true,
+    () => (normalizedInitialDockPref || dockAsked.current === true) && prefs.panelTerminalOpen === true,
   );
   const justUnfolded =
     !staleOpenOnMountRef.current &&
@@ -607,7 +663,7 @@ export const RightPanel = memo(function RightPanel({
     );
     savePersistedTerminalIds(sessionId, restoredTermIds);
     const restoredFiles = editorsState.editors.filter(
-      (entry): entry is FileEditorEntry => entry.sessionId === sessionId && isPanelEditor(entry),
+      (entry): entry is PanelTabEntry => entry.sessionId === sessionId && isPanelTabEntry(entry),
     );
     const savedAux = persistedActiveAuxTabBySession.get(sessionId) ?? null;
     const savedAuxValid =
@@ -615,7 +671,8 @@ export const RightPanel = memo(function RightPanel({
       ((savedAux.startsWith("file:") &&
         restoredFiles.some((file) => file.id === savedAux.slice("file:".length))) ||
         (savedAux.startsWith("terminal:") &&
-          restoredTermIds.includes(savedAux.slice("terminal:".length))));
+          (restoredTermIds.includes(savedAux.slice("terminal:".length)) ||
+            shellPanes.some((pane) => pane.id === savedAux.slice("terminal:".length)))));
     const savedCoreActive = activeCoreTabBySessionRef.current.get(sessionId);
     const nextCoreTab =
       savedCoreActive && restoredCore.includes(savedCoreActive)
@@ -650,7 +707,7 @@ export const RightPanel = memo(function RightPanel({
   useEffect(() => {
     if (isSwitchingSession) return;
     if (sessionId) {
-      const liveIds = visibleOpenTerminals.map((pane) => pane.id);
+      const liveIds = openDockTabs.map((pane) => pane.id);
       savePersistedTerminalIds(sessionId, liveIds);
       if (liveIds.length !== openTerminalIds.length) {
         setOpenTerminalIds(liveIds);
@@ -661,7 +718,7 @@ export const RightPanel = memo(function RightPanel({
     } else {
       persistedActiveAuxTabBySession.delete(editorScopeId);
     }
-  }, [isSwitchingSession, sessionId, editorScopeId, visibleOpenTerminals, openTerminalIds.length, activeAuxTab]);
+  }, [isSwitchingSession, sessionId, editorScopeId, openDockTabs, openTerminalIds.length, activeAuxTab]);
 
   const showOpenCoreTab = useCallback(() => {
     if (visibleOpenCoreTabs.length === 0) {
@@ -724,7 +781,7 @@ export const RightPanel = memo(function RightPanel({
       setActiveAuxTab(null);
       setChoice({ sessionId: current.current, tab: nextTab });
       if (nextTab === "swarm" && current.current) {
-        void refreshSessionSwarms(current.current, undefined, swarmTarget);
+        void refreshSessionSwarms(current.current, undefined, swarmTarget, { force: true });
       }
     },
     [isCoreTabAvailable, swarmTarget],
@@ -738,6 +795,10 @@ export const RightPanel = memo(function RightPanel({
     setOpenHubTabs((prev) => (prev.includes(hubTab) ? prev : [...prev, hubTab]));
     setActiveAuxTab(hubTab);
   }, []);
+
+  // Preview or source, and Close all files, act on the file on screen in this panel.
+  const shownEntry = activeAuxTab?.startsWith("file:") ? openPanelFiles.find((entry) => entry.id === activeAuxTab.slice("file:".length)) : undefined;
+  useFileTabShortcuts(editorScopeId, shownEntry?.id ?? null, openPanelFiles.some((entry) => !isReviewEditor(entry)) || !!shownEntry);
 
   const handleOpenPanelFile = useCallback(
     (rel: string, line?: number, sourceKey?: string) => {
@@ -757,8 +818,10 @@ export const RightPanel = memo(function RightPanel({
   const closePanelFileTab = useCallback(
     async (fileId: string) => {
       const closedIdx = openPanelFiles.findIndex((entry) => entry.id === fileId);
-      const closed = await closeEditor(fileId);
+      const review = openPanelFiles.some((entry) => entry.id === fileId && isReviewEditor(entry));
+      const closed = await (review ? closeReview(editorScopeId, fileId) : closeEditor(fileId));
       if (!closed) return;
+      panelItemClosed(fileId);
       if (activeAuxTab === `file:${fileId}`) {
         const remainingFiles = openPanelFiles.filter((entry) => entry.id !== fileId);
         if (remainingFiles.length > 0) {
@@ -778,6 +841,7 @@ export const RightPanel = memo(function RightPanel({
       }
     },
     [
+      editorScopeId,
       openPanelFiles,
       activeAuxTab,
       visibleOpenCoreTabs,
@@ -806,7 +870,7 @@ export const RightPanel = memo(function RightPanel({
       });
   }, [terminals, sessionId, cwd]);
 
-  const closePanelTerminalTab = useCallback(
+  const endPanelTerminal = useCallback(
     (paneId: string) => {
       const closedIdx = visibleOpenTerminals.findIndex((pane) => pane.id === paneId);
       const remainingTerminals = visibleOpenTerminals.filter((pane) => pane.id !== paneId);
@@ -814,6 +878,7 @@ export const RightPanel = memo(function RightPanel({
       savePersistedTerminalIds(current.current, nextIds);
       setOpenTerminalIds(nextIds);
       void closeTerminal(paneId);
+      panelItemClosed(paneId);
       if (activeAuxTab === `terminal:${paneId}`) {
         if (remainingTerminals.length > 0) {
           const next = remainingTerminals[Math.min(Math.max(closedIdx, 0), remainingTerminals.length - 1)];
@@ -842,6 +907,18 @@ export const RightPanel = memo(function RightPanel({
       showOpenCoreTab,
     ],
   );
+
+  // Every way to close one shell's tab comes through here: its ×, the middle click, its menu and the key.
+  const latestTerminals = useRef({ panes: visibleOpenTerminals, end: endPanelTerminal });
+  latestTerminals.current = { panes: visibleOpenTerminals, end: endPanelTerminal };
+  const closePanelTerminalTab = useCallback((paneId: string) => {
+    const pane = latestTerminals.current.panes.find((candidate) => candidate.id === paneId);
+    if (!pane) return;
+    void confirmEndShells([pane]).then((may) => {
+      // While it was asked, the shell may have ended or moved to the dock.
+      if (may && latestTerminals.current.panes.some((candidate) => candidate.id === paneId)) latestTerminals.current.end(paneId);
+    });
+  }, []);
 
   const closeCoreTab = useCallback(
     (closing: PanelTab) => {
@@ -1002,18 +1079,17 @@ export const RightPanel = memo(function RightPanel({
   }, []);
 
   const closeAllPanelTabs = useCallback(async () => {
+    if (!(await confirmEndShells(visibleOpenTerminals))) return;
     if (!(await closePanelFilesInTurn(openPanelFiles.map((entry) => entry.id)))) return;
     setOpenCoreTabs([]);
     setOpenHubTabs([]);
     setOpenSubagents([]);
     setOpenBackgroundTasks([]);
-    if (openTerminalIds.length > 0) {
-      savePersistedTerminalIds(current.current, []);
-      setOpenTerminalIds([]);
-      for (const paneId of openTerminalIds) void closeTerminal(paneId);
-    }
+    savePersistedTerminalIds(current.current, []);
+    setOpenTerminalIds([]);
+    for (const pane of visibleOpenTerminals) void closeTerminal(pane.id);
     setActiveAuxTab("hub");
-  }, [openPanelFiles, openTerminalIds, closePanelFilesInTurn]);
+  }, [openPanelFiles, visibleOpenTerminals, closePanelFilesInTurn]);
 
   const closeOtherPanelTabs = useCallback(
     async (
@@ -1025,16 +1101,15 @@ export const RightPanel = memo(function RightPanel({
         | { kind: "subagent"; worker: SwarmWorker }
         | { kind: "task"; task: RightPanelBackgroundTask },
     ) => {
+      const keepTerminalId = keep.kind === "terminal" ? keep.id : null;
+      const closingTerminals = visibleOpenTerminals.filter((pane) => pane.id !== keepTerminalId);
+      if (!(await confirmEndShells(closingTerminals))) return;
       const keepFileId = keep.kind === "file" ? keep.id : null;
       if (!(await closePanelFilesInTurn(openPanelFiles.filter((entry) => entry.id !== keepFileId).map((entry) => entry.id)))) return;
-      const keepTerminalId = keep.kind === "terminal" ? keep.id : null;
-      const nextTerminalIds = keepTerminalId ? openTerminalIds.filter((id) => id === keepTerminalId) : [];
-      const closingTerminalIds = openTerminalIds.filter((id) => id !== keepTerminalId);
-      if (closingTerminalIds.length > 0 || nextTerminalIds.length !== openTerminalIds.length) {
-        savePersistedTerminalIds(current.current, nextTerminalIds);
-        setOpenTerminalIds(nextTerminalIds);
-        for (const paneId of closingTerminalIds) void closeTerminal(paneId);
-      }
+      const nextTerminalIds = openTerminalIds.filter((id) => id === keepTerminalId);
+      savePersistedTerminalIds(current.current, nextTerminalIds);
+      setOpenTerminalIds(nextTerminalIds);
+      for (const pane of closingTerminals) void closeTerminal(pane.id);
       if (keep.kind === "core") {
         setOpenCoreTabs([keep.id]);
         setOpenHubTabs([]);
@@ -1074,7 +1149,7 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab(`task:${keep.task.id}`);
       }
     },
-    [openPanelFiles, openTerminalIds, closePanelFilesInTurn],
+    [openPanelFiles, openTerminalIds, visibleOpenTerminals, closePanelFilesInTurn],
   );
 
   const reorderCoreTab = useCallback((from: PanelTab, to: PanelTab) => {
@@ -1120,12 +1195,43 @@ export const RightPanel = memo(function RightPanel({
     () =>
       onPanelFile((id) => {
         const entry = getEditors().editors.find((candidate) => candidate.id === id);
-        if (!entry || entry.sessionId !== editorScopeId || !isPanelEditor(entry)) return;
+        if (!entry || entry.sessionId !== editorScopeId || !isPanelTabEntry(entry)) return;
         takePanelFile();
+        setAskedFile(id);
         setActiveAuxTab(`file:${id}`);
       }),
     [editorScopeId],
   );
+
+  // A shell of this session was opened, moved out of the dock, or asked for again.
+  const showTerminalTab = useCallback(
+    (id: string) => {
+      const pane = getTerminalState().panes.find((candidate) => candidate.id === id);
+      if (pane && pane.sessionId !== sessionId) return;
+      if (!pane) {
+        // The backend names it to this window in a moment: it is shown then.
+        wantedTerminal.current = id;
+        return;
+      }
+      wantedTerminal.current = null;
+      if (pane.docked) setOpenTerminalIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setActiveAuxTab(`terminal:${id}`);
+    },
+    [sessionId],
+  );
+  useEffect(
+    () =>
+      onPanelTerminal((id) => {
+        const pane = getTerminalState().panes.find((candidate) => candidate.id === id);
+        if (pane && pane.sessionId !== sessionId) return;
+        takePanelTerminal();
+        showTerminalTab(id);
+      }),
+    [sessionId, showTerminalTab],
+  );
+  useEffect(() => {
+    if (wantedTerminal.current && terminalsState.panes.some((pane) => pane.id === wantedTerminal.current)) showTerminalTab(wantedTerminal.current);
+  }, [terminalsState.panes, showTerminalTab]);
 
   useEffect(
     () =>
@@ -1309,6 +1415,7 @@ export const RightPanel = memo(function RightPanel({
     const seen = new Set<string>();
     const list: { id: string; name: string; rel: string }[] = [];
     for (const entry of openPanelFiles) {
+      if (isReviewEditor(entry)) continue;
       seen.add(entry.rel);
       list.push({ id: entry.id, name: entry.name, rel: entry.rel });
     }
@@ -1476,6 +1583,27 @@ export const RightPanel = memo(function RightPanel({
     lastNonHubTabRef.current = { kind: "aux", tab: activeAuxTab };
   }
 
+  // Close Tab is this panel's while it was the last thing used, before the chat's: it closes the tab on screen here.
+  // With no tab open here it closes nothing, so a press too many never reaches the chat behind.
+  useShortcut("session.closeTab", () => {
+    if (getEditors().lastFocused !== "editor") return false;
+    // A shell in the dock has its own row of tabs: the panel's tab above it is not what is meant.
+    if (document.activeElement?.closest("[data-panel-dock]")) return;
+    const aux = activeAuxTab;
+    if (aux === null) {
+      if (effectiveCoreTab !== null) closeCoreTab(effectiveCoreTab);
+    } else if (aux.startsWith("file:")) {
+      void closePanelFileTab(aux.slice("file:".length));
+    } else if (aux.startsWith("terminal:")) {
+      const pane = visibleOpenTerminals.find((candidate) => candidate.id === aux.slice("terminal:".length));
+      if (pane) closePanelTerminalTab(pane.id);
+    } else if (aux.startsWith("subagent:")) closeSubagentTab(aux.slice("subagent:".length));
+    else if (aux.startsWith("task:")) closeBackgroundTaskTab(aux.slice("task:".length));
+    else if (aux === "side-question" || aux === "plugins") closeHubTab(aux);
+  }, { priority: 1 });
+  // Hidden, the panel is no longer what was last used.
+  useEffect(() => () => setLastFocused("chat"), []);
+
   const onTabListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const container = tabListRef.current;
@@ -1504,7 +1632,8 @@ export const RightPanel = memo(function RightPanel({
 
   useEffect(() => {
     const selectedEl = tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    selectedEl?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    // With its close button, which stands beside it.
+    (selectedEl?.parentElement ?? selectedEl)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [
     effectiveCoreTab,
     activeAuxTab,
@@ -1592,6 +1721,8 @@ export const RightPanel = memo(function RightPanel({
   return (
     <aside
       data-right-panel=""
+      onPointerDownCapture={() => setLastFocused("editor")}
+      onFocusCapture={() => setLastFocused("editor")}
       data-maximized={maximized ? "true" : "false"}
       className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-background"
     >
@@ -1797,18 +1928,18 @@ export const RightPanel = memo(function RightPanel({
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                     )}
                   >
-                    <WithTooltip label={entry.rel}>
+                    <WithTooltip label={panelEntryTitle(entry)}>
                       <button
                         type="button"
                         role="tab"
-                        data-testid={`panel-file-tab-${entry.rel}`}
+                        data-testid={panelEntryTestId(entry, "tab")}
                         aria-selected={active}
                         tabIndex={tabStop ? 0 : -1}
-                        title={entry.rel}
+                        title={panelEntryTitle(entry)}
                         onClick={() => setActiveAuxTab(key)}
                         className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                       >
-                        <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />
+                        <PanelEntryIcon entry={entry} />
                         <span className="max-w-32 truncate">{entry.name}</span>
                         {entry.dirty && (
                           <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
@@ -1817,7 +1948,7 @@ export const RightPanel = memo(function RightPanel({
                     </WithTooltip>
                     <button
                       type="button"
-                      data-testid={`panel-file-tab-close-${entry.rel}`}
+                      data-testid={panelEntryTestId(entry, "tab-close")}
                       aria-label={`Close ${entry.name} tab`}
                       onClick={() => void closePanelFileTab(entry.id)}
                       className={cn(
@@ -2318,17 +2449,22 @@ export const RightPanel = memo(function RightPanel({
             return (
               <div
                 key={entry.id}
-                data-testid={`panel-file-view-${entry.rel}`}
-                className={cn("h-full", !active && "hidden")}
+                data-testid={panelEntryTestId(entry, "view")}
+                {...(isReviewEditor(entry) ? { role: "tabpanel", id: tabPanelId({ kind: "review", id: entry.id }), "aria-label": entry.name, "aria-hidden": !active } : {})}
+                className={cn("relative h-full", !active && "hidden")}
               >
                 <Suspense
                   fallback={
                     <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                      Loading file…
+                      {isReviewEditor(entry) ? "Loading…" : "Loading file…"}
                     </div>
                   }
                 >
-                  <LazyFileViewer entry={entry} visible={active} />
+                  {isReviewEditor(entry) ? (
+                    <LazyReviewTab entry={entry} visible={active} focused={active && askedFile === entry.id} embedded />
+                  ) : (
+                    <LazyFileViewer entry={entry} visible={active} />
+                  )}
                 </Suspense>
               </div>
             );
@@ -2340,7 +2476,8 @@ export const RightPanel = memo(function RightPanel({
               <div
                 key={key}
                 data-testid={`panel-terminal-view-${pane.id}`}
-                className={cn("h-full bg-card", !active && "hidden")}
+                {...(pane.docked ? {} : { role: "tabpanel", id: tabPanelId({ kind: "terminal", id: pane.id }), "aria-label": pane.title, "aria-hidden": !active })}
+                className={cn("relative h-full bg-card", !active && "hidden")}
               >
                 <Suspense
                   fallback={
@@ -2349,8 +2486,13 @@ export const RightPanel = memo(function RightPanel({
                     </div>
                   }
                 >
-                  <LazyTerminalView id={pane.id} visible={active} focused={active} shell />
+                  <LazyTerminalView id={pane.id} visible={active} focused={active} moveToDock={terminals && !pane.docked} shell />
                 </Suspense>
+                {pane.exited && !pane.docked && (
+                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+                    Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
+                  </div>
+                )}
               </div>
             );
           })}
@@ -2564,16 +2706,18 @@ export const RightPanel = memo(function RightPanel({
               mentionTabId={mentionTabId}
               statusKey={statusKey}
               source={fileSource}
-              activeRel={activePanelFile?.rel ?? null}
+              activeRel={activePanelFile && !isReviewEditor(activePanelFile) ? activePanelFile.rel : null}
               onOpenFile={handleOpenPanelFile}
             />
           </div>
         </div>
         {/* Bottom terminal dock: collapsed 40px bar by default; hide via dock header or + More menu (`showBottomDock`). */}
-        {showBottomDock && terminals && sessionId && (
-          <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
-        )}
-        {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
+        <div className="contents" data-panel-dock="">
+          {showBottomDock && terminals && sessionId && (
+            <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
+          )}
+          {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
+        </div>
       </div>
     </aside>
   );

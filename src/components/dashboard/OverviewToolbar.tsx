@@ -63,7 +63,7 @@ function Chip({ icon, children, active, ...props }: { icon: ReactNode; children?
 
 export function SearchField({ inputRef, query, onQuery }: { inputRef: RefObject<HTMLInputElement | null>; query: string; onQuery: (query: string) => void }) {
   return (
-    <div className="flex h-8 min-w-[160px] max-w-[280px] flex-1 items-center gap-2 rounded-md border border-hairline bg-veil-card px-2.5 focus-within:border-ring @min-[1100px]:basis-[280px] @min-[1100px]:grow-0">
+    <div className="flex h-8 min-w-[160px] max-w-[280px] flex-1 items-center gap-2 rounded-md border border-hairline bg-veil-card px-2.5 focus-within:border-ring @min-[1100px]:basis-[160px]">
       <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
       <input
         ref={inputRef}

@@ -771,6 +771,30 @@ describe("cloud session actions", () => {
     await waitFor(() => expect([...document.querySelectorAll('[role="tabpanel"]:not([aria-hidden="true"])')].map((node) => node.id)).toEqual(["session-agent-panel-t-2"]));
   });
 
+  it("switches chats by key, and Close tab closes an idle one on the runtime but asks before a working one", async () => {
+    clearSessionTabsUnder(KEY);
+    const listed = runtimeSession();
+    runtime.sessions = [{ ...listed, activeTab: "t-2", tabs: [...listed.tabs, { ...listed.tabs[0], id: "t-2" }] }];
+    runtime.tabs = [tabInfo(), tabInfo({ tabId: "t-2", title: "Second", status: "in_progress" })];
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connect("manage"));
+    const shown = () => [...document.querySelectorAll('[role="tabpanel"][aria-hidden="false"][id^="session-agent"]')].map((node) => node.id.slice("session-agent-panel-".length));
+    const press = (key: string, code: string, shiftKey = false) => act(async () => { fireEvent.keyDown(document.body, { key, code, ctrlKey: true, shiftKey }); });
+    const closed = () => runtime.sent.filter((frame) => frame.method === "session.close").map((frame) => (frame.params as { tabId?: string }).tabId);
+    await waitFor(() => expect(shown()).toEqual(["t-2"]));
+    await press("w", "KeyW");
+    expect(closed()).toEqual([]);
+    expect(shown()).toEqual(["t-2"]);
+    await press("!", "Digit1", true);
+    expect(shown()).toEqual(["t-1"]);
+    await press("}", "BracketRight", true);
+    expect(shown()).toEqual(["t-2"]);
+    await press("{", "BracketLeft", true);
+    await press("w", "KeyW");
+    await waitFor(() => expect(closed()).toEqual(["t-1"]));
+  });
+
   it("hides provider bar, prior provider timeline, turn provider badges, and swarm controls on multi-tab Cloud VM sessions", async () => {
     clearSessionTabsUnder(KEY);
     const listed = runtimeSession();
@@ -1175,12 +1199,12 @@ describe("the session header's location and connection chips", () => {
     await openConnected();
     click(screen.getByTestId("session-location"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Sign in to Antigravity…", "Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews"]);
   });
 
   // PRO-38: the organization's diagnostics, from where the session runs.
   // A member (the role every other test here has) is not offered it: the
-  // menu above is exactly Stop, Archive and Delete.
+  // menu above has no diagnostics.
   it("the location chip opens cloud diagnostics for an administrator of the session's organization", async () => {
     mocks.role = "admin";
     guard.handlers.cloud_diagnostics = () => ({
@@ -1198,7 +1222,7 @@ describe("the session header's location and connection chips", () => {
     await openConnected();
     click(screen.getByTestId("session-location"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews", "Cloud diagnostics…"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Sign in to Antigravity…", "Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews", "Cloud diagnostics…"]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Cloud diagnostics/ }));
     const dialog = await screen.findByTestId("cloud-diagnostics-dialog");
     expect(within(dialog).getByText("Cloud diagnostics · Acme")).toBeTruthy();
@@ -2735,6 +2759,7 @@ describe("sharing states found in the live two-user test", () => {
     mouseClick(screen.getByTestId("session-location"));
     expect(within(await screen.findByRole("menu")).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
       "Share…2",
+      "Sign in to Antigravity…",
       "Stop",
       "Archive… (stops compute, deleted after 30 days)",
       "Delete…",

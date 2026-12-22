@@ -308,6 +308,11 @@ export interface ClosedTabSummary {
 export interface SessionSummary {
   rowStatus?: import("@terminalx/portable/sessionStatus").SessionStatusInput;
   manualStatus?: ManualStatus | null;
+  /**
+   * The Autopilot pipeline this session is the author of: only what the lists
+   * sort and label it by. Absent when it has none, and from older Macs.
+   */
+  pipeline?: (import("@terminalx/portable/pipelineSummary").PipelineFacts & { pr?: { number: number; url: string } | null }) | null;
   id: string;
   /** `quick`: a quick chat, filed under "Quick chats" rather than a project. */
   kind?: "quick" | "project";

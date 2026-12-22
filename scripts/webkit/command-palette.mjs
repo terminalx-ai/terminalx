@@ -103,7 +103,7 @@ try {
     // The session sits in a sidebar section, where its row is named by more than its title.
     await sidebar(page);
     await page.locator('[data-testid="conversation-list"]').getByText("Fix duplicate permission cards", { exact: true }).click();
-    await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
+    await page.locator('main header [data-testid="session-title"]').first().waitFor();
     const dialog = page.getByRole("dialog");
     const shot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}-${colorScheme}.png`) }); };
 
@@ -245,7 +245,7 @@ try {
         "every action is one 36px line inside the palette": rowShapes.length > 20 && rowShapes.every((row) => row.height === 36 && row.inside && row.oneLine),
         "a chord is one keycap, at 12px": rowShapes.every((row) => row.caps <= 1) && newSession.text.length >= 2 && newSession.size >= 12 && (newSession.radius === "5px" || newSession.radius === "10px"),
         "nothing in the palette is drawn under 12px": [actionsSmallest, settingsSmallest, moveSmallest].every((size) => size >= 12),
-        "Settings lists its pages General first, in the design's order": pages.slice(0, 12).join("|") === "General|Account|Appearance|Shortcuts|Notifications|Connections|Devices|Machines|Stats & usage|Agents|Default models|Environment" && settingsFooter.includes("Type to search every setting, not only pages"),
+        "Settings lists its pages General first, in the design's order": pages.slice(0, 14).join("|") === "General|Account|Appearance|Shortcuts|Notifications|Connections|Devices|Machines|Stats & usage|Agents|Default models|Swarm|Environment|Security & Sandbox" && settingsFooter.includes("Type to search every setting, not only pages"),
         "Move to section is a view of the palette, not a dialog with a select": noSelect && back === "Back to actionsMoveFix duplicate permission cardsto a section",
         "sections carry their emoji and session count": sectionRows.join("|") === "🚀Release 0.91 session|🐛Bugs1 session|Later0 sessions|📖Docs refresh2 sessions",
         "the session's own section is checked and is the row it opens on": checked.join("|") === "🐛Bugs1 session" && current === "🐛Bugs1 session",

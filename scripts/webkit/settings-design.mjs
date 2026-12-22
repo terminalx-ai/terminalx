@@ -77,12 +77,12 @@ try {
     await settings.getByRole("heading", { level: 2, name: "General" }).waitFor();
     checks["opens on General"] = await nav.getByRole("button", { name: "General", exact: true }).getAttribute("aria-current") === "page";
     const primary = await nav.getByRole("group", { name: "Settings", exact: true }).getByRole("button").allTextContents();
-    checks["Settings: General, Application, Appearance, Shortcuts, Notifications, Models, Environment, Browser, Bots"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser", "Bots"]);
+    checks["Settings: General, Application, Appearance, Shortcuts, Notifications, Models, Environment, Security & Sandbox, Browser, Bots"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Security & Sandbox", "Browser", "Bots"]);
     const closeBtn = settings.getByRole("button", { name: "Close Settings", exact: true });
     checks["Close Settings button with Escape shortcut"] = (await closeBtn.isVisible()) && (await closeBtn.getAttribute("aria-keyshortcuts")) === "Escape";
 
     // Menu: group labels, inset rounded selected row.
-    checks["group labels list Settings, Projects, Not in Project"] = JSON.stringify(await nav.locator('[id^="settings-group-"]').allTextContents()) === JSON.stringify(["Settings", "Projects", "Not in Project"]);
+    checks["group labels list Settings, Projects, Organizations, Not in Project"] = JSON.stringify(await nav.locator('[id^="settings-group-"]').allTextContents()) === JSON.stringify(["Settings", "Projects", "Organizations", "Not in Project"]);
     const selected = nav.getByRole("button", { name: "General", exact: true });
     checks["selected row is inset and rounded"] = await selected.evaluate((node) => {
       const row = node.getBoundingClientRect(), side = node.closest("aside").getBoundingClientRect();

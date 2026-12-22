@@ -15,7 +15,7 @@
 // deeper, and nothing is cut short (an ellipsis or a clamp) that the 1440 layout shows in full.
 // Run after pnpm build: node scripts/webkit/bot-handoffs-page.mjs
 // BOT_HANDOFFS_PAGE_SHOTS=<dir> saves a screenshot of each case.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage } from "./harness.mjs";
 
 const shots = process.env.BOT_HANDOFFS_PAGE_SHOTS;
 const server = await serve();
@@ -198,8 +198,7 @@ try {
       const readAgain = () => page.evaluate(() => window.__PW_STUB__.emit("bot_handoffs_changed", { revision: 4 }));
 
       // The way in from the Bots page: a Hand-offs button beside Calendar, with how many chains are open.
-      const rail = await sidebar(page);
-      await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
+      await openBotsPage(page);
       const main = page.locator("main");
       const button = main.getByTestId("bots-handoffs-open");
       await button.getByTestId("bots-handoffs-open-count").waitFor();
@@ -343,11 +342,13 @@ try {
       if (!(await mira.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
         await mira.getByTestId("bot-inspector-toggle").click();
       }
-      await mira.getByTestId("inspector-tab-work").click();
+      await mira.getByTestId("inspector-tab-home").click();
       await mira.getByText("Offline mode: get the screens designed before any build work").first().click();
       const sheet = page.getByTestId("bot-item-sheet");
       const row = sheet.getByTestId("bot-item-handoff-link");
       await row.waitFor();
+      // The sheet slides in: both boxes are read once it is still.
+      await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
       const [rowBox, asideBox] = await Promise.all([box(row), box(sheet.getByTestId("bot-item-aside"))]);
       const rowText = (await row.textContent())?.replace(/\s+/g, " ").trim();
       await shot("item-row");

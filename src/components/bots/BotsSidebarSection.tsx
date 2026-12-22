@@ -48,6 +48,7 @@ import { openRenameSession } from "@/lib/dialogs";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { openBot, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { useSessionPipelines } from "@/lib/issuePipeline";
 import { sidebarStatusOf, type SidebarStatusGroup } from "@/lib/sidebarView";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
@@ -236,11 +237,12 @@ function BotGroup({ bot }: { bot: Bot }) {
   const trouble = needsYouTrouble(needs, useNeedsYouError(), bot.id);
   const botSessions = useMemo(() => allBotSessions(store.sessions, bot.id), [store.sessions, bot.id]);
   const liveFacts = useSessionRowFacts(botSessions);
+  const pipelines = useSessionPipelines();
 
   const hasActiveSession =
     asking > 0 ||
     botSessions.some((session) => {
-      const state = sidebarStatusOf(session, liveFacts[session.id]);
+      const state = sidebarStatusOf(session, liveFacts[session.id], pipelines.get(session.id));
       return state === "needs_attention" || state === "running";
     });
   const selectedChildId = botSessions.find((session) => session.id === store.selectedSessionId)?.id ?? null;
@@ -456,7 +458,7 @@ function BotGroup({ bot }: { bot: Bot }) {
             <BotSessionRow
               key={session.id}
               session={session}
-              status={sidebarStatusOf(session, liveFacts[session.id])}
+              status={sidebarStatusOf(session, liveFacts[session.id], pipelines.get(session.id))}
               selected={store.selectedSessionId === session.id}
             />
           ))}

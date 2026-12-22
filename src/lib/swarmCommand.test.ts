@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -9,21 +10,35 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+    let set = mocks.listeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      mocks.listeners.set(eventName, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  }),
 }));
 
 import {
   bootstrapSwarmFromCommand,
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
+  getSessionSwarmInfo,
   parseMachineTargetToken,
   parseSwarmCommand,
+  refreshSessionSwarms,
   registerSwarmSnapshot,
   resetSwarmSessionCache,
   resolveEffectiveSwarmId,
   runningAgentsBeforeSwarmLaunch,
   setActiveSwarmId,
+  subscribeSessionSwarms,
   swarmCommandProblem,
+  toggleSwarmSlashPrefix,
 } from "@/lib/swarmCommand";
 import type { SwarmSnapshot } from "@/lib/swarmClient";
 
@@ -39,6 +54,18 @@ describe("parseSwarmCommand", () => {
 
     expect(parseSwarmCommand("/swarm")).toEqual({ goal: "" });
     expect(parseSwarmCommand("   /SWARM   ")).toEqual({ goal: "" });
+  });
+
+  it("toggleSwarmSlashPrefix adds or removes the leading /swarm prefix cleanly", () => {
+    expect(toggleSwarmSlashPrefix("")).toBe("/swarm ");
+    expect(toggleSwarmSlashPrefix("   ")).toBe("/swarm ");
+    expect(toggleSwarmSlashPrefix("Build auth")).toBe("/swarm Build auth");
+    expect(toggleSwarmSlashPrefix("/swarm ")).toBe("");
+    expect(toggleSwarmSlashPrefix("/swarm")).toBe("");
+    expect(toggleSwarmSlashPrefix("/swarm Build auth")).toBe("Build auth");
+    expect(toggleSwarmSlashPrefix("  /SWARM  Build auth")).toBe("Build auth");
+    expect(toggleSwarmSlashPrefix("/swarm\n  indented code")).toBe("  indented code");
+    expect(toggleSwarmSlashPrefix("/swarm --workers 3 Build auth")).toBe("Build auth");
   });
 
   it("parses goal plus optional --workers, --model, --target, and --title flags", () => {
@@ -349,5 +376,172 @@ describe("resolveEffectiveSwarmId", () => {
     registerSwarmSnapshot(t3);
     setActiveSwarmId("t1");
     expect(resolveEffectiveSwarmId("t1", "sess-1", "t3")).toBe("t3");
+  });
+});
+
+describe("session swarm board event invalidation and in-flight refresh coalescing", () => {
+  beforeEach(() => {
+    mocks.listeners.clear();
+    setActiveSwarmId(null);
+    resetSwarmSessionCache();
+  });
+
+  it("refreshes a swarm created via MCP without /swarm even when an earlier refresh was in flight", async () => {
+    let resolveFirstList!: (value: unknown) => void;
+    let listCallCount = 0;
+
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        listCallCount += 1;
+        if (listCallCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirstList = resolve;
+          });
+        }
+        return Promise.resolve([
+          {
+            swarmId: "swarm-mcp-1",
+            title: "MCP Swarm",
+            goal: "Started without /swarm",
+            rootDir: "/Users/dev/june",
+            workerCount: 2,
+            activeWorkerCount: 1,
+            messageCount: 1,
+            latestSeq: 1,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:01Z",
+          },
+        ]);
+      }
+      if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-mcp-1") {
+        return Promise.resolve({
+          swarmId: "swarm-mcp-1",
+          title: "MCP Swarm",
+          goal: "Started without /swarm",
+          rootDir: "/Users/dev/june",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:01Z",
+          tasks: [],
+          threads: [],
+          messages: [],
+          lastReadSeq: 0,
+          workers: [
+            {
+              name: "coordinator",
+              role: "Coordinator",
+              state: "waiting",
+              sessionId: "sess-june",
+              tabId: "tab-1",
+              workspaceMode: "inherit",
+              lastPostSeq: 0,
+            },
+            {
+              name: "srv-1900",
+              role: "Worker",
+              state: "working",
+              sessionId: "sess-june",
+              tabId: "tab-2",
+              workspaceMode: "share",
+              lastPostSeq: 0,
+            },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const unsub = subscribeSessionSwarms(() => {});
+    await Promise.resolve();
+
+    // Start an initial refresh that returns empty (before MCP created the swarm).
+    const firstRefresh = refreshSessionSwarms("sess-june");
+    await vi.waitFor(() => {
+      expect(listCallCount).toBe(1);
+    });
+
+    // While the first refresh is still in flight, MCP creates a swarm and emits swarmCreated.
+    const boardHandlers = mocks.listeners.get("swarm_board_event");
+    expect(boardHandlers?.size).toBeGreaterThan(0);
+    for (const handler of boardHandlers ?? []) {
+      handler({
+        payload: {
+          kind: "swarmCreated",
+          swarmId: "swarm-mcp-1",
+          title: "MCP Swarm",
+          goal: "Started without /swarm",
+        },
+      });
+    }
+
+    // Complete the stale first list with empty results.
+    resolveFirstList([]);
+    await firstRefresh;
+
+    // The queued dirty refresh must have re-run and discovered swarm-mcp-1 for sess-june.
+    expect(listCallCount).toBe(2);
+    const info = getSessionSwarmInfo("sess-june");
+    expect(info.swarmId).toBe("swarm-mcp-1");
+    expect(info.workerTabIds.has("tab-2")).toBe(true);
+    unsub();
+  });
+
+  it("invalidates the local-prefixed snapshot cache key on memberAdded events", async () => {
+    let snapshotFetches = 0;
+    const summary = {
+      swarmId: "swarm-live-1",
+      title: "Live",
+      goal: "Goal",
+      rootDir: "/repo",
+      workerCount: 1,
+      activeWorkerCount: 1,
+      messageCount: 0,
+      latestSeq: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "swarm_list") return Promise.resolve([summary]);
+      if (cmd === "swarm_get_snapshot") {
+        snapshotFetches += 1;
+        return Promise.resolve({
+          ...summary,
+          tasks: [],
+          threads: [],
+          messages: [],
+          lastReadSeq: 0,
+          workers:
+            snapshotFetches === 1
+              ? [{ name: "coordinator", role: "Coordinator", state: "waiting", sessionId: "sess-1", tabId: "t1", workspaceMode: "inherit", lastPostSeq: 0 }]
+              : [
+                  { name: "coordinator", role: "Coordinator", state: "waiting", sessionId: "sess-1", tabId: "t1", workspaceMode: "inherit", lastPostSeq: 0 },
+                  { name: "w1", role: "Worker", state: "working", sessionId: "sess-1", tabId: "t2", workspaceMode: "inherit", lastPostSeq: 0 },
+                ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const unsub = subscribeSessionSwarms(() => {});
+    await Promise.resolve();
+    await refreshSessionSwarms("sess-1");
+    expect(snapshotFetches).toBe(1);
+    expect(getSessionSwarmInfo("sess-1").workerTabIds.size).toBe(0);
+
+    // Even if summary signature has not changed, memberAdded must evict `local\0swarm-live-1` and re-fetch.
+    for (const handler of mocks.listeners.get("swarm_board_event") ?? []) {
+      handler({
+        payload: {
+          kind: "memberAdded",
+          swarmId: "swarm-live-1",
+          member: { name: "w1", state: "working" },
+        },
+      });
+    }
+    await vi.waitFor(() => {
+      expect(snapshotFetches).toBe(2);
+      expect(getSessionSwarmInfo("sess-1").workerTabIds.has("t2")).toBe(true);
+    });
+    unsub();
   });
 });

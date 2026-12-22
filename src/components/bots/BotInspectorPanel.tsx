@@ -220,8 +220,8 @@ export function BotInspectorPanel({
       className="absolute inset-y-0 right-0 z-30 flex h-full min-h-0 w-[min(320px,100%)] shrink-0 flex-col overflow-hidden border-l border-hairline bg-background shadow-xl @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-[320px] @[720px]/bot-chat:bg-card/30 @[720px]/bot-chat:shadow-none"
     >
       {/* 4-tab top strip */}
-      <div className="flex h-10 shrink-0 items-center border-b border-hairline px-2">
-        <div role="tablist" aria-label={`${bot.name} inspector sections`} className="flex min-w-0 flex-1 items-center gap-0.5">
+      <div className="flex h-10 shrink-0 items-center border-b border-hairline px-1">
+        <div role="tablist" aria-label={`${bot.name} inspector sections`} className="flex min-w-0 flex-1 items-center">
           {tabs.map((entry) => {
             const Icon = entry.icon;
             const selected = activeTab === entry.id;
@@ -234,7 +234,7 @@ export function BotInspectorPanel({
                 onClick={() => onTabChange(entry.id)}
                 data-testid={`inspector-tab-${entry.id}`}
                 className={cn(
-                  "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   selected ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil hover:text-foreground",
                 )}
               >

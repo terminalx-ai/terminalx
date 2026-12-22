@@ -70,7 +70,9 @@ impl Source for LiveSource {
                 };
                 (rt.background.clone(), leader, !rt.last_background_tasks.is_empty())
             };
-            // Transcript work also runs outside the tab lock and request path.
+            // Transcript work runs outside the tab lock and request path. Active subagents and
+            // swarm workers are read live in `row_statuses_among` so they clear immediately
+            // when workers finish instead of sticking in this 60–120s cache.
             let outstanding = listed || watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some());
             Some((key, leader, outstanding))
         }).collect();
@@ -163,8 +165,13 @@ impl SessionManager {
                 let runtime = self.tabs.lock().unwrap().get(&key).cloned();
                 let (status, activity, listed) = runtime.as_ref().map(|rt| {
                     let rt = rt.lock().unwrap();
-                    (rt.status, activity(&rt), !rt.last_background_tasks.is_empty())
+                    (
+                        rt.status,
+                        activity(&rt),
+                        !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
+                    )
                 }).unwrap_or((tab.status, None, false));
+                let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
                 let activity = tab_activity(status, activity, listed, || self.row_prs.background(&key));
                 json!({"status":status,"activity":activity})
             }).collect();
@@ -206,7 +213,6 @@ impl Drop for Running {
 
 impl PrCache {
     /// Wake the next local status refresh immediately (e.g. after turn completion or focus/FS change).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn notify_local_change(&self) {
         let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cache.next = None;

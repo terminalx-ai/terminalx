@@ -133,7 +133,10 @@ describe("TabView recovery lifecycle", () => {
     const mounted = render(<Harness />);
     emit({ type: "recovery", kind: "signed_out" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    // While the first press opens the login, the button is off and says why.
+    const opening = screen.getByRole("button", { name: "Sign in: Sign-in is already opening." }) as HTMLButtonElement;
+    expect(opening.disabled).toBe(true);
+    fireEvent.click(opening);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/After sign-in is verified/);
     expect(screen.getByTestId("inline-signin-code").textContent).toBe("ABCD-1234");
@@ -230,8 +233,10 @@ describe("TabView recovery lifecycle", () => {
     mocks.invoke.mockImplementation((command: string, args: unknown) => command === "stop_tab"
       ? Promise.reject(new Error("Stop failed")) : original(command, args));
     fireEvent.click(screen.getByRole("button", { name: "Continue in new session" }));
-    const signIn = screen.getByRole("button", { name: "Sign in" }) as HTMLButtonElement;
-    await waitFor(() => expect(signIn.disabled).toBe(false));
+    // Off, with the reason, while the stop is tried; on again once it has failed.
+    expect((screen.getByRole("button", { name: /^Sign in: / }) as HTMLButtonElement).disabled).toBe(true);
+    const signIn = await screen.findByRole("button", { name: "Sign in" }) as HTMLButtonElement;
+    expect(signIn.disabled).toBe(false);
     fireEvent.click(signIn);
     await screen.findByText(/After sign-in is verified/);
     expect(signIns()).toHaveLength(1);

@@ -88,6 +88,19 @@ fn issue_start_child() {
         assert!(index::load().unwrap().is_empty());
         assert!(crate::issue_pipeline::store::list().unwrap().is_empty());
         assert_eq!(crate::git::list_worktrees(repo.path()).unwrap().len(), 1);
+        // A new project is in Trial: its run is too, and asking for automatic merge makes nothing.
+        let result = service.execute("sessions.create", request(), "trial").unwrap();
+        assert_eq!((&result["pipeline"]["autoMerge"], &result["pipeline"]["trial"]), (&json!(false), &json!({"decisions":[]})), "{result}");
+        let (sessions, runs) = (index::load().unwrap().len(), crate::issue_pipeline::store::list().unwrap().len());
+        let mut merging = request(); merging["autoMerge"] = json!(true);
+        let refused = service.execute("sessions.create", merging.clone(), "held").unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.message.as_str()), ("forbidden", crate::issue_pipeline::trial::PROJECT_HELD));
+        projects::leave_trial(&project.path).unwrap();
+        let refused = service.execute("sessions.create", merging.clone(), "off").unwrap_err();
+        assert!(refused.code == "forbidden" && refused.message.contains("Autopilot settings"), "{refused:?}");
+        assert_eq!((index::load().unwrap().len(), crate::issue_pipeline::store::list().unwrap().len()), (sessions, runs), "nothing was created");
+        projects::update(&project.path, projects::ProjectPatch { issue_pipeline: Some(Default::default()), ..Default::default() }).unwrap();
+        assert_eq!(service.execute("sessions.create", merging, "default").unwrap()["pipeline"]["autoMerge"], true, "no further than the project's default");
         for (field, expected) in [(None, (true, true)), (Some("autoMerge"), (false, true)), (Some("resolveConflicts"), (true, false))] {
             let mut params = request();
             if let Some(field) = field { params[field] = json!(false); }
@@ -101,8 +114,12 @@ fn issue_start_child() {
                 assert_eq!(changed["pipeline"]["resolveConflicts"], value);
                 assert_eq!(changed["pipeline"]["autoMerge"], expected.0);
             }
-            let changed = service.execute("pipelines.autoMerge", json!({"pipeline":result["pipeline"]["id"],"value":!expected.0,"caller":caller}), "merge-switch").unwrap();
-            let event = changed["pipeline"]["events"].as_array().unwrap().iter().rev().find(|event| event["kind"] == "autoMerge").unwrap();
+            let changed = service.execute("pipelines.autoMerge", json!({"pipeline":result["pipeline"]["id"],"value":!expected.0,"caller":caller}), "merge-switch");
+            // Off is anyone's, on is a person's; the history names who asked for either.
+            assert_eq!(changed.as_ref().err().map(|error| error.code.as_str()), (!expected.0).then_some("forbidden"));
+            let run = serde_json::to_value(crate::issue_pipeline::store::get(result["pipeline"]["id"].as_str().unwrap()).unwrap()).unwrap();
+            assert_eq!(run["autoMerge"], false);
+            let event = run["events"].as_array().unwrap().last().unwrap();
             assert_eq!(event["actor"]["sessionId"], result["sessionId"]);
             assert!(event["message"].as_str().unwrap().contains("author session"));
         }

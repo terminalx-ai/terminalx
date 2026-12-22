@@ -4,6 +4,7 @@ import {
   normalizeManualStatus,
   type ManualStatus,
 } from "@terminalx/portable/manualStatus";
+import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
@@ -41,6 +42,26 @@ const MARKS: Record<string, RowMark> = {
 export function rowStatus(status: StatusDescription): RowStatus {
   const mark = MARKS[status.id] ?? (status.icon === "working" ? "working" : "idle");
   return { status, mark, words: status.id === "needs_answer" ? "Needs your answer" : statusText(status) };
+}
+
+/** The mark for a pipeline's own state, as `MARKS` has it for a session's. */
+function pipelineMark(pipeline: PipelineFacts): RowMark {
+  const group = pipelineGroup(pipeline);
+  if (pipeline.state === "merged" || pipeline.state === "readyToMerge") return "done";
+  if (group === "needs") return pipeline.reason?.kind === "checksFailed" ? "failed" : "answer";
+  return group === "working" ? "working" : "idle";
+}
+
+/**
+ * A session's row status: its agent's while one waits on the person, else what
+ * its Autopilot pipeline is at, as the desktop's Overview says it.
+ */
+function sessionRowStatus(session: SessionSummary): RowStatus {
+  const row = rowStatus(sessionStatus(statusInput(session)));
+  const { pipeline } = session;
+  if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
+  const { label } = pipelineListHeadline(pipeline);
+  return { status: row.status, mark: pipelineMark(pipeline), words: pipeline.pr ? `${label} · PR #${pipeline.pr.number}` : label };
 }
 
 /** Whether a status waits on the person: what the "Needs you" section and filter hold. */
@@ -81,11 +102,14 @@ const LIVE_ACTIVITY_GROUP: Record<AgentActivity, "needs_attention" | "running"> 
 /**
  * Classify a session into desktop's 4 live runtime status groups:
  * Needs attention → Running → Unread → Idle (`src/lib/sidebarView.ts#sidebarStatusOf`).
+ * Its Autopilot pipeline moves it between them as it does there.
  */
 export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   const tabs = session.tabs ?? [];
   const statusTabs = session.rowStatus?.tabs ?? [];
-  let running = false;
+  const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
+  if (pipeline === "needs") return "needs_attention";
+  let running = pipeline === "working";
 
   for (const tab of tabs) {
     if (tab.status === "waiting") return "needs_attention";
@@ -225,7 +249,7 @@ export function visibleSessionTabs(
 }
 
 function chatRow(session: SessionSummary): ChatRow {
-  const status = rowStatus(sessionStatus(statusInput(session)));
+  const status = sessionRowStatus(session);
   const allFacts = tabInputs(session);
   const factById = new Map(session.tabs.map((tab, index) => [tab.id, allFacts[index]]));
   const visibleTabs = visibleSessionTabs(session);
@@ -255,7 +279,7 @@ function chatRow(session: SessionSummary): ChatRow {
     status,
     liveStatus,
     unread,
-    needsYou: needsYou(status.status),
+    needsYou: needsYou(status.status) || (!!session.pipeline && pipelineGroup(session.pipeline) === "needs"),
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
     archived: session.archived === true,

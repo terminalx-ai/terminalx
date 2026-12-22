@@ -1392,6 +1392,8 @@ struct Run {
     links_tx: LinkEvents,
     next_link: u64,
     attempt: u32,
+    /// Links lost before they held long enough to count as stable, since one last did.
+    unstable: u32,
     /// When the last link was lost; `None` before the first.
     lost_at: Option<i64>,
     /// When this owner started trying, for `offline` before any link.
@@ -1434,6 +1436,7 @@ impl Run {
             links_tx,
             next_link: 1,
             attempt: 0,
+            unstable: 0,
             lost_at: None,
             started: Instant::now(),
             lost_instant: None,
@@ -1747,9 +1750,9 @@ impl Run {
             connected,
             _tunnel_lease: established.tunnel_lease,
         };
-        if self.failover.config().stable_hold_ms == 0 {
-            self.attempt = 0;
-        }
+        // Only links that would not hold count against this one, not the dials
+        // refused while the machine was away.
+        self.attempt = if self.failover.config().stable_hold_ms == 0 { 0 } else { self.attempt.min(self.unstable) };
         self.lost_at = None;
         self.lost_instant = None;
         // The machine answers again: an update it was handing over is done.
@@ -1898,6 +1901,7 @@ impl Run {
                                         self.last_seen_at = Some(now_ms());
                                         if self.failover.record_heartbeat_ok(&live.route.route_id(), live.rtt_ms, Self::now_u64()) {
                                             self.attempt = 0;
+                                            self.unstable = 0;
                                             stable_deadline = None;
                                         }
                                         self.set_state(self.connected_state(&live));
@@ -1980,6 +1984,7 @@ impl Run {
                     stable_deadline = None;
                     if self.failover.mark_stable_if_held(&live.route.route_id(), Self::now_u64()) {
                         self.attempt = 0;
+                        self.unstable = 0;
                         self.set_state(self.connected_state(&live));
                     }
                     None
@@ -2036,6 +2041,9 @@ impl Run {
                     let _ = tokio::task::spawn_blocking(move || env.drop_relay()).await;
                 }
                 log::info!("machines: lost the {:?} link to machine {}: {}", live.route.kind(), self.shared.machine_id, protocol::redact(&closed.reason));
+                if stable_deadline.is_some() {
+                    self.unstable = self.unstable.saturating_add(1);
+                }
                 drop(live);
                 drop(draining);
                 self.lost_at = Some(now_ms());

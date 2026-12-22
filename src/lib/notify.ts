@@ -6,6 +6,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from "@tauri
 import { getPrefs } from "@/lib/prefs";
 import { getSessions, selectSession, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
+import { needsPerson } from "@terminalx/portable/pipelineSummary";
 import { isUnread, sessionColumn, type DashboardSession } from "@/lib/dashboard";
 import { createCloudAttentionTracker, getCloudDashboard, openCloudSession, subscribeCloudDashboard, type CloudAttention } from "@/lib/cloudDashboard";
 import { createMachineAttentionTracker, getMachineDashboard, openMachineSession, subscribeMachineDashboard, type MachineAttention } from "@/lib/machineDashboard";
@@ -661,16 +662,31 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
   expireNotice(id);
 }
 
+/** Ready to merge as last said, or as first seen: pipeline id → what a person would merge. */
+const readySeen = new Map<string, string>();
+const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeline.reviewCommit ?? "";
+
 /**
- * An issue pipeline came to rest: it wants the reader, is ready for them, or
- * merged. The same focus-aware path as a session's own attention, pointing at
- * the session that is working on the issue.
+ * An issue pipeline's state changed from `previous`, and it now waits for a
+ * person: something stopped it, or its pull request is ready for them to
+ * merge. The same focus-aware path as a session's own attention, pointing at
+ * the session that is working on the issue. GitHub works out again whether a
+ * branch merges each time its base moves, so the same commit can become ready
+ * many times: it is said once.
  */
-export function notePipelineState(pipeline: IssuePipeline) {
-  const kind: NoticeKind | null = pipeline.state === "needsYou" ? "waiting" : null;
-  if (!kind) return;
-  const what = pipeline.state === "needsYou" ? "needs you" : pipeline.state === "merged" ? "merged" : "is ready to merge";
-  const title = `${(pipeline.issue?.identifier ?? pipeline.branch)} ${what}`;
+export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipeline) {
+  if (previous?.state === "readyToMerge") readySeen.set(previous.id, readyFor(previous));
+  if (!needsPerson(pipeline)) return;
+  const ready = pipeline.state === "readyToMerge";
+  // Stopped since: ready again is news again, whatever the commit.
+  if (!ready) readySeen.delete(pipeline.id);
+  if (ready) {
+    if (readySeen.get(pipeline.id) === readyFor(pipeline)) return;
+    readySeen.set(pipeline.id, readyFor(pipeline));
+    if (!getPrefs().readyToMergeNotifications) return;
+  }
+  const kind: NoticeKind = "waiting";
+  const title = `${(pipeline.issue?.identifier ?? pipeline.branch)} ${ready ? "is ready to merge" : "needs you"}`;
   const body = pipeline.note ?? (pipeline.issue?.title ?? pipeline.branch);
   const { sessionId, tabId } = pipeline.author;
   if (!looking()) {
@@ -824,16 +840,26 @@ function onMachineSessions() {
 }
 
 /** Sessions that want the reader back: waiting, or finished and unread. */
-const wantsReader = (s: DashboardSession) => !s.archived && s.tabs.length > 0 && (sessionColumn(s) === "needs" || isUnread(s));
+const wantsReader = (s: DashboardSession) => !s.archived && s.tabs.length > 0 && (sessionColumn(s) === "needs" || waitingPipelines.has(s.id) || isUnread(s));
 
 // ---- dock badge
+
+/** Sessions whose Autopilot pipeline waits for a person, by id. */
+let waitingPipelines: ReadonlySet<string> = new Set();
+
+/** The pipelines changed: the badge counts the sessions of those that wait for a person. */
+export function notePipelinesWaiting(sessionIds: ReadonlySet<string>) {
+  if (sessionIds.size === waitingPipelines.size && [...sessionIds].every((id) => waitingPipelines.has(id))) return;
+  waitingPipelines = sessionIds;
+  if (started) refreshBadge();
+}
 
 let lastBadge = -1;
 function refreshBadge() {
   // One badge for the app, kept by the main window: two windows counting
   // would only race each other to write the same number.
   if (appWindow() !== "main") return;
-  const local = getSessions().sessions.filter((s) => !s.archived && ["waiting", "completed"].includes(sessionStatus(s))).length;
+  const local = getSessions().sessions.filter((s) => !s.archived && (["waiting", "completed"].includes(sessionStatus(s)) || (s.tabs.length > 0 && waitingPipelines.has(s.id)))).length;
   // Cloud sessions that want the reader back: waiting, or finished and unread.
   const cloud = getCloudDashboard().filter(wantsReader).length;
   // Sessions on paired machines count the same way; none while no machine is paired.

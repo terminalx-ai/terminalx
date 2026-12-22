@@ -49,6 +49,7 @@ pub enum SessionLossDisposition {
 /// Dialect-classified interactive request produced from an inbound JSON-RPC
 /// request (`session/request_permission` or `elicitation/create`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all_fields = "snake_case")] // internal: never stored or sent
 pub enum DialectRequest {
     /// User question(s) — never auto-approved even in full-access mode.
     Questions {

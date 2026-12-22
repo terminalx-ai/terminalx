@@ -177,21 +177,17 @@
     },
     "dualModelLoadouts": {
       "additionalProperties": false,
-      "description": "Opt-in Lead + Sidekick dual-model loadout routing that pairs a frontier Lead model with a fast, low-cost Sidekick model for read-only search, log analysis, test loops, and diff summaries. Off by default.",
       "properties": {
         "activeProfileId": {
-          "description": "Active Lead + Sidekick profile identifier (matching a custom profile id or a built-in preset such as frontier-fast or frontier-local-ollama).",
           "type": [
             "string",
             "null"
           ]
         },
         "enabled": {
-          "description": "Enable Lead + Sidekick dual-model routing for eligible subtasks. Off by default for zero behavioral change on existing sessions.",
           "type": "boolean"
         },
         "profiles": {
-          "description": "Custom Lead + Sidekick dual-model loadout profiles pairing a Lead model, a Sidekick model (including optional Ollama or OpenRouter routes), and per-profile delegation rules.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -357,38 +353,30 @@
         },
         "rules": {
           "additionalProperties": false,
-          "description": "Default declarative delegation rules controlling which subtasks route to the Sidekick and how compact summaries are bounded.",
           "properties": {
             "delegateDiffSummaries": {
-              "description": "Delegate git diff inspection and summarization to the Sidekick model.",
               "type": "boolean"
             },
             "delegateLogParsing": {
-              "description": "Delegate verbose build log and stack-trace parsing to the Sidekick model.",
               "type": "boolean"
             },
             "delegateRepoSearch": {
-              "description": "Delegate read-only repository search and symbol lookup to the Sidekick model.",
               "type": "boolean"
             },
             "delegateTestLoops": {
-              "description": "Delegate test execution and failing-test triage loops to the Sidekick model.",
               "type": "boolean"
             },
             "maxSidekickTurns": {
-              "description": "Maximum isolated Sidekick turns allowed per delegation cycle (1 to 16, default 4).",
               "maximum": 16,
               "minimum": 1,
               "type": "integer"
             },
             "maxSummaryChars": {
-              "description": "Maximum characters kept in the compacted, citation-anchored summary returned to the Lead model (512 to 32000, default 4000).",
               "maximum": 32000,
               "minimum": 512,
               "type": "integer"
             },
             "readOnlySidekick": {
-              "description": "Enforce strictly read-only exploration and verification safety on the Sidekick model unless explicitly turned off.",
               "type": "boolean"
             }
           },
@@ -480,18 +468,17 @@
     },
     "externalMcp": {
       "additionalProperties": false,
-      "description": "Opt-in loopback Streamable HTTP + OAuth 2.1 MCP server so external agents (ChatGPT, Grok, Groq, Muse, Cursor, Claude Desktop) can securely connect to TerminalX. Off by default.",
       "properties": {
         "allowCloud": {
           "description": "Allow authorized external MCP clients to access Cloud workspaces. Off by default; also requires the mcp:cloud OAuth scope.",
           "type": "boolean"
         },
         "allowPairedMachines": {
-          "description": "Allow authorized external MCP clients to operate paired remote machines. Off by default; also requires the mcp:machines OAuth scope.",
+          "description": "Allow authorized external MCP clients to operate paired remote machines. Off by default to prevent cross-machine lateral access; also requires the mcp:machines OAuth scope.",
           "type": "boolean"
         },
         "enabled": {
-          "description": "Run the local loopback Streamable HTTP + OAuth 2.1 MCP server automatically while TerminalX is open. Off by default.",
+          "description": "Run a local loopback Streamable HTTP + OAuth 2.1 MCP server (127.0.0.1) so ChatGPT, Grok, Groq API, Muse, Cursor, or Claude Desktop can connect. Off by default.",
           "type": "boolean"
         },
         "port": {
@@ -508,7 +495,7 @@
           ]
         },
         "readOnly": {
-          "description": "Restrict external MCP clients to read-only tools and resources. On by default.",
+          "description": "Restrict external MCP clients to read-only tools and resources (inspect projects, sessions, diffs, and terminals without modifying state). On by default.",
           "type": "boolean"
         }
       },
@@ -717,14 +704,14 @@
     },
     "mobilePush": {
       "additionalProperties": false,
-      "description": "Choose which notifications this Mac may send to paired mobile devices over APNs/FCM push.",
+      "description": "Send push notifications from this Mac to paired mobile devices when the phone is closed or in the background, and choose which kinds to send.",
       "properties": {
         "approval": {
           "description": "Send mobile push notifications when an agent or orchestrator run needs your approval.",
           "type": "boolean"
         },
         "enabled": {
-          "description": "Send mobile push notifications from this Mac when your phone is closed or in the background.",
+          "description": "Send push notifications from this Mac to paired mobile devices when the phone is closed or in the background, and choose which kinds to send.",
           "type": "boolean"
         },
         "failed": {
@@ -1047,12 +1034,14 @@
           "type": "integer"
         },
         "swarmCoordinatorAgent": {
+          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmCoordinatorEffort": {
+          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
           "enum": [
             "low",
             "medium",
@@ -1067,13 +1056,14 @@
           ]
         },
         "swarmCoordinatorModel": {
-          "description": "Leave empty to inherit the active tab's model when starting a /swarm.",
+          "description": "Choose a provider, model, and reasoning effort, or leave unset to inherit the active tab when starting a /swarm.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmDefaultTarget": {
+          "description": "Where new swarm sessions and workers execute by default: Local, Auto (best available device), a paired machine, or a Cloud VM.",
           "type": [
             "string",
             "null"
@@ -1102,12 +1092,14 @@
           "type": "integer"
         },
         "swarmWorkerAgent": {
+          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
           "type": [
             "string",
             "null"
           ]
         },
         "swarmWorkerEffort": {
+          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
           "enum": [
             "low",
             "medium",
@@ -1122,7 +1114,7 @@
           ]
         },
         "swarmWorkerModel": {
-          "description": "Leave empty so new swarm workers inherit the coordinator's model.",
+          "description": "Choose a provider, model, and reasoning effort, or leave unset so new swarm workers inherit the coordinator.",
           "type": [
             "string",
             "null"
@@ -1486,6 +1478,10 @@
         },
         "promptMap": {
           "description": "A mark for each of your prompts down the right edge of a conversation. Hover one to read it, click to go back to it.",
+          "type": "boolean"
+        },
+        "readyToMergeNotifications": {
+          "description": "When Autopilot has a pull request ready for you to merge.",
           "type": "boolean"
         },
         "renameSessionWithBranch": {

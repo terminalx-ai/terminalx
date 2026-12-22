@@ -124,7 +124,10 @@ vi.mock("@/lib/bots", () => ({ bootBots: botStore.bootBots, shutBots: botStore.s
 vi.mock("@/components/bots/BotView", () => ({ BotView: ({ botId, chatId }: { botId: string; chatId: string | null }) => <main data-testid="bot-view" data-bot={botId} data-chat={chatId ?? ""} /> }));
 // PRO-345, PRO-360: every paired machine stays attached while the window is open.
 const machineConnections = vi.hoisted(() => ({ stop: vi.fn(), start: vi.fn() }));
-vi.mock("@/lib/machineConnections", () => ({ startMachineConnections: () => (machineConnections.start(), machineConnections.stop) }));
+vi.mock("@/lib/machineConnections", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/machineConnections")>()),
+  startMachineConnections: () => (machineConnections.start(), machineConnections.stop),
+}));
 // PRO-346: Archive on a machine session goes to the machine.
 const machineSessions = vi.hoisted(() => ({ update: vi.fn(async () => undefined), archiveLocal: vi.fn(async () => undefined) }));
 // The machine sessions' store is the views' business, not the shell's: kept out of these tests.
@@ -191,7 +194,8 @@ vi.mock("@/lib/cloudConnections", async (importOriginal) => ({
   },
 }));
 const agentSettingsRequests = vi.hoisted(() => new Set<() => void>());
-vi.mock("@/lib/models", () => ({
+vi.mock("@/lib/models", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/models")>()),
   loadModels: vi.fn(),
   onAgentSettingsRequest: (listener: () => void) => {
     agentSettingsRequests.add(listener);
@@ -228,7 +232,7 @@ vi.mock("@/lib/pairing", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn() }));
+vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn(), notePipelinesWaiting: vi.fn() }));
 vi.mock("@/lib/tabViews", () => ({ subscribeTabPty: vi.fn() }));
 vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: () => null,

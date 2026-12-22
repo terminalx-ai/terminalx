@@ -119,6 +119,8 @@ export interface Prefs {
   hideSycophanticOpener: boolean;
   /** PRO-141: an in-app notification and a macOS banner when a teammate @mentions you. Who follows is unchanged. */
   mentionNotifications: boolean;
+  /** A notice when an Autopilot pull request is ready for a person to merge. */
+  readyToMergeNotifications: boolean;
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
   /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
@@ -365,6 +367,7 @@ const DEFAULTS: Prefs = {
   sendKey: "enter",
   hideSycophanticOpener: false,
   mentionNotifications: true,
+  readyToMergeNotifications: true,
   animations: true,
   fontScale: "md",
   appZoom: 100,

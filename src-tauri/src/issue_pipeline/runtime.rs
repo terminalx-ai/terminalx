@@ -179,6 +179,7 @@ mod tests {
             resolutions: 0,
             resolve_conflicts: false,
             auto_merge: false,
+            trial: None,
             cloud: true,
             issue_body: None,
             stopped: false,

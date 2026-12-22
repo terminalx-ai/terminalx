@@ -1960,6 +1960,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `transcript`, `conditionalLists` and `promptImages` (`session.image`) are this app's own.
     // `notificationFilters`: notices carry a `kind`, and `notifications.subscribe`
     // and `notifications.missedSince` take a `filter` (#990).
+    // `pushEncryption`: this app keeps the phone's push key and encrypts to it.
     // `prefetch`: `sync.prefetch` sends the newest part of the most recently
     // active conversations ahead of time, as `session.prefetch` (#1283).
     // `prefetchOpen`: it takes `open`, the conversations on the phone's screen, and sends none of them (#1337).
@@ -6364,13 +6365,13 @@ mod tests {
         every["previewsSnapshots"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
-        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
+        let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
         assert_eq!(capabilities(&runtime_of(Some("0.2.21"), None)), app_only,
             "no terminal, session controls, new sessions, Mac settings or send ids from a 0.2.21 runtime");
         assert_eq!(capabilities(&runtime_of(None, None)), app_only, "nor from one that would not say its version");
         // A runtime that names features is taken at its word, at the level this app knows.
         let named = capabilities(&runtime_of(Some("9.0.0"), Some(json!({ "terminal": 2, "sendIds": 0, "sessionCreate": "1", "futureThing": 1 }))));
-        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "terminal": 1 }));
+        assert_eq!(named, json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "pushEncryption": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1, "terminal": 1 }));
     }
 
     /// #730: an operation the runtime does not know reads as what to do about it.
@@ -8477,6 +8478,17 @@ mod tests {
                 assert_eq!(super::super::error_response("1", &err)["error"]["code"], "forbidden", "{method}");
             }
         });
+
+        // A new project is in Trial: a phone cannot turn automatic merge on for it, and the refusal changes nothing.
+        let before = store::projects::issue_pipeline_settings(&proj.path).unwrap();
+        assert!(before.in_trial());
+        let held = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "autoMerge": true, "maxRounds": 5 })).unwrap_err();
+        let held = super::super::error_response("1", &held);
+        assert_eq!((held["error"]["code"].as_str(), held["error"]["message"].as_str()), (Some("conflict"), Some("This project is in Trial. Leave Trial first.")));
+        assert_eq!(store::projects::issue_pipeline_settings(&proj.path).unwrap(), before);
+        let other = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({ "projectId": proj_id, "maxRounds": 4 })).unwrap();
+        assert_eq!((&other["settings"]["trial"], &other["settings"]["autoMerge"], &other["settings"]["maxRounds"]), (&json!(true), &json!(false), &json!(4)));
+        store::projects::leave_trial(&proj.path).unwrap();
 
         // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
         let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({

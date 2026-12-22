@@ -6,7 +6,7 @@
 // Invitations list in Settings → Organizations with the menu's "1 invite"
 // (12.20), and Accept with "You joined" (01.08). Each state must fit with no
 // two buttons overlapping; pictures go to $INVITES_SHOTS (default /tmp).
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.INVITES_SHOTS ?? "/tmp";
 const DAY = 86_400_000;
@@ -110,9 +110,8 @@ try {
     const settings = page.getByRole("main", { name: "Settings", exact: true });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.getByText("1 invite").first().waitFor();
-    await nav.getByRole("button", { name: /^Account\b/ }).click();
-    await settings.getByRole("tab", { name: /^Organizations\b/ }).click();
-    await settings.getByRole("button", { name: /^All organizations/ }).click();
+    // Organizations are listed in the menu itself since a646b0f89, All organizations first.
+    await openSettingsSection(page, /^All organizations/, { group: "Organizations" });
     const list = page.getByRole("heading", { name: "Invitations" });
     await list.waitFor();
     await page.getByText(/are ready for you · Codex needs a login · The cloud computer is building/).waitFor();

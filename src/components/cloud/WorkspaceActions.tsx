@@ -4,7 +4,7 @@ import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { isWindows } from "@/lib/platform";
 import { copyText } from "@/lib/clipboard";
-import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceReassignDialog } from "./WorkspaceFollowing";
+import { mayReassign, useWorkspacePreferencesAvailable, WorkspaceFollowItem, WorkspaceReassignDialog } from "./WorkspaceFollowing";
 import { useAccount } from "@/lib/account";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useState } from "react";
@@ -127,6 +127,7 @@ export function WorkspaceActionItems({
         <DropdownMenuSeparator />
       </>}
       {present && reassign && current && <DropdownMenuItem onSelect={() => onLifecycle({ item: current, action: "reassign" })}><Users /> Reassign to…</DropdownMenuItem>}
+      {present && detailsAllowed && <WorkspaceFollowItem item={item} />}
       {present && workspaceWebUrl(workspace, orgSlug) && (
         <DropdownMenuItem onSelect={() => void run(async () => { await copyWorkspaceLink(workspace, orgSlug); })}>
           <Link /> Copy link <span className="ml-auto text-2xs text-faint">{copyKeys.join("")}</span>

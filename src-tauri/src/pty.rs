@@ -2661,12 +2661,15 @@ impl Terminals {
                             active.iter().collect();
                         stream_scrubber.merge_secrets(&refs);
                     }
+                    // An empty batch says a resize completed, and is passed on; one
+                    // the scrubber holds back whole is not.
+                    let resized = acc.is_empty();
                     if stream_scrubber.is_active() {
                         let safe = stream_scrubber.push_bytes(&acc);
                         zeroize::Zeroize::zeroize(&mut acc);
                         acc = safe;
                     }
-                    if !acc.is_empty() {
+                    if resized || !acc.is_empty() {
                         flush_raw(&mut acc, size);
                     }
                     drawing.drew(got);
@@ -5656,6 +5659,60 @@ time.sleep(60)
 
         terminals.kill(pane_id);
         assert_eq!(store.revoke_for_session("sess-pty-sec"), 1);
+    }
+
+    /// A resize completion is an empty batch. Between the two halves of a
+    /// secret it is passed on, and the secret is still removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_split_across_a_resize_is_still_removed_and_the_resize_is_still_told() {
+        use crate::enterprise_secrets::{current_unix_ms, ApprovedSecretHandleStore, ChildEnvInjection, RedactedSecret};
+
+        let sentinel = "sk_live_PTY_RESIZE_SPLIT_774411";
+        let (first, second) = sentinel.split_at(14);
+        let store = Arc::new(ApprovedSecretHandleStore::new());
+        let mut injection = ChildEnvInjection::new();
+        injection.insert("RESIZE_SECRET", RedactedSecret::new(sentinel)).unwrap();
+        let now = current_unix_ms();
+        let meta = store.store_injection("req-resize", "op://Eng/Resize/key", "RESIZE_SECRET", "1password-cli", injection, now, 600_000);
+        store.bind_handle_to_scope(&meta.handle_id, "req-resize", "sess-resize", None, now).unwrap();
+
+        let terminals = Terminals::new();
+        terminals.attach_secret_handles(Arc::clone(&store));
+        let pane = "sess-resize:1";
+        let (send, receive) = std::sync::mpsc::channel();
+        let send = Mutex::new(send);
+        terminals.attach_sized("main", pane, "view", Box::new(move |bytes, size| send.lock().unwrap().send((bytes.to_vec(), size.unwrap())).is_ok()));
+        let dir = tempfile::tempdir().unwrap();
+        let command = format!("sh -c 'stty -echo; printf split={first}; read go; printf {second}:done; exec sleep 600'");
+        terminals
+            .spawn_with_secret_scope(
+                Arc::new(crate::sink::BroadcastSink::new(128)),
+                pane,
+                PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some(&command), env: &[] },
+                Some("sess-resize"),
+                None,
+                Some(&meta.handle_id),
+            )
+            .unwrap();
+        let mut seen = String::new();
+        while !seen.contains("split=") {
+            seen.push_str(&String::from_utf8_lossy(&receive.recv_timeout(Duration::from_secs(60)).unwrap().0));
+        }
+        assert!(!seen.contains(first), "the first half is held back: {seen:?}");
+        terminals.resize(pane, 30, 12).unwrap();
+        loop {
+            let (bytes, size) = receive.recv_timeout(Duration::from_secs(60)).unwrap();
+            seen.push_str(&String::from_utf8_lossy(&bytes));
+            if bytes.is_empty() && size == (OutputSize { cols: 30, rows: 12 }) { break; }
+        }
+        terminals.write(pane, b"go\n").unwrap();
+        while !seen.contains(":done") {
+            seen.push_str(&String::from_utf8_lossy(&receive.recv_timeout(Duration::from_secs(60)).unwrap().0));
+        }
+        assert!(seen.contains("split=[REDACTED]:done"), "{seen:?}");
+        assert!(!seen.contains(first) && !seen.contains(second), "{seen:?}");
+        terminals.kill_all();
     }
 
     #[cfg(unix)]

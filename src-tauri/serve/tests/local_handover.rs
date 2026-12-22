@@ -63,9 +63,13 @@ def emit(frame):
     print(json.dumps(frame), flush=True)
 for line in sys.stdin:
     frame = json.loads(line)
+    with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frames.jsonl'), 'a') as f:
+        f.write(json.dumps(frame) + '\n')
     method, ident = frame.get('method'), frame.get('id')
     if method == 'initialize':
         emit({'id': ident, 'result': {}})
+    elif method == 'model/list':
+        emit({'id': ident, 'result': {'data': [{'id': 'gpt-6-astra', 'model': 'gpt-6-astra', 'displayName': 'GPT-6 Astra', 'isDefault': True}], 'nextCursor': None}})
     elif method in ('thread/start', 'thread/resume'):
         emit({'id': ident, 'result': {'thread': {'id': 'native-thread'}}})
     elif method == 'turn/start':
@@ -127,14 +131,51 @@ fn structured_codex_finishes_across_relaunch_before_runtime_handover() {
     serve.control("runtime.detach", attached.clone());
     let reattached = serve.control("runtime.attach", json!({"protocol": 1}));
     assert_eq!(reattached["epoch"], attached["epoch"]);
+    // A follow-up the reader holds back until they say so.
+    let session_id = session["id"].as_str().unwrap();
+    let held = |change: Value| serve.control("runtime.session.heldQueue", json!({"sessionId": session_id, "tabId": tab, "change": change}));
+    held(json!({"type": "pause", "paused": true}));
+    held(json!({"type": "enqueue", "text": "the held follow-up"}));
     std::fs::remove_file(hold).unwrap();
     serve.wait_events(tab, "the original turn finishing", |events| count(events, "turn_completed") == 1);
+    let kept = |serve: &Serve| {
+        let tab = serve.control("sessions.show", json!({"session": session_id}))["tabs"][0].clone();
+        ["id", "harness", "transport", "model", "effort", "permissionMode", "account", "providerSessionId"].map(|field| tab[field].clone())
+    };
+    let before = kept(&serve);
+    assert_eq!(before[7], "native-thread");
+    let codex_pid: i32 = std::fs::read_to_string(world.project.join("native.pid")).unwrap().parse().unwrap();
 
     assert_eq!(legacy_probe(), json!([1]));
     hand_over(&serve, &binary);
     let events = serve.events(tab);
     assert_eq!(count(&events, "user_message"), 1);
     assert_eq!(count(&events, "turn_completed"), 1);
+    assert_eq!(count(&events, "recovery"), 0);
+
+    // Idle, its process was left behind and ended. The next message resumes
+    // the same conversation, on the same model and access, and the follow-up
+    // still waits for the reader.
+    extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+    let zombie = || {
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &codex_pid.to_string()]).output().unwrap();
+        String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z')
+    };
+    assert!(unsafe { kill(codex_pid, 0) } != 0 || zombie(), "the idle Codex process outlived the handover");
+    assert_eq!(kept(&serve), before);
+    serve.control("send", json!({"target": tab, "text": "go on"}));
+    serve.wait_events(tab, "the resumed turn", |events| count(events, "turn_completed") == 2);
+    let frames: Vec<Value> = std::fs::read_to_string(world.bin.join("frames.jsonl")).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let opened: Vec<&Value> = frames.iter().filter(|frame| ["thread/start", "thread/resume"].iter().any(|method| frame["method"] == *method)).collect();
+    assert_eq!(opened.iter().map(|frame| frame["method"].as_str().unwrap()).collect::<Vec<_>>(), ["thread/start", "thread/resume"]);
+    assert_eq!(opened[1]["params"]["threadId"], "native-thread");
+    for setting in ["cwd", "model", "approvalPolicy", "sandbox"] {
+        assert_eq!(opened[1]["params"][setting], opened[0]["params"][setting], "{setting}");
+    }
+    assert_eq!(texts(&serve.events(tab), "user_message"), ["finish after relaunch", "go on"], "the held follow-up still waits");
+    serve.control("runtime.session.heldQueue", json!({"sessionId": session_id, "tabId": tab, "change": {"type": "pause", "paused": false}}));
+    let events = serve.wait_events(tab, "the held follow-up", |events| count(events, "turn_completed") == 3);
+    assert_eq!(texts(&events, "user_message"), ["finish after relaunch", "go on", "the held follow-up"]);
     assert_eq!(count(&events, "recovery"), 0);
 }
 

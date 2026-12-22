@@ -376,18 +376,19 @@ fn bot_approval_fixture(case: &str) {
     let mut settings = store::settings::load();
     settings.experimental.bots = true;
     store::settings::save(&settings).unwrap();
+    // Before the hire: a new bot's home is checked for agent configuration with git, which reads the login path.
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    assert!(crate::binpath::set_priority_dir(&bin));
     let sink = Arc::new(crate::sink::BroadcastSink::new(256));
     let bot = crate::bots::create(sink.as_ref(), "cto", "Atlas").unwrap();
     let access = if case == "bot-approval-refused" { crate::bots::BotAccess::ReadReport } else { crate::bots::BotAccess::AskOutward };
     crate::bots::update(sink.as_ref(), &bot.id, crate::bots::BotPatch { access: Some(access), harness: Some("codex".into()), ..Default::default() }).unwrap();
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
     let script = RESUMING_CODEX.replace("      printf '{\"method\":\"item/agentMessage/delta\"", "      printf '{\"id\":\"approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-%s\",\"itemId\":\"tool\",\"command\":\"git push origin main\"}}\\n' \"$id\"\n      continue\n      printf '{\"method\":\"item/agentMessage/delta\"");
     assert_ne!(script, RESUMING_CODEX);
     std::fs::write(bin.join("codex"), script).unwrap();
     std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(bin.join("answer"), "thread-1").unwrap();
-    assert!(crate::binpath::set_priority_dir(&bin));
     let session: index::SessionEntry = serde_json::from_value(json!({
         "id":"stdio-owner", "projectPath":root, "cwd":root, "title":"fixture",
         "created":index::now(), "modified":index::now(), "bot": {"id": bot.id},
@@ -1067,8 +1068,8 @@ fn cloud_launch_fixture(local: bool) {
     }
     let argv_raw = std::fs::read_to_string(bin.join("argv")).unwrap();
     if local {
-        // Outside a workspace: step guidance + the app server alone, and no browser hook socket.
-        let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE)]);
+        // Outside a workspace: step + swarm tool guidance + the app server alone, and no browser hook socket.
+        let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
         expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
         assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
         let env = std::fs::read_to_string(bin.join("env")).unwrap();
@@ -1078,7 +1079,7 @@ fn cloud_launch_fixture(local: bool) {
         return;
     }
     let mut expected = vec!["-c".to_string(), "model_provider=\"route\"".to_string()];
-    expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE)]));
+    expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE), swarm_tool_guidance_note()]));
     expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
     assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
     let native = root.join("codex-native");

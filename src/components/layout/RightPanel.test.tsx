@@ -41,6 +41,7 @@ vi.mock("@/lib/api", () => ({
   pty: {
     spawn: ptySpawn,
     kill: ptyKill,
+    busy: vi.fn(async () => []),
     rename: vi.fn(async () => {}),
     detachAll: vi.fn(async () => {}),
     shells: vi.fn(async () => []),
@@ -424,7 +425,7 @@ it("never reopens a closed core tab when an auxiliary tab closes", async () => {
   // Closing Files while Terminal 1 is shown, then Terminal 1, lands on Changes.
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${termPane.id}`));
-  expect(tabs()).toEqual(["Changes"]);
+  await waitFor(() => expect(tabs()).toEqual(["Changes"]));
   expect(selected()).toEqual(["Changes"]);
 });
 

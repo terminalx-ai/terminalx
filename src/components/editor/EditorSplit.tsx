@@ -40,31 +40,33 @@ const MIN_W = 320;
 export { useFileTabShortcuts } from "./useFileTabShortcuts";
 
 /**
- * The editor pane, where files are not tabs of a session: a cloud
+ * The editor pane, where files are not in a session's right panel: a cloud
  * workspace's files, and a checkout's with no session. Its open files are
  * tabs of its own; beside a transcript the pane takes width from the right,
  * drags on its left edge, and collapses to a thin strip so a long read never
  * has to be closed to see the conversation again. In narrow columns, the
  * editor fills the column until hidden or closed, keeping both surfaces usable.
  *
- * A local session's files are tabs in its tab strip, beside the chat
- * (PRO-402): the session's panes draw them, and this pane draws none of
- * them. Where a session has no panes (the floating window), its file and
- * review tabs are drawn here, one at a time, as the tab strip selects them.
+ * A session's files and reviews are tabs of its right panel (PRO-402), and
+ * this pane draws none of them. Where a session has no right panel (the
+ * floating window, a bot's chat), `everything` puts them all here, reviews
+ * included, so the pane's own tabs, Hide and Close lead back to the chat.
  */
-export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill = false, selectedTab }: {
+export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill = false, everything = false, selectedTab }: {
   sessionId: string;
   active: boolean;
   fill?: boolean;
+  /** Draw every file and review of the session, for a view with no right panel. */
+  everything?: boolean;
   selectedTab?: SelectedSessionTab | null;
 }) {
   const prefs = usePrefs();
   const ed = useEditors();
   const requested = useTerminals().selected[sessionId];
   const selected = selectedTab === undefined ? requested : selectedTab;
-  const all = ed.editors.filter((e) => e.sessionId === sessionId && !isPanelEditor(e));
-  // A checkout without a session has no workspace tab strip.
-  const standalone = sessionId.startsWith("checkout:");
+  const all = ed.editors.filter((e) => e.sessionId === sessionId && (everything || !isPanelEditor(e)));
+  // A checkout without a session has no panel for its reviews, nor does a view that draws everything here.
+  const standalone = everything || sessionId.startsWith("checkout:");
   const reviews = standalone ? [] : all.filter(isTabEditor);
   const editors = standalone ? all : all.filter((e) => !isTabEditor(e));
   const activeId = editors.find((e) => e.id === ed.active[sessionId])?.id ?? editors[editors.length - 1]?.id ?? null;
@@ -143,7 +145,8 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
       aria-hidden={collapsed || reviewShown}
       aria-label={editors.find((e) => e.id === activeId)?.name ?? "Open files"}
       className={cn(
-        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-card outline-none",
+        // Cards are translucent: the opaque ground under this one keeps the chat it covers from showing through.
+        "absolute inset-0 z-10 flex h-full w-full min-w-0 shrink-0 flex-col border-l border-hairline bg-background bg-[image:linear-gradient(var(--card),var(--card))] outline-none",
         (collapsed || reviewShown) && "hidden",
         // Beside a transcript it takes a resizable share; alone (a cloud workspace's files) it fills.
         !fullWidth && "@min-[768px]/editor-host:relative @min-[768px]/editor-host:w-(--editor-w) @min-[768px]/editor-host:max-w-[calc(100%-360px)]",
@@ -265,8 +268,8 @@ function LazyEditorSlot({ entry: e, isActive, visible }: { entry: ReturnType<typ
 /**
  * A session tab an editor fills: a review, or a file the session opened.
  * They share the workspace selection and retain their buffers while hidden.
- * In a workspace pane (`embedded`) the pane's cell is the tab panel, and two panes can
- * both show a tab: only the focused pane's takes the keyboard focus.
+ * In the right panel (`embedded`) the panel's cell is the tab panel, and only a review
+ * that was just opened (`focused`) takes the keyboard focus.
  */
 export function ReviewTab({ entry, visible, focused = visible, embedded = false }: { entry: TabEditorEntry; visible: boolean; focused?: boolean; embedded?: boolean }) {
   const root = useRef<HTMLDivElement>(null);

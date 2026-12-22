@@ -29,12 +29,14 @@ export function closeCloudAntigravitySignInDialog() {
   setTarget(null);
 }
 
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 function useAntigravitySignInTarget(): CloudAntigravitySignInTarget | null {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    subscribe,
     () => currentTarget,
     () => null,
   );

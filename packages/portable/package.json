@@ -18,6 +18,7 @@
     "./continuation": "./src/continuation.ts",
     "./dashboard": "./src/dashboard.ts",
     "./events": "./src/events.ts",
+    "./pipelineSummary": "./src/pipelineSummary.ts",
     "./platformProfiles": "./src/platformProfiles.ts",
     "./textLinks": "./src/textLinks.ts",
     "./repositoryIdentity": "./src/repositoryIdentity.ts",

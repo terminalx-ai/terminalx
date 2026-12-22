@@ -5,6 +5,7 @@ import { getAccount, useAccount } from "@/lib/account";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import { blankIdentity, liveCloudOrgIds, repositoryOf, useCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
 import { useCloudDashboard } from "@/lib/cloudDashboard";
+import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { isArchived } from "@/lib/cloudLifecycle";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { useSessionStore } from "@/lib/sessions";
@@ -141,6 +142,7 @@ export function useSidebarFilter(): SidebarFilterState {
   const selected = store.selectedSessionId;
   const { visibleIds } = useOrganizationVisibility();
   const machineRows = useMachineSessions();
+  const pipelines = useSessionPipelines();
   return useMemo(() => {
     if (filter === "all" && !project) return { ...EVERYTHING, count: 0 };
     const sessions = new Set<string>();
@@ -148,7 +150,7 @@ export function useSidebarFilter(): SidebarFilterState {
     const workspaces = new Set<string>();
     let count = 0;
     const machines = machineRows.map(machineDashboardSession);
-    for (const session of [...store.sessions, ...cloud.filter((session) => visibleIds.has(session.orgId)), ...machines] as DashboardSession[]) {
+    for (const session of withPipelines<DashboardSession>([...store.sessions, ...cloud.filter((session) => visibleIds.has(session.orgId)), ...machines], pipelines)) {
       const projectPath = sidebarProjectOf(session, store.chatsPath, store);
       const passes = (!project || projectPath === project) && sessionPassesFilter(filter, session);
       if (passes && (!session.archived || store.showArchived)) count++;
@@ -199,5 +201,5 @@ export function useSidebarFilter(): SidebarFilterState {
       count,
       empty: SIDEBAR_FILTERS.find((entry) => entry.id === filter)?.empty || "No sessions in this project.",
     };
-  }, [filter, project, selected, store.sessions, store.chatsPath, store.projects, store.workspaces, store.showArchived, cloud, catalog, status, visibleIds, machineRows]);
+  }, [filter, project, selected, store.sessions, store.chatsPath, store.projects, store.workspaces, store.showArchived, cloud, catalog, status, visibleIds, machineRows, pipelines]);
 }

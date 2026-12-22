@@ -3,6 +3,7 @@ import { ChevronDown, Circle, CircleAlert, CircleDot, Plus } from "@/icons";
 import { WorkingIcon, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
+import { useSessionPipelines } from "@/lib/issuePipeline";
 import {
   groupSessionsByStatus,
   SIDEBAR_STATUS_GROUP_LABELS,
@@ -40,7 +41,8 @@ export function StatusGroups<T extends SidebarStatusSession>({ sessions, childre
     [sessions],
   );
   const liveFacts = useSessionRowFacts(localSessions);
-  return <>{groupSessionsByStatus(sessions, liveFacts).map((group) => <StatusGroup key={group.status} status={group.status} count={group.sessions.length} scope={scope} onAdd={onAdd}>
+  const pipelines = useSessionPipelines();
+  return <>{groupSessionsByStatus(sessions, liveFacts, pipelines).map((group) => <StatusGroup key={group.status} status={group.status} count={group.sessions.length} scope={scope} onAdd={onAdd}>
     {renderGroup ? renderGroup(group.sessions, group.sessions.map(children)) : group.sessions.map(children)}
   </StatusGroup>)}</>;
 }

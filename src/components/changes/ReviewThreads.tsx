@@ -144,7 +144,7 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
         <div className="flex flex-wrap items-center gap-2 px-2.5 pb-2.5 pt-1">
           {tabId && <span className="min-w-0 flex-1 text-xs text-faint">Send to agent adds the comment, the code{replies.length ? ` and ${replies.length === 1 ? "the reply" : replies.length === 2 ? "both replies" : `all ${replies.length} replies`}` : ""} to the chat as one message.</span>}
           {tabId && sentTo === tabId && <span role="status" className="text-muted-foreground">Added to chat draft</span>}
-          <span className="ml-auto flex shrink-0 gap-1.5">
+          <span className="ml-auto flex min-w-0 flex-wrap justify-end gap-1.5">
             {!thread.isResolved && canToggle && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => void submit(false)}><Check />Resolve</Button>}
             {thread.viewerCanReply && <Button type="submit" size="sm" variant="outline" disabled={disabled || !body.trim()}><Reply />Reply</Button>}
             {tabId && <Button type="button" size="sm" onClick={() => { addThreadsToChat(tabId, [thread], prUrl); setSentTo(tabId); }}><MessageSquarePlus />Send to agent</Button>}
