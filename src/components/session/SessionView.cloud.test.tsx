@@ -1175,12 +1175,12 @@ describe("the session header's location and connection chips", () => {
     await openConnected();
     click(screen.getByTestId("session-location"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Sign in to Antigravity…", "Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews"]);
   });
 
   // PRO-38: the organization's diagnostics, from where the session runs.
   // A member (the role every other test here has) is not offered it: the
-  // menu above is exactly Stop, Archive and Delete.
+  // menu above has no diagnostics.
   it("the location chip opens cloud diagnostics for an administrator of the session's organization", async () => {
     mocks.role = "admin";
     guard.handlers.cloud_diagnostics = () => ({
@@ -1198,7 +1198,7 @@ describe("the session header's location and connection chips", () => {
     await openConnected();
     click(screen.getByTestId("session-location"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews", "Cloud diagnostics…"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["Sign in to Antigravity…", "Stop", "Archive… (stops compute, deleted after 30 days)", "Delete…", "Local mirror…", "Ports and previews", "Cloud diagnostics…"]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Cloud diagnostics/ }));
     const dialog = await screen.findByTestId("cloud-diagnostics-dialog");
     expect(within(dialog).getByText("Cloud diagnostics · Acme")).toBeTruthy();
@@ -2735,6 +2735,7 @@ describe("sharing states found in the live two-user test", () => {
     mouseClick(screen.getByTestId("session-location"));
     expect(within(await screen.findByRole("menu")).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
       "Share…2",
+      "Sign in to Antigravity…",
       "Stop",
       "Archive… (stops compute, deleted after 30 days)",
       "Delete…",
