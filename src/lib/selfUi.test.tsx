@@ -1,13 +1,14 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project, SessionEntry } from "@/types/session";
-import { operateSelfUi, registerSelfUiFold, type SelfUiRequest } from "./selfUi";
+import { bootSelfUi, operateSelfUi, registerSelfUiFold, type SelfUiRequest } from "./selfUi";
 import { pipelineSettings } from "@/lib/pipelineLaunch";
 import { SessionPipelineControls } from "@/components/session/SessionPipelineControls";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), selected: "s", open: vi.fn(), panel: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), selected: "s", open: vi.fn(), panel: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
 vi.mock("@/lib/sessions", () => ({ getSessionStore: () => ({ selectedSessionId: mocks.selected }), openTarget: mocks.open }));
 vi.mock("@/lib/panelTab", () => ({ showPanelTab: mocks.panel }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
@@ -20,6 +21,8 @@ beforeEach(() => {
   mocks.selected = "s";
   mocks.invoke.mockReset();
   mocks.invoke.mockResolvedValue(null);
+  mocks.listen.mockReset();
+  mocks.listen.mockResolvedValue(() => {});
   mocks.open.mockReset();
   mocks.panel.mockReset();
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{ width: 100, height: 50 }] as unknown as DOMRectList);
@@ -80,4 +83,36 @@ it("activates through the native agent path instead of a person handler", async 
 it("cannot toggle a person-only merge setting", async () => {
   render(<SessionPipelineControls session={session} project={{ ...project, issuePipeline: { ...pipelineSettings(project), requirePerson: true } }} tabId="t" />);
   await expect(operateSelfUi(request("toggle-merge"))).rejects.toThrow("unavailable");
+});
+
+const mergeSwitch = () => screen.getByRole("switch", { name: "Merge when green" });
+/** A session that starts with automatic merge off, as one not started from an issue does. */
+const plain = { ...session, issue: undefined } as SessionEntry;
+
+it("does not let an agent turn automatic merge on, and says who can", async () => {
+  render(<SessionPipelineControls session={plain} project={project} tabId="t" />);
+  await expect(operateSelfUi(request("toggle-merge"))).rejects.toThrow("Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.");
+  expect(mergeSwitch().getAttribute("aria-checked")).toBe("false");
+  // What an agent turned off is not its to turn on again.
+  fireEvent.click(mergeSwitch());
+  await act(async () => { await operateSelfUi(request("toggle-merge")); });
+  await expect(operateSelfUi(request("toggle-merge"))).rejects.toThrow("Only a person");
+  expect(mergeSwitch().getAttribute("aria-checked")).toBe("false");
+});
+it.each([["the project's default", session, false], ["a person", plain, true]] as const)("leaves automatic merge on where %s turned it on, whatever else the agent does", async (_, opened, press) => {
+  render(<SessionPipelineControls session={opened} project={project} tabId="t" />);
+  if (press) fireEvent.click(mergeSwitch());
+  await act(async () => { await operateSelfUi(request("toggle-conflicts")); });
+  expect(mergeSwitch().getAttribute("aria-checked")).toBe("true");
+});
+it("tells the native side which refusal it was, and nothing of any other failure", async () => {
+  render(<SessionPipelineControls session={plain} project={project} tabId="t" />);
+  await bootSelfUi();
+  const heard = mocks.listen.mock.calls.find(([name]) => name === "self-ui-request")![1] as (event: { payload: { id: string } }) => Promise<void>;
+  mocks.invoke.mockImplementation(async (command: string) => command === "self_ui_claim" ? request("toggle-merge") : null);
+  await heard({ payload: { id: "native-request" } });
+  expect(mocks.invoke).toHaveBeenLastCalledWith("self_ui_reply", { id: "native-request", snapshot: null, error: "personTurnsOnMerge" });
+  mocks.selected = "private";
+  await heard({ payload: { id: "native-request" } });
+  expect(mocks.invoke).toHaveBeenLastCalledWith("self_ui_reply", { id: "native-request", snapshot: null, error: "unavailable" });
 });
