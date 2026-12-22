@@ -47,6 +47,21 @@ export function panelItemClosed(key: string) {
   if (!getPrefs().zenMode) setPrefs({ zenMode: true, panelOpen });
 }
 
+let dockAsked = false;
+
+/** Opens the panel's terminal dock, unfolded. */
+export function showPanelDock() {
+  dockAsked = true;
+  setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true, ...(getPrefs().zenMode ? { zenMode: false } : {}) });
+}
+
+/** Whether the dock was asked for before the panel was drawn, once: unfolded then, it is not left over from the last launch. */
+export function takePanelDock(): boolean {
+  const asked = dockAsked;
+  dockAsked = false;
+  return asked;
+}
+
 /**
  * Opens the right panel on `tab`, from a menu elsewhere in the window. The
  * panel takes the request when it is next drawn, or at once when it is
@@ -177,5 +192,6 @@ export function resetPanelRequests() {
   pendingFile = null;
   pendingTerminal = null;
   pendingBackgroundTask = null;
+  dockAsked = false;
   leftZenFor = null;
 }

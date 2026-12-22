@@ -267,7 +267,7 @@ export function restoreReviewTabs(raw: string | null): Pick<State, "editors" | "
 
 const isCommit = (value: unknown) => typeof value === "string" && /^[0-9a-f]{7,64}$/i.test(value);
 
-/** Which region took the last click or focus, so ⌘W closes the right thing. */
+/** Which region took the last click or focus, so ⌘W closes the right thing: the chats, or the files and reviews beside them. */
 export type Region = "chat" | "editor";
 
 interface State {

@@ -6,8 +6,7 @@ import { pty, type PaneAgent, type ShellPane } from "@/lib/api";
 import { dataRate, isOnScreen, rendererOf, webglContexts, type DataRate } from "@/lib/terminalCounters";
 import { queuedLocalOutputBytes } from "@/lib/terminalFeed";
 import { recordTerminalMemory } from "@/lib/terminalMemory";
-import { showPanelTerminal } from "@/lib/panelRequests";
-import { setPrefs } from "@/lib/prefs";
+import { showPanelDock, showPanelTerminal } from "@/lib/panelRequests";
 import { isLocalKey, isMachineKey, parseCloudWorkspaceKey } from "@/types/target";
 
 /**
@@ -493,7 +492,7 @@ function revealTerminal(sessionId: string, id: string) {
   // A cloud workspace's page draws its own terminals: only its sessions have the panel.
   if (!isLocalKey(sessionId) && !isMachineKey(sessionId) && !parseCloudWorkspaceKey(sessionId)?.sessionId) return;
   if (isLocalKey(sessionId) || state.panes.some((pane) => pane.id === id)) showPanelTerminal(id);
-  else setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+  else showPanelDock();
 }
 
 let counter = 0;

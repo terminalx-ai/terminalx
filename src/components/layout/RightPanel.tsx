@@ -60,7 +60,7 @@ import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from
 import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
-import { confirmEndShells, openSwarmWorkerTab } from "@/lib/tabActions";
+import { closeReview, confirmEndShells, openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
@@ -77,6 +77,7 @@ import {
   openPanelFile,
   openArtifactTab,
   setActiveEditor,
+  setLastFocused,
   setPaneCollapsed,
   useEditors,
   type PanelTabEntry,
@@ -109,7 +110,7 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelBackgroundTask, onPanelFile, onPanelOverview, onPanelTab, onPanelTerminal, panelItemClosed, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelBackgroundTask, takePanelFile, takePanelTab, takePanelTerminal, type PanelTab } from "@/lib/panelTab";
+import { onPanelBackgroundTask, onPanelFile, onPanelOverview, onPanelTab, onPanelTerminal, panelItemClosed, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelBackgroundTask, takePanelDock, takePanelFile, takePanelTab, takePanelTerminal, type PanelTab } from "@/lib/panelTab";
 import { RightPanelBackgroundTaskTab, useBackgroundTaskKillState } from "@/components/session/BackgroundTaskOutputView";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
@@ -543,12 +544,14 @@ export const RightPanel = memo(function RightPanel({
   const activeSetup = useWorkspaceSetup(terminals && sessionId ? sessionId : null);
   const hasRunningSetup = !!activeSetup && setupActive(activeSetup);
   const dockPrefEnabled = prefs.panelTerminalDock !== false;
+  const dockAsked = useRef<boolean | undefined>(undefined);
+  if (dockAsked.current === undefined) dockAsked.current = takePanelDock();
   const staleOpenOnMountRef = useRef<boolean>(
-    !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup,
+    !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup && !dockAsked.current,
   );
   const prevPanelTerminalOpenRef = useRef<boolean>(prefs.panelTerminalOpen === true);
   const [dockUnfoldedInSession, setDockUnfoldedInSession] = useState(
-    () => normalizedInitialDockPref && prefs.panelTerminalOpen === true,
+    () => (normalizedInitialDockPref || dockAsked.current === true) && prefs.panelTerminalOpen === true,
   );
   const justUnfolded =
     !staleOpenOnMountRef.current &&
@@ -815,7 +818,8 @@ export const RightPanel = memo(function RightPanel({
   const closePanelFileTab = useCallback(
     async (fileId: string) => {
       const closedIdx = openPanelFiles.findIndex((entry) => entry.id === fileId);
-      const closed = await closeEditor(fileId);
+      const review = openPanelFiles.some((entry) => entry.id === fileId && isReviewEditor(entry));
+      const closed = await (review ? closeReview(editorScopeId, fileId) : closeEditor(fileId));
       if (!closed) return;
       panelItemClosed(fileId);
       if (activeAuxTab === `file:${fileId}`) {
@@ -837,6 +841,7 @@ export const RightPanel = memo(function RightPanel({
       }
     },
     [
+      editorScopeId,
       openPanelFiles,
       activeAuxTab,
       visibleOpenCoreTabs,
@@ -1566,6 +1571,27 @@ export const RightPanel = memo(function RightPanel({
     lastNonHubTabRef.current = { kind: "aux", tab: activeAuxTab };
   }
 
+  // Close Tab is this panel's while it was the last thing used, before the chat's: it closes the tab on screen here.
+  // With no tab open here it closes nothing, so a press too many never reaches the chat behind.
+  useShortcut("session.closeTab", () => {
+    if (getEditors().lastFocused !== "editor") return false;
+    // A shell in the dock has its own row of tabs: the panel's tab above it is not what is meant.
+    if (document.activeElement?.closest("[data-panel-dock]")) return;
+    const aux = activeAuxTab;
+    if (aux === null) {
+      if (effectiveCoreTab !== null) closeCoreTab(effectiveCoreTab);
+    } else if (aux.startsWith("file:")) {
+      void closePanelFileTab(aux.slice("file:".length));
+    } else if (aux.startsWith("terminal:")) {
+      const pane = visibleOpenTerminals.find((candidate) => candidate.id === aux.slice("terminal:".length));
+      if (pane) void confirmEndShells([pane]).then((may) => { if (may) closePanelTerminalTab(pane.id); });
+    } else if (aux.startsWith("subagent:")) closeSubagentTab(aux.slice("subagent:".length));
+    else if (aux.startsWith("task:")) closeBackgroundTaskTab(aux.slice("task:".length));
+    else if (aux === "side-question" || aux === "plugins") closeHubTab(aux);
+  }, { priority: 1 });
+  // Hidden, the panel is no longer what was last used.
+  useEffect(() => () => setLastFocused("chat"), []);
+
   const onTabListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const container = tabListRef.current;
@@ -1683,6 +1709,8 @@ export const RightPanel = memo(function RightPanel({
   return (
     <aside
       data-right-panel=""
+      onPointerDownCapture={() => setLastFocused("editor")}
+      onFocusCapture={() => setLastFocused("editor")}
       data-maximized={maximized ? "true" : "false"}
       className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-background"
     >
@@ -2672,10 +2700,12 @@ export const RightPanel = memo(function RightPanel({
           </div>
         </div>
         {/* Bottom terminal dock: collapsed 40px bar by default; hide via dock header or + More menu (`showBottomDock`). */}
-        {showBottomDock && terminals && sessionId && (
-          <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
-        )}
-        {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
+        <div className="contents" data-panel-dock="">
+          {showBottomDock && terminals && sessionId && (
+            <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
+          )}
+          {showBottomDock && (renderDock ? renderDock(handleHideBottomDock) : dock)}
+        </div>
       </div>
     </aside>
   );

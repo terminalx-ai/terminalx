@@ -36,8 +36,9 @@ import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
 import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
 import { openWorkspaceSplitPane, useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
+import { findPaneLeaf } from "@/lib/paneTree";
 import { EmptySession } from "./EmptySession";
-import { TabAccountLabel } from "./TabStrip";
+import { TabAccountLabel, TabActions } from "./TabStrip";
 import { tabNodeId, tabPanelId } from "@/lib/sessionTabs";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, selectSessionTab, setSelectedBrowser, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
@@ -80,7 +81,7 @@ import { openForwardCount, usePortForwards } from "@/lib/portForwards";
 import { MachineSessionChip, MachineSessionStrips, MachineTerminalDock } from "@/components/machines/MachineSession";
 import { MachineRunMenu } from "@/components/machines/MachineRunPanes";
 import { selectCloudTerminal } from "@/lib/cloudTerminals";
-import { onPanelTab, peekPanelTab, rememberedPanelTab, sessionWithoutPanel, showPanelTab } from "@/lib/panelTab";
+import { onPanelTab, peekPanelTab, rememberedPanelTab, sessionWithoutPanel, showPanelDock, showPanelTab } from "@/lib/panelTab";
 import { useAccount } from "@/lib/account";
 import { isQuickChat, quickChatPlace, sessionProjectName, useSessionIsGit } from "@/lib/quickChats";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -1102,6 +1103,10 @@ export const SessionView = memo(function SessionView({
   const tabsInPanes = (!cloud && !compact) || remotePanes;
   const paneLayout = useWorkspacePaneLayout(session, selected, stripRow, remoteTabRow);
   const activeSplitTree = useWorkspaceSplitTree(paneLayout.row.workspace);
+  // In a split, the tab keys act on the chat in use, which can be another than the session's selected one.
+  const splitLeaf = activeSplitTree ? findPaneLeaf(activeSplitTree.root, activeSplitTree.focusedPaneId) : null;
+  const splitChat = splitLeaf?.kind === "chat" && typeof splitLeaf.payload?.tabId === "string" && agentIds.includes(splitLeaf.payload.tabId) ? splitLeaf.payload.tabId : null;
+  const inUse: SelectedSessionTab | null = splitChat ? { kind: "agent", id: splitChat } : selected;
   const switchInPaneStrip = false;
   // The header's own switch (only visible when experimental chat↔terminal handoff is enabled or a tab is already in terminal view).
   const switchInHeader = !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation) && !switchInPaneStrip;
@@ -1176,12 +1181,12 @@ export const SessionView = memo(function SessionView({
 
   useShortcut("session.latestShell", () => {
     if (local) {
-      setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+      showPanelDock();
     } else if (cloud && cloudTerminals.some((terminal) => !terminal.run)) {
       selectCloudTerminal(cloud.workspaceKey, cloudTerminals.filter((terminal) => !terminal.run).at(-1)!.id);
-      setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+      showPanelDock();
     } else if (cloud && !start) {
-      setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+      showPanelDock();
     }
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
@@ -1825,6 +1830,10 @@ export const SessionView = memo(function SessionView({
             </div>
           )}
           <div className="@container/editor-host relative flex min-h-0 flex-1">
+            {/* The tab keys, once per window. There is nothing to see: the center has no row of tabs. */}
+            {!start && !cloud?.locked && (
+              <TabActions key={session.id} session={session} selected={inUse} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} keysOnly everything={compact} row={cloud ? undefined : paneLayout.row} />
+            )}
             <div
               // Its own stacking context, so the composer does not draw over the editor pane that covers the chat.
               className={cn("relative flex h-full min-h-0 min-w-0 flex-1 flex-col", compact && "isolate")}

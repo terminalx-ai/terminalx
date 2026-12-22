@@ -347,6 +347,32 @@ export async function confirmEndShells(panes: readonly Pick<TerminalPane, "id" |
 }
 
 /**
+ * Asks before one tab is closed by its key, when closing it would stop something: an agent working or waiting for an
+ * answer, or a shell running a command. True when it may be closed; an idle chat closes at once, and Undo is offered.
+ */
+export async function confirmCloseTab(tab: PeerTab, label: string): Promise<boolean> {
+  if (isShellPeer(tab)) return confirmEndShells([{ id: peerPaneId(tab) ?? tab.id, title: label, exited: !!peerShell(tab)?.exited }]);
+  if (!peerIsLive(tab)) return true;
+  return confirmInApp({
+    title: peerStatus(tab) === "waiting" ? `Close “${label}” while it waits for your answer?` : `Close “${label}” while its agent is working?`,
+    body: "The agent stops. The conversation is kept, and you can reopen it.",
+    action: "Stop and close",
+    cancel: "Keep open",
+    destructive: true,
+  });
+}
+
+/** Close a review of the right panel, so that "Reopen closed tab" can bring it back. False when its unsaved text was kept. */
+export async function closeReview(sessionId: string, id: string): Promise<boolean> {
+  const session = getSessionStore().sessions.find((candidate) => candidate.id === sessionId);
+  const row = session ? workspaceRow(session) : null;
+  const tab = row?.tabs.find((candidate) => candidate.kind === "review" && candidate.id === id);
+  if (!(await closeEditor(id))) return false;
+  if (row && tab) noteClosed(sessionId, [tab], row);
+  return true;
+}
+
+/**
  * Close these tabs of the row through the same path as closing one. When the
  * tab on screen is among them, the nearest tab that stays takes its place.
  */
