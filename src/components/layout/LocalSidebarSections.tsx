@@ -35,6 +35,17 @@ function isFinishedSession(session: SessionEntry): boolean {
 }
 
 /**
+ * A section's sessions as it draws them. A compact workstream keeps its managers and active sessions on screen and
+ * folds the rest below them; every other section draws them all, in the order given.
+ */
+export function sectionRows(section: LocalSection, sessions: readonly SessionEntry[], { portfolioOn, filtered, groupByStatus = false }: { portfolioOn: boolean; filtered: boolean; groupByStatus?: boolean }): { shown: readonly SessionEntry[]; folded: readonly SessionEntry[] } {
+  const workstream = portfolioOn ? section.workstream : null;
+  if (!workstream?.compactSidebar || filtered || groupByStatus) return { shown: sessions, folded: [] };
+  const stays = (session: SessionEntry) => workstream.managerSessionIds.includes(session.id) || isActiveSession(session);
+  return { shown: sessions.filter(stays), folded: sessions.filter((session) => !stays(session)) };
+}
+
+/**
  * Same menu for single sessions and rows representing several sessions on a branch (02.19): a heading, each section
  * with its mark and how many sessions it holds, a check on the one they are in, New section…, and, while they are in
  * one, Remove from section, which says where they go back to (`home`, their project).
@@ -288,13 +299,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
     );
   };
 
-  const compactActive = Boolean(workstream?.compactSidebar && !filtered && !groupByStatus);
-  const visibleSessions = compactActive
-    ? sessions.filter((session) => managerIds?.has(session.id) || isActiveSession(session))
-    : sessions;
-  const foldedSessions = compactActive
-    ? sessions.filter((session) => !(managerIds?.has(session.id) || isActiveSession(session)))
-    : [];
+  const { shown: visibleSessions, folded: foldedSessions } = sectionRows(section, sessions, { portfolioOn, filtered, groupByStatus });
   const foldedDoneCount = foldedSessions.filter(isFinishedSession).length;
   const foldedIdleCount = foldedSessions.length - foldedDoneCount;
   const foldedSummary = [

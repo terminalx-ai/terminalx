@@ -2134,6 +2134,14 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
       ["b-mid", `${mod}2`],
       ["a-old", `${mod}3`],
     ]);
+    // Next and Previous session go down the same list, a folded project's sessions in their place.
+    const { stepVisibleSession } = await import("@/lib/sessionNavigation");
+    const steps = (count: number) => Array.from({ length: count }, () => {
+      act(() => stepVisibleSession(1));
+      return store.getSessionStore().selectedSessionId;
+    });
+    act(() => store.selectSession("a-new"));
+    expect(steps(3)).toEqual(["b-mid", "a-old", "a-new"]);
 
     // Switching back to Project grouping reassigns shortcuts to match Project order.
     act(() => prefs.setPrefs({ sidebarLayout: "simple", sidebarGroupBy: "project" }));
@@ -2142,6 +2150,8 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
       ["a-old", `${mod}2`],
       ["b-mid", `${mod}3`],
     ]);
+    act(() => prefs.setPrefs({ sidebarSections: { ...prefs.getPrefs().sidebarSections, "project:/repos/one/app": "collapsed" } }));
+    expect(steps(3)).toEqual(["a-old", "b-mid", "a-new"]);
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
   });
 

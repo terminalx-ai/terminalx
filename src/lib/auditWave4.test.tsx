@@ -193,6 +193,7 @@ describe("S-42: TerminalView capture-phase paste handler", () => {
         options: Record<string, unknown> = {};
         modes = { bracketedPasteMode: true };
         loadAddon() {}
+        attachCustomKeyEventHandler() {}
         open(el: HTMLElement) {
           const ta = document.createElement("textarea");
           ta.className = "xterm-helper-textarea";

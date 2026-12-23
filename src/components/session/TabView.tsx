@@ -255,7 +255,17 @@ export function TabView({
   const isGit = useSessionIsGit(session, local && !optimistic);
   const forge = useProjectForge(local && isGit && !optimistic ? session.projectPath || session.cwd : null);
   const log = useTabLog(backend.logSessionId, tab.id);
-  const attachmentDraft = useAttachmentDraft();
+  const attachmentDraft = useAttachmentDraft(true, tab.id);
+  const { moveTo: moveAttachments } = attachmentDraft;
+  /** What is typed and attached here but not sent goes on in `to`: the chat the reader is in after a switch. */
+  const moveComposer = useCallback((to: string) => {
+    const text = getDraft(tab.id);
+    if (text && !getDraft(to)) {
+      setDraft(to, text);
+      setDraft(tab.id, "");
+    }
+    moveAttachments(to);
+  }, [moveAttachments, tab.id]);
   const safeError = (e: unknown) => RECOVERY_MESSAGES[classifyRecovery(String(e))];
   // A cloud command's refusal says what happened to it (queued, view only, no key yet).
   const commandError = (e: unknown) => {
@@ -797,7 +807,7 @@ export function TabView({
     [backend, local, tab.id, tab.harness, tab.transport, send, setError, carryHandoff],
   );
 
-  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string; carryDraft?: string }): Promise<boolean> => {
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
     const client = backend.modelClient;
     const canAdd =
       !!client &&
@@ -824,15 +834,12 @@ export function TabView({
       if (added.tab) applyLiveTab(scope, added.tab);
       else void syncLiveTabs(scope, client).catch(() => undefined);
     }
-    if (params.carryDraft && added.tabId) {
-      setDraft(added.tabId, params.carryDraft);
-      if (params.replaceTabId) setDraft(params.replaceTabId, "");
-    }
+    if (params.replaceTabId && added.tabId) moveComposer(added.tabId);
     selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
     // An empty tab switched to another agent is replaced, not left behind (P6).
     if (scope && params.replaceTabId) await closeCloudAgentTab(scope, params.replaceTabId, client).catch(() => undefined);
     return true;
-  }, [backend.key, backend.logSessionId, backend.modelClient, shared?.you]);
+  }, [backend.key, backend.logSessionId, backend.modelClient, moveComposer, shared?.you]);
 
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
   const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean> => {
@@ -1215,6 +1222,7 @@ export function TabView({
         if (!created?.id) return "The new agent's tab could not be opened.";
         crossAgentLaunchedRef.current = undefined;
         holdHandoff(created.id, prompt);
+        moveComposer(created.id);
         if (target.provider === "claude" && target.fast && backend.setFastMode) {
           void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
         }
@@ -1238,13 +1246,14 @@ export function TabView({
         });
         if (opened.startError) return opened.startError;
         crossAgentRequestIdRef.current = null;
+        moveComposer(opened.tabId);
         return null;
       }
       return "This workspace is disconnected. Reconnect and try again.";
     } catch (e) {
       return errorMessage(e);
     }
-  }, [backend, handoff, handoffTurnPrompt, local, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
+  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1266,7 +1275,6 @@ export function TabView({
       replaceEmptyTab: boolean,
     ) => {
       const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
-      const carryDraft = replaceEmptyTab ? getDraft(tab.id) : "";
       // A tab with no turns can still hold the history of an earlier switch, waiting for the first message.
       const carryHistory = local && replaceEmptyTab ? pendingHandoff(tab.id) : undefined;
       try {
@@ -1278,11 +1286,8 @@ export function TabView({
           if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
             void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
           }
-          if (carryDraft && created?.id) {
-            setDraft(created.id, carryDraft);
-            setDraft(tab.id, "");
-          }
           if (replaceEmptyTab && created?.id) {
+            moveComposer(created.id);
             void removeTab(session.id, tab.id).catch(() => {});
           }
         } else {
@@ -1292,7 +1297,7 @@ export function TabView({
             effort: target.effort,
             mode,
             // A remote tab with no conversation yet is replaced too, not left behind empty.
-            ...(replaceEmptyTab ? { replaceTabId: tab.id, carryDraft } : {}),
+            ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
           });
           if (!opened) {
             setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);

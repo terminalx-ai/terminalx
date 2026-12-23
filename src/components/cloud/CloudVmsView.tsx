@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkspaceConnectionState } from "@terminalx/portable/workspace";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import {
   ArrowRight,
   CircleAlert,
@@ -563,6 +564,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                       onChange={(event) => setQuery(event.target.value)}
                       placeholder="Filter VMs, repos, branches…"
                       aria-label="Search Cloud VMs"
+                      {...NO_AUTOCORRECT_INPUT_PROPS}
                       data-testid="cloud-vms-search"
                       className="h-8 w-full rounded-lg border border-hairline bg-card pl-8 pr-3 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-hairline-strong focus:ring-2 focus:ring-ring/30"
                     />

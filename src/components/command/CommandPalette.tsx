@@ -1,5 +1,6 @@
 import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { archiveSession, conversationTitle, deleteSession, openCloudVms, renameConversation, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -1972,8 +1973,7 @@ export function CommandPalette({
             aria-label="Command palette search"
             aria-controls="command-palette-results"
             aria-activedescendant={selectableRows[selected]?.id}
-            autoComplete="off"
-            spellCheck={false}
+            {...NO_AUTOCORRECT_INPUT_PROPS}
             className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
           />
           {searching && <ProcessingMark label="Searching" className="size-3.5 shrink-0 text-faint" />}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Info, RotateCcw, TriangleAlert } from "@/icons";
+import { ChevronDown, Info, RotateCcw, TriangleAlert } from "@/icons";
 import { orchestration } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { EFFORT_LABEL } from "@/lib/models";
@@ -8,12 +8,12 @@ import { appRouting, PIECE_KINDS, ROUTE_EFFORTS, ROUTED_AGENTS, sameRoute, TIER_
 import type { OrchestratorPatch, OrchestratorSettings, PieceKind, Route, RoutedAgent, Tier, TierModels } from "@/types/orchestration";
 
 const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
-const box = "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-hairline bg-background px-2 text-xs focus-within:ring-2 focus-within:ring-ring/40";
+const box = "inline-flex h-7 min-w-0 items-center gap-1 rounded-md border border-hairline bg-background px-2 text-xs focus-within:ring-2 focus-within:ring-ring/40";
 const bare = "min-w-0 flex-1 appearance-none bg-transparent outline-none disabled:opacity-60";
 // Kind and both agents always. What a kind is used for has a column of its own where there is room, and sits under the kind where there is not.
-const columns = "grid-cols-[minmax(6.25rem,1fr)_minmax(0,15.75rem)_minmax(0,15.75rem)] @[860px]/routing:grid-cols-[6.75rem_minmax(0,1fr)_16rem_16rem]";
+const columns = "grid-cols-[minmax(5.75rem,1fr)_minmax(0,13.5rem)_minmax(0,13.5rem)] @[860px]/routing:grid-cols-[6.75rem_minmax(0,1fr)_16rem_16rem]";
 // A repository's cells also say what they follow ("Default (GPT-6.1 Terra)"), so they are wider and the kind stands alone.
-const ownColumns = "grid-cols-[minmax(6.25rem,1fr)_minmax(0,17.5rem)_minmax(0,17.5rem)] @[860px]/routing:grid-cols-[6.75rem_minmax(0,1fr)_17.5rem_17.5rem]";
+const ownColumns = "grid-cols-[minmax(5.75rem,1fr)_minmax(0,14.5rem)_minmax(0,14.5rem)] @[860px]/routing:grid-cols-[6.75rem_minmax(0,1fr)_17.5rem_17.5rem]";
 
 /** The model each tier runs on today, read once: the table names tiers, and shows what a tier means here. */
 function useTierModels(): TierModels | null {
@@ -60,8 +60,8 @@ function RouteCell({ kind, agent, agentName, route, inherited, models, disabled,
   const follows = route === undefined;
   const missing = !!models && !model;
   return (
-    <div role="cell" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @[860px]/routing:gap-x-3">
-      <span className={cn(box, inherited ? "min-w-[9.25rem] flex-1" : "w-[9.25rem]")}>
+    <div role="cell" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 @[860px]/routing:gap-x-3">
+      <span className={cn(box, "min-w-[6.75rem] flex-1")}>
         <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-current", TIER_DOT[shown.tier])} />
         <select
           aria-label={`${agentName} model for ${kind}`}
@@ -80,8 +80,9 @@ function RouteCell({ kind, agent, agentName, route, inherited, models, disabled,
           {inherited && <option value="">Default ({tierText(models, agent, inherited.tier)})</option>}
           {TIERS.map(({ tier }) => <option key={tier} value={tier}>{tierText(models, agent, tier)}</option>)}
         </select>
+        <ChevronDown aria-hidden className="pointer-events-none size-3 shrink-0 text-faint" />
       </span>
-      <span className={cn(box, "w-[5.75rem]")}>
+      <span className={cn(box, "w-[5.25rem] shrink-0")}>
         <select
           aria-label={`${agentName} effort for ${kind}`}
           className={cn(bare, !shown.effort && "text-muted-foreground")}
@@ -93,6 +94,7 @@ function RouteCell({ kind, agent, agentName, route, inherited, models, disabled,
           <option value="">Default</option>
           {efforts.map((effort) => <option key={effort} value={effort}>{effortText(effort)}</option>)}
         </select>
+        <ChevronDown aria-hidden className="pointer-events-none size-3 shrink-0 text-faint" />
       </span>
       {missing && (
         <span role="note" className="flex basis-full items-center gap-1 text-xs text-warning">

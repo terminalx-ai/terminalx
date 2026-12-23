@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { LayoutPanelBottomDock, LayoutPanelBottomUndock } from "@/icons";
+import { claimDockShell } from "@/lib/dockPlaces";
 import { moveTerminal } from "@/lib/terminal";
 import { setPrefs } from "@/lib/prefs";
 
@@ -13,8 +14,12 @@ export function TerminalMoveButton({ id, docked }: { id: string; docked: boolean
     setPending(true);
     setError(null);
     try {
-      // Make the destination host available before changing placement: a local shell's dock is the drawer.
-      if (!docked) setPrefs({ terminalDrawerOpen: true });
+      // Make the destination host available before changing placement: a shell's tab is in the right panel, and so is
+      // the dock it goes to.
+      if (!docked) {
+        claimDockShell(id, "panel");
+        setPrefs({ panelOpen: true, panelTerminalDock: true, panelTerminalOpen: true });
+      }
       await moveTerminal(id, !docked);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));

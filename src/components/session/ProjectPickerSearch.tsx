@@ -1,5 +1,6 @@
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { Search, X } from "@/icons";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 
 /** Case-insensitive ascending name comparison with a deterministic tie-breaker. */
 export function compareProjectNames(aName: string, bName: string, aKey: string, bKey: string): number {
@@ -57,6 +58,7 @@ export function ProjectPickerSearch({
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder="Search projects…"
           aria-label="Search projects"
+          {...NO_AUTOCORRECT_INPUT_PROPS}
           data-testid={testId}
           onKeyDown={(event) => {
             if (event.key === "Escape") return;

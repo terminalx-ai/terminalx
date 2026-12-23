@@ -15,8 +15,18 @@ export interface PromptTextProps {
  * `spellcheck` alone does not. On sets none of them, so the browser's defaults
  * and the system's keyboard settings apply as they would to any text box.
  */
-const OFF: PromptTextProps = { spellCheck: false, autoCorrect: "off", autoCapitalize: "off" };
+const OFF = { spellCheck: false, autoCorrect: "off", autoCapitalize: "off" } as const satisfies PromptTextProps;
 const SYSTEM: PromptTextProps = {};
+
+/**
+ * Attributes for literal search/filter inputs (project names, repositories,
+ * branch names) where browser spell check, autocorrect, capitalization, and
+ * autocomplete interfere with exact identifiers.
+ */
+export const NO_AUTOCORRECT_INPUT_PROPS = {
+  ...OFF,
+  autoComplete: "off",
+} as const;
 
 export function promptTextProps(autocorrect: boolean): PromptTextProps {
   return autocorrect ? SYSTEM : OFF;

@@ -290,8 +290,8 @@ export function OrganizationDiagnostics({
 
       <div className="mt-3 flex flex-col gap-1.5 rounded-md border border-hairline p-2">
         <p className="text-2xs leading-relaxed text-muted-foreground">
-          The export is written only to a file you choose and is never uploaded. It holds the app version, OS and architecture, the diagnostics above and
-          {thisComputer}'s connection closes in this organization, and nothing of any other organization. It leaves out API keys and provider credentials, access and refresh tokens, sign-in, device and pairing codes, relay
+          The export is written only to a file you choose and is never uploaded. It holds the app version, OS and architecture, the diagnostics above and{" "}
+          {thisComputer}&apos;s connection closes in this organization, and nothing of any other organization. It leaves out API keys and provider credentials, access and refresh tokens, sign-in, device and pairing codes, relay
           tickets, runtime credentials, workspace and repository names, file contents, terminal output and prompts.
         </p>
         <div className="flex items-center gap-2">

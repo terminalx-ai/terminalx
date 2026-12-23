@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, FolderGit2, Plus, Search, Settings, X } from "@/icons";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { openLocalProject } from "@/lib/projectStart";
 import type { Project } from "@/types/session";
 
@@ -125,7 +126,7 @@ export function BotProjectPicker({
                       onChange={(event) => setQuery(event.target.value)}
                       placeholder="Search projects…"
                       aria-label="Search projects"
-                      spellCheck={false}
+                      {...NO_AUTOCORRECT_INPUT_PROPS}
                       data-testid="new-bot-project-search"
                       className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
                     />

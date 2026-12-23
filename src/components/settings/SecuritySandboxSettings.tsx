@@ -569,7 +569,7 @@ export function SecuritySandboxSettings() {
   const mcpAllowedServers = activeProfile.allowedMcpServers ?? [];
 
   return (
-    <div className="flex flex-col gap-5" data-testid="security-sandbox-settings">
+    <div className="flex flex-col gap-5 @container/sandbox" data-testid="security-sandbox-settings">
       <SettingsHeaderActions>
         <RegisteredSetting setting="securitySandbox.enforcement">
           <div className="flex items-center">
@@ -720,15 +720,15 @@ export function SecuritySandboxSettings() {
           aria-label="Security profile scope"
           className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-card px-4 py-2.5"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="text-xs font-medium text-foreground">Scope</span>
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
+            <span className="shrink-0 text-xs font-medium text-foreground">Scope</span>
             <OnyxSelect
               aria-label="Security profile scope"
               value={selectedScope}
               onValueChange={setSelectedScope}
               options={scopeOptions}
               disabled={busy}
-              className="w-60"
+              className="w-full min-w-[16.5rem] sm:w-auto"
             />
           </div>
           {(scopedProjectPath || customSelectableProfiles.length > 0) && (
@@ -766,7 +766,7 @@ export function SecuritySandboxSettings() {
           <div
             role="radiogroup"
             aria-label="Security profile preset"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+            className="grid grid-cols-1 gap-3 @[36rem]/sandbox:grid-cols-3"
           >
             {PRESET_CARDS.map((card) => {
               const Icon = card.icon;
@@ -782,19 +782,19 @@ export function SecuritySandboxSettings() {
                   data-testid={`sandbox-preset-${card.id}`}
                   onClick={() => void handleSelectPreset(card.id)}
                   className={cn(
-                    "flex flex-col justify-between rounded-card border p-3.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
+                    "flex flex-col justify-between rounded-card border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60",
                     selected
                       ? "border-accent/70 bg-selected ring-1 ring-inset ring-accent/25"
                       : "border-hairline bg-card hover:bg-surface-hover",
                   )}
                 >
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <Icon
                           aria-hidden
                           className={cn(
-                            "size-4 shrink-0",
+                            "size-3.5 shrink-0",
                             selected && card.tone === "accent"
                               ? "text-accent"
                               : card.tone === "warning"
@@ -806,7 +806,7 @@ export function SecuritySandboxSettings() {
                         />
                         <span
                           className={cn(
-                            "truncate text-xs text-foreground",
+                            "text-xs leading-snug text-foreground",
                             selected ? "font-semibold" : "font-medium",
                           )}
                         >
@@ -816,7 +816,7 @@ export function SecuritySandboxSettings() {
                       <span
                         aria-hidden
                         className={cn(
-                          "flex size-4 shrink-0 items-center justify-center rounded-full border",
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
                           selected
                             ? "border-accent bg-accent text-accent-foreground"
                             : "border-hairline-strong bg-transparent",
@@ -834,9 +834,10 @@ export function SecuritySandboxSettings() {
                       {card.description}
                     </p>
                   </div>
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-hairline pt-2.5 font-mono text-3xs">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-hairline pt-2.5 font-mono text-3xs">
                     <span
                       className={cn(
+                        "flex flex-wrap items-center gap-x-1.5 gap-y-0.5",
                         card.tone === "warning" && !selected
                           ? "text-warning"
                           : selected
@@ -844,16 +845,18 @@ export function SecuritySandboxSettings() {
                             : "text-faint",
                       )}
                     >
-                      {card.footerLeft} · {card.footerRight}
+                      <span className="whitespace-nowrap">{card.footerLeft}</span>
+                      <span aria-hidden>·</span>
+                      <span className="whitespace-nowrap">{card.footerRight}</span>
                     </span>
                     {customized ? (
-                      <span className="rounded bg-accent/15 px-1.5 py-0.5 font-sans text-3xs font-medium text-accent">
+                      <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-sans text-3xs font-medium text-accent">
                         Custom
                       </span>
                     ) : card.id === PRESET_UNRESTRICTED &&
                       settings.defaultProfile === PRESET_UNRESTRICTED &&
                       selected ? (
-                      <span className="rounded bg-veil-strong px-1.5 py-0.5 font-sans text-3xs font-medium text-muted-foreground">
+                      <span className="shrink-0 rounded bg-veil-strong px-1.5 py-0.5 font-sans text-3xs font-medium text-muted-foreground">
                         Default
                       </span>
                     ) : null}
@@ -1038,7 +1041,7 @@ export function SecuritySandboxSettings() {
                       </p>
                     )}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="mr-1 text-3xs font-semibold uppercase tracking-wider text-faint">
+                      <span className="w-10 shrink-0 text-3xs font-semibold uppercase tracking-wider text-faint">
                         Allow
                       </span>
                       <ChipListEditor
@@ -1063,7 +1066,7 @@ export function SecuritySandboxSettings() {
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="mr-1 text-3xs font-semibold uppercase tracking-wider text-faint">
+                      <span className="w-10 shrink-0 text-3xs font-semibold uppercase tracking-wider text-faint">
                         Deny
                       </span>
                       <ChipListEditor
@@ -1094,7 +1097,7 @@ export function SecuritySandboxSettings() {
 
             {/* Row 4: Guard Toggles */}
             <div className="flex flex-col gap-3 px-4 py-3">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 @[34rem]/sandbox:grid-cols-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">

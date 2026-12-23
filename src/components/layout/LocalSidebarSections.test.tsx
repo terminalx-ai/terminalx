@@ -434,4 +434,34 @@ describe("personal local sections", () => {
     }));
     await waitFor(() => expect(screen.queryByTestId("agent-sidebar-edit-toast")).toBeNull());
   });
+
+  it.each(["simple", "list"] as const)("steps through a compact workstream in the order its rows are drawn in %s layout", async (sidebarLayout) => {
+    const at = (hour: number) => ({ lastMessageAt: `2026-11-02T0${hour}:00:00Z` });
+    const tab = (id: string, status: "in_progress" | "idle") => ({ tabs: [{ id: `${id}-tab`, harness: "claude" as const, model: "", permissionMode: "auto" as const, status, created: "", modified: "" }] });
+    entries = [
+      session("idle", "/web", at(5)),
+      session("run", "/web", { ...at(4), ...tab("run", "in_progress") }),
+      session("resting", "/web", at(3)),
+      session("lead", "/web", at(2)),
+    ];
+    prefs.setPrefs({ sidebarLayout, sidebarGroupBy: "none", animations: false });
+    await act(() => store.refreshEverything());
+    act(() => experimentalSettings.noteExperimentalSettings({ portfolio: true } as never));
+    await seed([{ ...section("ws", ["idle", "run", "resting", "lead"], "Schema"), workstream: { managerSessionIds: ["lead"], state: "active", compactSidebar: true } }]);
+    mount();
+    const region = screen.getByRole("region", { name: "Schema section" });
+    const rows = () => [...region.querySelectorAll("[data-row-sessions]")].map((row) => row.getAttribute("data-row-sessions"));
+    expect(rows()).toEqual(["run", "lead"]);
+    fireEvent.click(region.querySelector('[data-workstream-compact-toggle="ws"]')!);
+    const drawn = rows();
+    expect(drawn).toEqual(["run", "lead", "idle", "resting"]);
+
+    const { selectVisibleSessionAt, stepVisibleSession } = await import("@/lib/sessionNavigation");
+    act(() => store.selectSession("run"));
+    const steps = drawn.map(() => { act(() => stepVisibleSession(1)); return store.getSessionStore().selectedSessionId; });
+    expect(steps).toEqual(["lead", "idle", "resting", "run"]);
+    // The numbers go to the rows that are always on screen, never to a folded one.
+    act(() => { selectVisibleSessionAt(1); });
+    expect(store.getSessionStore().selectedSessionId).toBe("lead");
+  });
 });
