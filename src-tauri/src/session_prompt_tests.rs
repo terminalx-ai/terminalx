@@ -2056,7 +2056,7 @@ fn a_slash_command_is_shown_as_typed_and_the_app_s_own_is_not_shown() {
     // with or without the argument, and drawn in neither case.
     for recorded in ["haiku", ""] {
         if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
-            rig.manager.type_command(p, &rig.rt, "/model haiku".into());
+            rig.manager.type_command(p, &rig.rt, "/model haiku".into(), None);
         }
         rig.append(&model(recorded));
         rig.append(&printed);

@@ -2301,6 +2301,9 @@ struct PromptDelivery {
     collaboration: Option<CollaborationPermit>,
     mobile: Option<(crate::local_runtime::mobile::WritePermit, String, String, u64)>,
     ready: Option<Arc<tui::Ready>>,
+    /// CLI instance identity checked right before writing/submitting even when
+    /// `ready` is `None` (e.g. app-generated slash commands without readiness wait).
+    cli_ready: Option<Arc<tui::Ready>>,
     /// The composer's `user_message` this is the typing of. `None` for a
     /// command the app types for itself, which is nobody's message.
     seq: Option<u64>,
@@ -11637,6 +11640,7 @@ impl SessionManager {
             return Ok(());
         }
         let mut restart = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             // Claude's own `/model` takes the change live, and its status
             // line says when it has. Asking for what is already running while
@@ -11645,7 +11649,7 @@ impl SessionManager {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
                 if after.requested_model.is_some() || before.requested_model.is_some() {
                     p.settings_asked_at = after.waiting().then(Instant::now);
-                    self.type_command(p, &rt_arc, format!("/model {model}"));
+                    self.type_command(p, &rt_arc, format!("/model {model}"), lent_grant);
                 }
             }
             // Codex's `/model` opens a picker rather than taking an argument,
@@ -12181,11 +12185,12 @@ impl SessionManager {
         }
         let mut restart = false;
         let mut update_structured_mode = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             Engine::Cli(p) if live_claude_plan => {
                 // Switch Claude to plan mode live via `/plan` without restarting (PRO-216).
                 // The next hook frame confirms `permission_mode: "plan"`.
-                self.type_command(p, &rt_arc, "/plan".into());
+                self.type_command(p, &rt_arc, "/plan".into(), lent_grant);
             }
             Engine::Cli(p) => {
                 if turn_open {
@@ -12267,6 +12272,7 @@ impl SessionManager {
         {
             let mut rt = rt_arc.lock().unwrap();
             let turn_open = rt.turn_open;
+            let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
             match &mut rt.engine {
                 Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
                     let arg = if canonical_str.chars().any(char::is_whitespace) {
@@ -12274,7 +12280,7 @@ impl SessionManager {
                     } else {
                         canonical_str.clone()
                     };
-                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"));
+                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"), lent_grant);
                 }
                 Engine::Cli(p) if p.harness == CliKind::Codex && p.by_hand.is_none() => {
                     if turn_open {
@@ -12385,11 +12391,12 @@ impl SessionManager {
         }
         let running = matches!(rt.engine, Engine::Cli(_));
         let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         if let Engine::Cli(p) = &mut rt.engine {
             if p.harness == CliKind::Claude && (after.requested_fast_mode.is_some() || before.requested_fast_mode.is_some()) {
                 p.settings_asked_at = after.waiting().then(Instant::now);
                 let cmd = if enabled { "/fast on" } else { "/fast off" };
-                self.type_command(p, &rt_arc, cmd.into());
+                self.type_command(p, &rt_arc, cmd.into(), lent_grant);
             }
         }
         Ok(())
@@ -12487,12 +12494,13 @@ impl SessionManager {
         Self::remember_configuration(&mut rt, &after, "effort", policy.as_ref());
         let mut respawn = false;
         let mut restart = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
                 if let Some(e) = effort.filter(|e| !e.is_empty()) {
                     if after.requested_effort.is_some() || before.requested_effort.is_some() {
                         p.settings_asked_at = after.waiting().then(Instant::now);
-                        self.type_command(p, &rt_arc, format!("/effort {e}"));
+                        self.type_command(p, &rt_arc, format!("/effort {e}"), lent_grant);
                     }
                 }
             }
@@ -14653,6 +14661,7 @@ impl SessionManager {
         self.type_prompt(rt_arc, &pane, agent, paths, PromptDelivery {
             collaboration: prompt.collaboration,
             ready: Some(ready),
+            cli_ready: None,
             seq: Some(ev.seq),
             queued,
             stops,
@@ -14755,7 +14764,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume, portfolio_manager, lent_grant } = delivery;
+        let PromptDelivery { ready, cli_ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume, portfolio_manager, lent_grant } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -14977,10 +14986,11 @@ impl SessionManager {
                         "Temporary lent credential has expired or been revoked."
                     );
                 }
+                let instance_ready = ready.as_ref().or(cli_ready.as_ref());
                 admitted_to_writer = true;
                 still_there()?;
                 for path in &attachments {
-                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
+                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, instance_ready, &pane, &tui::attachment_bytes(path))?;
                 }
                 let unread = || terminals.unread_input(&pane);
                 if !attachments.is_empty() {
@@ -14989,7 +14999,7 @@ impl SessionManager {
                 }
                 let body = tui::body_bytes(&text);
                 still_there()?;
-                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, ready.as_ref(), &pane, &body)?;
+                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, instance_ready, &pane, &body)?;
                 stage("body_written", serde_json::json!({ "bytes": body.len(), "attachments": attachments.len(), "input": input }));
                 let (read, read_after) = tui::await_read(unread, tui::PASTE_READ_TIMEOUT);
                 if read == tui::PasteRead::Unread {
@@ -15005,7 +15015,7 @@ impl SessionManager {
                 }
                 std::thread::sleep(tui::submit_delay(body.len()).saturating_sub(read_after.elapsed()));
                 still_there()?;
-                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
+                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || instance_ready.is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
                     return Ok(false);
                 }
                 stage("submit_written", serde_json::json!({ "paste": read.as_str(), "drawn": drawn }));
@@ -15522,11 +15532,12 @@ impl SessionManager {
     /// is the app's keystroke, not the reader's prompt, so its record is
     /// expected here and dropped when it lands rather than drawn as a
     /// message nobody sent.
-    fn type_command(&self, p: &mut CliTab, rt_arc: &Arc<Mutex<TabRuntime>>, command: String) {
+    fn type_command(&self, p: &mut CliTab, rt_arc: &Arc<Mutex<TabRuntime>>, command: String, lent_grant: Option<(String, String)>) {
         p.echoed.push_back(ComposerEcho { command: true, ..ComposerEcho::new(command.clone(), 0) });
         let collaboration = collaboration_v2::current();
         let ready = collaboration.as_ref().map(|_| p.ready.clone());
-        self.type_prompt(rt_arc, &p.pane_id, command, Vec::new(), PromptDelivery { collaboration, ready, stops: p.input.stops, ..Default::default() });
+        let cli_ready = Some(p.ready.clone());
+        self.type_prompt(rt_arc, &p.pane_id, command, Vec::new(), PromptDelivery { collaboration, ready, cli_ready, stops: p.input.stops, lent_grant, ..Default::default() });
     }
 
     // ---- inbound from the CLI's hooks
@@ -18260,12 +18271,17 @@ impl SessionManager {
         // nonblocking writes under leaf locks and release them on WouldBlock.
         {
             let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-            let has_lent_grant =
-                expected_lent_grant.is_some() || runtime.lock().unwrap().lent_grant_id.is_some();
+            let (has_lent_grant, instance_valid) = {
+                let rt = runtime.lock().unwrap();
+                let has_grant = expected_lent_grant.is_some() || rt.lent_grant_id.is_some();
+                let valid = matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready)));
+                (has_grant, valid)
+            };
             if portfolio_manager.is_none()
                 && !has_lent_grant
                 && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2())
             {
+                anyhow::ensure!(instance_valid, "Terminal instance changed before input");
                 return self.terminals.write(pane, bytes);
             }
         }
