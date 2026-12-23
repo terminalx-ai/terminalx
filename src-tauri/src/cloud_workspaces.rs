@@ -54,7 +54,7 @@ impl CloudWorkspaceProviderId {
         &self.0
     }
 
-    fn valid(value: &str) -> bool {
+    pub(crate) fn valid(value: &str) -> bool {
         let bytes = value.as_bytes();
         (1..=63).contains(&bytes.len())
             && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
@@ -69,7 +69,7 @@ impl TryFrom<String> for CloudWorkspaceProviderId {
         if Self::valid(&value) {
             Ok(Self(value))
         } else {
-            Err("a provider id is 1 to 63 lowercase letters, digits or hyphens, starting with a letter or digit".into())
+            Err("a provider id is 1 to 63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit".into())
         }
     }
 }
