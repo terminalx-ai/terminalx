@@ -137,7 +137,7 @@ fn no_other_gates(sender: &SenderAuthority) -> anyhow::Result<()> {
     anyhow::ensure!(sender.mobile.is_none() && sender.local_share.is_none(), "fixture needs independent sender gates");
     Ok(())
 }
-fn delivery(seq: u64) -> Delivery { Delivery { seq, privacy: None, mobile: None, shared: None } }
+fn delivery(seq: u64) -> Delivery { Delivery { seq, privacy: None, mobile: None, shared: None, portfolio_manager: false } }
 fn local(binding: &ProviderBinding, seq: u64) -> OperationContext {
     OperationContext::new(SenderAuthority::capture(None, RequiredAction::Drive, None, None, None),
         RequiredAction::Drive, binding.clone(), Correlation::Prompt { seq, request: format!("ingress-{seq}") })

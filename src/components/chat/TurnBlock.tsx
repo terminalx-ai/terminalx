@@ -887,6 +887,17 @@ function StreamingMarkdownBlock({
   );
 }
 
+/**
+ * When to count from. A time stamped on another computer whose clock runs ahead is still to come here, and
+ * counting from it stands at 0s until this clock gets there: count from when it was first seen instead.
+ */
+function useCountedFrom(since?: number): number | null {
+  const seen = useRef<{ since?: number; at: number } | null>(null);
+  if (!seen.current || seen.current.since !== since) seen.current = { since, at: Date.now() };
+  if (since == null || !Number.isFinite(since)) return null;
+  return Math.min(since, seen.current.at);
+}
+
 /** Quiet "8s" elapsed timer shown beside a live running step header or Working status. */
 function CompactElapsed({ since, active = true, immediate = false }: { since?: number; active?: boolean; immediate?: boolean }) {
   const [now, setNow] = useState(() => Date.now());
@@ -896,8 +907,9 @@ function CompactElapsed({ since, active = true, immediate = false }: { since?: n
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [active, since]);
-  if (since == null || !Number.isFinite(since)) return null;
-  const elapsed = Math.max(0, now - since);
+  const from = useCountedFrom(since);
+  if (from == null) return null;
+  const elapsed = Math.max(0, now - from);
   if (!immediate && elapsed < 1000) return null;
   const displayMs = immediate ? Math.floor(elapsed / 1000) * 1000 : elapsed;
   return <span className="shrink-0 pl-0.5 tabular-nums text-faint"> {formatDuration(displayMs)}</span>;
@@ -912,8 +924,9 @@ function ThinkingElapsed({ since, active = true }: { since?: number; active?: bo
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [active, since]);
-  if (since == null || !Number.isFinite(since)) return <span>…</span>;
-  return <span className="tabular-nums">{` for ${formatDuration(Math.max(1000, now - since))}`}</span>;
+  const from = useCountedFrom(since);
+  if (from == null) return <span>…</span>;
+  return <span className="tabular-nums">{` for ${formatDuration(Math.max(1000, now - from))}`}</span>;
 }
 
 /** A failed turn's one error: its words, the error rows that said the same and fold into it, and when it ended. */

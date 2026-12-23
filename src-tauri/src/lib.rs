@@ -125,6 +125,8 @@ mod organization_workspace_config;
 #[cfg(feature = "desktop")]
 pub mod computer;
 mod control;
+mod quota_pace_control;
+mod sections_control;
 mod cloud_control;
 mod machine_control;
 #[cfg(windows)]
@@ -1203,6 +1205,11 @@ pub fn run() {
             commands::kill_background_task,
             commands::local_sections,
             commands::edit_local_section,
+            commands::workstreams_reports_get,
+            commands::workstreams_report_publish,
+            commands::workstreams_changelog_list,
+            commands::workstreams_changelog_append,
+            commands::workstreams_portfolio_manager_set,
             commands::automations_list,
             commands::automation_runs,
             commands::automation_issue_states,
@@ -1691,6 +1698,7 @@ pub fn run() {
             commands::issue_pipeline_continue,
             commands::issue_pipeline_set_auto_merge,
             commands::issue_pipeline_set_resolve_conflicts,
+            commands::issue_pipeline_set_fix_checks,
             commands::issue_pipeline_act,
             commands::issue_pipeline_merge_cloud,
             commands::issue_pipeline_linear_to_review,
@@ -1749,6 +1757,7 @@ pub fn run() {
             commands::set_status_bar_settings,
             commands::status_usage_snapshot,
             commands::status_usage_refresh,
+            commands::quota_pace_get,
             commands::tab_note_typing,
             commands::status_codex_reset,
             commands::status_resource_overview,
@@ -2128,6 +2137,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "set_notifications_enabled"
             | "set_mobile_push_settings"
             | "set_keep_awake_agents"
+            | "workstreams_portfolio_manager_set"
             | "open_full_disk_access_settings"
             | "pairing_set_remote_control"
             | "pairing_set_guests_may_approve"

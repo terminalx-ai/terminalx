@@ -7,6 +7,7 @@
 //! dialog is open.
 
 use serde::Serialize;
+use tauri::Emitter;
 use zeroize::Zeroizing;
 
 use super::{login, remote_auth, AgentAccounts, Finished};
@@ -83,7 +84,7 @@ pub struct Removal {
 /// only once that is `confirmed` does the agent's own logout run and its
 /// directory and Keychain entry go.
 #[tauri::command]
-pub async fn agent_accounts_remove(state: tauri::State<'_, crate::AppState>, harness: String, account_id: String, confirmed: bool) -> CmdResult<Removal> {
+pub async fn agent_accounts_remove(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, harness: String, account_id: String, confirmed: bool) -> CmdResult<Removal> {
     let runtime = state.runtime();
     blocking(move || {
         let running_tabs: Vec<crate::agent_keys::RunningTab> = match runtime {
@@ -95,6 +96,12 @@ pub async fn agent_accounts_remove(state: tauri::State<'_, crate::AppState>, har
             return Ok(Removal { removed: false, running_tabs, accounts: super::list(&harness)? });
         }
         let accounts = super::remove(&harness, &account_id)?;
+        if crate::store::settings::load().experimental.portfolio {
+            let _ = app.emit(
+                crate::status::usage::pace::EVENT,
+                serde_json::json!({ "reason": "account_removed" }),
+            );
+        }
         Ok(Removal { removed: true, running_tabs, accounts })
     })
     .await

@@ -16,10 +16,11 @@ fn an_agent_installed_after_start_runs_without_a_restart() {
         return;
     }
     let world = AgentWorld::new();
-    // The fake `claude` is held back; nothing else on PATH provides one.
+    // The fake `claude` is held back; one elsewhere on the computer is not it.
     let held = world.bin.join("claude");
     let fake = std::fs::read_link(&held).unwrap();
     std::fs::remove_file(&held).unwrap();
+    let started = world.decoy("claude");
     let mut command = world.command();
     command.env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()));
     let serve = Serve::start(command, &world.data);
@@ -36,4 +37,5 @@ fn an_agent_installed_after_start_runs_without_a_restart() {
     });
     let tab = created["tabId"].as_str().unwrap().to_string();
     serve.wait_events(&tab, "the first turn", |events| count(events, "turn_completed") >= 1);
+    assert!(!started.exists(), "a claude that is not the world's was started: {:?}", std::fs::read_to_string(&started));
 }

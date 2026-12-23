@@ -455,6 +455,10 @@ function Get-TerminalXProcessExecutablePath($Process) {
 }
 
 function Test-TerminalXOwnAppIdentity([int]$TargetPid = 0, [string[]]$Names = @(), [string]$ExecutablePath = "", $OwnApp = $null) {
+    if ($null -ne $OwnApp -and [bool]$OwnApp.allowOwnApp) {
+        return $false
+    }
+
     $normalizedNames = New-Object System.Collections.Generic.List[string]
     foreach ($entry in @($Names)) {
         if (-not [string]::IsNullOrWhiteSpace([string]$entry)) {

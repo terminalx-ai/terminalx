@@ -137,11 +137,24 @@ pub(super) fn some(items: &[String]) -> String {
     text
 }
 
+/// The category of a fix for failed checks that deleted tests. Not a setting:
+/// a check that passes because a test is gone is always for a person to judge.
+pub const TESTS_REMOVED: &str = "testsRemoved";
+
+/// What the hits are, as the end of a sentence.
+pub(super) fn protected_phrase(hits: &[ProtectedHit]) -> String {
+    let (removed, changed): (Vec<_>, Vec<_>) = hits.iter().partition(|hit| hit.category == TESTS_REMOVED);
+    let mut parts: Vec<String> = removed.into_iter().map(category_phrase).collect();
+    if !changed.is_empty() { parts.push(format!("it changes {}", changed.into_iter().map(category_phrase).collect::<Vec<_>>().join("; "))); }
+    parts.join("; ")
+}
+
 pub(super) fn category_phrase(hit: &ProtectedHit) -> String {
     let what = match hit.category.as_str() {
         "migrations" => "database migrations",
         "deploy" => "deploy configuration",
         "security" => "something the security pass flagged",
+        TESTS_REMOVED => return format!("a CI fix deleted {} ({})", if hit.evidence.len() == 1 { "a test file" } else { "test files" }, some(&hit.evidence)),
         _ => "paths this project protects",
     };
     format!("{what} ({})", some(&hit.evidence))
@@ -154,7 +167,7 @@ impl StopReason {
             Self::AutoMergeOff => "Reviewed, checks passed. Automatic merge is off for this issue.".into(),
             Self::PersonRequired => "Reviewed, checks passed. This project has a person do the merge.".into(),
             Self::CloudWorkspace => "Reviewed, checks passed. A cloud workspace does not merge by itself: merge it from the issue page, with your own GitHub sign-in, or on GitHub.".into(),
-            Self::ProtectedCategory { hits } => format!("Reviewed, checks passed. A person merges this one: it changes {}.", hits.iter().map(category_phrase).collect::<Vec<_>>().join("; ")),
+            Self::ProtectedCategory { hits } => format!("Reviewed, checks passed. A person merges this one: {}.", protected_phrase(hits)),
             Self::NoVerdict { detail } => format!("There is no usable verdict from the reviewer. {detail}"),
             Self::HeadMoved { reviewed, head } => format!("The branch moved to {} after the review of {}. The new commit has not been reviewed.", short(head), short(reviewed)),
             Self::OpenFindings { count: n, worst } => format!("{} of medium severity or higher {} open (worst: {}).", count(*n, "finding", "findings"), if *n == 1 { "is" } else { "are" }, worst.label()),
@@ -275,7 +288,7 @@ pub fn gating_names(pr: &PrSnapshot, ignored_checks: &[String]) -> Vec<String> {
 }
 
 /// The checks that gate this commit, as (failed, pending) names.
-fn gating_checks(pr: &PrSnapshot, ignored_checks: &[String]) -> (Vec<String>, Vec<String>) {
+pub(super) fn gating_checks(pr: &PrSnapshot, ignored_checks: &[String]) -> (Vec<String>, Vec<String>) {
     let mut failed = Vec::new();
     let mut pending = Vec::new();
     let mut sort = |name: &str, state: &str| match check_bucket(state) {

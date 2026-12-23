@@ -73,7 +73,7 @@ import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, S
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
-import type { CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { CiFixAction, CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
 import type { MachineName, PairingConnectionMode, PairingStatus } from "@/types/pairing";
 import type { RepositoryFilesPreview } from "@/types/repositorySettings";
 import type { RepositoryFolders } from "@/types/repositoryFolders";
@@ -3194,6 +3194,9 @@ export const agent = {
   /** `files`: attachments already stored with `attachments.store` for this session (PRO-290). */
   send: (sessionId: string, tabId: string, text: string, images?: ImageInput[], confirmDelivery = false, pressedAt?: number, files?: FileRef[], promptRequestId?: string) =>
     invoke<SendOutcome>("send_message", { sessionId, tabId, text, images: images ?? null, confirmDelivery, ...(pressedAt === undefined ? {} : { pressedAt }), ...(files?.length ? { files } : {}), ...(promptRequestId === undefined ? {} : { promptRequestId }) }),
+  /** Send a briefing or pacing prompt only if the target is still the live, non-archived Portfolio Manager and Portfolio is enabled. */
+  sendToPortfolioManager: (sessionId: string, tabId: string, text: string) =>
+    invoke<SendOutcome>("send_message", { sessionId, tabId, text, images: null, confirmDelivery: false, requireLivePortfolioManager: true }),
   /** The chat drew the message `seq` it sent: its timings join the runtime's in the tab's diagnostics (#727). */
   reportTerminalView: (sessionId: string, tabId: string, report: { transitionId: string; sequence: number; elapsedMs: number; surface: "window"; stage: "requested" | "waiting_for_turn" | "starting_terminal" | "attaching" | "opened" | "cancelled" | "failed"; errorCategory: "handoff" | "start" | "attach" | null }) =>
     invoke<void>("report_terminal_view", { sessionId, tabId, report }),
@@ -4518,6 +4521,8 @@ export interface ExperimentalSettings {
   worktreeFromRemoteMain?: boolean;
   /** Show Claude and GPT usage limits reported by Antigravity. Default OFF. */
   antigravityClaudeGptLimits?: boolean;
+  /** Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Default OFF. */
+  portfolio?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4582,6 +4587,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
   setAntigravityClaudeGptLimits: (antigravityClaudeGptLimits: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { antigravityClaudeGptLimits }),
+  setPortfolio: (portfolio: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { portfolio }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
@@ -4916,10 +4923,13 @@ export const issuePipelines = {
   list: () => invoke<IssuePipeline[]>("issue_pipelines_list"),
   /** Rejects, with the reason, for a session the pipeline cannot serve (one on the default branch, a project that turned it off). */
   start: (sessionId: string, tabId: string, autoMerge: boolean | null, trial?: boolean) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...(trial === undefined ? {} : { trial }) }),
-  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
+  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),
-  act: (id: string, action: PipelineAction) => invoke<IssuePipeline>("issue_pipeline_act", { id, action }),
+  /** For a person, as automatic merge is: turning it on may push commits. */
+  setFixChecks: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_fix_checks", { id, value }),
+  /** `commit` names the exact commit a person lets through, for the two actions that push one. */
+  act: (id: string, action: PipelineAction | CiFixAction, commit?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }) }),
   /** Merge a cloud workspace's pull request with the reader's own `gh`, pinned to the reviewed commit; `repository` is the cloud project's own. */
   mergeCloud: (pipeline: IssuePipeline, repository: string, settings: IssuePipelineSettings) => invoke<CloudMerge>("issue_pipeline_merge_cloud", { pipeline, repository, settings }),
   /** Move a cloud workspace's Linear issue to review with the reader's own Linear key; what it did, for the record. */

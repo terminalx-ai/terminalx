@@ -25,6 +25,7 @@ RUN apt-get update \
 COPY rust-toolchain.toml ./
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
 COPY src-tauri/serve/Cargo.toml ./src-tauri/serve/
+COPY src-tauri/vendor ./src-tauri/vendor
 COPY src-tauri/src ./src-tauri/src
 COPY src-tauri/serve/src ./src-tauri/serve/src
 COPY src-tauri/serve/tests ./src-tauri/serve/tests

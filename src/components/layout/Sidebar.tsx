@@ -45,6 +45,7 @@ export const Sidebar = memo(function Sidebar({
   onNewSession,
   onOpenIssues,
   onOpenAgents,
+  onOpenPortfolio,
   onOpenAutomations,
   onOpenSkills,
   onSearch,
@@ -57,6 +58,7 @@ export const Sidebar = memo(function Sidebar({
   onNewSession: () => void;
   onOpenIssues: () => void;
   onOpenAgents: () => void;
+  onOpenPortfolio?: () => void;
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
@@ -133,6 +135,7 @@ export const Sidebar = memo(function Sidebar({
           onNewSession={onNewSession}
           onOpenIssues={onOpenIssues}
           onOpenAgents={onOpenAgents}
+          onOpenPortfolio={onOpenPortfolio}
           onOpenAutomations={onOpenAutomations}
           onOpenSkills={onOpenSkills}
           onSearch={onSearch}

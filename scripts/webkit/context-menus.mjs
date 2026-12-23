@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // PRO-187: real WebKit right-clicks and Shift+F10 on project, conversation,
-// tab and file rows. Run after pnpm build: node scripts/webkit/context-menus.mjs
+// chat and file rows. Run after pnpm build: node scripts/webkit/context-menus.mjs
 import assert from "node:assert/strict";
 import { LEGACY_SIDEBAR_SCRIPT, launch, open, openRightPanelTab, serve, sidebar } from "./harness.mjs";
-import { runParked } from "./parked.mjs";
 
 function setup(layout) {
   localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: layout, sidebarOpen: true, panelOpen: true, tabStrip: true }));
@@ -20,7 +19,6 @@ function setup(layout) {
   });
 }
 
-let failed = 0;
 const server = await serve();
 const browser = await launch();
 try {
@@ -139,20 +137,34 @@ try {
     assert.deepEqual(defaults, { surface: true, textField: false });
     console.log(`ok  ${layout}: right-click and Shift+F10 menus, focus, and native-menu suppression`);
 
-    failed += await runParked("chat-tab-menu", page, async () => {
-      const tab = page.getByRole("tab", { name: "Second conversation", exact: true });
-      await tab.click({ button: "right" });
-      await menu.waitFor();
-      const tabActions = await actions();
-      for (const wanted of [/^Rename/, /^Close tab/, /^Move to/, /^Fork to new tab/]) assert.ok(tabActions.some((item) => wanted.test(item.label)), `the chat's menu offers ${wanted}`);
-      await close();
-      await tab.focus();
-      await page.keyboard.press("Shift+F10");
-      await menu.waitFor();
-      assert.deepEqual(await actions(), tabActions);
-      await close();
-      await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "tab" && document.activeElement.getAttribute("aria-label") === "Second conversation");
-    });
+    // A chat's own menu: the header's chat switcher lists the session's chats (#2060), each with a ⋮ of its own.
+    const chip = page.getByTestId("session-chat-tab-menu-trigger");
+    const chats = page.getByRole("dialog", { name: "Chats in this session" });
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await chats.waitFor();
+    assert.deepEqual(await chats.locator('[data-testid^="chat-tab-select-"]').evaluateAll((rows) => rows.map((row) => row.querySelector(".truncate").textContent.trim())), ["First conversation", "Second conversation"], `${layout}: the switcher lists the session's chats`);
+    const more = chats.getByRole("button", { name: "Actions for Second conversation" });
+    await more.click();
+    await menu.waitFor();
+    const chatActions = await actions();
+    assert.deepEqual(chatActions.map((item) => item.label), ["Rename", "Fork chat", "Open side by side", "Move up", "Close chat"], `${layout}: what the last chat's menu offers`);
+    await close();
+    await chats.waitFor();
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    assert.deepEqual(await actions(), chatActions, `${layout}: the same by keyboard`);
+    await close();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Actions for Second conversation");
+    await page.keyboard.press("Escape");
+    await chats.waitFor({ state: "detached" });
+    // Its first row goes to that chat, and the chip says so.
+    await chip.click();
+    await chats.getByTestId("chat-tab-select-second").click();
+    await chats.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: /^Chats in this session \(2 of 2\): Second conversation/ }).waitFor();
+    console.log(`ok  ${layout}: the header's chat switcher and a chat's own menu, by mouse and keyboard`);
     await page.close();
   }
 
@@ -178,4 +190,3 @@ try {
   await browser.close();
   server.close();
 }
-if (failed) process.exit(1);

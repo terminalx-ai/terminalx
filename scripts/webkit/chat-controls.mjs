@@ -117,7 +117,14 @@ try {
     assert.ok(await viewer.isVisible(),`${label}: Escape closes menu first`);
     for (let i=0;i<8;i++) {await page.keyboard.press('Tab');assert.ok(await viewer.evaluate(el=>el.contains(document.activeElement)),`${label}: focus trapped`);}
     if (screenshots && cycle===0) await page.screenshot({path:`${screenshots}/${label}-fullscreen.png`});
-    if (cycle===0) await viewer.getByRole('button',{name:'Exit fullscreen'}).click(); else await page.keyboard.press('Escape');
+    if (cycle===0) await viewer.getByRole('button',{name:'Exit fullscreen'}).click();
+    else {
+     // One Escape closes it with the pointer resting on a button too, whose tooltip must not take the key (#2045).
+     await page.mouse.move(4,100);
+     await viewer.getByRole('button',{name:'Download table'}).hover();
+     await page.getByRole('tooltip',{name:'Download table'}).waitFor();
+     await page.keyboard.press('Escape');
+    }
     await viewer.waitFor({state:'detached'});
     assert.ok(await expand.evaluate(el=>window.__until(()=>el===document.activeElement)),`${label}: focus restored`);
    }

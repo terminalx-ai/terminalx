@@ -1073,6 +1073,10 @@ mod tests {
     #[ignore]
     #[cfg(target_os = "macos")]
     fn real_helper_round_trip() {
+        let _home = crate::store::temp_home();
+        let mut settings = crate::store::settings::Settings::default();
+        settings.experimental.computer_use_own_app = false;
+        crate::store::settings::save(&settings).unwrap();
         let app = super::super::helper_app_path(None).expect("build the helper first");
         let executable = super::super::helper_executable_in(&app).unwrap();
         let expected = super::super::code_identity::expected_for(&app, None).expect("a signed helper");
@@ -1095,14 +1099,20 @@ mod tests {
             Err(error) => println!("finder snapshot: {error}"),
         }
         assert_eq!(capabilities["supports"]["safety"]["ownAppProtection"], true);
+        assert_eq!(capabilities["supports"]["safety"]["ownAppAllowedBySetting"], false);
         assert_eq!(capabilities["supports"]["safety"]["ownWindowsAllowedForTests"], false);
-        // The released TerminalX app is never a target, from any instance.
-        // Refused before anything touches it (or not running at all).
+        // With computerUseOwnApp disabled, the released TerminalX app is refused before anything touches it.
         let own = provider
             .action(ActionMethod::Click, json!({"app": "com.terminalx.next", "x": 1, "y": 1}))
             .err()
             .unwrap();
         assert!(matches!(own.code.as_str(), "own_app_protected" | "app_not_found"), "{own}");
+        // Turning computerUseOwnApp back on restarts the helper handshake and lifts ownAppProtection.
+        settings.experimental.computer_use_own_app = true;
+        crate::store::settings::save(&settings).unwrap();
+        let caps_allowed = provider.capabilities().unwrap();
+        assert_eq!(caps_allowed["supports"]["safety"]["ownAppProtection"], false);
+        assert_eq!(caps_allowed["supports"]["safety"]["ownAppAllowedBySetting"], true);
         let blocked = provider.snapshot(json!({"app": "com.1password.1password"})).err().unwrap();
         assert!(matches!(blocked.code.as_str(), "app_blocked" | "app_not_found"), "{blocked}");
         let missing = provider.snapshot(json!({"app": "definitely-not-an-app-xyz"})).err().unwrap();

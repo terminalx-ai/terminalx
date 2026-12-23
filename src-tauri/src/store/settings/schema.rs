@@ -35,6 +35,8 @@ pub(crate) enum Rule {
     Whole { min: u32, max: u32 },
     /// A whole number from `min` to `max`, or null.
     WholeOrNull { min: u32, max: u32 },
+    /// A finite floating-point or integer number in `min..=max`.
+    NumberRange { min: f64, max: f64 },
     /// A number above 0 and at most `max`, or `"none"` (any case) for No limit.
     Cap { max: f64 },
     /// A string, or null for turned off.
@@ -265,6 +267,16 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
         rule: Rule::DualModelLoadoutProfiles,
         why: "expected a list of valid Lead + Sidekick dual-model loadout profiles",
     },
+    // Portfolio quota pacing & agent sidebar control settings.
+    Constraint {
+        key: "portfolio.quotaReservePercent",
+        rule: Rule::NumberRange {
+            min: super::MIN_PORTFOLIO_QUOTA_RESERVE_PERCENT,
+            max: super::MAX_PORTFOLIO_QUOTA_RESERVE_PERCENT,
+        },
+        why: "expected a quota reserve percentage from 0 to 50",
+    },
+    one_of("portfolio.agentSidebarControl", &super::PORTFOLIO_AGENT_SIDEBAR_CONTROLS),
 ];
 
 pub(crate) fn constraint(key: &str) -> Option<&'static Constraint> {
@@ -287,6 +299,7 @@ impl Rule {
             Rule::Intervals(values) => value.as_u64().is_some_and(|n| values.iter().any(|v| u64::from(*v) == n)),
             Rule::Whole { min, max } => value.as_u64().is_some_and(|n| (u64::from(*min)..=u64::from(*max)).contains(&n)),
             Rule::WholeOrNull { min, max } => value.is_null() || value.as_u64().is_some_and(|n| (u64::from(*min)..=u64::from(*max)).contains(&n)),
+            Rule::NumberRange { min, max } => value.as_f64().is_some_and(|n| n.is_finite() && n >= *min && n <= *max),
             Rule::Cap { max } => super::Cap::from_value(value).is_some_and(|cap| cap.at().is_none_or(|v| v.is_finite() && v > 0.0 && v <= *max)),
             Rule::StringOrNull | Rule::KnownWords(_) => value.is_string() || value.is_null(),
             Rule::BoolOrNull => value.is_boolean() || value.is_null(),
@@ -412,6 +425,7 @@ pub(crate) mod generator {
                 Rule::Intervals(values) => json!({"type": "integer", "enum": values}),
                 Rule::Whole { min, max } => json!({"type": "integer", "minimum": min, "maximum": max}),
                 Rule::WholeOrNull { min, max } => json!({"type": ["integer", "null"], "minimum": min, "maximum": max}),
+                Rule::NumberRange { min, max } => json!({"type": "number", "minimum": min, "maximum": max}),
                 Rule::Cap { max } => json!({"anyOf": [
                     {"type": "number", "exclusiveMinimum": 0, "maximum": max},
                     {"type": "string", "pattern": "^\\s*[Nn][Oo][Nn][Ee]\\s*$", "description": "No limit."},

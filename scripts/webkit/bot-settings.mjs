@@ -6,7 +6,7 @@
 // are opened at the largest and the smallest window and measured the same way; the bot's menu and its three dialogs at
 // the largest. Picking an access level saves it through the stubbed `bot_update`.
 //
-// "Works in" and the channels' state and activity have no place in the drawer: they wait in parked.mjs.
+// Moving a bot and a listed person's GitHub login have no place in the drawer: they wait in parked.mjs.
 //
 //   pnpm build && node scripts/webkit/bot-settings.mjs
 //   BOT_SETTINGS_SHOTS=<dir> also saves a screenshot of each case.
@@ -18,6 +18,8 @@ const LONG_NAME = "Kestrel the very thorough reviewer of every pull request and 
 const extra = (orgs) => `(() => {
   const stub = window.__PW_STUB__;
   const answers = stub.answers;
+  // Linear was added to the bot: only a connector it has is listed, with its state.
+  localStorage.setItem("terminalx.bots.apps.v1:b1", JSON.stringify({ appIds: ["linear"], custom: [] }));
   answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false, bots: true };
   if (answers.account_status.organizations) answers.account_status.organizations = answers.account_status.organizations.slice(0, ${orgs});
   answers.gh_connection_status = { state: "connected", details: null };
@@ -212,7 +214,7 @@ try {
       if (viewport !== viewports[0] && viewport !== viewports.at(-1)) continue;
       // Each page behind a row.
       const found = {};
-      for (const [label, id] of [["Permissions", "permissions"], ["Computer", "computer"], ["Soul", "soul"], ["Memory(?! upkeep)", "memory"], ["Connectors", "connectors"], ["Who can ask", "whoCanAsk"], ["Tools", "tools"], ["Skills", "skills"]]) {
+      for (const [label, id] of [["Organizations", "organizations"], ["Permissions", "permissions"], ["Computer", "computer"], ["Soul", "soul"], ["Memory(?! upkeep)", "memory"], ["Connectors", "connectors"], ["Who can ask", "whoCanAsk"], ["Tools", "tools"], ["Skills", "skills"]]) {
         await row(label).first().click();
         await drawer.getByTestId(`bot-subpage-${id}`).waitFor();
         found[id] = await measure(page);
@@ -262,17 +264,34 @@ try {
     }
     const menuProblems = Object.entries(menuResults).flatMap(([what, problems]) => problems.map((problem) => `${what}: ${problem}`));
     failed += report(`${name}: header menu and dialogs`, Object.fromEntries(Object.entries(menuResults).map(([what, problems]) => [`${what} fits`, problems.length === 0])), menuProblems);
-    // PRO-478: where the bot works, and its channels' state and what reached it.
-    failed += await runParked("bot-works-in-and-channels", page, async () => {
-      await page.getByTestId("inspector-open-settings").click();
-      await drawer.getByTestId("bot-settings").waitFor();
-      await drawer.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
-      failed += report(`${name}: works in, and channels`, {
-        "organisation rows": (await drawer.getByTestId("bot-works-in-org").count()) === orgs,
-        "places it does not know are shown": (await drawer.getByTestId("bot-works-in-unknown").count()) === (orgs ? 1 : 2),
-        "what reached it and what it posted": (await drawer.getByTestId("bot-channel-activity").getByRole("listitem").count()) === 3,
-      });
-    });
+    // PRO-478, PRO-480: where the bot works, and its connectors' state and what reached it (#2060 put both behind rows).
+    await page.getByTestId("inspector-open-settings").click();
+    await settings.waitFor();
+    await row("Organizations").click();
+    const works = drawer.getByTestId("bot-subpage-organizations");
+    await works.waitFor();
+    const places = { orgs: await works.getByTestId("bot-works-in-org").count(), unknown: await works.getByTestId("bot-works-in-unknown").count() };
+    await works.getByRole("switch", { name: "Works for you personally" }).click();
+    await page.waitForFunction(() => !window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").worksIn.includes("personal"));
+    const kept = await page.evaluate(() => window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").worksIn);
+    await drawer.getByTestId("bot-subpage-back").click();
+    await row("Connectors").click();
+    const connectors = drawer.getByTestId("bot-subpage-connectors");
+    await connectors.getByTestId("bot-connector-health-linear").getByText("Connected").waitFor();
+    const activity = connectors.getByTestId("bot-connector-activity");
+    const reached = { mentions: await activity.getByTestId("bot-connector-mention").count(), posts: await activity.getByTestId("bot-connector-post").count() };
+    await activity.getByRole("button", { name: "Allow @someone-with-a-long-github-login" }).click();
+    await page.waitForFunction(() => window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").whoCanAsk.some((asker) => asker.github === "someone-with-a-long-github-login"));
+    await activity.getByTestId("bot-connector-allow").waitFor({ state: "detached" });
+    failed += report(`${name}: works in, and connectors`, {
+      "organisation rows": places.orgs === orgs,
+      "places it does not know are shown": places.unknown === (orgs ? 1 : 2),
+      "turning one place off is saved, and keeps the others": kept.join("|") === "org-a|an-organisation-this-version-does-not-know",
+      "what reached it and what it posted": reached.mentions === 2 && reached.posts === 1,
+    }, { places, kept, reached });
+    await drawer.getByTestId("bot-subpage-back").click();
+    await drawer.getByTestId("bot-drawer-close").click();
+    await drawer.waitFor({ state: "detached" });
     // PRO-482, PRO-480: moving a bot, the GitHub login of someone listed, and adding another bot.
     failed += await runParked("bot-move-and-github-login", page, async () => {
       const found = await popups(page, drawer);

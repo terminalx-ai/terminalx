@@ -9,6 +9,7 @@
 
 use crate::paths::Canonical;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ use serde_json::Value;
 mod accounts;
 pub mod antigravity;
 mod claude_oauth;
+pub mod pace;
 
 pub const EVENT: &str = "status_usage";
 const STATUSLINE_THROTTLE_MS: i64 = 15_000;
@@ -331,11 +333,19 @@ pub struct UsageStore {
     /// Sent as each snapshot's `runtime`: whoever compares revisions compares
     /// them only within one store (#772).
     runtime: String,
+    /// Monotonic counter bumped whenever new quota pace samples are persisted.
+    pace_revision: AtomicU64,
+    pace_dirty: AtomicBool,
 }
 
 impl Default for UsageStore {
     fn default() -> Self {
-        Self { inner: Mutex::default(), runtime: uuid::Uuid::new_v4().simple().to_string() }
+        Self {
+            inner: Mutex::default(),
+            runtime: uuid::Uuid::new_v4().simple().to_string(),
+            pace_revision: AtomicU64::new(0),
+            pace_dirty: AtomicBool::new(false),
+        }
     }
 }
 
@@ -1029,6 +1039,9 @@ pub fn claude_account_identity() -> Option<String> {
 
 fn select_claude_account(inner: &mut Inner, account: Option<String>) -> bool {
     if inner.claude_account == account { return false; }
+    if inner.claude_account.is_some() {
+        pace::reset_account_series("claude", crate::agent_accounts::LOCAL);
+    }
     inner.claude_account = account;
     inner.claude_generation += 1;
     inner.windows.retain(|(agent, _), _| agent != "claude");
@@ -1145,11 +1158,50 @@ fn finish_claude_refresh(inner: &mut Inner, generation: u64, answer: Result<Vec<
 }
 
 impl UsageStore {
+    fn note_pace_recorded(&self, recorded: bool) {
+        if recorded {
+            self.pace_revision.fetch_add(1, Ordering::Relaxed);
+            self.pace_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    fn record_local_pace(&self, agent: &str, windows: &[UsageWindow]) {
+        if windows.is_empty() {
+            return;
+        }
+        let label = if agent == "antigravity" { "Antigravity pool" } else { "Local" };
+        let recorded = pace::record_poll_windows(crate::agent_accounts::LOCAL, label, windows);
+        self.note_pace_recorded(recorded);
+    }
+
+    /// Consume the dirty flag when new quota-pace samples were recorded,
+    /// returning the current revision so callers can emit `quota_pace_updated`.
+    pub fn take_pace_updated(&self) -> Option<u64> {
+        if self.pace_dirty.swap(false, Ordering::AcqRel) {
+            Some(self.pace_revision.load(Ordering::Relaxed))
+        } else {
+            None
+        }
+    }
+
     /// Deduplicate identical windows only. Changed percentages and deadlines
     /// publish immediately, even when another tab just supplied the old window.
     pub fn ingest_claude(&self, launch_account: Option<&str>, payload: &Value) -> bool {
         let account = claude_account_identity();
-        ingest_attributed_claude(&mut self.inner.lock().unwrap(), account, launch_account, payload, now_ms())
+        let (changed, windows, captured_gen) = {
+            let mut inner = self.inner.lock().unwrap();
+            let changed = ingest_attributed_claude(&mut inner, account, launch_account, payload, now_ms());
+            let windows = if changed {
+                inner.windows.values().filter(|w| w.agent == "claude").cloned().collect()
+            } else {
+                Vec::new()
+            };
+            (changed, windows, inner.claude_generation)
+        };
+        if changed && self.inner.lock().unwrap().claude_generation == captured_gen {
+            self.record_local_pace("claude", &windows);
+        }
+        changed
     }
 
     #[cfg(test)]
@@ -1238,9 +1290,18 @@ impl UsageStore {
         }
         let answers = accounts::run(&jobs, reader);
         let completed_at = clock();
-        let mut inner = self.inner.lock().unwrap();
-        for (job, answer) in jobs.iter().zip(answers) {
-            inner.accounts.finish(job, answer, completed_at);
+        let mut updated_accounts = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for (job, answer) in jobs.iter().zip(answers) {
+                if let Some(updated) = inner.accounts.finish(job, answer, completed_at) {
+                    updated_accounts.push(updated);
+                }
+            }
+        }
+        for (account_id, label, windows) in updated_accounts {
+            let recorded = pace::record_poll_windows(&account_id, &label, &windows);
+            self.note_pace_recorded(recorded);
         }
     }
 
@@ -1328,9 +1389,21 @@ impl UsageStore {
             .and_then(|_| claude_oauth::read_token().map_err(anyhow::Error::from))
             .and_then(|token| claude_oauth::fetch(&token, now));
         let current_account = claude_account_identity();
-        let mut inner = self.inner.lock().unwrap();
-        select_claude_account(&mut inner, current_account);
-        finish_claude_refresh(&mut inner, generation, answer, now, now_ms())
+        let (result, windows, captured_gen) = {
+            let mut inner = self.inner.lock().unwrap();
+            select_claude_account(&mut inner, current_account);
+            let result = finish_claude_refresh(&mut inner, generation, answer, now, now_ms());
+            let windows = if result.is_ok() {
+                inner.windows.values().filter(|w| w.agent == "claude").cloned().collect()
+            } else {
+                Vec::new()
+            };
+            (result, windows, inner.claude_generation)
+        };
+        if result.is_ok() && self.inner.lock().unwrap().claude_generation == captured_gen {
+            self.record_local_pace("claude", &windows);
+        }
+        result
     }
 
     /// Refresh through the local Codex app-server. Ordinary calls reuse the
@@ -1343,7 +1416,20 @@ impl UsageStore {
         let local_cadence = self.local_cadence("codex", cadence);
         let local = if begin_codex_refresh(&mut self.inner.lock().unwrap(), now, manual, local_cadence) {
             let answer = read_codex();
-            finish_codex_refresh(&mut self.inner.lock().unwrap(), answer, now)
+            let (result, windows) = {
+                let mut inner = self.inner.lock().unwrap();
+                let result = finish_codex_refresh(&mut inner, answer, now);
+                let windows = if result.is_ok() {
+                    inner.windows.values().filter(|w| w.agent == "codex").cloned().collect()
+                } else {
+                    Vec::new()
+                };
+                (result, windows)
+            };
+            if result.is_ok() {
+                self.record_local_pace("codex", &windows);
+            }
+            result
         } else {
             Ok(())
         };
@@ -1366,7 +1452,20 @@ impl UsageStore {
         let local_cadence = self.local_cadence("antigravity", cadence);
         if begin_antigravity_refresh(&mut self.inner.lock().unwrap(), now, manual, local_cadence) {
             let snapshot = antigravity::fetch_antigravity_usage("local", true);
-            finish_antigravity_refresh(&mut self.inner.lock().unwrap(), Ok(snapshot), now)
+            let (result, windows) = {
+                let mut inner = self.inner.lock().unwrap();
+                let result = finish_antigravity_refresh(&mut inner, Ok(snapshot), now);
+                let windows = if result.is_ok() {
+                    inner.windows.values().filter(|w| w.agent == "antigravity").cloned().collect()
+                } else {
+                    Vec::new()
+                };
+                (result, windows)
+            };
+            if result.is_ok() {
+                self.record_local_pace("antigravity", &windows);
+            }
+            result
         } else {
             Ok(())
         }
@@ -1414,14 +1513,18 @@ impl UsageStore {
         match outcome {
             "reset" => {
                 if let Ok(result) = read_codex() {
-                    let mut inner = self.inner.lock().unwrap();
-                    let received = apply_codex(&mut inner, &result, now_ms());
-                    log::info!("Codex usage after a reset: received [{received}]; replaced all");
-                    inner.codex.last_success = Some(now_ms());
-                    inner.codex.skipped = None;
-                    inner.codex.retry_at = None;
-                    inner.codex.error = None;
-                    inner.codex.failures = 0;
+                    let windows = {
+                        let mut inner = self.inner.lock().unwrap();
+                        let received = apply_codex(&mut inner, &result, now_ms());
+                        log::info!("Codex usage after a reset: received [{received}]; replaced all");
+                        inner.codex.last_success = Some(now_ms());
+                        inner.codex.skipped = None;
+                        inner.codex.retry_at = None;
+                        inner.codex.error = None;
+                        inner.codex.failures = 0;
+                        inner.windows.values().filter(|w| w.agent == "codex").cloned().collect::<Vec<_>>()
+                    };
+                    self.record_local_pace("codex", &windows);
                 } else {
                     // The consume succeeded, so do not offer the same opaque
                     // credit again if the follow-up read happens to fail.

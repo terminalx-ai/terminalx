@@ -299,4 +299,19 @@ describe("ChatTabMenu", () => {
       window.innerWidth = before;
     }
   });
+
+  it("stays open for an Escape that a chat's own menu took, though that menu is gone from the page by then", () => {
+    const { session, row } = makeRow([makeTab("t1", "Fix CI push"), makeTab("t2", "Review")]);
+    mockUseTabRow.mockReturnValue(row);
+    render(<ChatTabMenu session={session} selected={{ kind: "agent", id: "t1" }} />);
+    fireEvent.click(screen.getByTestId("session-chat-tab-menu-trigger"));
+    // As in a browser: the menu's listener comes first, marks the key as handled, and the menu leaves the page at once.
+    const menuTakesIt = (event: KeyboardEvent) => event.preventDefault();
+    document.addEventListener("keydown", menuTakesIt, true);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    document.removeEventListener("keydown", menuTakesIt, true);
+    expect(screen.getByTestId("session-chat-tab-menu")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByTestId("session-chat-tab-menu")).toBeNull();
+  });
 });

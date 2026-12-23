@@ -551,8 +551,33 @@ export async function unarchiveCloudWorkspace(item: CloudWorkspaceListItem): Pro
 /** Resume, asked for explicitly from a workspace's menu. Nothing that only looks calls this. */
 export async function resumeCloudWorkspace(item: CloudWorkspaceListItem): Promise<void> {
   const requestedAt = Date.now();
-  const snapshot = await api.cloudWorkspaceResume(item.workspace.id, cloudOrgArg(item.workspace.orgId));
-  if (snapshot?.workspace) applyCloudSnapshot(snapshot, requestedAt);
+  // The server can take most of a minute to answer: the row says "Resuming" from the click, not from the answer.
+  const undo = showResumeAsked(item, requestedAt);
+  try {
+    const snapshot = await api.cloudWorkspaceResume(item.workspace.id, cloudOrgArg(item.workspace.orgId));
+    if (snapshot?.workspace) applyCloudSnapshot(snapshot, requestedAt);
+    else undo();
+  } catch (error) {
+    undo();
+    throw error;
+  }
+}
+
+/** Shows a resume that is asked for and not answered yet; the returned call takes it back unless the server has spoken since. */
+function showResumeAsked({ workspace }: CloudWorkspaceListItem, at: number): () => void {
+  const { id: workspaceId, orgId } = workspace;
+  const replace = (from: (row: CloudWorkspaceListItem) => boolean, latestOperation: CloudWorkspaceListItem["latestOperation"]) => {
+    const org = state.orgs[orgId];
+    if (!org?.workspaces.some((row) => row.workspace.id === workspaceId && from(row))) return;
+    patchOrg(orgId, { workspaces: org.workspaces.map((row) => (row.workspace.id === workspaceId && from(row) ? { ...row, latestOperation } : row)) });
+  };
+  const before = state.orgs[orgId]?.workspaces.find((row) => row.workspace.id === workspaceId)?.latestOperation ?? null;
+  const asked: NonNullable<CloudWorkspaceListItem["latestOperation"]> = {
+    id: `asked:${workspaceId}:${at}`, workspaceId, type: "create", action: "resume", state: "queued", stage: "queued", cancelable: false,
+    createdAt: at, updatedAt: at, lastProviderContactAt: null, nextAttemptAt: null, retryReason: null, errorCode: null, progress: null, events: null,
+  };
+  replace((row) => row.workspace.state === "suspended", asked);
+  return () => replace((row) => row.latestOperation?.id === asked.id, before);
 }
 
 /** The workspace a `cloud:<orgId>:<workspaceId>` key names, from the catalog. */

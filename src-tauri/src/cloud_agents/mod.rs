@@ -191,6 +191,10 @@ pub trait AgentOps: Send + Sync {
     /// Agent tabs of this workspace, without follow-ups.
     fn tabs(&self) -> Vec<AgentTabInfo>;
     fn busy(&self, session_id: &str, tab_id: &str) -> bool;
+    /// [`Self::busy`] for a list, which waits for no tab.
+    fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        self.busy(session_id, tab_id)
+    }
     fn send(&self, session_id: &str, tab_id: &str, text: &str) -> Result<()>;
     /// A message with images (PRO-22), handed to the agent as a local
     /// tab's are. An agent host that cannot take images says so.
@@ -335,11 +339,14 @@ impl AgentOps for ManagerOps {
     }
 
     fn tabs(&self) -> Vec<AgentTabInfo> {
-        let pending = self.manager.pending_permissions();
+        // Never waits for a tab: a launch holds its lock for seconds, and this
+        // answers in order on a connection that carries everything else too.
+        let pending = self.manager.pending_permissions_now();
         let mut out = Vec::new();
         for entry in self.entries() {
             for tab in &entry.tabs {
-                let running = self.manager.is_running(&entry.id, &tab.id);
+                let running = self.manager.is_running_now(&entry.id, &tab.id);
+                let (sign_in, login) = self.manager.sign_in_now(&entry.id, tab);
                 let last_seq = crate::store::log_path(&entry.id, &tab.id).and_then(|path| crate::store::last_seq(&path)).unwrap_or(0);
                 out.push(AgentTabInfo {
                     session_id: entry.id.clone(),
@@ -373,8 +380,8 @@ impl AgentOps for ManagerOps {
                         .collect(),
                     follow_ups: Vec::new(),
                     lease: None,
-                    sign_in: self.manager.sign_in_required(&entry.id, &tab.id, &tab.harness),
-                    login: self.manager.agent_login(&entry.id, &tab.id),
+                    sign_in,
+                    login,
                     last_seq,
                     created: tab.created.clone(),
                     modified: tab.modified.clone(),
@@ -413,6 +420,10 @@ impl AgentOps for ManagerOps {
             || (self.manager.is_running(session_id, tab_id)
                 && matches!(self.manager.status_of(session_id, tab_id), TabStatus::InProgress | TabStatus::Waiting)
                 && !self.manager.waits_only_on_recovery(session_id, tab_id))
+    }
+
+    fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        self.manager.busy_now(session_id, tab_id)
     }
 
     fn send(&self, session_id: &str, tab_id: &str, text: &str) -> Result<()> {
@@ -829,7 +840,7 @@ impl CloudAgents {
                 .collect();
             if let Some(collab) = self.collab.get() {
                 // Busy as the mailbox and the workspace RPC judge a lease.
-                let busy = self.ops.busy(&tab.session_id, &tab.tab_id);
+                let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
                 tab.lease = collab.lease(&tab.tab_id, now_ms(), busy);
             }
         }

@@ -13,7 +13,13 @@ fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 /// The calls that send a message, or send one on.
-pub const SENDS: &[&str] = &["runtime.session.send", "runtime.session.resendUnsent", "runtime.session.resendMessage", "runtime.session.heldQueue"];
+pub const SENDS: &[&str] = &[
+    "runtime.session.send",
+    "runtime.session.sendPortfolioManager",
+    "runtime.session.resendUnsent",
+    "runtime.session.resendMessage",
+    "runtime.session.heldQueue",
+];
 /// Set on [`SENDS`] by the control socket, which knows the caller. Absent, no
 /// person is known to have asked.
 pub const BY_PERSON: &str = "byPerson";
@@ -280,6 +286,13 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "resourceSample" => return Ok(serde_json::to_value(manager.resource_sample()?)?),
         "resourceKill" => return Ok(serde_json::to_value(manager.resource_kill(string(&params, "paneId")?, params["confirmed"].as_bool().context("confirmed must be a boolean")?)?)?),
         "usage" => return Ok(serde_json::to_value(manager.usage_snapshot())?),
+        "quotaPace" => {
+            if !crate::store::settings::load().experimental.portfolio {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            let range = crate::status::usage::pace::QuotaPaceRange::parse(params["range"].as_str())?;
+            return Ok(serde_json::to_value(manager.quota_pace_snapshot(range))?);
+        }
         // The account a new session starts on, as automatic switching would choose it (#981).
         "accountChoice" => return Ok(serde_json::to_value(manager.launch_account_choice(string(&params, "harness")?, params["project"].as_str(), params["account"].as_str()))?),
         "autoResumeArm" => {
@@ -403,8 +416,20 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
             let request = serde_json::from_value(params["promptRequestId"].clone())?;
             let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
-            serde_json::to_value(if by_person { manager.send_from_person(session, tab, text, images, pressed_at, files, request) }
-                else { manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request) }?)?
+            serde_json::to_value(if by_person {
+                manager.send_from_person(session, tab, text, images, pressed_at, files, request)
+            } else {
+                manager.send_pressed_with_request(session, tab, text, images, pressed_at, files, request)
+            }?)?
+        }
+        "sendPortfolioManager" => {
+            let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| json!([])))?;
+            let files = serde_json::from_value(params.get("files").cloned().unwrap_or_else(|| json!([])))?;
+            let request = serde_json::from_value(params["promptRequestId"].clone())?;
+            let (text, pressed_at) = (string(&params, "text")?.to_string(), params["pressedAt"].as_i64());
+            serde_json::to_value(manager.send_for_portfolio_manager(
+                session, tab, text, images, pressed_at, files, request, by_person,
+            )?)?
         }
         "terminalViewReport" => { manager.note_terminal_view(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }
         "incidentUi" => { manager.note_incident_ui(session, tab, &serde_json::from_value(params["report"].clone())?)?; Value::Null }

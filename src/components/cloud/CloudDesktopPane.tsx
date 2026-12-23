@@ -82,6 +82,7 @@ export function CloudDesktopPane({
   onToggleExpand,
   compact = false,
   sessionId,
+  tabId,
   onReconnect,
   onStartWorkspace,
   startingWorkspace = false,
@@ -97,6 +98,8 @@ export function CloudDesktopPane({
   onToggleExpand?: () => void;
   compact?: boolean;
   sessionId?: string;
+  /** The agent tab a screenshot is attached to; without it, the session's active tab on this computer. */
+  tabId?: string | null;
   onReconnect: () => void;
   /** Optional wake callback for stopped workspaces so users can start right from the desktop pane. */
   onStartWorkspace?: () => void;
@@ -185,6 +188,27 @@ export function CloudDesktopPane({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [displayMenuOpen]);
+
+  // The stats cover the desktop's corner: Escape or a press anywhere else puts them away. The control bar
+  // and the Display menu hold their toggles, which would otherwise close and reopen them in one click.
+  useEffect(() => {
+    if (!statsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[data-testid="cloud-desktop-stats-popover"], [data-testid="cloud-desktop-control-bar"]')) return;
+      if (target && displayMenuRef.current?.contains(target)) return;
+      setStatsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setStatsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [statsOpen]);
 
   const clearBackpressureTimer = useCallback(() => {
     if (backpressureTimer.current !== null) {
@@ -914,15 +938,24 @@ export function CloudDesktopPane({
                 void (async () => {
                   try {
                     const dataUrl = await vncActions.current?.captureScreenshot();
-                    if (!dataUrl) return;
+                    if (!dataUrl) {
+                      showUploadNotice("The desktop has no picture to send yet. Try again in a moment.", true);
+                      return;
+                    }
                     const targetSessionId = sessionId ?? getSessions().selectedSessionId ?? "";
-                    await sendBrowserScreenshotToComposer({
+                    const sent = await sendBrowserScreenshotToComposer({
                       sessionId: targetSessionId,
+                      tabId,
+                      // The agent runs in the workspace, where a path on this computer means nothing.
+                      attachOnly: true,
                       pageUrl: workspaceName ? `cloud-desktop://${workspaceName}` : "cloud-desktop://session",
                       pageTitle: workspaceName ? `Cloud Desktop (${workspaceName})` : "Cloud Desktop",
                       imageSrc: dataUrl,
                       fallbackSize: desktopSize ?? undefined,
                     });
+                    if (!sent.tabId) showUploadNotice("Open a chat first, then send the screenshot to it.", true);
+                  } catch {
+                    showUploadNotice("The screenshot could not be sent to the chat.", true);
                   } finally {
                     setSendingScreenshot(false);
                   }

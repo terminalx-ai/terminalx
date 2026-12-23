@@ -3,7 +3,7 @@ import { onDraftInjected } from "@/lib/drafts";
 import { captureReviewSend, markReviewsSent, pendingReviewCount, restoreReviewSend } from "@/lib/reviewComments";
 import { SetupCheckCoach } from "@/components/cloudSetup/SetupCheckCoach";
 import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
-import { ContextPopover, LongContextWarningBar } from "./UsagePopovers";
+import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
@@ -239,8 +239,6 @@ export function Composer({
   contextMax,
   turns = NO_TURNS,
   compacting = false,
-  onCompact,
-  onContinueInNewChat,
   handoffs,
   disabledReason,
   disabled = false,
@@ -402,10 +400,6 @@ export function Composer({
   contextMax?: number;
   turns?: readonly Turn[];
   compacting?: boolean;
-  /** Compact the conversation in place (defaults to sending `/compact` via `onSend`). */
-  onCompact?: () => Promise<void> | void;
-  /** Continue this session in a new chat with a context summary (proactive long-context warning). */
-  onContinueInNewChat?: () => void;
   /** One-click next steps above the input: a prompt put in the composer for the reader to send, or (`run`) something the app does itself. */
   handoffs?: Handoff[];
   disabledReason?: string | null;
@@ -1908,7 +1902,7 @@ export function Composer({
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
-      {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
+      {disabledReason && <div className="mb-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
       <VoiceModeTray session={voiceMode} />
@@ -1927,21 +1921,6 @@ export function Composer({
         requested={tab.requestedFastMode}
         onDismiss={onDismissFastModeNotice}
       />
-      {!disabled && !planOpen && (
-        <LongContextWarningBar
-          sessionKey={sendScope}
-          used={contextUsed}
-          max={contextMax}
-          harness={tab.harness}
-          model={tab.requestedModel || tab.model}
-          reportedModel={reportedModel}
-          compacting={compacting}
-          compactDisabled={disabled || !!heldReason || busy || sending}
-          continueDisabled={disabled}
-          onCompact={onCompact ?? (() => onSend("/compact", []))}
-          onContinueInNewChat={onContinueInNewChat}
-        />
-      )}
       {sidekickSettings.enabled && sidekickDelegations.length > 0 && (
         <div
           data-testid="composer-sidekick-delegations"

@@ -516,6 +516,35 @@ pub(super) fn load() -> Settings {
     (*load_arc()).clone()
 }
 
+/// Read `experimental.portfolio` directly from disk under `settings.lock`,
+/// bypassing mtime/size stamp caching and watcher latency so external edits or
+/// concurrent saves/resets that disable Portfolio take effect immediately.
+pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
+    let path = super::file_path()?;
+    let _lock = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5))?;
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.clone()).or_default();
+    refresh(&path, state);
+    if state.error.is_some() {
+        anyhow::bail!("Settings file could not be verified; refusing guarded Portfolio request.");
+    }
+    Ok(state.good.experimental.portfolio)
+}
+
+/// Side-effect-free disk-backed read of `portfolio.agentSidebarControl` under
+/// `settings.lock`, failing closed if the settings file is unreadable/invalid.
+pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
+    let path = super::file_path()?;
+    let _lock = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5))?;
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.clone()).or_default();
+    refresh(&path, state);
+    if state.error.is_some() {
+        anyhow::bail!("Settings file could not be verified.");
+    }
+    Ok(state.good.portfolio.agent_sidebar_control.clone())
+}
+
 /// True when the last read user settings file still had `experimental.orchestratorRuns: true`,
 /// so `store::settings::load()` can persist the forced-off migration (`false`) back to disk once.
 pub(super) fn has_enabled_orchestrator_runs() -> bool {
@@ -617,6 +646,9 @@ fn write_document(path: &Path, document: &Value) -> Result<()> {
 
 pub(super) fn save(settings: &Settings) -> Result<()> {
     let path = super::file_path()?;
+    // Serialize the actual settings-file commit (never Keychain I/O) against
+    // Portfolio Manager delivery verification.
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     crate::store::transaction::run(&path.with_extension("lock"), Duration::from_secs(5), || {
         let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
         let state = files.entry(path.clone()).or_default();
@@ -728,6 +760,7 @@ fn remove(document: &mut Value, path: &[String]) -> bool {
 /// it (the defaults). Every other byte of meaning, unknown keys included, stays.
 fn reset(path: &Path, key: &str) -> Result<Status> {
     let segments = key_path(key).filter(|segments| !segments.is_empty()).ok_or_else(|| anyhow::anyhow!("Unknown setting: {}", key.chars().filter(|c| !c.is_control()).take(200).collect::<String>()))?;
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     crate::store::transaction::run(&path.with_extension("lock"), Duration::from_secs(5), || {
         let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
         let state = files.entry(path.to_owned()).or_default();
@@ -922,15 +955,19 @@ pub fn install(app: &tauri::AppHandle) -> Result<()> {
             let _ = ui.emit("experimental_settings_changed", &settings.experimental.clone().supported_only());
             let _ = ui.emit("merged_cleanup_settings", &settings.merged_cleanup);
             let _ = ui.emit("security_profiles_changed", &settings.security_profiles);
-            let (floating_changed, claims_changed) = {
+            let (floating_changed, claims_changed, portfolio_changed) = {
                 let mut before = applied.lock().unwrap_or_else(|e| e.into_inner());
                 let floating_changed = settings.floating != before.floating;
                 let claims_changed = settings.work_status != before.work_status || settings.machine_name != before.machine_name;
+                let portfolio_changed = settings.portfolio != before.portfolio;
                 *before = settings;
-                (floating_changed, claims_changed)
+                (floating_changed, claims_changed, portfolio_changed)
             };
             if floating_changed { crate::floating::reload_settings(&ui); }
             if claims_changed { ui.state::<crate::AppState>().work_claims.nudge(); }
+            if portfolio_changed {
+                let _ = ui.emit(crate::status::usage::pace::EVENT, serde_json::json!({ "reason": "settings" }));
+            }
         });
     }));
     app.manage(Watcher::start(Arc::new(app.clone()))?);

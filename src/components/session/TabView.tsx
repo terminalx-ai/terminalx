@@ -2575,7 +2575,6 @@ export function TabView({
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,
             onDraftChange,
             onSend: send,
-            onContinueInNewChat: continueElsewhere,
             sentAfter,
             history,
             hasConversation: transcript.turns.length > 0,

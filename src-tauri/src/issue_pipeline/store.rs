@@ -71,7 +71,9 @@ pub fn waiting_since(pipeline: &Pipeline) -> Option<DateTime<Utc>> {
     let request = pipeline.merge_requested.as_ref().map(|request| request.at.as_str());
     // A branch that moved during a review is waited on from when it moved (#1018).
     let moved = pipeline.head_wait.as_ref().map(|wait| wait.since.as_str());
-    [moved, pipeline.waiting_since.as_deref(), request, pipeline.review_requested_at.as_deref(), Some(pipeline.modified.as_str())]
+    // A CI-fix wait has its own start time; otherwise an old review_requested_at would expire it immediately.
+    let ci_fix = pipeline.ci_fix.as_ref().and_then(|fix| fix.phase_since.as_deref());
+    [moved, pipeline.waiting_since.as_deref(), ci_fix, request, pipeline.review_requested_at.as_deref(), Some(pipeline.modified.as_str())]
         .into_iter()
         .flatten()
         .find_map(|at| DateTime::parse_from_rfc3339(at).ok())
@@ -110,12 +112,18 @@ fn finished(pipeline: &Pipeline) -> bool {
     pipeline.stopped || pipeline.state == State::Merged
 }
 
+/// A stopped run whose pull request may still be open and has had CI fixes:
+/// dropping it would start their count again.
+fn counts(pipeline: &Pipeline) -> bool {
+    pipeline.state != State::Merged && pipeline.reason != Some(super::StopReason::PullRequestClosed) && pipeline.ci_fix.as_ref().is_some_and(|fix| fix.round > 0)
+}
+
 pub fn insert(pipeline: &Pipeline) -> Result<()> {
     update(|pipelines| {
         pipelines.push(pipeline.clone());
         let mut over = pipelines.iter().filter(|pipeline| finished(pipeline)).count().saturating_sub(RETENTION);
         pipelines.retain(|pipeline| {
-            let drop = over > 0 && finished(pipeline);
+            let drop = over > 0 && finished(pipeline) && !counts(pipeline);
             over -= usize::from(drop);
             !drop
         });
@@ -132,6 +140,7 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == working.id).ok_or_else(|| anyhow!("Autopilot run {} not found", working.id))?;
     working.auto_merge = stored.auto_merge;
     working.resolve_conflicts = stored.resolve_conflicts;
+    working.fix_checks = stored.fix_checks;
     working.stopped = stored.stopped;
     working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage

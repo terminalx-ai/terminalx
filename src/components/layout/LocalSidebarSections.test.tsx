@@ -29,6 +29,7 @@ const { ProjectRail } = await import("./ProjectRail");
 const { LocalSectionDialogs } = await import("@/components/session/LocalSectionDialogs");
 const { CommandPalette } = await import("@/components/command/CommandPalette");
 const local = await import("@/lib/localSections");
+const experimentalSettings = await import("@/lib/experimentalSettings");
 const store = await import("@/lib/sessions");
 const prefs = await import("@/lib/prefs");
 const filter = await import("@/lib/sidebarFilter");
@@ -64,7 +65,11 @@ beforeEach(async () => {
   filter.setSidebarFilter("all");
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
-  await act(async () => { await store.bootSessions(); await store.refreshEverything(); await local.bootLocalSections(); await local.refreshLocalSections(); await sidebarOrder.bootSidebarOrder(); mocks.listeners.get("sidebar_order_changed")?.({ payload: savedOrder }); local.closeSectionDialog(); store.setShowArchived(false); store.openHome(); });
+  await act(async () => {
+    experimentalSettings.resetExperimentalSettingsForTests();
+    local.dismissAgentSidebarEdit();
+    await store.bootSessions(); await store.refreshEverything(); await local.bootLocalSections(); await local.refreshLocalSections(); await sidebarOrder.bootSidebarOrder(); mocks.listeners.get("sidebar_order_changed")?.({ payload: savedOrder }); local.closeSectionDialog(); store.setShowArchived(false); store.openHome();
+  });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -271,5 +276,162 @@ describe("personal local sections", () => {
     expect(local.getLocalSections().sections[0]!.name).toBe("Release");
     act(() => mocks.listeners.get("local_sections_changed")?.({ payload: { revision: saved.revision - 1, sections: [] } }));
     expect(local.getLocalSections().sections[0]!.name).toBe("Release");
+  });
+
+  it("hides workstream UI and undo toast when experimental.portfolio is off", async () => {
+    entries = [
+      session("mgr", "/web", { title: "Schema Manager" }),
+      session("run", "/web", { title: "Active worker", tabs: [{ id: "run-tab", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: "", modified: "" }] }),
+      session("idle", "/web", { title: "Idle worker" }),
+      session("done", "/web", { title: "Done worker", manualStatus: "done" }),
+    ];
+    await act(() => store.refreshEverything());
+    const wsSection: LocalSection = {
+      id: "ws-1",
+      name: "Schema v3",
+      sessions: ["mgr", "run", "idle", "done"],
+      workstream: {
+        priority: 1,
+        managerSessionIds: ["mgr"],
+        state: "active",
+        compactSidebar: true,
+      },
+    };
+    await seed([wsSection]);
+    mount();
+    const region = screen.getByRole("region", { name: "Schema v3 section" });
+    expect(region.querySelector("[data-workstream-priority]")).toBeNull();
+    expect(region.querySelector("[data-workstream-running]")).toBeNull();
+    expect(region.querySelector("[data-workstream-manager-crown]")).toBeNull();
+    expect(region.querySelector("[data-workstream-compact-toggle]")).toBeNull();
+    // All 4 sessions stay expanded (no compact folding when portfolio flag is off).
+    expect(within(region).getByText("Idle worker")).toBeTruthy();
+    expect(within(region).getByText("Done worker")).toBeTruthy();
+    // Menu omits workstream-only actions.
+    fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
+    expect(screen.queryByRole("menuitem", { name: /Open in Portfolio/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Compact worker rows/ })).toBeNull();
+    // Agent sidebar edit toast stays hidden when portfolio flag is off.
+    act(() => {
+      mocks.listeners.get("sections_changed")?.({
+        payload: {
+          state: { revision: saved.revision + 1, sections: [wsSection] },
+          edit: { editId: "edit-1", actorLabel: "Portfolio Manager", summary: "Updated Schema v3", revertible: true },
+        },
+      });
+    });
+    expect(screen.queryByTestId("agent-sidebar-edit-toast")).toBeNull();
+  });
+
+  it("renders workstream priority, running pill, manager crown, compact folding, menu actions, and undoable toast when experimental.portfolio is on", async () => {
+    entries = [
+      session("mgr", "/web", { title: "Schema Manager", manualStatus: "done" }),
+      session("run", "/web", { title: "Active worker", tabs: [{ id: "run-tab", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: "", modified: "" }] }),
+      session("idle", "/web", { title: "Idle worker" }),
+      session("done", "/web", { title: "Done worker", manualStatus: "done" }),
+      session("canceled", "/web", { title: "Canceled worker", manualStatus: "canceled", tabs: [{ id: "canceled-tab", harness: "claude", model: "", permissionMode: "manual", status: "completed", created: "", modified: "" }] }),
+      session("unsectioned", "/api", { title: "Regular project session" }),
+    ];
+    await act(() => store.refreshEverything());
+    act(() => {
+      experimentalSettings.noteExperimentalSettings({
+        nativeCodex: false,
+        orchestratorRuns: false,
+        localVmTasks: false,
+        experimentalChatTerminalHandoff: false,
+        experimentalLegacyPtyAgent: false,
+        worktreeFromRemoteMain: true,
+        antigravityClaudeGptLimits: false,
+        portfolio: true,
+      } as never);
+    });
+    const wsSection: LocalSection = {
+      id: "ws-1",
+      name: "Schema v3",
+      sessions: ["mgr", "run", "idle", "done", "canceled"],
+      workstream: {
+        priority: 1,
+        managerSessionIds: ["mgr"],
+        state: "active",
+        compactSidebar: true,
+      },
+    };
+    const plainSection: LocalSection = section("plain-1", [], "Plain notes");
+    await seed([wsSection, plainSection]);
+    mount();
+
+    // Plain section without workstream remains plain even when portfolio is on.
+    const plainRegion = screen.getByRole("region", { name: "Plain notes section" });
+    expect(plainRegion.querySelector("[data-workstream-priority]")).toBeNull();
+
+    // Workstream section shows priority badge, running count pill, manager crown, and folds idle/done workers.
+    const wsRegion = screen.getByRole("region", { name: "Schema v3 section" });
+    expect(wsRegion.querySelector("[data-workstream-priority]")?.textContent).toBe("P1");
+    expect(wsRegion.querySelector("[data-workstream-running]")?.textContent).toBe("1 run");
+    expect(wsRegion.querySelector('[data-workstream-manager-crown="mgr"]')).toBeTruthy();
+    expect(within(wsRegion).getByText("Schema Manager")).toBeTruthy();
+    expect(within(wsRegion).getByText("Active worker")).toBeTruthy();
+    expect(within(wsRegion).queryByText("Idle worker")).toBeNull();
+    expect(within(wsRegion).queryByText("Done worker")).toBeNull();
+
+    // Regular unsectioned project session below stays untouched.
+    expect(screen.getByText("Regular project session")).toBeTruthy();
+
+    // Clicking compact disclosure expands folded worker rows (canceled counts as idle, not done; manager is excluded).
+    const toggle = wsRegion.querySelector<HTMLButtonElement>('[data-workstream-compact-toggle="ws-1"]')!;
+    expect(toggle.textContent).toBe("2 idle · 1 done");
+    fireEvent.click(toggle);
+    expect(within(wsRegion).getByText("Idle worker")).toBeTruthy();
+    expect(within(wsRegion).getByText("Done worker")).toBeTruthy();
+    expect(within(wsRegion).getByText("Canceled worker")).toBeTruthy();
+
+    // Menu: Archive finished threads excludes both canceled workers and manager threads.
+    fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
+    expect(await screen.findByRole("menuitem", { name: "Archive 1 finished threads" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    // Menu: Open in Portfolio dispatches custom event.
+    const opened: string[] = [];
+    const onOpenPortfolio = (ev: Event) => opened.push((ev as CustomEvent<{ sectionId: string }>).detail.sectionId);
+    window.addEventListener("terminalx:open-portfolio-workstream", onOpenPortfolio);
+    await menu("Schema v3", "Open in Portfolio");
+    window.removeEventListener("terminalx:open-portfolio-workstream", onOpenPortfolio);
+    expect(opened).toEqual(["ws-1"]);
+
+    // Menu: Compact worker rows toggles compactSidebar.
+    nextSections = [{ ...wsSection, workstream: { ...wsSection.workstream!, compactSidebar: false } }, plainSection];
+    fireEvent.click(screen.getByRole("button", { name: "Menu for section Schema v3" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Compact worker rows/ }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
+      edit: { kind: "setCompact", id: "ws-1", compactSidebar: false },
+    }));
+
+    // Menu: Set standing priority dialog submits setPriority edit.
+    nextSections = [{ ...wsSection, workstream: { ...wsSection.workstream!, priority: 2, priorityBasis: "Rebalanced" } }, plainSection];
+    await menu("Schema v3", "Set standing priority…");
+    fireEvent.change(screen.getByLabelText("Priority rank"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Rationale (optional)"), { target: { value: "Rebalanced" } });
+    await submit("Save");
+    expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
+      edit: { kind: "setPriority", id: "ws-1", priority: 2, basis: "Rebalanced" },
+    });
+
+    // Agent sidebar edit toast appears on sections_changed and Undo invokes revert.
+    nextSections = [wsSection, plainSection];
+    act(() => {
+      mocks.listeners.get("sections_changed")?.({
+        payload: {
+          state: { revision: saved.revision + 1, sections: [wsSection, plainSection] },
+          edit: { editId: "edit-42", actorLabel: "Portfolio Manager", summary: "Paused Ingestion", revertible: true },
+        },
+      });
+    });
+    const toast = await screen.findByTestId("agent-sidebar-edit-toast");
+    expect(toast.textContent).toContain("Sidebar updated by Portfolio Manager");
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
+      edit: { kind: "revert", editId: "edit-42" },
+    }));
+    await waitFor(() => expect(screen.queryByTestId("agent-sidebar-edit-toast")).toBeNull());
   });
 });

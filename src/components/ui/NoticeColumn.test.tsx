@@ -658,3 +658,112 @@ it("uses measuredHeight instead of DEFAULT_BAND when known so compact single err
   // Clears composer.top (756) by 12px -> bottom edge at y=744 -> bottom = 900 - 744 = 156px (not over-lifted past upperAvoid).
   expect(bottom.style.bottom).toBe("156px");
 });
+
+/** A deck of error toasts over a composer that can be moved away, as opening the side panel does. */
+function liftedDeck(children: React.ReactNode = <div role="alert" data-error-toast=""><button type="button">Try again</button></div>) {
+  const observers: Array<() => void> = [];
+  class MockResizeObserver {
+    constructor(cb: ResizeObserverCallback) { observers.push(() => cb([], this as unknown as ResizeObserver)); }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const box = composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  const view = render(<NoticeColumn>{children}</NoticeColumn>);
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const region = document.querySelector<HTMLElement>("[data-notice-hover-region]")!;
+  expect(bottom.style.bottom).toBe("156px");
+  return {
+    ...view, bottom, stack, region,
+    openPanel: () => {
+      box.getBoundingClientRect = () => rect({ left: 100, right: 700, top: 756, bottom: 850 });
+      act(() => { for (const run of observers) run(); });
+    },
+  };
+}
+
+it("stays where it is under the pointer when the page behind it moves, and moves once the pointer has left", () => {
+  const { bottom, stack, region, openPanel } = liftedDeck();
+  fireEvent.mouseEnter(stack);
+  openPanel();
+  expect(bottom.style.bottom).toBe("156px");
+  fireEvent.mouseLeave(region);
+  expect(bottom.style.bottom).toBe("");
+});
+
+it("stays where it is while the focus is in it", () => {
+  const { bottom, openPanel } = liftedDeck();
+  const button = screen.getByRole("button", { name: "Try again" });
+  act(() => button.focus());
+  openPanel();
+  expect(bottom.style.bottom).toBe("156px");
+  act(() => button.blur());
+  expect(bottom.style.bottom).toBe("");
+});
+
+it("stays where it is from a touch's press until its click has come", () => {
+  vi.useFakeTimers();
+  try {
+    const { bottom, openPanel } = liftedDeck();
+    const button = screen.getByRole("button", { name: "Try again" });
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    openPanel();
+    expect(bottom.style.bottom).toBe("156px");
+    fireEvent.pointerUp(button, { pointerType: "touch" });
+    expect(bottom.style.bottom).toBe("156px");
+    fireEvent.click(button);
+    act(() => void vi.advanceTimersByTime(500));
+    expect(bottom.style.bottom).toBe("");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets go when the toast under the pointer is gone and the pointer is elsewhere, though no leave was sent", async () => {
+  const { bottom, stack, rerender, openPanel } = liftedDeck(<><div role="alert" data-error-toast="">First</div><div role="alert" data-error-toast=""><button type="button">Try again</button></div></>);
+  fireEvent.mouseEnter(stack);
+  act(() => screen.getByRole("button", { name: "Try again" }).focus());
+  openPanel();
+  rerender(<NoticeColumn><div role="alert" data-error-toast="">First</div></NoticeColumn>);
+  await waitFor(() => expect(stack.dataset.noticeCount).toBe("1"));
+  fireEvent.pointerMove(document.body);
+  await waitFor(() => expect(bottom.style.bottom).toBe(""));
+});
+
+it("puts a toast that arrives while the deck is in use on top, not under the pointer, and in its place afterwards", async () => {
+  const toast = (name: string) => <div key={name} role="status">{name}</div>;
+  const { rerender } = render(<NoticeColumn>{[toast("Closed")]}</NoticeColumn>);
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  fireEvent.mouseEnter(stack);
+  rerender(<NoticeColumn>{["Closed", "Finished", "Failed"].map(toast)}</NoticeColumn>);
+  await waitFor(() => expect(stack.dataset.noticeStackState).toBe("expanded"));
+  expect(screen.getByText("Closed").style.order).toBe("");
+  expect(Number(screen.getByText("Finished").style.order)).toBeLessThan(0);
+  expect(Number(screen.getByText("Failed").style.order)).toBeLessThan(Number(screen.getByText("Finished").style.order));
+  fireEvent.mouseLeave(document.querySelector("[data-notice-hover-region]")!);
+  expect(screen.getByText("Finished").style.order).toBe("");
+  expect(screen.getByText("Failed").dataset.noticeDepth).toBe("0");
+});
+
+it("leaves the room of a lower toast that goes away by itself until the deck is let go", async () => {
+  const toast = (name: string) => <div key={name} role="status"><button type="button">{name}</button></div>;
+  const { rerender } = render(<NoticeColumn>{["Undo", "Finished"].map(toast)}</NoticeColumn>);
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const undo = screen.getByRole("button", { name: "Undo" });
+  const card = undo.parentElement!;
+  // Two cards of 100 px and a gap of 8: the deck shrinks by one of them, and grows with its padding.
+  Object.defineProperty(card, "offsetTop", { value: 0, configurable: true });
+  Object.defineProperty(stack, "offsetHeight", { configurable: true, get: () => stack.children.length * 108 - 8 + (Number.parseInt(stack.style.paddingBottom, 10) || 0) });
+  // Nothing overflows, so there is nothing to scroll; jsdom would take any value.
+  Object.defineProperty(stack, "scrollTop", { configurable: true, get: () => 0, set: () => undefined });
+  fireEvent.mouseEnter(stack);
+  fireEvent.pointerOver(undo);
+  rerender(<NoticeColumn>{["Undo"].map(toast)}</NoticeColumn>);
+  await waitFor(() => expect(stack.style.paddingBottom).toBe("108px"));
+  fireEvent.mouseLeave(document.querySelector("[data-notice-hover-region]")!);
+  expect(stack.style.paddingBottom).toBe("");
+});

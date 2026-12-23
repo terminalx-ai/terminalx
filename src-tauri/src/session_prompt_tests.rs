@@ -1002,7 +1002,7 @@ fn a_continuations_enter_is_nudged_but_the_tab_sets_it_no_deadline() {
         let rig = Rig::of(CliKind::Claude, "");
         let _receipt = if receipted { Some(rig.compose_confirmed("continue work")) } else { rig.compose("continue work", 0); None };
         let seq = rig.awaited();
-        SessionManager::submit_composer_prompt(&rig.rt, Some(seq), receipted.then_some(seq), true, |_| false, || Ok(())).unwrap();
+        SessionManager::submit_composer_prompt(&rig.rt, Some(seq), receipted.then_some(seq), true, |_| false, |_| Ok(())).unwrap();
         let rt = rig.rt.lock().unwrap();
         let Engine::Cli(p) = &rt.engine else { unreachable!() };
         assert_eq!((p.accept_by.is_some(), p.nudge_by.is_some(), p.nudges_left, p.entered_at.is_some()), (deadline, true, tui::NUDGES, true), "receipted: {receipted}");
@@ -1631,10 +1631,10 @@ fn codex_batch_acceptance_cannot_overtake_enter_publication() {
             Ok(())
         };
         if atomic {
-            SessionManager::submit_composer_prompt(&rig.rt, Some(second), None, false, |_| false, write).unwrap();
+            SessionManager::submit_composer_prompt(&rig.rt, Some(second), None, false, |_| false, |_| write()).unwrap();
         } else {
             write().unwrap();
-            SessionManager::submit_composer_prompt(&rig.rt, Some(second), None, false, |_| false, || Ok(())).unwrap();
+            SessionManager::submit_composer_prompt(&rig.rt, Some(second), None, false, |_| false, |_| Ok(())).unwrap();
         }
         reader.join().unwrap();
         let events = rig.events();
@@ -1664,10 +1664,10 @@ fn failed_enter_never_arms_delivery_and_receipt_only_enter_keeps_its_identity() 
         };
         let before = snapshot();
         assert_eq!(before.0, seq);
-        assert!(SessionManager::submit_composer_prompt(&rig.rt, Some(seq), Some(seq), true, |_| false, || Err(anyhow!("synthetic Enter failure"))).is_err());
+        assert!(SessionManager::submit_composer_prompt(&rig.rt, Some(seq), Some(seq), true, |_| false, |_| Err(anyhow!("synthetic Enter failure"))).is_err());
         assert_eq!(snapshot(), before, "failed Enter leaves identities and deadlines unarmed");
         assert!(matches!(receipt.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-        SessionManager::submit_composer_prompt(&rig.rt, None, Some(seq), false, |_| false, || Ok(())).unwrap();
+        SessionManager::submit_composer_prompt(&rig.rt, None, Some(seq), false, |_| false, |_| Ok(())).unwrap();
         assert!(snapshot().1, "a receipt-only constructor still arms its own identity");
         rig.cli_takes("continue work");
         assert_eq!(receipt.try_recv().unwrap(), Ok(()));
@@ -2056,7 +2056,7 @@ fn a_slash_command_is_shown_as_typed_and_the_app_s_own_is_not_shown() {
     // with or without the argument, and drawn in neither case.
     for recorded in ["haiku", ""] {
         if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
-            rig.manager.type_command(p, &rig.rt, "/model haiku".into());
+            rig.manager.type_command(p, &rig.rt, "/model haiku".into(), None);
         }
         rig.append(&model(recorded));
         rig.append(&printed);

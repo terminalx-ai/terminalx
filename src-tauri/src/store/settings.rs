@@ -101,6 +101,62 @@ pub struct Settings {
     /// Opt-in Lead + Sidekick dual-model loadout routing settings.
     /// Defaults to `enabled: false` for zero regression on existing sessions.
     pub dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings,
+    /// Portfolio quota pacing and sidebar control preferences.
+    pub portfolio: PortfolioSettings,
+}
+
+pub const DEFAULT_PORTFOLIO_QUOTA_RESERVE_PERCENT: f64 = 5.0;
+pub const MIN_PORTFOLIO_QUOTA_RESERVE_PERCENT: f64 = 0.0;
+pub const MAX_PORTFOLIO_QUOTA_RESERVE_PERCENT: f64 = 50.0;
+pub const PORTFOLIO_AGENT_SIDEBAR_CONTROLS: [&str; 2] = ["scoped", "off"];
+pub const DEFAULT_PORTFOLIO_AGENT_SIDEBAR_CONTROL: &str = "scoped";
+
+/// Portfolio quota pacing and agent sidebar control preferences.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PortfolioSettings {
+    /// Percentage of each quota window reserved at reset when computing hourly budget (0..=50, default 5).
+    #[serde(deserialize_with = "portfolio_quota_reserve_percent")]
+    pub quota_reserve_percent: f64,
+    /// Whether agents may organize sidebar workstreams ("scoped" or "off", default "scoped").
+    #[serde(deserialize_with = "portfolio_agent_sidebar_control")]
+    pub agent_sidebar_control: String,
+}
+
+fn portfolio_quota_reserve_percent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f64, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(MIN_PORTFOLIO_QUOTA_RESERVE_PERCENT, MAX_PORTFOLIO_QUOTA_RESERVE_PERCENT))
+        .unwrap_or(DEFAULT_PORTFOLIO_QUOTA_RESERVE_PERCENT);
+    Ok(value)
+}
+
+fn portfolio_agent_sidebar_control<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = raw
+        .as_str()
+        .map(str::trim)
+        .unwrap_or(DEFAULT_PORTFOLIO_AGENT_SIDEBAR_CONTROL);
+    Ok(if PORTFOLIO_AGENT_SIDEBAR_CONTROLS.contains(&value) {
+        value
+    } else {
+        DEFAULT_PORTFOLIO_AGENT_SIDEBAR_CONTROL
+    }
+    .to_string())
+}
+
+impl Default for PortfolioSettings {
+    fn default() -> Self {
+        Self {
+            quota_reserve_percent: DEFAULT_PORTFOLIO_QUOTA_RESERVE_PERCENT,
+            agent_sidebar_control: DEFAULT_PORTFOLIO_AGENT_SIDEBAR_CONTROL.into(),
+        }
+    }
 }
 
 /// Which notifications this Mac is allowed to push to mobile devices via APNs/FCM.
@@ -1423,6 +1479,9 @@ pub struct ExperimentalSettings {
     /// bar, usage popover, and Antigravity settings. Off by default; Gemini
     /// limits stay visible.
     pub antigravity_claude_gpt_limits: bool,
+    /// Enable the Portfolio Control Room, compact workstream sidebar,
+    /// structured workstream reports, and live quota pace engine. Off by default.
+    pub portfolio: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -1448,6 +1507,7 @@ impl Default for ExperimentalSettings {
             experimental_legacy_pty_agent: false,
             worktree_from_remote_main: true,
             antigravity_claude_gpt_limits: false,
+            portfolio: false,
         }
     }
 }
@@ -1667,6 +1727,7 @@ impl Default for Settings {
             external_mcp: ExternalMcpSettings::default(),
             security_profiles: crate::os_sandbox::SecurityProfilesSettings::default(),
             dual_model_loadouts: crate::structured_chat::sidekick::DualModelLoadoutSettings::default(),
+            portfolio: PortfolioSettings::default(),
         }
     }
 }
@@ -1716,6 +1777,7 @@ impl std::fmt::Debug for Settings {
             .field("external_mcp", &self.external_mcp)
             .field("security_profiles", &self.security_profiles)
             .field("dual_model_loadouts", &self.dual_model_loadouts)
+            .field("portfolio", &self.portfolio)
             .finish()
     }
 }
@@ -1774,6 +1836,16 @@ static LINEAR_KEY_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<Option<Stri
 /// Prefer this on hot paths that only read non-secret fields (e.g. terminal scrollback limits).
 pub fn load_arc() -> std::sync::Arc<Settings> {
     file::load_arc()
+}
+
+/// Fresh side-effect-free disk-backed check of `experimental.portfolio` under `settings.lock`.
+pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
+    file::portfolio_enabled_fresh()
+}
+
+/// Fresh side-effect-free disk-backed read of `portfolio.agentSidebarControl` under `settings.lock`.
+pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
+    file::agent_sidebar_control_fresh()
 }
 
 pub fn load() -> Settings {
@@ -1865,7 +1937,10 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":true,"gitlab":false,"bots":crate::bots::SUPPORTED,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true,"antigravityClaudeGptLimits":false,"portfolio":false}));
+        assert!(!legacy.experimental.portfolio, "portfolio starts off by default");
+        let portfolio_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"portfolio":true}})).unwrap();
+        assert!(portfolio_on.experimental.portfolio && !portfolio_on.experimental.native_codex);
         assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
         let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
         assert!(!own_app_off.experimental.computer_use_own_app);
@@ -2500,5 +2575,49 @@ mod tests {
             }
         }))
         .unwrap();
+    }
+
+    #[test]
+    fn portfolio_settings_defaults_clamp_and_validate() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.portfolio.quota_reserve_percent, 5.0);
+        assert_eq!(defaults.portfolio.agent_sidebar_control, "scoped");
+
+        let parsed: Settings = serde_json::from_str(
+            r#"{"portfolio":{"quotaReservePercent":12.5,"agentSidebarControl":"off"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.portfolio.quota_reserve_percent, 12.5);
+        assert_eq!(parsed.portfolio.agent_sidebar_control, "off");
+
+        // Clamping & fallback on out-of-range/unknown values during serde load.
+        let clamped: Settings = serde_json::from_str(
+            r#"{"portfolio":{"quotaReservePercent":99.0,"agentSidebarControl":"invalid"}}"#,
+        )
+        .unwrap();
+        assert_eq!(clamped.portfolio.quota_reserve_percent, 50.0);
+        assert_eq!(clamped.portfolio.agent_sidebar_control, "scoped");
+
+        // Schema/file validation accepts valid values and refuses invalid ones.
+        file::check(&serde_json::json!({
+            "portfolio": { "quotaReservePercent": 0, "agentSidebarControl": "scoped" }
+        }))
+        .unwrap();
+        file::check(&serde_json::json!({
+            "portfolio": { "quotaReservePercent": 50.0, "agentSidebarControl": "off" }
+        }))
+        .unwrap();
+        assert!(file::check(&serde_json::json!({
+            "portfolio": { "quotaReservePercent": -1 }
+        }))
+        .is_err());
+        assert!(file::check(&serde_json::json!({
+            "portfolio": { "quotaReservePercent": 50.5 }
+        }))
+        .is_err());
+        assert!(file::check(&serde_json::json!({
+            "portfolio": { "agentSidebarControl": "all" }
+        }))
+        .is_err());
     }
 }

@@ -656,7 +656,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
  * that belong to none. Workspaces and tabs are not levels here; a row names
  * its branch, and the full tree is one click away as the detailed sidebar.
  */
-export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
+export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
@@ -935,6 +935,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           onSearch={onSearch}
           onOpenIssues={onOpenIssues}
           onOpenAgents={onOpenAgents}
+          onOpenPortfolio={onOpenPortfolio}
           onOpenAutomations={onOpenAutomations}
           onOpenSkills={onOpenSkills}
           visibility={visibility}

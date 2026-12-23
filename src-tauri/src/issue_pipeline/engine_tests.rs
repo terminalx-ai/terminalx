@@ -39,7 +39,7 @@ fn launch_switches_are_independent_and_issue_defaults_respect_project_choices() 
             let host = FakeHost::new(&issue);
             let id = uuid::Uuid::new_v4().to_string();
             host.world().sessions.insert(id.clone(), session(&id, Some(&issue)));
-            let p = engine::start_with_switches(&host, &id, "t1", super::Switches { auto_merge: merge, resolve_conflicts: conflicts, trial: None }, None, &super::SwitchActor::Person).unwrap();
+            let p = engine::start_with_switches(&host, &id, "t1", super::Switches { auto_merge: merge, resolve_conflicts: conflicts, ..Default::default() }, None, &super::SwitchActor::Person).unwrap();
             assert_eq!((p.auto_merge, p.resolve_conflicts), expected);
         }
         for (merge, conflicts, person, expected) in [
@@ -59,7 +59,7 @@ fn launch_switches_are_independent_and_issue_defaults_respect_project_choices() 
         }
     }
     let host = cloud_host(&linear_issue());
-    let p = engine::start_with_switches(&host, "author", "t1", super::Switches { auto_merge: Some(true), resolve_conflicts: Some(true), trial: None }, None, &super::SwitchActor::Person).unwrap();
+    let p = engine::start_with_switches(&host, "author", "t1", super::Switches { auto_merge: Some(true), resolve_conflicts: Some(true), ..Default::default() }, None, &super::SwitchActor::Person).unwrap();
     assert!(!p.auto_merge && p.resolve_conflicts);
 }
 
@@ -141,6 +141,8 @@ struct World {
     during_diff: Option<Hook>,
     /// A commit something else makes in the checkout while the pipeline is reading the diff.
     commit_during_diff: Option<String>,
+    /// A commit made at the moment of the push, after everything was read.
+    commit_at_push: Option<String>,
     /// Reads of the pull request that still show the head from before the last push.
     stale_reads: u32,
     previous_head: Option<String>,
@@ -173,6 +175,7 @@ struct World {
     carry_error: Option<String>,
     /// The diff against a particular base, where it is not `diff`.
     diff_against: BTreeMap<String, Diff>,
+    ci: ci_fix::CiWorld,
 }
 
 struct FakeHost(Mutex<World>);
@@ -243,6 +246,7 @@ impl FakeHost {
             merge_error: None,
             during_diff: None,
             commit_during_diff: None,
+            commit_at_push: None,
             stale_reads: 0,
             previous_head: None,
             pauses: 0,
@@ -260,6 +264,7 @@ impl FakeHost {
             carry_asked: Vec::new(),
             carry_error: None,
             diff_against: BTreeMap::new(),
+            ci: Default::default(),
         }))
     }
 
@@ -337,6 +342,52 @@ impl Host for FakeHost {
 
     fn asked_by_person(&self, who: &SessionRef) -> bool {
         !self.world().by_agent.contains(&key(who))
+    }
+
+    fn send_fix(&self, to: &SessionRef, prompt: &str, pipeline_id: &str) -> Result<()> {
+        self.send(to, prompt)?;
+        self.world().ci.turn_for = Some(pipeline_id.to_string());
+        Ok(())
+    }
+
+    fn turn_for(&self, _who: &SessionRef, pipeline_id: &str) -> bool {
+        self.world().ci.turn_for.as_deref() == Some(pipeline_id)
+    }
+
+    fn defer_ci_fix(&self, _pipeline_id: &str) -> bool {
+        let mut world = self.world();
+        world.ci.deferred += usize::from(world.ci.defers);
+        world.ci.defers
+    }
+
+    fn run_attempts(&self, _pr_url: &str, runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> {
+        let world = self.world();
+        if let Some(error) = &world.ci.attempt_error { bail!("{error}"); }
+        Ok(runs.iter().map(|run_id| crate::github::checks::RunAttempt { run_id: *run_id, attempt: world.ci.attempt.0, finished: world.ci.attempt.1 }).collect())
+    }
+
+    fn rerun_failed(&self, _pr_url: &str, check_url: &str) -> Result<()> {
+        let mut world = self.world();
+        world.ci.reruns.push(check_url.to_string());
+        if let Some(error) = world.ci.rerun_error.clone() { bail!("{error}"); }
+        Ok(())
+    }
+
+    fn failed_logs(&self, _pr_url: &str, _head_sha: &str, _checks: &[PrCheck]) -> Result<crate::github::checks::FailedLogs> {
+        let hook = self.world().ci.during_log.take();
+        if let Some(hook) = hook { hook(); }
+        let world = self.world();
+        if let Some(error) = &world.ci.log_error { bail!("{error}"); }
+        Ok(crate::github::checks::FailedLogs { text: world.ci.log.clone(), missing: world.ci.missing.clone(), ..Default::default() })
+    }
+
+    fn save_check_log(&self, _session_id: &str, log: &str) -> Result<std::path::PathBuf> {
+        self.world().ci.saved.push(log.to_string());
+        Ok("/store/check-failures.log".into())
+    }
+
+    fn gone(&self, _cwd: &Path, _from: &str, _to: &str) -> Result<Vec<(String, Option<String>)>> {
+        Ok(self.world().ci.gone.clone())
     }
 
     fn unpushed(&self, _cwd: &Path, commit: &str) -> bool {
@@ -521,12 +572,22 @@ impl Host for FakeHost {
         Ok(world.diff_against.get(base).cloned().unwrap_or_else(|| world.diff.clone()))
     }
 
-    fn push(&self, _cwd: &Path) -> Result<()> {
+    fn push(&self, cwd: &Path) -> Result<()> {
+        let head = {
+            let mut world = self.world();
+            if let Some(late) = world.commit_at_push.take() { world.workspace.head = late; }
+            world.workspace.head.clone()
+        };
+        self.push_commit(cwd, "", "", &head)
+    }
+
+    fn push_commit(&self, _cwd: &Path, _branch: &str, _to: &str, commit: &str) -> Result<()> {
         let mut world = self.world();
+        if let Some(late) = world.commit_at_push.take() { world.workspace.head = late; }
         if let Some(error) = world.push_error.take() {
             bail!("{error}");
         }
-        let head = world.workspace.head.clone();
+        let head = commit.to_string();
         world.pushes.push(head.clone());
         let checks = world.checks.clone();
         let mut previous = None;
@@ -3939,6 +4000,30 @@ fn a_ci_fix_a_person_asked_for_is_pushed_once_and_its_head_reviewed() {
     assert_eq!(run.host.world().pushes, [C1, C2]);
 }
 
+/// The end of a turn is told on a thread of its own. A look at GitHub that
+/// comes first finds the author idle and nothing reported yet.
+#[test]
+fn a_fix_a_person_asked_for_is_pushed_though_a_look_came_before_its_report() {
+    for look in ["the poller's", "the issue page's"] {
+        let run = fixing_ci(FakeHost::new(&github_issue()));
+        run.host.commit(C2);
+        run.host.agent(&author_tab(), false);
+        // The check that failed still shows so on the head it failed on.
+        run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "success"), check("test", "failure")];
+        if look == "the poller's" { run.poll(); } else { act(&run.host, &run.id, Action::Refresh).unwrap(); }
+        assert_eq!((run.pipeline().state, run.pipeline().answered), (State::Working, Some(test_failed())), "{look}");
+        assert_eq!(run.author(&done("Fixed the test.")).stage, Stage::Review, "{look}");
+        assert_eq!(run.host.world().pushes, [C1, C2], "{look}");
+    }
+    // A report that never comes: the stop is back at the look after that.
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.agent(&author_tab(), false);
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "success"), check("test", "failure")];
+    run.poll();
+    let back = run.poll();
+    assert_eq!((back.state, back.reason), (State::NeedsYou, Some(test_failed())));
+}
+
 fn a_ci_fix_that_is_not_reported_done_or_changes_nothing_is_not_pushed() {
     // Blocked, no status block, and local checks that failed: each with a commit made.
     let failing = done("Fixed.").replace("\"checks\": \"passed\"", "\"checks\": \"failed\"");
@@ -5779,7 +5864,7 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
     let said = |result: Result<Pipeline>| result.unwrap_err().to_string();
     assert_eq!(said(start(&host, "author", "t1", Some(true), None)), engine::JIRA_NO_PIPELINE);
     assert_eq!(said(engine::start_with_switches(&host, "author", "t1", super::Switches { resolve_conflicts: Some(true), ..Default::default() }, None, &super::SwitchActor::Person)), engine::JIRA_NO_PIPELINE);
-    let on = super::LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: None };
+    let on = super::LaunchOptions { auto_merge: true, resolve_conflicts: true, ..Default::default() };
     assert_eq!(engine::continue_launch(&host, "author", "t1", &on).unwrap_err().to_string(), engine::JIRA_NO_PIPELINE);
     for adopt in [false, true] {
         assert_eq!(said(engine::start_existing(&host, "author", "t1", None, None, adopt, super::SwitchActor::Person)), engine::JIRA_NO_PIPELINE, "adopt {adopt}");
@@ -5799,3 +5884,6 @@ mod trial;
 
 #[path = "one_run_tests.rs"]
 mod one_run;
+
+#[path = "ci_fix_tests.rs"]
+mod ci_fix;

@@ -4,6 +4,8 @@ import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as Unifie
 import { REMOTE_DROP_REFUSAL, type TerminalDropRefusal } from "@/components/terminal/TerminalDrop";
 import { TerminalView, createTerminal } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
+import { RotateCcw } from "@/icons";
+import { errorMessage } from "@/lib/api";
 import { TERMINAL_APPROVER_REASON, canDrive } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
 import { cloudTerminalFactory, errorCode, takeControl, type CloudTerminal } from "@/lib/cloudTerminals";
@@ -28,6 +30,7 @@ export function CloudTerminalPane({
   you = null,
   visible = true,
   focused,
+  onRestart,
   base,
 }: {
   workspace: string;
@@ -45,6 +48,8 @@ export function CloudTerminalPane({
   visible?: boolean;
   /** Whether the terminal should receive focus when shown. */
   focused?: boolean;
+  /** Opens a new shell in place of one that ended; absent where this person cannot open terminals. */
+  onRestart?: () => Promise<void>;
   base: () => ReturnType<typeof createTerminal>;
 }) {
   const rpcClient = useMemo(
@@ -75,6 +80,20 @@ export function CloudTerminalPane({
     }
   };
 
+  const restart = async () => {
+    if (!onRestart) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onRestart();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const ended = terminal.exited || terminal.gone === "runtime-restarted";
+
   let notice: string | null = null;
   if (terminal.gone === "runtime-restarted")
     notice = machine ? `This terminal ended when TerminalX restarted on ${machine.name}. Input is not sent anywhere.` : "This terminal ended when the workspace runtime restarted. Input is not sent anywhere.";
@@ -95,9 +114,14 @@ export function CloudTerminalPane({
         </div>
       )}
       {notice && (
-        <p className="border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-terminal-notice">
-          {notice}
-        </p>
+        <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground">
+          <p data-testid="cloud-terminal-notice">{notice}</p>
+          {ended && onRestart && !terminal.tabId && !terminal.run && (
+            <Button size="xs" variant="outline" disabled={busy || !connected} onClick={() => void restart()}>
+              <RotateCcw aria-hidden /> Restart shell
+            </Button>
+          )}
+        </div>
       )}
       {error && <p className="px-3 py-1 text-xs text-destructive">{error}</p>}
       <div className="min-h-0 flex-1">

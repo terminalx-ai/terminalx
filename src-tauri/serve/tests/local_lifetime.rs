@@ -62,10 +62,12 @@ fn only_one_local_owner_can_touch_a_home() {
     let rejected = world.command().output().unwrap();
     assert!(!rejected.status.success());
     assert_eq!(std::fs::read(world.data.join("run/control.token")).unwrap(), token);
-    // The age of the loop's last pass moves on by itself (#661); nothing else may.
+    // The age of the loop's last pass (#661) and the number of open files, with
+    // its share of the limit, move on by themselves; nothing else may.
     let owner = |status: serde_json::Value| {
         let mut local = status["localRuntime"].clone();
         local.as_object_mut().unwrap().remove("loopAgeMs");
+        for moving in ["open", "usagePct"] { local["fdUsage"].as_object_mut().unwrap().remove(moving); }
         local
     };
     assert_eq!(owner(serve.control("status", json!({}))), owner(before));
@@ -127,7 +129,7 @@ fn detached_turn_and_permission_keep_the_same_owner_and_history() {
 fn disconnect_releases_unacknowledged_output_and_reattach_reads_the_retained_tail() {
     let world = AgentWorld::new();
     // Pin scrollback to the 1 MiB minimum (PRO-192 default is 10 MiB) so the 4 MiB flood below overflows it.
-    std::fs::write(world.data.join("settings.json"), json!({ "terminal": { "scrollbackMb": 1 } }).to_string()).unwrap();
+    common::agent::add_settings(&world.data, json!({ "terminal": { "scrollbackMb": 1 } }));
     let mut serve = Serve::start(world.command(), &world.data);
     let created = serve.control("sessions.create", json!({
         "project":world.project, "agent":"claude", "prompt":"echo:ready",

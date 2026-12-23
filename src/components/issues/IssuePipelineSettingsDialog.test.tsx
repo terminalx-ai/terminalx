@@ -260,6 +260,28 @@ describe("a project's issue pipeline settings", () => {
   });
 });
 
+it("fixes failed checks only once the project says so, and keeps the rest of that choice with each change", async () => {
+  const { rerender } = render(<IssuePipelineSettingsDialog project={project({ ...defaults, fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } })} open onOpenChange={() => {}} />);
+  const fix = () => screen.getByRole("switch", { name: "Fix failed checks" });
+  const again = () => screen.getByRole("switch", { name: "Run a failed check again first" }) as HTMLButtonElement;
+  expect([fix().getAttribute("aria-checked"), shown("CI fix rounds"), again().getAttribute("aria-checked"), again().disabled]).toEqual(["false", "3", "true", true]);
+  // Turning it off here is no brake for a run that is already fixing: the run's own switch is.
+  expect(screen.getByText(/For new sessions: one already running keeps its own switch\.$/)).toBeTruthy();
+  fireEvent.click(fix());
+  await waitFor(() => expect(saved()?.fixChecks).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true }));
+  rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, fixChecks: { enabled: true, maxRounds: 5, rerunFirst: false } })} open onOpenChange={() => {}} />);
+  expect([shown("CI fix rounds"), again().getAttribute("aria-checked")]).toEqual(["5", "false"]);
+  fireEvent.click(within(screen.getByRole("radiogroup", { name: "CI fix rounds" })).getByRole("radio", { name: "2" }));
+  await waitFor(() => expect(saved()?.fixChecks).toEqual({ enabled: true, maxRounds: 2, rerunFirst: false }));
+});
+
+it.each([["chose nothing", undefined], ["was sent without that setting", defaults]])("offers no fixing of failed checks for a project that %s: this app cannot do it", async (_, stored) => {
+  render(<IssuePipelineSettingsDialog project={project(stored)} open onOpenChange={() => {}} />);
+  for (const role of ["switch", "radiogroup"]) expect(screen.queryAllByRole(role, { name: /Fix failed checks|CI fix rounds|Run a failed check/ })).toEqual([]);
+  fireEvent.click(screen.getByRole("radio", { name: "Squash" }));
+  await waitFor(() => expect(saved()).toEqual({ ...defaults, mergeMethod: "squash" }));
+});
+
 describe("Trial", () => {
   const trial: IssuePipelineSettings = { ...defaults, autoMerge: false, trial: true };
   const option = (group: string, name: string) => within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }) as HTMLButtonElement;

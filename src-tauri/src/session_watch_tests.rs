@@ -449,7 +449,8 @@ impl Rig {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
-            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
+            agent_worked_in_turn: false,
+            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), queued_lent_grants: HashMap::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
@@ -4267,7 +4268,7 @@ while True:
         hold_if_busy: None,
     };
     rig.manager
-        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None, None)
+        .send_to_cli(rig.rt.lock().unwrap(), &rig.rt, &entry, prompt_text, Vec::new(), None, None, false)
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -5565,7 +5566,7 @@ fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
 
 #[cfg(unix)]
 #[test]
-fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
+fn live_antigravity_turn_never_times_out_on_silence() {
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent, SubagentState}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Claude, "");
@@ -5575,8 +5576,16 @@ fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
             case "$line" in
                 *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
                 *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
-                *'"method":"session/prompt"'*)
+                *'"method":"session/prompt"'*analyze*|*analyze*'"method":"session/prompt"'*)
+                    first=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
                     echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"starting"}}}}'
+                    ;;
+                *'"method":"session/prompt"'*)
+                    second=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+                    for id in $first $second; do
+                        echo '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+                    done
+                    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"one worker is done"}}}}'
                     ;;
             esac
         done
@@ -5607,94 +5616,100 @@ fn live_antigravity_structured_stdio_turn_uses_opt_in_inactivity_timeout() {
     let streamed = Mutex::new(String::new());
     rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &first_ev, &streamed);
 
-    let limit = ProviderKind::Antigravity
-        .turn_inactivity_timeout()
-        .expect("Antigravity opts in to inactivity timeout");
-    let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+    let stays_working = |what: &str| {
+        let last_output = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
+        for quiet in [PATIENCE.stall, Duration::from_secs(15 * 60), crate::cloud_activity::MAX_TURN_SILENCE + MOMENT] {
+            rig.now.set(last_output + quiet + MOMENT);
+            rig.tick();
+            assert_eq!(rig.recovery(), None, "{what} must not time out after {quiet:?}");
+            assert_eq!(rig.banner(), None);
+            assert_eq!(rig.status(), TabStatus::InProgress);
+            assert!(rig.turn_open());
+        }
+        assert_eq!(rig.counts(), (0, 0), "cloud idle-suspend budget still expires at MAX_TURN_SILENCE");
+    };
+    stays_working("a prompt in flight");
 
-    // 5m and 10m do not warn; Antigravity uses its 15m opt-in inactivity timeout.
-    rig.now.set(last_output + limit - MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None);
-    assert_eq!(rig.status(), TabStatus::InProgress);
-
-    // Open tool calls, active subagents, and pending approvals each pause the 15m timeout.
-    rig.rt.lock().unwrap().open_tool_calls.insert("agy-tool-1".into());
-    rig.now.set(last_output + limit + MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "open tool call pauses Antigravity inactivity timeout");
-    rig.rt.lock().unwrap().open_tool_calls.remove("agy-tool-1");
-
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::SubagentUpdate {
-            child_id: "agy-sub-1".into(),
-            label: Some("worker".into()),
-            state: SubagentState::Working,
-            tokens: None,
-            error: None,
-        },
-        &streamed,
-    );
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "active subagent pauses Antigravity inactivity timeout");
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::SubagentUpdate {
-            child_id: "agy-sub-1".into(),
-            label: Some("worker".into()),
-            state: SubagentState::Completed,
-            tokens: None,
-            error: None,
-        },
-        &streamed,
-    );
-
-    {
-        let mut rt = rig.rt.lock().unwrap();
-        rt.pending.insert(
-            "agy-ask-1".into(),
-            PendingAsk {
-                tool_use_id: "agy-tool-ask".into(),
-                tool_name: "Bash".into(),
-                input: json!({}),
-                suggestions: Vec::new(),
-            },
-        );
+    // The prompts settle, then a background worker's report reopens the turn
+    // with no prompt in flight.
+    let handle = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &streamed);
+    engine.send_prompt(SESSION, TAB, "report").unwrap();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(5)).expect("settled turn, then a worker's report");
+        handle(&event);
+        match event {
+            StructuredEvent::TurnCompleted { .. } => assert!(!rig.turn_open()),
+            StructuredEvent::TokenDelta { .. } => break,
+            _ => {}
+        }
     }
-    let after_subagent = engine.last_activity(SESSION, TAB).unwrap().max(rig.rt.lock().unwrap().last_activity);
-    rig.now.set(after_subagent + limit + MOMENT);
-    rig.tick();
-    assert_eq!(rig.recovery(), None, "pending approval pauses Antigravity inactivity timeout");
-    rig.rt.lock().unwrap().pending.remove("agy-ask-1");
+    assert!(rig.turn_open());
+    assert!(!engine.has_confirmed_live_turn(SESSION, TAB));
 
-    // Once quiet past 15m with no active work or pending ask, warn without force-closing.
+    // The agent waits on its other worker in silence.
+    let other_worker = |state| handle(&StructuredEvent::SubagentUpdate {
+        child_id: "other".into(), label: None, state, tokens: None, error: None,
+    });
+    other_worker(SubagentState::Working);
+    stays_working("a turn waiting on a worker");
+
+    // With nothing left to wait for, no frame says the turn is over: it ends
+    // quietly, and what the agent said is kept.
+    other_worker(SubagentState::Completed);
+    let quiet_since = rig.rt.lock().unwrap().last_activity.max(engine.last_activity(SESSION, TAB).unwrap());
+    rig.now.set(quiet_since + PATIENCE.stall - MOMENT);
+    rig.tick();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "not before it has been quiet for long");
+    rig.now.set(quiet_since + PATIENCE.stall);
+    rig.tick();
+    let end = rx.recv_timeout(Duration::from_secs(5)).expect("the idle turn's end");
+    assert!(matches!(end, StructuredEvent::TurnCompleted { .. }));
+    handle(&end);
+    assert!(!rig.turn_open());
+    assert_eq!(rig.status(), TabStatus::Completed);
+    assert_eq!((rig.recovery(), rig.banner()), (None, None));
+    assert!(serde_json::to_string(&rig.events().iter().map(|event| &event.payload).collect::<Vec<_>>()).unwrap().contains("one worker is done"));
+
+    // An agent that is gone without a word, mid-turn, is still reported.
+    handle(&StructuredEvent::TokenDelta { text: "more".into(), block_id: None });
+    engine.shutdown_all();
+    let gone = rig.rt.lock().unwrap().last_activity;
+    rig.now.set(gone + PATIENCE.stall);
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
-    assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
-    assert_eq!(rig.status(), TabStatus::Waiting);
-    assert!(rig.turn_open());
+}
 
-    // Even past 60m, watch_tabs does not force-close the open turn.
-    rig.now.set(after_subagent + crate::cloud_activity::MAX_TURN_SILENCE + MOMENT);
+/// A process that exited without a word leaves its turn open. The one started
+/// for the next message has done nothing in it yet, so its silence is reported.
+#[cfg(unix)]
+#[test]
+fn a_new_process_does_not_inherit_the_work_of_the_one_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::of(CliKind::Claude, "");
+    let program = rig._dir.path().join("claude");
+    std::fs::write(&program, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _claude = claude::pty::claude_program_for_tests(program);
+    index::save(&[serde_json::from_value(json!({
+        "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Restart",
+        "created": index::now(), "modified": index::now(),
+        "tabs": [{ "id": TAB, "harness": "claude", "transport": "structuredStdio", "created": index::now() }]
+    })).unwrap()]).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.open_turn();
+        rt.agent_worked_in_turn = true;
+        rt.open_tool_calls.insert("lost".into());
+        rt.structured_active_subagents.insert("lost".into());
+    }
+    rig.manager.send(SESSION, TAB, "go on".into(), Vec::new()).unwrap();
+    assert!(rig.manager.structured_chat.is_alive(SESSION, TAB));
+    let sent = rig.rt.lock().unwrap().last_activity.max(rig.manager.structured_chat.last_activity(SESSION, TAB).unwrap());
+    rig.now.set(sent + PATIENCE.stall);
     rig.tick();
-    assert!(rig.turn_open());
-
-    // Subsequent progress clears the warning and restores InProgress.
-    rig.manager.handle_structured_stdio_event(
-        &rig.rt,
-        SESSION,
-        TAB,
-        &StructuredEvent::TokenDelta { text: "resumed".into(), block_id: Some("b1".into()) },
-        &streamed,
-    );
-    assert_eq!(rig.recovery(), None);
-    assert_eq!(rig.status(), TabStatus::InProgress);
-    engine.shutdown_all();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+    rig.manager.structured_chat.shutdown_all();
 }
 
 #[test]
@@ -5931,8 +5946,8 @@ fn codex_automation_fails_if_the_server_exits_before_opening_the_thread() {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::of(CliKind::Codex, "");
     let entry = codex_automation_entry(&rig, rig._dir.path());
-    let (provider, session_key, mut config, callback) =
-        rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let ((provider, session_key, mut config, callback), _, _, token) =
+        rig.manager.prepare_structured_stdio_launch_with_minted(&rig.rt, &entry, entry.tab(TAB).unwrap()).unwrap();
     let binary = rig._dir.path().join("codex-fixture");
     // Accept initialize and thread/start, then exit only after the first prompt
     // is queued. No stall watcher or configured run timeout is involved.
@@ -5953,6 +5968,8 @@ exit 1
         rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
             session_key, provider, provider_session_id: None,
         });
+        // As a start does: events of any other launch are not this tab's.
+        rt.structured_callback_token = Some(token);
         rt.open_turn();
         rt.status = TabStatus::InProgress;
     }
@@ -6081,6 +6098,7 @@ fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rol
         Vec::new(),
         None,
         None,
+        false,
     );
     assert!(result.is_err(), "spawning nonexistent binary should fail");
 
@@ -6997,8 +7015,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
     }
 
     let streamed = Mutex::new(String::new());
-    let mk_request = |id: &str| StructuredEvent::RuntimeRequest {
-        request: RuntimeRequest {
+    // The engine has recorded a request as open by the time its event is passed on.
+    let mk_request = |id: &str| {
+        let request = RuntimeRequest {
             request_id: id.into(),
             session_key: format!("{SESSION}:{TAB}"),
             kind: RuntimeRequestKind::Approval,
@@ -7013,7 +7032,9 @@ fn structured_stdio_attention_resolves_to_running_then_idle_without_sticky_reloa
             created_at_ms: 1,
             resolved_at_ms: None,
             cancel_reason: None,
-        },
+        };
+        rig.manager.structured_chat().register_request_for_tests(request.clone());
+        StructuredEvent::RuntimeRequest { request }
     };
 
     // 1. Attention required -> Waiting + needs_permission activity.
@@ -7261,6 +7282,129 @@ fn a_long_running_tool_call_past_max_turn_silence_is_not_prematurely_closed() {
     rig.manager.terminals.kill(&rig.pane);
 }
 
+/// A prompt sent to a provider that dies or refuses as it starts fails, and its
+/// turn ends. So does the next one: it is not left waiting for the answer the
+/// first already had.
+#[cfg(unix)]
+#[test]
+fn a_provider_that_fails_as_it_starts_ends_the_turn_it_was_started_for() {
+    use std::os::unix::fs::PermissionsExt;
+    // Every request for a thread is refused, as Codex does while it cannot load
+    // its configuration.
+    let refuse = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"error":{"code":-32600,"message":"failed to load configuration: Model provider `nowhere` not found"}}\n' "$id" ;;
+  esac
+done"#;
+    let bin = tempfile::tempdir().unwrap();
+    assert!(crate::binpath::set_priority_dir(bin.path()));
+    let mut lost = Vec::new();
+    for (harness, name, body) in [
+        ("claude", "dies at once", "exit 3"),
+        ("claude", "dies after a moment", "sleep 0.05; exit 3"),
+        ("claude", "dies at the first message", "read -r line; exit 3"),
+        ("codex", "dies at once", "exit 3"),
+        ("codex", "dies after a moment", "sleep 0.05; exit 3"),
+        ("codex", "dies at the first message", "read -r line; exit 3"),
+        ("codex", "refuses the thread", refuse),
+    ] {
+        let rig = Rig::of(if harness == "claude" { CliKind::Claude } else { CliKind::Codex }, "");
+        rig.rt.lock().unwrap().engine = Engine::None;
+        let program = bin.path().join(harness);
+        std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli 0.166.0'; exit 0;; esac\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _claude = (harness == "claude").then(|| claude::pty::claude_program_for_tests(program.clone()));
+        index::save(&[serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Starts",
+            "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": harness, "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap()]).unwrap();
+        for prompt in ["Build", "Build again"] {
+            let before = rig.events().len();
+            let sent = rig.manager.send(SESSION, TAB, prompt.into(), Vec::new());
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while rig.turn_open() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+            let said = rig.events().iter().skip(before).any(|event| matches!(&event.payload,
+                Payload::TurnCompleted { status: TurnStatus::Error, .. } | Payload::Error { .. }));
+            if rig.turn_open() || !(sent.is_err() || said) { lost.push(format!("{harness} {name}: {prompt}")); }
+        }
+        rig.manager.structured_chat().shutdown_all();
+    }
+    assert!(lost.is_empty(), "the failure was lost: {lost:?}");
+}
+
+/// Codex opened before the first message, as a tab does when it is shown, and
+/// refused a thread. Each message until then fails with Codex's own words, the
+/// first too, and once Codex accepts, the same chat goes on.
+#[cfg(unix)]
+#[test]
+fn a_message_after_codex_refused_a_thread_asks_for_one_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    assert!(crate::binpath::set_priority_dir(bin.path()));
+    let program = bin.path().join("codex");
+    std::fs::write(&program, r#"#!/bin/sh
+here=${0%/*}
+case "$1" in --version) echo 'codex-cli 0.166.0'; exit 0 ;; esac
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*)
+      if [ -e "$here/accepts" ]; then printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\n' "$id"
+      else printf '{"id":%s,"error":{"code":-32600,"message":"%s"}}\n' "$id" "$(cat "$here/words")"; fi
+      echo asked >> "$here/asked" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id"
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}' ;;
+  esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut wrong = Vec::new();
+    // What Codex 0.177 says to a config.toml it cannot load, and words that read
+    // as a refused sign-in, which take another way through the app.
+    for words in ["failed to load configuration: Model provider `nowhere` not found", "Not logged in"] {
+        for file in ["accepts", "asked"] { let _ = std::fs::remove_file(bin.path().join(file)); }
+        std::fs::write(bin.path().join("words"), words).unwrap();
+        let rig = Rig::of(CliKind::Codex, "");
+        rig.rt.lock().unwrap().engine = Engine::None;
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(), "title": "Refused",
+            "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "codex", "transport": "structuredStdio", "created": index::now() }]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        rig.manager.prewarm_structured_stdio_tab(&entry, entry.tab(TAB).unwrap());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !(bin.path().join("asked").exists() && matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_))) {
+            assert!(Instant::now() < until, "{words}: Codex was never asked for a thread");
+            std::thread::sleep(MOMENT);
+        }
+        // Nothing shows that the app has read the refusal, so it is given time to.
+        std::thread::sleep(Duration::from_millis(300));
+        for (prompt, accepts) in [("one", false), ("two", false), ("three", true)] {
+            if accepts { std::fs::write(bin.path().join("accepts"), "").unwrap(); }
+            let before = rig.events().len();
+            rig.manager.send(SESSION, TAB, prompt.into(), Vec::new()).unwrap();
+            let until = Instant::now() + Duration::from_secs(15);
+            while rig.turn_open() && Instant::now() < until { std::thread::sleep(MOMENT); }
+            let said: Vec<_> = rig.events().into_iter().skip(before).map(|event| event.payload).collect();
+            let right = if accepts {
+                said.iter().any(|payload| matches!(payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. }))
+            } else {
+                serde_json::to_string(&said).unwrap().contains(words)
+            };
+            if rig.turn_open() || !right { wrong.push(format!("{words}, {prompt}: open {}, {said:?}", rig.turn_open())); }
+        }
+        rig.manager.structured_chat().shutdown_all();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude() {
     let rig = Rig::of(CliKind::Claude, "");
@@ -7371,4 +7515,220 @@ fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_a
     swarm_mgr.kill_worker(&snap.swarm_id, "worker-1").unwrap();
     let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
+}
+
+impl Rig {
+    /// A chat the index knows, whose Claude agent is alive (a stand-in process) and idle.
+    fn chatting(model: &str) -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+        let rig = Self::on(CliKind::Claude, model, Some("high"));
+        let engine = rig.manager.structured_chat().clone();
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        agent.tab_id = TAB.into();
+        agent.model = Some(model.into());
+        agent.effort = Some("high".into());
+        engine.start_session(agent, None).unwrap();
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rt.child = None;
+        rt.turn_open = false;
+        rt.status = TabStatus::Idle;
+        drop(rt);
+        (rig, engine)
+    }
+
+    fn tab(&self) -> TabEntry {
+        index::get(SESSION).unwrap().tab(TAB).unwrap().clone()
+    }
+}
+
+#[test]
+fn a_chats_live_agent_is_running_between_its_turns_and_gone_once_stopped() {
+    let (rig, engine) = Rig::chatting("opus");
+    let manager = &rig.manager;
+    assert!(manager.is_running(SESSION, TAB));
+    assert!(manager.running_tabs().iter().any(|tab| tab.tab_id == TAB));
+    // It has no pane or child whose environment could be asked about.
+    assert!(!manager.runs_in_own_process(SESSION, TAB));
+    let ops = crate::cloud_agents::ManagerOps { manager: manager.clone(), root: Some(rig._dir.path().to_string_lossy().into_owned()) };
+    let process = || crate::cloud_agents::AgentOps::tabs(&ops).into_iter().find(|tab| tab.tab_id == TAB).map(|tab| tab.process);
+    assert_eq!(process(), Some("running"));
+    assert!(!crate::cloud_agents::AgentOps::busy(&ops, SESSION, TAB), "idle: a prompt goes straight in");
+
+    // Idle, it does not keep its folder from being removed; in a turn it does.
+    assert!(!manager.holds_checkout(SESSION, TAB));
+    rig.rt.lock().unwrap().open_turn();
+    assert!(manager.holds_checkout(SESSION, TAB));
+    assert!(crate::cloud_agents::AgentOps::busy(&ops, SESSION, TAB));
+    rig.rt.lock().unwrap().turn_open = false;
+
+    engine.stop_session(SESSION, TAB).unwrap();
+    assert!(!manager.is_running(SESSION, TAB));
+    assert!(!manager.holds_checkout(SESSION, TAB));
+    assert_ne!(process(), Some("running"));
+}
+
+#[test]
+fn a_model_or_effort_picked_for_an_idle_claude_chat_replaces_its_agent_before_the_next_message() {
+    let (rig, engine) = Rig::chatting("opus");
+    assert!(!engine.settings_outdated(SESSION, TAB));
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    // Nothing runs, so it is what the next message uses, and says so at once.
+    assert_eq!((rig.tab().model.as_str(), rig.tab().requested_model), ("haiku", None));
+    assert!(engine.settings_outdated(SESSION, TAB), "the live agent still runs the old model");
+    // Picked back: the agent there is runs it already.
+    rig.manager.set_model(SESSION, TAB, "opus").unwrap();
+    assert!(!engine.settings_outdated(SESSION, TAB));
+
+    rig.manager.set_effort(SESSION, TAB, Some("low")).unwrap();
+    assert_eq!(rig.tab().effort.as_deref(), Some("low"));
+    assert!(matches!(rig.rt.lock().unwrap().engine, Engine::StructuredStdio(_)), "its conversation is kept");
+    assert!(engine.retire_outdated(SESSION, TAB));
+    assert!(!engine.is_alive(SESSION, TAB), "the next message starts one on the new effort");
+    assert!(!engine.retire_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_model_picked_during_a_claude_chats_turn_waits_for_it_and_for_its_background_work() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new()));
+    let task = |running: bool| StructuredEvent::BackgroundTask { task_id: "b1".into(), tool_use_id: None, running, label: Some("dev server".into()), output_file: None };
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    rig.manager.set_effort(SESSION, TAB, None).unwrap();
+    let waiting = |tab: &TabEntry| (tab.model.clone(), tab.requested_model.clone(), tab.effort.clone(), tab.requested_effort.clone());
+    let asked = ("opus".to_string(), Some("haiku".to_string()), Some("high".to_string()), Some(String::new()));
+    assert_eq!(waiting(&rig.tab()), asked, "what runs is still what is shown as running");
+    assert!(!engine.settings_outdated(SESSION, TAB));
+
+    // The turn ends with a background task left running, which ending the agent would kill.
+    hear(task(true));
+    hear(StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+    assert_eq!(waiting(&rig.tab()), asked);
+    hear(task(false));
+    assert_eq!(waiting(&rig.tab()), ("haiku".to_string(), None, None, None));
+    assert!(engine.settings_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn what_a_chats_agent_had_said_is_kept_when_it_dies_mid_answer() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    let streamed = Mutex::new(String::new());
+    let hear = |event: StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    for text in ["Half of ", "an answer"] {
+        hear(StructuredEvent::TokenDelta { text: text.into(), block_id: Some("m1".into()) });
+    }
+    hear(StructuredEvent::ProviderExited { code: Some(137), stderr: String::new() });
+    let events = rig.events();
+    let said = events.iter().position(|e| matches!(&e.payload, Payload::AssistantText { text, .. } if text == "Half of an answer"));
+    let ended = events.iter().position(|e| matches!(e.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. }));
+    assert!(said.is_some() && said < ended, "said {said:?}, ended {ended:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e.payload, Payload::AssistantText { .. })).count(), 1);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_claude_chat_resumes_only_a_conversation_that_was_written_down() {
+    let (rig, engine) = Rig::chatting("opus");
+    index::update_tab(SESSION, TAB, |tab| { tab.provider_session_id = Some("conv-1".into()); Ok(()) }).unwrap();
+    let resumed = || {
+        let entry = index::get(SESSION).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        config.provider_session_id
+    };
+    // Named by an agent started ahead of the first message, which it never got.
+    assert_eq!(resumed(), None);
+
+    let entry = index::get(SESSION).unwrap();
+    let projects = crate::agent_data::claude_projects_root().unwrap();
+    let file = crate::harness::claude::transcript::transcript_in(&projects, entry.tab(TAB).unwrap().effective_cwd(&entry.cwd), "conv-1");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    assert_eq!(resumed().as_deref(), Some("conv-1"));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn a_chat_with_a_background_task_is_neither_idle_nor_done_with_its_folder() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::chatting("opus");
+    let later = || Instant::now() + Duration::from_secs(3600);
+    let hear = |running: bool| {
+        let event = StructuredEvent::BackgroundTask { task_id: "b1".into(), tool_use_id: None, running, label: Some("dev server".into()), output_file: None };
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new()));
+    };
+    assert!(rig.manager.idle_for(SESSION, TAB, later()).is_some());
+    hear(true);
+    assert_eq!(rig.manager.idle_for(SESSION, TAB, later()), None);
+    assert!(rig.manager.holds_checkout(SESSION, TAB));
+    assert_eq!(rig.manager.stop_if_idle(SESSION, TAB, "idle", Duration::ZERO).unwrap(), AgentStop::Busy);
+    assert!(engine.is_alive(SESSION, TAB));
+    hear(false);
+    assert!(rig.manager.idle_for(SESSION, TAB, later()).is_some());
+    assert!(!rig.manager.holds_checkout(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn listing_the_tabs_never_waits_for_one_that_is_being_launched() {
+    let (rig, engine) = Rig::chatting("opus");
+    let ops = crate::cloud_agents::ManagerOps { manager: rig.manager.clone(), root: Some(rig._dir.path().to_string_lossy().into_owned()) };
+    let launching = rig.rt.lock().unwrap();
+    let (listed, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The list, and what it says of each tab's lease.
+        let tabs: Vec<_> = crate::cloud_agents::AgentOps::tabs(&ops).into_iter().map(|tab| (tab.tab_id, tab.process)).collect();
+        let _ = listed.send((tabs, crate::cloud_agents::AgentOps::busy_now(&ops, SESSION, TAB)));
+    });
+    let answered = answer.recv_timeout(Duration::from_secs(10));
+    drop(launching);
+    let (tabs, busy) = answered.expect("the list waited for the tab");
+    assert!(tabs.contains(&(TAB.to_string(), "running")));
+    assert!(busy);
+    assert!(!rig.manager.busy_now(SESSION, TAB), "idle once it is free");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn stopping_a_chat_settles_the_model_it_was_waiting_to_change_to() {
+    let (rig, _engine) = Rig::chatting("opus");
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+    rig.manager.set_model(SESSION, TAB, "haiku").unwrap();
+    assert_eq!(rig.tab().requested_model.as_deref(), Some("haiku"));
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!((rig.tab().model.as_str(), rig.tab().requested_model), ("haiku", None));
+}
+
+#[test]
+fn ending_an_idle_chats_process_leaves_its_reply_unread() {
+    let (rig, engine) = Rig::chatting("opus");
+    rig.rt.lock().unwrap().status = TabStatus::Completed;
+    rig.manager.end_idle_chat(SESSION, TAB).unwrap();
+    assert!(!engine.is_alive(SESSION, TAB));
+    assert_eq!(rig.rt.lock().unwrap().status, TabStatus::Completed);
+}
+
+#[test]
+fn the_default_model_written_another_way_is_no_change() {
+    let (rig, engine) = Rig::chatting("default");
+    rig.manager.set_model(SESSION, TAB, "").unwrap();
+    assert!(!engine.settings_outdated(SESSION, TAB));
+    let _ = engine.stop_session(SESSION, TAB);
 }

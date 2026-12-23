@@ -103,7 +103,7 @@ fn a_retired_owner_socket_blocks_the_tool_without_claiming_a_human_refusal() {
 fn owner_permission_decisions_still_require_an_answer() {
     let (world, serve, launch) = start("manual");
     // Exercise explicit decisions with the built-in discovery policy off.
-    std::fs::write(world.data.join("settings.json"), br#"{"agents":{"readOnlyCommands":false}}"#).unwrap();
+    common::agent::add_settings(&world.data, json!({ "agents": { "readOnlyCommands": false } }));
     for (action, expected) in [("permissions.allow", "allow"), ("permissions.deny", "deny")] {
         let hook = Hook::start(&serve, &world, &launch, "PermissionRequest");
         let pending = wait_until("the permission card", || {

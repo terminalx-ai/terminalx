@@ -26,6 +26,8 @@ fn a_sign_in_runs_in_a_setup_pane_of_no_session_made_from_the_registry() {
     let world = AgentWorld::new();
     // Where the official installer puts the CLI; the fake one on PATH is held back.
     std::fs::remove_file(world.bin.join("claude")).unwrap();
+    // No program is chosen in Settings, so the runtime looks for one: first there.
+    std::fs::remove_file(world.data.join("settings.json")).unwrap();
     let local = world.home.join(".local/bin");
     std::fs::create_dir_all(&local).unwrap();
     // A sign-in that waits until the test lets it finish.

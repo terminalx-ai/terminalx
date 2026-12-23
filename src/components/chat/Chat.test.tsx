@@ -1427,4 +1427,11 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(cancelledCard.textContent).toContain("Received SIGTERM");
     expect(screen.getByTestId("cancelled-background-task-status-b-api").textContent).toBe("cancelled");
   });
+
+  it("fades the floating footer backdrop over the fixed 1.5rem lip so tall banners above the composer stay opaque", () => {
+    setup(3);
+    const backdrop = screen.getByTestId("chat-footer-backdrop");
+    expect(backdrop.className).toContain("var(--color-chat)_1.5rem");
+    expect(backdrop.className).not.toContain("var(--color-chat)_70%");
+  });
 });

@@ -6,7 +6,7 @@ import { checkBucket, requiredCheckCounts } from "@/lib/checks";
 import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeCloudPipelines } from "@/lib/cloudPipelines";
 import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
-import type { IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { CiFixAction, CiFixRound, CiFixStop, IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
 
 /**
  * Issue pipelines as the Rust side reports them. The pipeline itself runs
@@ -111,7 +111,7 @@ export async function startPipeline(sessionId: string, tabId: string, autoMerge:
   return started;
 }
 
-export async function continuePipeline(sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean }): Promise<StartedIssuePipeline | null> {
+export async function continuePipeline(sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }): Promise<StartedIssuePipeline | null> {
   const started = await pipelinesApi.continue(sessionId, tabId, options);
   if (started) upsertPipeline(started.pipeline);
   return started;
@@ -129,8 +129,14 @@ export async function setPipelineAutoMerge(id: string, value: boolean): Promise<
   return pipeline;
 }
 
-export async function actOnPipeline(id: string, action: PipelineAction): Promise<IssuePipeline> {
-  const pipeline = await pipelinesApi.act(id, action);
+export async function setPipelineFixChecks(id: string, value: boolean): Promise<IssuePipeline> {
+  const pipeline = await pipelinesApi.setFixChecks(id, value);
+  upsertPipeline(pipeline);
+  return pipeline;
+}
+
+export async function actOnPipeline(id: string, action: PipelineAction | CiFixAction, commit?: string): Promise<IssuePipeline> {
+  const pipeline = await pipelinesApi.act(id, action, ...(commit === undefined ? [] : [commit]));
   upsertPipeline(pipeline);
   return pipeline;
 }
@@ -264,6 +270,8 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
       return pipeline.pr ? `#${pipeline.pr.number}` : null;
     case "review":
       if (pipeline.round === 0) return null;
+      // The reviewer reads a pushed CI fix outside the review rounds.
+      if (status === "current" && ciFixing(pipeline)?.phase === "waiting") return `CI fix ${pipeline.ciFix!.round}`;
       if (status === "current") return `Round ${pipeline.round} of ${pipeline.maxRounds}`;
       return pipeline.verdict ? `${pipeline.verdict.findings.length === 0 ? "No findings" : countOf(pipeline.verdict.findings.length, "finding")} at ${short(pipeline.verdict.commit)}` : `Round ${pipeline.round} of ${pipeline.maxRounds}`;
     case "address":
@@ -271,6 +279,12 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
     case "merge": {
       if (pipeline.merged) return `${short(pipeline.merged.commit)} into ${pipeline.pr?.base ?? "the base branch"}`;
       if (pipeline.state === "readyToMerge") return "Ready";
+      const fixing = ciFixing(pipeline);
+      if (fixing?.phase === "fixing") return `fixing CI, round ${fixing.round} of ${fixing.maxRounds}`;
+      // A round is counted when it is sent: until then the number is the last one's.
+      if (fixing?.phase === "reading") return "fixing CI";
+      if (fixing?.phase === "rerun") return "running checks again";
+      if (fixing?.phase === "authorBusy") return "waiting for the author";
       const checks = pipelineChecksView(pipeline);
       if (checks?.outcome === "waiting") return "waiting for checks";
       if (checks?.outcome === "failed") return checks.counts.failed.length === 1 ? "a required check failed" : "required checks failed";
@@ -283,8 +297,8 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
 }
 
 export interface PipelineChecksView {
-  /** Waiting on them, stopped on a failed one, or stopped because they never finished. */
-  outcome: "waiting" | "failed" | "stalled";
+  /** Waiting on them, stopped on a failed one, stopped because they never finished, or with the author to fix a failed one. */
+  outcome: "waiting" | "failed" | "stalled" | "fixing";
   commit: string;
   /** The checks the merge waits on, in GitHub's order, then the optional ones. */
   required: PrCheck[];
@@ -306,7 +320,7 @@ export function pipelineChecksView(pipeline: IssuePipeline, now = Date.now()): P
   const carried = pipeline.checks;
   if (!carried || pipeline.stage !== "merge") return null;
   const kind = pipeline.reason?.kind;
-  const outcome = pipeline.state === "waiting" ? "waiting" : pipeline.state === "needsYou" && kind === "checksFailed" ? "failed" : pipeline.state === "needsYou" && kind === "checksStalled" ? "stalled" : null;
+  const outcome = pipeline.state === "waiting" ? "waiting" : pipeline.state === "needsYou" && kind === "checksFailed" ? "failed" : pipeline.state === "needsYou" && kind === "checksStalled" ? "stalled" : pipeline.state === "working" && ciFixing(pipeline)?.phase === "fixing" ? "fixing" : null;
   if (!outcome) return null;
   const required = new Set(carried.required);
   const since = carried.since ? Date.parse(carried.since) : NaN;
@@ -335,6 +349,95 @@ export function requiredChecksLine(view: PipelineChecksView): string {
 export function checksHeadline(view: PipelineChecksView | null): PipelineHeadline | undefined {
   if (view?.outcome !== "failed") return undefined;
   return { label: view.counts.failed.length === 1 ? "A required check failed" : "Required checks failed", tone: "failed" };
+}
+
+/** How the engine says that a message waits at a terminal, and that a fix was left behind by a branch someone else moved. */
+const HELD = /(?:^|\. )(Its terminal.+), so the message for it was held, not sent\. Answer or clear that in the terminal, then press Send now on the held message\.$/;
+const LEFT_BEHIND = /^(The branch moved to \S+ after the review of \S+)\. .*The author's fix (\S+) is only in this session's checkout and was not pushed\.$/;
+
+/** Those two as a person needs them, what to do first: a card cuts a sentence after two lines. */
+function actionFirst(pipeline: IssuePipeline): string | null {
+  if (pipeline.state !== "needsYou" || !pipeline.note) return null;
+  const held = HELD.exec(pipeline.note);
+  if (held) return `Answer or clear the ${pipeline.reason?.role === "reviewer" ? "reviewer" : "author"}'s terminal, then press Send now on the held message. ${held[1]}.`;
+  const left = pipeline.reason?.kind === "headMoved" ? LEFT_BEHIND.exec(pipeline.note) : null;
+  return left && `Bring the author's fix ${left[2]} onto the branch: it is only in this session's checkout. ${left[1]}.`;
+}
+
+/** The sentence the engine begins the note of failed checks with (`StopReason::describe`), built from the same names: one may hold a full stop. */
+function checksFailedLead(names: readonly string[]): string {
+  const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+  return `${names.length === 1 ? "A check" : "Checks"} failed on the reviewed commit: ${shown}.`;
+}
+
+/**
+ * What a stop on failed checks says beyond which checks they are, as when the
+ * author's terminal holds the message about them and a person has to answer
+ * there. Null when it says no more than that.
+ */
+export function checksFailedDetail(pipeline: IssuePipeline): string | null {
+  const { reason, note } = pipeline;
+  if (pipeline.state !== "needsYou" || reason?.kind !== "checksFailed" || !note) return null;
+  const names = Array.isArray(reason.names) ? reason.names.filter((name): name is string => typeof name === "string") : [];
+  const lead = checksFailedLead(names);
+  return actionFirst(pipeline) ?? ((note.startsWith(lead) ? note.slice(lead.length) : note).trim() || null);
+}
+
+// ---- fixing failed checks
+
+/**
+ * Whether this app can fix failed checks at all: only an engine that can
+ * sends `fixChecks` with a project's settings, chosen or not. Absent is "it
+ * cannot", never "off", and nothing then offers or sends it. Ask with the
+ * settings as they came, before `fixChecksOf` fills them in.
+ */
+export function canFixChecks(settings: Pick<IssuePipelineSettings, "fixChecks"> | null | undefined): boolean {
+  return settings?.fixChecks != null;
+}
+
+/** A project's choice for failed checks, with the defaults for whatever it has not set: off, three fixes, one run again first. */
+export function fixChecksOf(settings: Pick<IssuePipelineSettings, "fixChecks">): NonNullable<IssuePipelineSettings["fixChecks"]> {
+  return { enabled: false, maxRounds: 3, rerunFirst: true, ...settings.fixChecks };
+}
+
+/** The CI fix a run is at work on now; null when it is not, whatever its record holds. The old stop stays beside `allowed` until the fix a person allowed is sent. */
+export function ciFixing(pipeline: IssuePipeline) {
+  return pipeline.ciFix?.phase && (!pipeline.ciFix.stop || pipeline.ciFix.allowed) && (pipeline.state === "waiting" || pipeline.state === "working") ? pipeline.ciFix : null;
+}
+
+/** Why CI fixing stopped, while the run waits for a person on that. */
+export function ciFixStop(pipeline: IssuePipeline): CiFixStop | null {
+  return pipeline.state === "needsYou" && pipeline.reason?.kind === "checksFailed" ? pipeline.ciFix?.stop ?? null : null;
+}
+
+export interface CiFixButton {
+  action: CiFixAction;
+  label: string;
+  title: string;
+  /** The commit it pushes. */
+  commit?: string;
+}
+
+/**
+ * The buttons of a stop, as the engine lists them. One this build does not
+ * know is left out, and so is a push that names no commit.
+ */
+export function ciFixButtons(stop: CiFixStop): CiFixButton[] {
+  const commit = stop.commit || undefined;
+  return (stop.actions ?? []).flatMap((action): CiFixButton[] => {
+    if (action === "allowCiFix") return [{ action, label: "Allow one more fix", title: "Sends the failure to the author session once more. Turns Fix failed checks on for this run." }];
+    if (action === "approveCiFix" && commit) return [{ action, commit, label: `Approve and push ${commit.slice(0, 7)}`, title: "Pushes exactly this commit, although this project leaves such a change to a person. It is then reviewed." }];
+    if (action === "pushCiFix" && commit) return [{ action, commit, label: `Push and review ${commit.slice(0, 7)}`, title: "Pushes the author's commit. It is reviewed before anything is merged." }];
+    return [];
+  });
+}
+
+/** What came of a fix, in a word or two. */
+export function ciFixOutcome({ outcome, pushed }: CiFixRound): string | null {
+  if (outcome === "passed") return "Passed";
+  if (outcome === "failed") return "Still failing";
+  if (outcome === "notPushed") return "Not pushed";
+  return pushed ? "Pushed" : null;
 }
 
 // ---- Trial
@@ -399,6 +502,8 @@ function cardNote(pipeline: IssuePipeline): string | null {
   if (trial) return trial;
   const said = reason?.kind === "authorNotDone" && typeof reason.detail === "string" ? reason.detail.trim() : "";
   if (said) return said;
+  const first = actionFirst(pipeline) ?? checksFailedDetail(pipeline);
+  if (first) return first;
   return (note?.startsWith(PASSED_LEAD) ? note.slice(PASSED_LEAD.length) : note) || null;
 }
 
@@ -559,12 +664,14 @@ export function pipelineSettings(project: { issuePipeline?: IssuePipelineSetting
  * `trial` says whether the session starts in it. As the app's
  * `auto_merge_at_start` and `resolve_conflicts_at_start` decide it.
  */
-export function pipelineLaunchDefaults(settings: IssuePipelineSettings, fromIssue: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean } {
+export function pipelineLaunchDefaults(settings: IssuePipelineSettings, fromIssue: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean } {
+  // Said only where the project turned it on: a switch nobody touched stores nothing.
+  const fixing = fixChecksOf(settings).enabled ? { fixChecks: true } : {};
   if (settings.trial) {
     const which = trialSessionsOf(settings);
-    return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? fromIssue, trial: which === "all" || (which === "issues" && fromIssue) };
+    return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? fromIssue, trial: which === "all" || (which === "issues" && fromIssue), ...fixing };
   }
-  return { autoMerge: !settings.requirePerson && (settings.autoMerge ?? fromIssue), resolveConflicts: settings.resolveConflicts ?? fromIssue };
+  return { autoMerge: !settings.requirePerson && (settings.autoMerge ?? fromIssue), resolveConflicts: settings.resolveConflicts ?? fromIssue, ...fixing };
 }
 
 /** Which new sessions a project's switch starts on in, as its settings offer the choice. */

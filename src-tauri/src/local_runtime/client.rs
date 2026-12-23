@@ -242,11 +242,28 @@ fn io_transport_error(command: &str, waited: Duration, error: std::io::Error) ->
     error.into()
 }
 
+/// Bounds how long reads, and writes where `write` says, may wait on `socket`.
+/// macOS refuses this with "Invalid argument" once the owner has closed the
+/// connection. Nothing can wait on it then, so that is no failure here: the
+/// write or read that follows gets what the owner still said, or finds that it
+/// dropped the connection, as on systems that do not refuse.
+/// The standard library refuses a bound of zero with the same kind of error,
+/// but without one of the system: that is the caller's mistake and is returned.
+fn bound_waits(socket: &Socket, read: Duration, write: Option<Duration>) -> std::io::Result<()> {
+    let set = socket.set_read_timeout(Some(read)).and_then(|()| match write {
+        Some(write) => socket.set_write_timeout(Some(write)),
+        None => Ok(()),
+    });
+    match set {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput && error.raw_os_error().is_some() => Ok(()),
+        set => set,
+    }
+}
+
 fn request(socket: &Path, token: &str, command: &str, params: Value, timeout: Duration) -> Result<Value> {
     let mut stream = crate::ipc::connect(socket).context("connect to the local runtime")?;
     let write_timeout = Duration::from_secs(5);
-    stream.set_write_timeout(Some(write_timeout))?;
-    stream.set_read_timeout(Some(timeout))?;
+    bound_waits(&stream, timeout, Some(write_timeout))?;
     let request = ControlRequest { id: uuid::Uuid::new_v4().to_string(), token: token.into(), command: command.into(), params };
     let mut frame = serde_json::to_vec(&request)?;
     frame.push(b'\n');
@@ -488,8 +505,7 @@ impl Client {
             }
             anyhow::Error::new(error).context("connect to the local runtime event socket")
         })?;
-        socket.set_read_timeout(Some(handshake))?;
-        socket.set_write_timeout(Some(write_timeout))?;
+        bound_waits(&socket, handshake, Some(write_timeout))?;
         let mut frame = serde_json::to_vec(&hello(self.token.as_str(), self.names_streams().then_some(stream)))?;
         frame.push(b'\n');
         if let Err(error) = socket.write_all(&frame) {
@@ -504,7 +520,7 @@ impl Client {
         if attachment.lease.is_empty() || attachment.lease.len() > 128 { bail!("invalid runtime attachment lease"); }
         // The bridge pings every `ping` interval, so a live owner always has
         // something to say well within this deadline.
-        read.get_ref().set_read_timeout(Some(self.liveness))?;
+        bound_waits(read.get_ref(), self.liveness, None)?;
         Ok(Connection { read, write: socket, attachment, silence: self.liveness })
     }
 }
@@ -683,6 +699,51 @@ mod tests {
         let (socket, asked) = owner(dir.path(), |request| Some(ControlResponse::success(request.id.clone(), json!({"command": request.command}))));
         assert_eq!(liveness(&socket, "token", QUICK_TIMEOUT).unwrap()["command"], "runtime.liveness");
         assert_eq!(*asked.lock().unwrap(), ["runtime.liveness"]);
+    }
+
+    /// macOS refuses to bound the waits on a connection its owner has closed.
+    /// That says nothing about whether the owner answered: what it said before
+    /// it closed is still there to read.
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_its_owner_closed_still_gives_up_what_was_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::ipc::test_endpoint(dir.path(), "owner.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        for said in ["", "an answer\n"] {
+            let socket = crate::ipc::connect(&path).unwrap();
+            let owner = listener.incoming().next().unwrap().unwrap();
+            assert!(bound_waits(&socket, Duration::ZERO, None).is_err(), "a mistake of ours is still one");
+            (&owner).write_all(said.as_bytes()).unwrap();
+            drop(owner);
+            bound_waits(&socket, QUICK_TIMEOUT, None).unwrap();
+            bound_waits(&socket, QUICK_TIMEOUT, Some(QUICK_TIMEOUT)).unwrap();
+            let mut heard = String::new();
+            BufReader::new(socket).read_to_string(&mut heard).unwrap();
+            assert_eq!(heard, said);
+        }
+    }
+
+    /// An owner that attaches the desktop, sends an event and closes at once
+    /// did answer: the desktop gets the event, and only then the drop.
+    #[cfg(unix)]
+    #[test]
+    fn a_stream_closed_right_after_its_first_event_still_delivers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::ipc::test_endpoint(dir.path(), "events.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || for stream in listener.incoming().flatten() {
+            let mut hello = String::new();
+            BufReader::new(&stream).read_line(&mut hello).unwrap();
+            let ready = json!({"type": "ready", "attachment": {"epoch": "e", "lease": "l"}});
+            (&stream).write_all(format!("{ready}\n{}\n", json!({"type": "event"})).as_bytes()).unwrap();
+        });
+        let client = Client::for_stream(path, "token", "e");
+        for _ in 0..200 {
+            let mut connection = client.stream(&Stream::Events).unwrap();
+            assert_eq!(connection.receive().unwrap()["type"], "event");
+            assert!(connection.receive().is_err(), "and then it is gone");
+        }
     }
 
     /// The review of #661: with every request place held by stuck work, an

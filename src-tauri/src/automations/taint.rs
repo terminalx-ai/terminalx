@@ -777,14 +777,15 @@ mod tests {
         let policy = TaintPolicy::default();
 
         // 1. Watched local file -> Owner / AutoExecute by default.
-        let file_duty = make_duty(json!({ "kind": "watch", "target": "file", "value": "/Users/you/notes.md" }));
+        let local = |name: &str| if cfg!(windows) { format!(r"C:\Users\you\{name}") } else { format!("/Users/you/{name}") };
+        let file_duty = make_duty(json!({ "kind": "watch", "target": "file", "value": local("notes.md") }));
         let file_res = assess_wake(&file_duty, &make_wake("watch"), &policy);
         assert_eq!(file_res.trust, TriggerTrust::Owner);
         assert_eq!(file_res.gate, ExecutionGate::AutoExecute);
         assert!(!file_res.requires_review);
 
         // 2. Watched local file with explicit requireApproval = true -> Untrusted / ReviewBeforeSend.
-        let opt_in_duty = make_duty(json!({ "kind": "watch", "target": "file", "value": "/Users/you/shared.md", "requireApproval": true }));
+        let opt_in_duty = make_duty(json!({ "kind": "watch", "target": "file", "value": local("shared.md"), "requireApproval": true }));
         let opt_in_res = assess_wake(&opt_in_duty, &make_wake("watch"), &policy);
         assert_eq!(opt_in_res.trust, TriggerTrust::Untrusted);
         assert_eq!(opt_in_res.gate, ExecutionGate::ReviewBeforeSend);

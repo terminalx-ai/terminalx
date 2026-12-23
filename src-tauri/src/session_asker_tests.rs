@@ -182,10 +182,10 @@ fn an_agents_message_is_known_however_the_cli_reports_it() {
     ];
     for (how, sent, reported) in cases {
         let mut asker = Asker::default();
-        asker.sent.push(SentText { seq: Some(1), by_person: false, text: bare(sent) });
+        asker.sent.push(SentText { seq: Some(1), by_person: false, pipeline: None, text: bare(sent) });
         assert!(!asker.submitted(&reported, true), "{how}");
         // Still so with a person's own message waiting beside it, joined in or not.
-        asker.sent.push(SentText { seq: Some(2), by_person: true, text: bare("Use the new name.") });
+        asker.sent.push(SentText { seq: Some(2), by_person: true, pipeline: None, text: bare("Use the new name.") });
         assert!(!asker.submitted(&reported, true), "{how}, beside a person's");
         assert!(!asker.submitted(&format!("Use the new name.\n{sent}"), true), "{how}, joined to a person's");
         assert!(asker.submitted("Use the new name.\r\n", true), "{how}: the person's own is theirs");
@@ -217,4 +217,61 @@ fn a_turn_is_whose_message_the_cli_begins_it_with() {
     assert!(asked.by_person());
     asked.rig.rt().lock().unwrap().turn_open = false;
     assert!(!asked.by_person());
+}
+
+/// An Autopilot run pushes what its own request brought about, and nothing a
+/// person or another agent had a hand in.
+#[test]
+fn a_turn_is_a_runs_own_only_when_its_request_alone_began_it() {
+    const RUN: &str = "run-1";
+    let asked = Asked::new();
+    let own = |asked: &Asked| asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN);
+    asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert!(own(&asked) && !asked.by_person() && asked.answers() == 0);
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-2"), "another run's");
+    // It stays that turn's once it has ended: the run looks only then.
+    asked.ends(TEXT);
+    assert!(own(&asked));
+    asked.takes("Use the old name.");
+    assert!(!own(&asked), "a person wrote in the agent's own terminal after it");
+}
+
+#[test]
+fn a_runs_request_joined_with_another_message_is_not_its_own_turn() {
+    let sent = |text: &str, pipeline: Option<&str>| SentText { seq: Some(1), by_person: pipeline.is_none(), pipeline: pipeline.map(str::to_owned), text: bare(text) };
+    let own = |sent: Vec<SentText>, prompt: &str, typed: bool| {
+        let mut asker = Asker { sent, ..Asker::default() };
+        asker.submitted(prompt, typed);
+        asker.pipeline
+    };
+    let run = || sent(TEXT, Some("run-1"));
+    assert_eq!(own(vec![run()], TEXT, true).as_deref(), Some("run-1"));
+    assert_eq!(own(vec![run()], &format!("\n\n<pasted_content id=\"ca15\">\n{TEXT}\n</pasted_content id=\"ca15\">\n"), true).as_deref(), Some("run-1"), "Claude Code bracketed paste wrapper");
+    assert_eq!(own(vec![run()], &format!("Pre-typed.\n<pasted_content id=\"ca15\">\n{TEXT}\n</pasted_content id=\"ca15\">\n"), true), None, "pre-typed terminal text outside paste wrapper");
+    assert_eq!(own(vec![run()], TEXT, false), None, "a turn the CLI began by itself");
+    assert_eq!(own(vec![run()], "Something else.", true), None);
+    assert_eq!(own(vec![run()], &format!("Pre-typed in composer.\n{TEXT}"), true), None, "pre-typed terminal input joined in");
+    assert_eq!(own(vec![run(), sent("Use the new name.", None)], &format!("{TEXT}\nUse the new name."), true), None);
+    assert_eq!(own(vec![run(), sent("Use the new name.", None)], TEXT, true), None, "another message may have gone with it");
+}
+
+#[test]
+fn a_failed_or_interrupted_pipeline_send_loses_turn_attribution() {
+    const RUN: &str = "run-1";
+    let asked = Asked::new();
+    // Refused send leaves no stale pipeline attribution.
+    asked.rig.rt().lock().unwrap().stopping = true;
+    assert!(asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).is_err());
+    asked.rig.rt().lock().unwrap().stopping = false;
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+
+    // A message arriving mid-turn on a CLI tab clears the pipeline's sole ownership of that turn.
+    asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert!(asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+    let _ = asked.rig.manager.send_from_person(SESSION, TAB, "Also change the title.".into(), Vec::new(), None, Vec::new(), None).unwrap();
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
 }

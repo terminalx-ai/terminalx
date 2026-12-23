@@ -155,6 +155,8 @@ pub struct Ports {
     opening: Mutex<HashMap<u64, usize>>,
     next: AtomicU64,
     desktop: bool,
+    /// In a hosted workspace, whose machine has services of its own ([`VM_SERVICE_PORTS`]).
+    hosted: bool,
 }
 
 /// Whether the caller may still open ports, read again at the moment a
@@ -170,6 +172,8 @@ fn stream_id(params: &Value) -> Result<&str, RpcError> {
 }
 
 impl Ports {
+    pub(super) fn hosted(hosted: bool) -> Self { Self { hosted, ..Self::default() } }
+
     #[cfg(any(target_os = "linux", all(test, unix)))]
     pub(super) fn desktop() -> Self { Self { desktop: true, ..Self::default() } }
 
@@ -275,7 +279,7 @@ impl Ports {
             .collect();
         json!({
             "detected": detected.is_some(),
-            "ports": detected.unwrap_or_default().into_iter().map(listed_port).collect::<Vec<_>>(),
+            "ports": detected.unwrap_or_default().into_iter().filter(|listener| !(self.hosted && is_vm_service(listener))).map(listed_port).collect::<Vec<_>>(),
             "streams": streams,
         })
     }
@@ -747,6 +751,16 @@ fn release(counter: &AtomicUsize, bytes: usize) -> usize {
     }
 }
 
+/// What a hosted workspace's machine itself listens on: its provider's screen
+/// (5900), that screen's web bridge (6080) and its shell service (22022).
+const VM_SERVICE_PORTS: [u16; 3] = [5900, 6080, 22022];
+
+/// Whether this is one of the machine's own services rather than something
+/// the person runs: theirs is a process the runtime can name.
+fn is_vm_service(listener: &super::port_listeners::Listener) -> bool {
+    listener.process.is_none() && VM_SERVICE_PORTS.contains(&listener.port)
+}
+
 /// One `ports.list` entry: `{ port, process? }`.
 fn listed_port(listener: super::port_listeners::Listener) -> Value {
     match listener.process {
@@ -795,6 +809,19 @@ async fn write_checked(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_machines_own_services_are_not_offered_but_a_server_on_the_same_port_is() {
+        use crate::remote::port_listeners::{Listener, Process};
+        let unnamed = |port| Listener { port, process: None };
+        let own = |port| Listener { port, process: Some(Process { name: "node".into(), pid: 7, cwd: None }) };
+        for port in super::VM_SERVICE_PORTS {
+            assert!(super::is_vm_service(&unnamed(port)), "{port}");
+            assert!(!super::is_vm_service(&own(port)), "{port}");
+        }
+        // Someone else's process on any other port, a container's say, stays.
+        assert!(!super::is_vm_service(&unnamed(3000)));
+    }
+
     use super::*;
 
     #[test]

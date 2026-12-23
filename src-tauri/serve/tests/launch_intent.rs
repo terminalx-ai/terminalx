@@ -149,11 +149,14 @@ fn an_agent_that_is_not_installed_fails_the_launch_without_sending() {
     )
     .unwrap();
     let mut command = world.command();
-    // Nothing but the fake `claude` on PATH, so `codex` is not installed.
+    // The world has a fake `claude` and no `codex`. One found elsewhere on the
+    // computer is not it.
+    let started = world.decoy("codex");
     command.env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()));
     command.args(["--runtime-kind", "cloud-workspace", "--relay-link"]).arg(&link);
     let serve = Serve::start(command, &world.data);
     let launch = wait_until("the launch to settle", || Some(mailbox.launch()).filter(|launch| launch.state != "pending" && launch.state != "claimed"));
+    assert!(!started.exists(), "a codex that is not the world's was started: {:?}", std::fs::read_to_string(&started));
     assert_eq!((launch.state.as_str(), launch.category.as_deref()), ("failed", Some("agent-unavailable")));
     assert_eq!(serve.control("sessions.list", json!({}))["sessions"].as_array().map(Vec::len).unwrap_or(0), 0);
 }

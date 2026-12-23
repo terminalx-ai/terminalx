@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/account", () => ({
   useAccount: () => ({ status: mocks.status, busy: mocks.busy, ready: true }),
+  getAccount: () => ({ status: mocks.status, busy: mocks.busy, ready: true }),
   signInWithSso: mocks.signInWithSso,
   cancelSignIn: mocks.cancelSignIn,
   signOut: mocks.signOut,

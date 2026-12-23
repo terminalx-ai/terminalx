@@ -44,7 +44,11 @@ function checkLink(value: string | null | undefined): string | null {
   return link && link.length <= DESCRIBED.link ? link : null;
 }
 
-function describedChecks(checks: readonly PrCheck[]): string {
+/**
+ * The checks as the prompt gives them, fenced as data. The engine builds the same block for its own fixes, and both are
+ * tested against `checkFixPromptCases.json` in packages/portable: a rule changed here is changed there too.
+ */
+export function describedChecks(checks: readonly PrCheck[]): string {
   const lines = checks.slice(0, DESCRIBED.checks).flatMap((check) => {
     const text = checkWords(check.summary, DESCRIBED.text);
     const link = checkLink(check.url);

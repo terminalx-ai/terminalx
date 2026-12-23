@@ -14,7 +14,7 @@ pub(crate) fn host<R>(manager: &SessionManager, f: impl FnOnce(&cleanup::Host<'_
     let (projects, _) = projects::list()?;
     let (open, archived): (Vec<_>, Vec<_>) = projects.into_iter().partition(|project| !project.archived);
     let protected: Vec<PathBuf> = archived.into_iter().map(|project| project.path.into()).collect();
-    let running = |session: &str, tab: &str| manager.is_running(session, tab);
+    let running = |session: &str, tab: &str| manager.holds_checkout(session, tab);
     let live = |sessions: &[SessionEntry]| {
         let mut live = cleanup::Live::observe(manager.terminals(), sessions, &running);
         live.turns = sessions.iter().flat_map(|session| session.tabs.iter()

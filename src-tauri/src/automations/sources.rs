@@ -1264,6 +1264,8 @@ pub struct Wake {
 pub struct PlanContext {
     pub active: BTreeSet<String>,
     pub own_heads: BTreeSet<String>,
+    /// Pull requests whose failed checks an Autopilot run sees to itself.
+    pub fixing: BTreeSet<String>,
     pub cap: usize,
     pub now: DateTime<Utc>,
 }
@@ -1285,6 +1287,8 @@ pub struct Plan {
     pub held: Vec<(i64, DateTime<Utc>)>,
     /// Messages that passed between bots too many times to wake anyone (recorded as seen).
     pub looped: usize,
+    /// Pull requests whose failed checks are left to their Autopilot run, unseen.
+    pub fixing: Vec<i64>,
 }
 
 /// Runs one pull request may wake for one automation in any hour, and in any day.
@@ -1488,10 +1492,20 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
                 let events = observed(pr, viewer.as_deref());
                 let review_key = format!("{subject}:review");
                 let dropped_review = state.events.contains_key(&review_key) && !events.iter().any(|(_, key, _)| *key == review_key);
-                let fresh: Vec<_> = events.into_iter().filter(|(_, key, value)| is_new(key, value)).collect();
+                let mut fresh: Vec<_> = events.into_iter().filter(|(_, key, value)| is_new(key, value)).collect();
                 if !state.initialized {
                     out.record.extend(fresh.into_iter().map(|(_, key, value)| (key, value)));
                     continue;
+                }
+                // Its Autopilot run is fixing them, and two fixes would meet on one branch.
+                // Left unseen: once the run gives up, the failure wakes this automation after all.
+                if context.fixing.contains(&crate::issue_pipeline::engine::pull_request_key(&format!("https://github.com/{}/pull/{}", source.repo.trim(), pr.number))) {
+                    let before = fresh.len();
+                    fresh.retain(|(event, ..)| *event != PullRequestEvent::CheckFailed || !source.wants(event));
+                    if fresh.len() < before {
+                        out.fixing.push(pr.number);
+                        out.pending.push(pr.updated_at.clone());
+                    }
                 }
                 if context.active.contains(&subject) {
                     // A run on it is going: whatever changed waits for that run to end, untouched.
@@ -1605,7 +1619,7 @@ const LEFT_HEADS: &str = "leftHeads";
 
 /// The subjects with a run still going, and the heads the automation's runs left.
 fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanContext> {
-    let mut context = PlanContext { cap, now, ..PlanContext::default() };
+    let mut context = PlanContext { cap, now, fixing: crate::issue_pipeline::engine::pull_requests_being_fixed(), ..PlanContext::default() };
     for run in automation_store::list_runs(automation_id)? {
         let awaiting_approval = run
             .unknown
@@ -2115,6 +2129,7 @@ fn poll<G: Into<Gated>>(
         duty_notice(&state.held),
         day_notice(&state.held, trigger.runs_per_day()),
         review_notice(&state.pending_reviews),
+        (!plan.fixing.is_empty()).then(|| format!("Leaving the failed checks of {} to Autopilot, which is fixing them. If it stops, they wake this automation.", plan.fixing.iter().map(|number| format!("#{number}")).collect::<Vec<_>>().join(", "))),
         (plan.looped > 0).then(|| format!(
             "{} message{} had passed between bots {} times and woke nobody, so two bots cannot keep waking each other.",
             plan.looped,

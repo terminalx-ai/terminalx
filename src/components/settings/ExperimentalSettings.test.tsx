@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   setComputerUseOwnApp: vi.fn(),
   setWorktreeFromRemoteMain: vi.fn(),
   setAntigravityClaudeGptLimits: vi.fn(),
+  setPortfolio: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setWorktreeFromRemoteMain: mocks.setWorktreeFromRemoteMain, setAntigravityClaudeGptLimits: mocks.setAntigravityClaudeGptLimits, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setWorktreeFromRemoteMain: mocks.setWorktreeFromRemoteMain, setAntigravityClaudeGptLimits: mocks.setAntigravityClaudeGptLimits, setPortfolio: mocks.setPortfolio, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -58,6 +59,7 @@ beforeEach(() => {
   mocks.setComputerUseOwnApp.mockReset();
   mocks.setWorktreeFromRemoteMain.mockReset();
   mocks.setAntigravityClaudeGptLimits.mockReset();
+  mocks.setPortfolio.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
@@ -312,6 +314,26 @@ describe("Settings → Experimental: Antigravity Claude & GPT limits", () => {
     fireEvent.click(agyLimitsSwitch());
     await waitFor(() => expect(mocks.setAntigravityClaudeGptLimits).toHaveBeenCalledWith(false));
     await waitFor(() => expect(agyLimitsSwitch().getAttribute("aria-checked")).toBe("false"));
+  });
+});
+
+describe("Settings → Experimental: Portfolio & workstreams", () => {
+  const portfolioSwitch = () => screen.getByRole("switch", { name: "Portfolio & workstreams" });
+
+  it("defaults OFF and persists toggling on and back off", async () => {
+    mocks.setPortfolio.mockResolvedValueOnce({ nativeCodex: false, portfolio: true });
+    mocks.setPortfolio.mockResolvedValueOnce({ nativeCodex: false, portfolio: false });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(portfolioSwitch().hasAttribute("disabled")).toBe(false));
+    expect(portfolioSwitch().getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(portfolioSwitch());
+    await waitFor(() => expect(mocks.setPortfolio).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(portfolioSwitch().getAttribute("aria-checked")).toBe("true"));
+
+    fireEvent.click(portfolioSwitch());
+    await waitFor(() => expect(mocks.setPortfolio).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(portfolioSwitch().getAttribute("aria-checked")).toBe("false"));
   });
 });
 

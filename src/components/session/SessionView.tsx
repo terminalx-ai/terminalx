@@ -464,6 +464,8 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
               ? cloud.connected
                 ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
                 : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
+              : cloud.connected && cloud.checkout === "gone"
+              ? "This session’s worktree is no longer in the workspace."
               : cloud.locked === "deleted"
               ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
               : cloud.locked
@@ -511,7 +513,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         fixBusy={checkFix?.busy}
         machineWorkspace={cloud.machine ? cloud.removableWorkspace : undefined}
         repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
-        readOnlyReason={cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
+        readOnlyReason={cloud.checkout === "unnamed" ? "This is the workspace’s own folder, not this session’s worktree, so it is view only here." : cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
         ports={ports ? () => ports(true) : undefined}
         portsCount={portsCount}
         computer={!!cloudDesktop}
@@ -913,6 +915,11 @@ export const SessionView = memo(function SessionView({
   // PRO-209: an agent driving the cloud desktop's browser, rendered inside the Right Sidebar Desktop tab.
   const desktopAgent = useCloudDesktopAgent(desktopScope && cloud ? cloud.client : null,
     desktopScope && cloud ? cloudWorkspaceKey(cloud.orgId, cloud.workspaceId) : null);
+  // The chat on screen takes a screenshot of the desktop, else the one used last.
+  const terminals = useTerminals();
+  const pickedTab = terminals.selected[session.id];
+  const desktopChatTab = pickedTab?.kind === "agent" && session.tabs.some((tab) => tab.id === pickedTab.id)
+    ? pickedTab.id : session.activeTab ?? session.tabs[0]?.id ?? null;
   const renderSideBySideDesktop = useMemo(() => {
     if (!desktopScope || !cloud) return undefined;
     return () => (
@@ -924,6 +931,8 @@ export const SessionView = memo(function SessionView({
         visible
         agent={desktopAgent?.driving ?? null}
         workspaceName={cloud.workspaceName}
+        sessionId={session.id}
+        tabId={desktopChatTab}
         compact
         expanded={false}
         onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
@@ -934,6 +943,8 @@ export const SessionView = memo(function SessionView({
   }, [
     desktopScope,
     cloud,
+    session.id,
+    desktopChatTab,
     desktopAgent?.driving,
     startWorkspace,
     startingWorkspace,
@@ -990,7 +1001,6 @@ export const SessionView = memo(function SessionView({
   // A cloud session's account is not this computer's to say; calm headers hide the badge so skip the IPC.
   const identityPath = cloud || calmHeader || optimistic ? null : (session.link?.path ?? (isGit ? session.cwd : null));
   const githubIdentity = useGithubIdentity(identityPath);
-  const terminals = useTerminals();
   // A shell an agent was started in is that agent's tab (#437), drawn by its tab view and not as a shell beside it.
   const shellPanes = terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id));
   const cloudTerminals = cloud?.terminals ?? [];
@@ -1787,26 +1797,6 @@ export const SessionView = memo(function SessionView({
                 className={cn(calmHeader ? cn(HEADER_ICON_BUTTON, "px-0") : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
               />
             )}
-            {!compact && (
-              <SessionOverviewMenu
-                session={session}
-                activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
-                logSessionId={cloud ? cloud.backend.logSessionId : session.id}
-                gitSource={cloud ? cloud.gitSource : undefined}
-                isGit={cloud ? !!cloud.gitSource : isGit}
-                local={local}
-                cloud={!!cloud}
-                calmHeader={calmHeader}
-                hasBrowser={local && !cloud}
-                hasArtifacts={local && !cloud}
-                hasComputer={(local && !cloud) || !!desktopScope}
-                hasPorts={!!cloud?.ports.offered}
-                cloudTerminals={cloudTerminals}
-                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
-                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
-                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
-              />
-            )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
             {hasTerminalDrawer && (
               <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
@@ -1838,6 +1828,27 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {chrome?.trailing}
+            {/* Immediately left of the rightmost panel toggle so the Overview popover hugs the right edge rather than covering chat text. */}
+            {!compact && (
+              <SessionOverviewMenu
+                session={session}
+                activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
+                logSessionId={cloud ? cloud.backend.logSessionId : session.id}
+                gitSource={cloud ? cloud.gitSource : undefined}
+                isGit={cloud ? !!cloud.gitSource : isGit}
+                local={local}
+                cloud={!!cloud}
+                calmHeader={calmHeader}
+                hasBrowser={local && !cloud}
+                hasArtifacts={local && !cloud}
+                hasComputer={(local && !cloud) || !!desktopScope}
+                hasPorts={!!cloud?.ports.offered}
+                cloudTerminals={cloudTerminals}
+                onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
+                // In a tight cloud header it gives way to the title: the open side panel has the same overview.
+                className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
+              />
+            )}
             {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
             {!compact && <HeaderPanelToggle panelOpen={prefs.panelOpen} legacy={!calmHeader} onToggle={() => setPrefs({ panelOpen: !prefs.panelOpen })} />}
           </div>

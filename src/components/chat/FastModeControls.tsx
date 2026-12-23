@@ -181,7 +181,7 @@ export function FastModeNoticeBar({
     <div
       role="status"
       data-testid="fast-mode-notice"
-      className="mb-2 flex items-center gap-2 rounded-lg bg-warning/10 px-3 py-1.5 text-xs text-warning"
+      className="mb-2 flex items-center gap-2 rounded-lg border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-1.5 text-xs text-warning shadow-surface"
     >
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 text-foreground/90">

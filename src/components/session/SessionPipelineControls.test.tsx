@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project, SessionEntry } from "@/types/session";
 
@@ -60,4 +60,36 @@ it("starts nothing once Trial is switched off for the session", () => {
   render(<SessionPipelineControls session={session({ issue })} project={trialProject} tabId="tab-1" />);
   fireEvent.click(screen.getByRole("switch", { name: "Start in Trial" }));
   expect(screen.getByRole("button", { name: "Turn on autopilot" }).hasAttribute("disabled")).toBe(true);
+});
+
+it("fixes failed checks for a new run where the project does, only beside a switch that starts one", async () => {
+  invoke.mockImplementation(async (command: string) => command === "issue_pipeline_start" ? { pipeline: { id: "p1", fixChecks: true }, authorBrief: "HANDOFF BRIEF" } : { id: "p1" });
+  const fixing = { ...project, issuePipeline: { enabled: true, fixChecks: { enabled: true, maxRounds: 3, rerunFirst: true } } } as Project;
+  render(<SessionPipelineControls session={session({ issue })} project={fixing} tabId="tab-1" />);
+  const fix = screen.getByRole("switch", { name: "Fix failed checks" }) as HTMLButtonElement;
+  expect([fix.getAttribute("aria-checked"), fix.disabled]).toEqual(["true", false]);
+  // Off for this run alone: the engine started it as the project says, so it is told.
+  fireEvent.click(fix);
+  fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_fix_checks", { id: "p1", value: false }));
+  // It starts no run by itself.
+  for (const name of ["Resolve conflicts automatically", "Merge when green"]) fireEvent.click(screen.getByRole("switch", { name }));
+  await waitFor(() => expect(fix.disabled).toBe(true));
+  expect(fix.closest("label")!.title).toBe("Turn on another Autopilot switch first. This one does not start a run.");
+  expect((screen.getByRole("button", { name: "Turn on autopilot" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("neither offers nor sends the fixing of failed checks where the project's settings do not have it", async () => {
+  render(<SessionPipelineControls session={session({ issue })} project={project} tabId="tab-1" />);
+  expect(screen.queryByRole("switch", { name: "Fix failed checks" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_resolve_conflicts", { id: "p1", value: true }));
+  expect(invoke.mock.calls.some(([command]) => command === "issue_pipeline_set_fix_checks")).toBe(false);
+  // Nor what a launch carries on from elsewhere.
+  const { usePipelineLaunch } = await import("@/lib/pipelineLaunch");
+  const { pipelineSettings } = await import("@/lib/issuePipeline");
+  const carried = { autoMerge: true, resolveConflicts: true, fixChecks: true };
+  const value = (stored: Project) => renderHook(() => usePipelineLaunch("/repo", pipelineSettings(stored), undefined, undefined, carried)).result.current.value;
+  expect(value(project)).toEqual({ autoMerge: true, resolveConflicts: true });
+  expect(value({ ...project, issuePipeline: { enabled: true, fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } } } as Project)).toEqual(carried);
 });

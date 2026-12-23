@@ -657,3 +657,41 @@ it("captures Shift+Escape even when an inner VNC element stops bubbling, and dis
   );
   expect(screen.queryByTestId("cloud-desktop-display-popover")).toBeNull();
 });
+
+it("sends a screenshot to the chat it is shown beside, and says so when there is none", async () => {
+  const client = { connection: { state: "connected" }, hasCapability: () => true } as unknown as CloudSessionModel["client"];
+  render(<CloudDesktopPane client={client} asleep={false} control sessionId="cloud:o:w:s" tabId="tab-cloud" onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+
+  fixture.sendBrowserScreenshotToComposer.mockClear();
+  await act(async () => void fireEvent.click(screen.getByTestId("cloud-desktop-send-screenshot")));
+  expect(fixture.sendBrowserScreenshotToComposer).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "cloud:o:w:s", tabId: "tab-cloud", attachOnly: true }));
+  expect(screen.queryByTestId("cloud-desktop-upload-notice")).toBeNull();
+
+  fixture.sendBrowserScreenshotToComposer.mockResolvedValueOnce({ tabId: null as unknown as string, prompt: "shot", storedPath: null });
+  await act(async () => void fireEvent.click(screen.getByTestId("cloud-desktop-send-screenshot")));
+  expect(screen.getByTestId("cloud-desktop-upload-notice").textContent).toContain("Open a chat first");
+});
+
+it("puts the stats away on Escape or a press outside them, and keeps them for a press inside", () => {
+  const client = { connection: { state: "connected" }, hasCapability: () => true } as unknown as CloudSessionModel["client"];
+  render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+  const toggle = screen.getByTestId("cloud-desktop-stats-toggle");
+
+  fireEvent.click(toggle);
+  fireEvent.pointerDown(screen.getByTestId("cloud-desktop-stats-popover"));
+  expect(screen.queryByTestId("cloud-desktop-stats-popover")).not.toBeNull();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByTestId("cloud-desktop-stats-popover")).toBeNull();
+
+  fireEvent.click(toggle);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByTestId("cloud-desktop-stats-popover")).toBeNull();
+
+  // One press on the toggle closes them; it does not close and open them again.
+  fireEvent.click(toggle);
+  fireEvent.pointerDown(toggle);
+  fireEvent.click(toggle);
+  expect(screen.queryByTestId("cloud-desktop-stats-popover")).toBeNull();
+});

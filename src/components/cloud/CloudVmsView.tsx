@@ -63,6 +63,7 @@ import { hasEscapeOverlay } from "@/lib/hotkeys";
 import { setPrefs } from "@/lib/prefs";
 import { showPanelTab } from "@/lib/panelTab";
 import { selectCloudSession, startCloudSessionIn } from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
 import { relativeTime } from "@/lib/time";
 import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
 
@@ -125,14 +126,21 @@ function latestActiveSession(sessions: readonly CloudDashboardSession[]): CloudD
   return sorted[0] ?? null;
 }
 
+/** The chat that waits for this person's answer, else the one used last. */
+function chatToOpen(sessions: readonly CloudDashboardSession[]): CloudDashboardSession | null {
+  return latestActiveSession(sessions.filter((session) => session.tabs.some((tab) => tab.status === "waiting"))) ?? latestActiveSession(sessions);
+}
+
 function openVmChat(
   item: CloudWorkspaceListItem,
   sessions: readonly CloudDashboardSession[],
   createMemory: Record<string, CreateMemoryEntry>,
 ): void {
-  const latest = latestActiveSession(sessions);
-  if (latest) {
-    selectCloudSession(latest.key);
+  const chat = chatToOpen(sessions);
+  if (chat) {
+    const waiting = chat.tabs.find((tab) => tab.status === "waiting");
+    if (waiting) selectSessionTab(chat.key, { kind: "agent", id: waiting.tabId });
+    selectCloudSession(chat.key);
     return;
   }
   const repo = repositoryOf(item, createMemory);
