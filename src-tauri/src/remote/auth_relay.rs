@@ -1657,6 +1657,9 @@ impl EphemeralGrantStore {
             retire_after_unlock.0.push((provider, old.grant_id.clone()));
         }
         drop(guard);
+        if !retire_after_unlock.0.is_empty() {
+            drop(crate::store::workstreams::lock_in_proc_delivery());
+        }
         drop(retire_after_unlock);
 
         Ok(AppliedGrantSummary {
@@ -1676,6 +1679,7 @@ impl EphemeralGrantStore {
         };
         let revoked = removed.is_some();
         if let Some(old) = removed {
+            drop(crate::store::workstreams::lock_in_proc_delivery());
             notify_lent_grant_retired(provider.id(), &old.grant_id);
         }
         RevokedGrantSummary {

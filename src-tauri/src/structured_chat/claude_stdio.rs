@@ -1463,6 +1463,10 @@ impl StructuredProvider for ClaudeStdioDriver {
         self.child.stdin.close();
     }
 
+    fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.child.stdin.set_lent_grant(grant);
+    }
+
     fn cancel_turn(&self) -> anyhow::Result<bool> {
         if !self.is_alive() {
             return Ok(false);

@@ -1884,6 +1884,10 @@ impl SharedCodexServer {
         Ok(())
     }
 
+    pub fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.child.stdin.set_lent_grant(grant);
+    }
+
     pub fn send_guarded(
         &self,
         frame: &Value,
@@ -2478,6 +2482,10 @@ impl StructuredProvider for PooledCodexDriver {
 
     fn cancel_pending_writes(&self) {
         self.cancel_writes.store(true, Ordering::SeqCst);
+    }
+
+    fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.lease.server.set_lent_grant(grant);
     }
 
     fn close(&self) -> anyhow::Result<()> {

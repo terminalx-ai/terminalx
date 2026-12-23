@@ -946,6 +946,10 @@ pub trait StructuredProvider: Send + Sync {
     /// acquiring protocol locks, so Stop can fence writers before publishing Abort.
     fn cancel_pending_writes(&self) {}
 
+    /// Attach or clear an ephemeral lent-grant binding `(provider, grant_id)` so
+    /// every physical stdin write attempt synchronously verifies grant liveness.
+    fn set_lent_grant(&self, _grant: Option<(String, String)>) {}
+
     /// Gracefully shut down or release the underlying structured process/lease.
     fn close(&self) -> anyhow::Result<()>;
 
@@ -1120,6 +1124,9 @@ pub struct WriteRequest {
     /// signal, set BEFORE acquiring the driver's protocol mutex) checked on every
     /// nonblocking write attempt alongside `cancelled` and child `retired`.
     driver_cancelled: Option<Arc<AtomicBool>>,
+    /// Optional ephemeral lent grant `(provider, grant_id)` whose liveness must
+    /// be synchronously verified under the delivery fence before every write attempt.
+    lent_grant: Option<(String, String)>,
 }
 
 /// Stdin handle backed by a dedicated writer thread with a bounded write
@@ -1128,6 +1135,7 @@ pub struct WriteRequest {
 pub struct TimeoutStdin {
     sender: Arc<Mutex<Option<mpsc::Sender<WriteRequest>>>>,
     closed: Arc<AtomicBool>,
+    lent_grant: Arc<Mutex<Option<(String, String)>>>,
     timeout: Duration,
 }
 
@@ -1144,8 +1152,13 @@ impl TimeoutStdin {
         Self {
             sender: Arc::new(Mutex::new(Some(sender))),
             closed,
+            lent_grant: Arc::new(Mutex::new(None)),
             timeout,
         }
+    }
+
+    pub fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        *self.lent_grant.lock().unwrap_or_else(|e| e.into_inner()) = grant;
     }
 
     pub fn write_json(&self, frame: &Value) -> std::io::Result<()> {
@@ -1210,6 +1223,11 @@ impl TimeoutStdin {
             })?;
         let (reply_tx, reply_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let lent_grant = self
+            .lent_grant
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         tx.send(WriteRequest {
             bytes,
             reply: reply_tx,
@@ -1217,6 +1235,7 @@ impl TimeoutStdin {
                 .map(|(sid, tid)| (sid.to_string(), tid.to_string())),
             cancelled: Arc::clone(&cancelled),
             driver_cancelled,
+            lent_grant,
         })
         .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
@@ -1270,6 +1289,7 @@ fn write_guarded_nonblocking(
     file: &mut std::fs::File,
     bytes: &[u8],
     portfolio_manager_target: Option<(&str, &str)>,
+    lent_grant: Option<(&str, &str)>,
     cancelled: &AtomicBool,
     driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
@@ -1290,6 +1310,11 @@ fn write_guarded_nonblocking(
             || retired.load(Ordering::Acquire)
             || Instant::now() >= deadline
     };
+    let grant_revoked = || {
+        lent_grant.is_some_and(|(provider, grant_id)| {
+            !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
+        })
+    };
 
     while offset < bytes.len() {
         if is_cancelled() {
@@ -1297,6 +1322,15 @@ fn write_guarded_nonblocking(
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "Provider stdin write timed out, cancelled, or retired before completion",
+                )),
+                offset == 0,
+            );
+        }
+        if grant_revoked() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
                 )),
                 offset == 0,
             );
@@ -1315,6 +1349,11 @@ fn write_guarded_nonblocking(
                             std::io::ErrorKind::TimedOut,
                             "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
+                    } else if grant_revoked() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Temporary lent credential has expired or been revoked",
+                        ))
                     } else {
                         file.write(&bytes[offset..])
                     }
@@ -1330,6 +1369,11 @@ fn write_guarded_nonblocking(
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "Provider stdin write timed out, cancelled, or retired before completion",
+                ))
+            } else if grant_revoked() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
                 ))
             } else {
                 file.write(&bytes[offset..])
@@ -1392,6 +1436,7 @@ fn write_guarded_nonblocking_windows(
     stdin: &std::process::ChildStdin,
     bytes: &[u8],
     portfolio_manager_target: Option<(&str, &str)>,
+    lent_grant: Option<(&str, &str)>,
     cancelled: &AtomicBool,
     driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
@@ -1410,6 +1455,12 @@ fn write_guarded_nonblocking_windows(
             || retired.load(Ordering::Acquire)
             || Instant::now() >= deadline
     };
+    let grant_revoked = || {
+        lent_grant.is_some_and(|(provider, grant_id)| {
+            !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
+        })
+    };
+    let is_aborted = || is_cancelled() || grant_revoked();
 
     while offset < bytes.len() {
         if is_cancelled() {
@@ -1417,6 +1468,15 @@ fn write_guarded_nonblocking_windows(
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "Provider stdin write timed out, cancelled, or retired before completion",
+                )),
+                offset == 0,
+            );
+        }
+        if grant_revoked() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
                 )),
                 offset == 0,
             );
@@ -1435,11 +1495,16 @@ fn write_guarded_nonblocking_windows(
                             std::io::ErrorKind::TimedOut,
                             "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
+                    } else if grant_revoked() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Temporary lent credential has expired or been revoked",
+                        ))
                     } else {
                         crate::harness::host::try_write_pipe_nowait_cancellable(
                             stdin,
                             &bytes[offset..],
-                            &is_cancelled,
+                            &is_aborted,
                         )
                     }
                 }
@@ -1455,11 +1520,16 @@ fn write_guarded_nonblocking_windows(
                     std::io::ErrorKind::TimedOut,
                     "Provider stdin write timed out, cancelled, or retired before completion",
                 ))
+            } else if grant_revoked() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
+                ))
             } else {
                 crate::harness::host::try_write_pipe_nowait_cancellable(
                     stdin,
                     &bytes[offset..],
-                    &is_cancelled,
+                    &is_aborted,
                 )
             }
         };
@@ -2355,15 +2425,21 @@ impl StdioChild {
                                 Some(file) => {
                                     if req.portfolio_manager_target.is_some()
                                         || req.driver_cancelled.is_some()
+                                        || req.lent_grant.is_some()
                                     {
                                         let pm_target = req
                                             .portfolio_manager_target
                                             .as_ref()
                                             .map(|(s, t)| (s.as_str(), t.as_str()));
+                                        let lent_grant = req
+                                            .lent_grant
+                                            .as_ref()
+                                            .map(|(p, g)| (p.as_str(), g.as_str()));
                                         let (res, non_fatal) = write_guarded_nonblocking(
                                             file,
                                             &req.bytes,
                                             pm_target,
+                                            lent_grant,
                                             &req.cancelled,
                                             req.driver_cancelled.as_deref(),
                                             &retired_for_writer,
@@ -2705,17 +2781,25 @@ impl StdioChild {
                             "Provider stdin write cancelled or retired before delivery",
                         ))
                     } else {
-                        if req.portfolio_manager_target.is_some() || req.driver_cancelled.is_some() {
+                        if req.portfolio_manager_target.is_some()
+                            || req.driver_cancelled.is_some()
+                            || req.lent_grant.is_some()
+                        {
                             let pm_target = req
                                 .portfolio_manager_target
                                 .as_ref()
                                 .map(|(s, t)| (s.as_str(), t.as_str()));
+                            let lent_grant = req
+                                .lent_grant
+                                .as_ref()
+                                .map(|(p, g)| (p.as_str(), g.as_str()));
                             #[cfg(windows)]
                             {
                                 let (res, non_fatal) = write_guarded_nonblocking_windows(
                                     &raw_stdin,
                                     &req.bytes,
                                     pm_target,
+                                    lent_grant,
                                     &req.cancelled,
                                     req.driver_cancelled.as_deref(),
                                     &retired_for_writer,
@@ -2726,7 +2810,7 @@ impl StdioChild {
                             }
                             #[cfg(not(windows))]
                             {
-                                if pm_target.is_some() {
+                                if pm_target.is_some() || lent_grant.is_some() {
                                     non_fatal_refusal = true;
                                     Err(std::io::Error::new(
                                         std::io::ErrorKind::Unsupported,
