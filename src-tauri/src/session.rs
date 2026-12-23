@@ -5803,7 +5803,7 @@ impl SessionManager {
             return Nudged::Written(false);
         }
         #[cfg(unix)]
-        let _grant_guard = if !pm_guarded && has_lent_grant {
+        let _grant_guard = if has_lent_grant {
             Some(crate::store::workstreams::lock_in_proc_delivery())
         } else {
             None
@@ -18239,7 +18239,7 @@ impl SessionManager {
                             })
                             .transpose()?;
                         #[cfg(unix)]
-                        let _grant = if portfolio_manager.is_none() && has_lent_grant {
+                        let _grant = if has_lent_grant {
                             Some(crate::store::workstreams::lock_in_proc_delivery())
                         } else {
                             None
@@ -18320,7 +18320,7 @@ impl SessionManager {
                     })
                     .transpose()?;
                 #[cfg(unix)]
-                let _grant = if portfolio_manager.is_none() && has_lent_grant {
+                let _grant = if has_lent_grant {
                     Some(crate::store::workstreams::lock_in_proc_delivery())
                 } else {
                     None

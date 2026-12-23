@@ -2735,7 +2735,7 @@ pub async fn local_sections() -> CmdResult<index::local_sections::SectionState> 
 }
 
 fn require_portfolio_cmd_enabled() -> CmdResult<()> {
-    if !store::settings::load().experimental.portfolio {
+    if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
         return Err("Portfolio & workstreams is turned off in Settings → Experimental.".into());
     }
     Ok(())
@@ -2776,7 +2776,7 @@ pub async fn edit_local_section(
             if is_role_edit && !is_main_window {
                 anyhow::bail!("Workstream manager assignments and global reverts may only be run from the main window.");
             }
-            if is_portfolio_edit && !store::settings::load().experimental.portfolio {
+            if is_portfolio_edit && !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
                 anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
             }
             Ok(())
@@ -2812,7 +2812,7 @@ pub async fn workstreams_report_publish(
 ) -> CmdResult<store::workstreams::WorkstreamReport> {
     tauri::async_runtime::spawn_blocking(move || {
         let saved = store::workstreams::publish_report_authorized::<anyhow::Error, _>(input, |_| {
-            if !store::settings::load().experimental.portfolio {
+            if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
                 anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
             }
             Ok((None, None))
@@ -2847,7 +2847,7 @@ pub async fn workstreams_changelog_append(
 ) -> CmdResult<store::workstreams::ChangelogEntry> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = store::workstreams::append_changelog_authorized::<anyhow::Error, _>(input, |_| {
-            if !store::settings::load().experimental.portfolio {
+            if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
                 anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
             }
             Ok((None, None))
@@ -2879,7 +2879,7 @@ pub async fn workstreams_portfolio_manager_set(
                 if !is_main_window {
                     anyhow::bail!("Portfolio Manager designation may only be changed from the main window.");
                 }
-                if !store::settings::load().experimental.portfolio {
+                if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
                     anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
                 }
                 Ok(())

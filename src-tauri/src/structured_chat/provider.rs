@@ -1349,6 +1349,7 @@ fn write_guarded_nonblocking(
             });
             match pm {
                 Ok(_pm_guard) => {
+                    let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
                     if is_cancelled() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
@@ -1490,6 +1491,7 @@ fn write_guarded_nonblocking_windows(
             });
             match pm {
                 Ok(_pm_guard) => {
+                    let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
                     if is_cancelled() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,

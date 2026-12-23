@@ -39,30 +39,40 @@ const MAX_DETAIL_CHARS: usize = 8_000;
 /// threads serialize without spinning and cross-process writers serialize via
 /// `transaction::run`.
 static WORKSTREAMS_MUTEX: Mutex<()> = Mutex::new(());
-/// Leaf-tier delivery gate serializing guarded Portfolio Manager prompt
+/// Cross-process delivery gate serializing guarded Portfolio Manager prompt
 /// verification & physical writes (`runtime.session.sendPortfolioManager`)
 /// against manager designation changes, session archival/deletion, and
 /// `experimental.portfolio` writes/resets.
 ///
 /// Strict acyclic lock order (NEVER acquired before `admission` or `TabRuntime`):
 /// `admission` -> `TabRuntime` / `sharing` -> `PORTFOLIO_DELIVERY_MUTEX / .delivery.lock`
-/// -> `index.lock` -> `settings.lock` -> `workstreams/.lock`.
+/// -> `index.lock` -> `settings.lock` -> `workstreams/.lock` -> `WRITE_FENCE_MUTEX`
+/// -> `auth_relay::state` -> nonblocking write syscall.
 static PORTFOLIO_DELIVERY_MUTEX: Mutex<()> = Mutex::new(());
+
+/// Dedicated leaf process-local write fence held ONLY around the final
+/// microsecond cancellation/lent-grant check and nonblocking physical write
+/// syscall (NEVER across `.delivery.lock`, `index.lock`, `settings.lock`,
+/// `workstreams/.lock`, or Keychain I/O). Allows Stop and lent-grant
+/// revocation to fence in-flight writes without ever stalling behind
+/// cross-process file locks.
+static WRITE_FENCE_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Cross-process guard for [`lock_portfolio_delivery`]. Always acquired AFTER
 /// `admission` / `TabRuntime` (when held) and BEFORE `index.lock`,
-/// `settings.lock`, and `workstreams/.lock`.
+/// `settings.lock`, `workstreams/.lock`, and [`lock_in_proc_delivery`].
 pub(crate) struct PortfolioDeliveryGuard {
     _file: std::fs::File,
     _in_proc: std::sync::MutexGuard<'static, ()>,
 }
 
+/// Acquire the leaf process-local write cancellation fence (`WRITE_FENCE_MUTEX`).
 pub(crate) fn lock_in_proc_delivery() -> std::sync::MutexGuard<'static, ()> {
-    PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner())
+    WRITE_FENCE_MUTEX.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(crate) fn lock_portfolio_delivery() -> Result<PortfolioDeliveryGuard> {
-    let in_proc = lock_in_proc_delivery();
+    let in_proc = PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let dir = workstreams_dir()?;
     let file = store::transaction::write_lock(&dir.join(".delivery.lock"), LOCK_TIMEOUT)?;
     Ok(PortfolioDeliveryGuard { _file: file, _in_proc: in_proc })

@@ -1838,9 +1838,14 @@ pub fn load_arc() -> std::sync::Arc<Settings> {
     file::load_arc()
 }
 
-/// Fresh disk-backed check of `experimental.portfolio` under `settings.lock`.
+/// Fresh side-effect-free disk-backed check of `experimental.portfolio` under `settings.lock`.
 pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
     file::portfolio_enabled_fresh()
+}
+
+/// Fresh side-effect-free disk-backed read of `portfolio.agentSidebarControl` under `settings.lock`.
+pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
+    file::agent_sidebar_control_fresh()
 }
 
 pub fn load() -> Settings {

@@ -531,6 +531,20 @@ pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
     Ok(state.good.experimental.portfolio)
 }
 
+/// Side-effect-free disk-backed read of `portfolio.agentSidebarControl` under
+/// `settings.lock`, failing closed if the settings file is unreadable/invalid.
+pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
+    let path = super::file_path()?;
+    let _lock = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5))?;
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.clone()).or_default();
+    refresh(&path, state);
+    if state.error.is_some() {
+        anyhow::bail!("Settings file could not be verified.");
+    }
+    Ok(state.good.portfolio.agent_sidebar_control.clone())
+}
+
 /// True when the last read user settings file still had `experimental.orchestratorRuns: true`,
 /// so `store::settings::load()` can persist the forced-off migration (`false`) back to disk once.
 pub(super) fn has_enabled_orchestrator_runs() -> bool {

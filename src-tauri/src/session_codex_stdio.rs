@@ -976,7 +976,7 @@ impl SessionManager {
                 } else {
                     None
                 };
-                let _grant_delivery_guard = if _pm_delivery_guard.is_none() && rt.lent_grant_id.is_some() {
+                let _grant_delivery_guard = if rt.lent_grant_id.is_some() {
                     Some(crate::store::workstreams::lock_in_proc_delivery())
                 } else {
                     None

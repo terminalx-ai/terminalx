@@ -17,8 +17,10 @@ use crate::store::workstreams::{self, AppendChangelogInput, ChangelogKind};
 use local_sections::{LocalSection, RevertScope, SectionEdit, WorkstreamState};
 
 /// Central live feature-flag check for experimental Phase 6 Portfolio & Workstreams.
+/// Uses side-effect-free `portfolio_enabled_fresh()` so locked authorization
+/// callbacks never trigger settings migrations (`file::save`) or Keychain I/O.
 pub(crate) fn require_portfolio_enabled() -> Result<(), ControlError> {
-    if !crate::store::settings::load().experimental.portfolio {
+    if !crate::store::settings::portfolio_enabled_fresh().unwrap_or(false) {
         return Err(ControlError::new(
             "feature_disabled",
             "Portfolio & workstreams is turned off in Settings → Experimental.",
@@ -26,6 +28,12 @@ pub(crate) fn require_portfolio_enabled() -> Result<(), ControlError> {
         ));
     }
     Ok(())
+}
+
+fn agent_sidebar_control_is_off() -> bool {
+    crate::store::settings::agent_sidebar_control_fresh()
+        .map(|mode| mode == "off")
+        .unwrap_or(true)
 }
 
 /// Revalidate the calling tab's live session, tab existence, non-worker role,
@@ -80,7 +88,7 @@ fn authorize_session_sidebar_mutation_locked(
         return Err(forbidden("Agent sidebar mutations require a verified scoped tab capability."));
     };
     ensure_live_scoped_tab_locked(c, sessions, "change session pin or status")?;
-    if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+    if agent_sidebar_control_is_off() {
         return Err(forbidden("Agent sidebar control is turned off in Settings."));
     }
     if portfolio_manager_session_id().as_deref() == Some(c.session_id.as_str()) {
@@ -465,7 +473,7 @@ pub(crate) fn manage(
     };
 
     // Respect Settings → Portfolio → agentSidebarControl for agent-initiated edits.
-    if cap.is_some() && crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+    if cap.is_some() && agent_sidebar_control_is_off() {
         return Err(forbidden("Agent sidebar control is turned off in Settings."));
     }
 
@@ -494,7 +502,7 @@ pub(crate) fn manage(
                 let Some(c) = cap else {
                     return Ok(RevertScope::Global);
                 };
-                if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+                if agent_sidebar_control_is_off() {
                     return Err(forbidden("Agent sidebar control is turned off in Settings.").into());
                 }
                 ensure_live_scoped_tab_locked(c, live_sessions, "revert a sidebar edit")?;
@@ -563,7 +571,7 @@ pub(crate) fn manage(
             // Revalidate feature & sidebar-control settings inside the index transaction lock.
             require_portfolio_enabled()?;
             if let Some(c) = cap {
-                if crate::store::settings::load().portfolio.agent_sidebar_control == "off" {
+                if agent_sidebar_control_is_off() {
                     return Err(forbidden("Agent sidebar control is turned off in Settings.").into());
                 }
                 ensure_live_scoped_tab_locked(c, live_sessions, "modify sidebar sections")?;
