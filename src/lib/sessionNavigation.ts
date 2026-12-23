@@ -9,6 +9,7 @@ import { getPrefs } from "./prefs";
 import { getSessionStore, selectSession } from "./sessions";
 import { customSessionOrder, getSidebarOrder, type SidebarOrder } from "./sidebarOrder";
 import { getMachineDashboard, isMachineDashboardSession, openMachineSession } from "./machineDashboard";
+import type { SessionEntry } from "@/types/session";
 import { isCloudKey, isLocalKey, isMachineKey } from "@/types/target";
 
 interface SessionDestination extends MessageActivity {
@@ -29,7 +30,10 @@ export function orderedVisibleSessions(sessions: readonly SessionDestination[], 
  * A custom order is this Mac's; cloud and machine sessions follow it by recent activity.
  */
 export function adjacentSession(sessions: readonly SessionDestination[], current: string | null, direction: 1 | -1, order: SidebarOrder = getSidebarOrder()): string | null {
-  const visible = orderedVisibleSessions(sessions, order);
+  return adjacentIn(orderedVisibleSessions(sessions, order), current, direction);
+}
+
+function adjacentIn(visible: readonly SessionDestination[], current: string | null, direction: 1 | -1): string | null {
   if (!visible.length) return null;
   const index = visible.findIndex((session) => session.id === current);
   const next = index < 0 ? (direction === 1 ? 0 : visible.length - 1) : (index + direction + visible.length) % visible.length;
@@ -57,9 +61,46 @@ function openSessionDestination(id: string) {
   else selectSession(id);
 }
 
+let activeListOwner: symbol | null = null;
+let activeSidebarList: readonly string[] | null = null;
+let activeSidebarRows: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Publish the active sidebar's local sessions from top to bottom, whichever way it groups them. A folded group's are
+ * among them: they keep their place, so a step into one never changes what comes next. `rows` names the row a session
+ * without one of its own is folded into (a reviewer under its author).
+ */
+export function setActiveSidebarList(owner: symbol, ids: readonly string[] | null, rows: ReadonlyMap<string, string> = new Map()) {
+  if (ids === null && activeListOwner !== owner) return;
+  activeListOwner = ids === null ? null : owner;
+  activeSidebarList = ids;
+  activeSidebarRows = rows;
+}
+
+/** The sidebar's list first, as it is drawn, then the cloud and machine sessions below it by recent activity. */
+function steppedSessions(sessions: readonly SessionDestination[]): readonly SessionDestination[] {
+  const recent = orderedVisibleSessions(sessions);
+  if (!activeSidebarList) return recent;
+  const byId = new Map(recent.map((session) => [session.id, session]));
+  const listed = activeSidebarList.flatMap((id) => byId.get(id) ?? []);
+  return [...listed, ...recent.filter((session) => !isLocalKey(session.id) && !activeSidebarList!.includes(session.id))];
+}
+
+/** Where a step starts: the open session, or the row it is folded into or was started from when it has none itself. */
+function stepOrigin(stepped: readonly SessionDestination[], current: string | null, sessions: readonly SessionEntry[]): string | null {
+  const seen = new Set<string>();
+  for (let id = current; id && !seen.has(id); ) {
+    if (stepped.some((session) => session.id === id)) return id;
+    seen.add(id);
+    id = activeSidebarRows.get(id) ?? sessions.find((session) => session.id === id)?.parent?.sessionId ?? null;
+  }
+  return current;
+}
+
 export function stepVisibleSession(direction: 1 | -1) {
   const { store, sessions } = allVisibleSessions();
-  const next = adjacentSession(sessions, store.selectedSessionId, direction);
+  const stepped = steppedSessions(sessions);
+  const next = adjacentIn(stepped, stepOrigin(stepped, store.selectedSessionId, store.sessions), direction);
   if (next) openSessionDestination(next);
 }
 
