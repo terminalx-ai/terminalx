@@ -831,6 +831,18 @@ impl RelayHost {
         }
     }
 
+    /// Wait `delay`, or less when the host is stopped or `wake` fires meanwhile.
+    async fn pause_or_wake<F: std::future::Future<Output = ()>>(&self, delay: Duration, wake: Option<F>) {
+        match wake {
+            Some(wake) => tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = wake => {}
+                _ = self.stop.notified() => self.stop.notify_one(),
+            },
+            None => self.pause(delay).await,
+        }
+    }
+
     /// Send a control request the window makes (PRO-368) on this
     /// registration. The receiver yields the relay's reply to its `reqId`
     /// (or `control-error`); dropped unanswered when the registration ends.
@@ -897,14 +909,21 @@ impl RelayHost {
         let mut fenced: Option<u64> = None;
         // Registrations the relay accepted and then closed with 4401, in a row.
         let mut refusals = 0u32;
+        let notify = self.link.session_notify();
         loop {
             if self.is_stopped() {
                 return;
             }
+            // Register the waiter BEFORE fetching so a refresh arriving while
+            // `fetch_session()` runs never sleeps out `REFRESH_INTERVAL`.
+            let mut session_waiter = notify.as_ref().map(|n| Box::pin(n.notified()));
+            if let Some(waiter) = session_waiter.as_mut() {
+                waiter.as_mut().enable();
+            }
             let session = match self.fetch_session().await {
                 Ok(session) => session,
                 Err(error) if error.downcast_ref::<Revoked>().is_some() => {
-                    self.revoked().await;
+                    self.revoked(session_waiter).await;
                     continue;
                 }
                 Err(error) => {
@@ -919,14 +938,15 @@ impl RelayHost {
                 Ok(identity) => identity,
                 Err(error) => {
                     log::error!("relay host: {error:#}");
-                    self.pause(REFRESH_INTERVAL).await;
+                    self.pause_or_wake(REFRESH_INTERVAL, session_waiter).await;
                     continue;
                 }
             };
             if fenced.is_some_and(|generation| identity.runtime_generation <= generation) {
-                self.pause(REFRESH_INTERVAL).await;
+                self.pause_or_wake(REFRESH_INTERVAL, session_waiter).await;
                 continue;
             }
+            drop(session_waiter);
             if self.is_stopped() {
                 return;
             }
@@ -947,7 +967,9 @@ impl RelayHost {
                     continue;
                 }
                 Err(error) if error.downcast_ref::<Revoked>().is_some() => {
-                    self.revoked().await;
+                    log::warn!("relay host: the runtime credential was rejected; not serving");
+                    self.status.send_replace(HostStatus::Revoked);
+                    self.close_all_connections();
                     continue;
                 }
                 Err(error) if error.downcast_ref::<Fenced>().is_some() => {
@@ -999,11 +1021,11 @@ impl RelayHost {
         }
     }
 
-    async fn revoked(&self) {
+    async fn revoked(&self, wake: Option<impl std::future::Future<Output = ()>>) {
         log::warn!("relay host: the runtime credential was rejected; not serving");
         self.status.send_replace(HostStatus::Revoked);
         self.close_all_connections();
-        self.pause(REFRESH_INTERVAL).await;
+        self.pause_or_wake(REFRESH_INTERVAL, wake).await;
     }
 
     async fn fetch_session(&self) -> Result<RelaySession> {
@@ -1327,9 +1349,13 @@ impl RelayHost {
     async fn refresh_loop(self: Arc<Self>, live: Live, director_url: String, runtime_generation: u64) {
         let notify = self.link.session_notify();
         loop {
-            // Register notification waiter BEFORE fetching so updates arriving
-            // mid-fetch are never missed.
-            let notified = notify.as_ref().map(|n| n.notified());
+            // Pin and enable the notification waiter BEFORE fetching so
+            // `notify_waiters()` arriving mid-fetch or mid-apply is never lost
+            // until `SESSION_POLL_INTERVAL` expires.
+            let mut notified = notify.as_ref().map(|n| Box::pin(n.notified()));
+            if let Some(waiter) = notified.as_mut() {
+                waiter.as_mut().enable();
+            }
             match self.fetch_session().await {
                 Ok(session) => {
                     // A rotated token with a newer generation needs a fresh
@@ -1343,10 +1369,7 @@ impl RelayHost {
                     // connection, not to any caller-supplied policy field.
                     if !token_identity(&session.relay_token).is_ok_and(|identity| identity.runtime_generation == runtime_generation) {
                         log::warn!("ignoring refresh from a different runtime generation");
-                        tokio::time::sleep(SESSION_POLL_INTERVAL).await;
-                        continue;
-                    }
-                    if let Err(error) = self.apply_refreshed_session(&live, &director_url, session, runtime_generation).await {
+                    } else if let Err(error) = self.apply_refreshed_session(&live, &director_url, session, runtime_generation).await {
                         log::warn!("collaboration refresh refused: {error:#}");
                     }
                 }
@@ -1356,9 +1379,9 @@ impl RelayHost {
                 }
                 Err(error) => log::warn!("relay host: refresh failed: {error:#}"),
             }
-            if let Some(notified) = notified {
+            if let Some(waiter) = notified {
                 tokio::select! {
-                    _ = notified => {}
+                    _ = waiter => {}
                     _ = tokio::time::sleep(SESSION_POLL_INTERVAL) => {}
                 }
             } else {
@@ -3138,6 +3161,120 @@ mod tests {
         let bodies = seen.lock().unwrap();
         assert!(bodies[0].get("reconnect").is_none());
         assert_eq!(bodies[1]["reconnect"], json!(true));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refresh_loop_wakes_immediately_on_session_notify_even_during_fetch() {
+        struct NotifyLink {
+            session: Mutex<RelaySession>,
+            notify: Arc<tokio::sync::Notify>,
+            fetches: std::sync::atomic::AtomicUsize,
+            completed_tx: mpsc::UnboundedSender<String>,
+            first_fetch_entered: Mutex<Option<oneshot::Sender<()>>>,
+            allow_first_fetch_return: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        }
+
+        impl RuntimeLink for NotifyLink {
+            fn host_secret(&self) -> [u8; 32] { [3; 32] }
+            fn session(&self) -> Result<RelaySession> {
+                let n = self.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let snapshot = self.session.lock().unwrap().clone();
+                if n == 0 {
+                    if let Some(entered) = self.first_fetch_entered.lock().unwrap().take() {
+                        let _ = entered.send(());
+                    }
+                    if let Some(release) = self.allow_first_fetch_return.lock().unwrap().take() {
+                        let _ = release.recv_timeout(Duration::from_secs(5));
+                    }
+                }
+                Ok(snapshot)
+            }
+            fn complete_attachment(&self, id: &str, _: &str) -> Result<()> {
+                let _ = self.completed_tx.send(id.to_string());
+                Ok(())
+            }
+            fn complete_revocation(&self, _: &str) -> Result<()> { Ok(()) }
+            fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+                Some(Arc::clone(&self.notify))
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(root.path(), 7, Arc::new(crate::sink::BroadcastSink::new(8)), Arc::new(crate::pty::Terminals::new()), None).unwrap();
+        let make_attachment = |id: &str, device_id: &str| {
+            serde_json::from_value::<Attachment>(json!({
+                "id": id,
+                "deviceId": device_id,
+                "deviceToken": "attachment-token-long-enough",
+                "userId": "owner",
+                "scope": "runtime",
+                "expiresAt": now_ms() + 60_000,
+            }))
+            .unwrap()
+        };
+        let initial = RelaySession {
+            relay_token: jwt(json!({"sub":"host", "cloudProfileId":"profile", "organizationId":"org", "runtimeGeneration":7})),
+            director_url: "http://127.0.0.1:1".into(),
+            attachments: vec![],
+            revocations: vec![],
+            collaboration: None,
+            collaboration_v2: false,
+            desktop_ready: false,
+            #[cfg(target_os = "linux")]
+            workspace_ssh: None,
+        };
+        let (completed_tx, mut completed_rx) = mpsc::unbounded_channel();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let link = Arc::new(NotifyLink {
+            session: Mutex::new(initial),
+            notify: Arc::clone(&notify),
+            fetches: std::sync::atomic::AtomicUsize::new(0),
+            completed_tx,
+            first_fetch_entered: Mutex::new(Some(entered_tx)),
+            allow_first_fetch_return: Mutex::new(Some(release_rx)),
+        });
+        let host = RelayHost::new(link.clone(), rpc, None);
+        let (commands, mut receive) = mpsc::unbounded_channel();
+        let live = Live { commands, cell_url: "http://127.0.0.1:1".into(), assignment_epoch: 1, relay_generation: 1 };
+        let relay = tokio::spawn(async move {
+            while let Some(command) = receive.recv().await {
+                if let ControlCommand::CreateInvite { respond, .. } = command {
+                    let _ = respond.send(Ok(("invite".into(), now_ms() + 60_000)));
+                }
+            }
+        });
+        let refresher = tokio::spawn(host.clone().refresh_loop(live, "http://127.0.0.1:1".into(), 7));
+
+        // Wait until the first `fetch_session()` has already read the empty
+        // snapshot and is still in flight; publish an attachment and call
+        // `notify_waiters()` BEFORE `fetch_session()` returns. Without
+        // `enable()`, this wakeup would be lost and stall for 5s.
+        tokio::time::timeout(Duration::from_secs(2), entered_rx).await.unwrap().unwrap();
+        link.session.lock().unwrap().attachments.push(make_attachment("att-mid-fetch", "dev-1"));
+        notify.notify_waiters();
+        let _ = release_tx.send(());
+
+        let first = tokio::time::timeout(Duration::from_secs(1), completed_rx.recv())
+            .await
+            .expect("mid-fetch notify_waiters must wake refresh_loop immediately, not wait 5s")
+            .unwrap();
+        assert_eq!(first, "att-mid-fetch");
+
+        // Now `refresh_loop` is idle-waiting in `select!`; a second notify wakes
+        // it immediately as well.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        link.session.lock().unwrap().attachments.push(make_attachment("att-while-idle", "dev-2"));
+        notify.notify_waiters();
+        let second = tokio::time::timeout(Duration::from_secs(1), completed_rx.recv())
+            .await
+            .expect("idle notify_waiters must wake refresh_loop immediately, not wait 5s")
+            .unwrap();
+        assert_eq!(second, "att-while-idle");
+
+        refresher.abort();
+        relay.abort();
     }
 
     #[test]

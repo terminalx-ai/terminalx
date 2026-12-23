@@ -167,7 +167,9 @@ describe("createWorkspace", () => {
     const refused = await createWorkspace(api, form()).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(CreateRefused);
     expect((refused as CreateRefused).code).toBe("cloud_workspace_repository_ref_not_found");
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["setup"]);
+    expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
+    expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
     expect(createErrorMessage("cloud_workspace_repository_ref_not_found", "https://github.com/acme/app.git")).toContain("acme/app");
   });
 
@@ -177,7 +179,9 @@ describe("createWorkspace", () => {
     const refused = (await createWorkspace(api, form()).catch((e: unknown) => e)) as CreateRefused;
     expect(refused).toBeInstanceOf(CreateRefused);
     expect(refused.code).toBe("cloud_workspace_agent_credential_required");
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["setup"]);
+    expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
+    expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
     const message = createErrorMessage(refused.code, refused.detail);
     // #450: the refusal is the same for no login and for one limited to managers; the text says which it can be, and where to look.
     expect(message).toBe(
@@ -203,7 +207,9 @@ describe("createWorkspace", () => {
     const { api, calls } = fakeApi({ cloudWorkspacePreflight: vi.fn(async () => ({ ready: false, checks: [refusedLogin] })) });
     const refused = (await createWorkspace(api, form({ agent: "codex" })).catch((e: unknown) => e)) as CreateRefused;
     expect(refused.code).toBe("cloud_agent_credential_reauth_required");
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["setup"]);
+    expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
+    expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
     const owner = createErrorMessage(refused.code, refused.detail, true);
     expect(owner).toBe("Codex sign-in for this organization was revoked or expired, so it can't run a first prompt. Sign in again in Settings → Organizations → Agent logins, or create the workspace without a prompt.");
     expect(mentionsAgentLogins(owner)).toBe(true);
@@ -296,6 +302,87 @@ describe("createWorkspace", () => {
     expect(createErrorMessage("cloud_workspace_quota_exceeded")).toMatch(/limit/);
     expect(createErrorMessage("cloud_workspace_policy_denied")).toMatch(/policy/);
     expect(createErrorMessage("cloud_provisioning_paused")).toMatch(/paused/);
+  });
+
+  it("runs preflightCreate and cloudWorkspaceSetup in parallel while preserving step order and CreateRefused error precedence", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    // 1. Both start concurrently: setup is already in flight before preflight resolves.
+    const preflight = deferred<{ ready: boolean; checks: [] }>();
+    const setup = deferred<{ defaults: { sourceId: string; locationId: string; machineClassId: string; idleSuspendMinutes: number; retentionDays: number; networkPolicy: string } }>();
+    const quote = deferred<{ id: string }>();
+    const settings = deferred<{ nativeCodex: boolean }>();
+    const steps: string[] = [];
+    invoke.mockImplementation((command: string) => (command === "experimental_settings" ? settings.promise : Promise.resolve(undefined)));
+    const { api } = fakeApi({
+      cloudWorkspacePreflight: vi.fn(() => preflight.promise),
+      cloudWorkspaceSetup: vi.fn(() => setup.promise as never),
+      cloudWorkspaceQuote: vi.fn(() => quote.promise as never),
+    });
+
+    const run = createWorkspace(api, form({ agent: "codex" }), { onStep: (step) => steps.push(step), newKey: () => "key-par" });
+    expect(api.cloudWorkspacePreflight).toHaveBeenCalledTimes(1);
+    expect(api.cloudWorkspaceSetup).toHaveBeenCalledTimes(1);
+    expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
+    expect(steps).toEqual(["checking"]);
+
+    // Setup finishes first, but "quoting" waits for preflight to pass.
+    setup.resolve({ defaults: { sourceId: "s", locationId: "l", machineClassId: "m", idleSuspendMinutes: 10, retentionDays: 30, networkPolicy: "relay-only" } });
+    await Promise.resolve();
+    expect(steps).toEqual(["checking"]);
+    expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
+
+    preflight.resolve({ ready: true, checks: [] });
+    await vi.waitFor(() => expect(api.cloudWorkspaceQuote).toHaveBeenCalledTimes(1));
+    expect(steps).toEqual(["checking", "quoting"]);
+    // personLaunchInput runs in parallel with cloudWorkspaceQuote.
+    expect(invoke).toHaveBeenCalledWith("experimental_settings");
+
+    settings.resolve({ nativeCodex: true });
+    quote.resolve({ id: "quote-par" });
+    await run;
+    expect(steps).toEqual(["checking", "quoting", "creating"]);
+    expect(vi.mocked(api.cloudWorkspaceCreate).mock.calls[0][0].launch?.nativeCodex).toBe(true);
+    invoke.mockReset();
+
+    // 2. If setup rejects faster than preflight refuses, CreateRefused still wins and quoting never runs.
+    const preflight2 = deferred<{ ready: boolean; checks: [{ kind: "agent-credential"; cloneUrl: null; agent: "claude"; status: "failed"; errorCode: "cloud_workspace_agent_credential_required"; retryable: false }] }>();
+    const setup2 = deferred<never>();
+    const steps2: string[] = [];
+    const { api: api2 } = fakeApi({
+      cloudWorkspacePreflight: vi.fn(() => preflight2.promise),
+      cloudWorkspaceSetup: vi.fn(() => setup2.promise),
+    });
+    const run2 = createWorkspace(api2, form(), { onStep: (step) => steps2.push(step) });
+    setup2.reject(new Error("setup failed first"));
+    await Promise.resolve();
+    preflight2.resolve({
+      ready: false,
+      checks: [{ kind: "agent-credential", cloneUrl: null, agent: "claude", status: "failed", errorCode: "cloud_workspace_agent_credential_required", retryable: false }],
+    });
+    const err2 = await run2.catch((e: unknown) => e);
+    expect(err2).toBeInstanceOf(CreateRefused);
+    expect((err2 as CreateRefused).code).toBe("cloud_workspace_agent_credential_required");
+    expect(steps2).toEqual(["checking"]);
+    expect(api2.cloudWorkspaceQuote).not.toHaveBeenCalled();
+
+    // 3. If preflight succeeds and setup rejects, setup's error is surfaced after "quoting".
+    const steps3: string[] = [];
+    const setupErr = new Error("setup unavailable");
+    const { api: api3 } = fakeApi({
+      cloudWorkspaceSetup: vi.fn().mockRejectedValue(setupErr),
+    });
+    await expect(createWorkspace(api3, form(), { onStep: (step) => steps3.push(step) })).rejects.toBe(setupErr);
+    expect(steps3).toEqual(["checking", "quoting"]);
+    expect(api3.cloudWorkspaceQuote).not.toHaveBeenCalled();
   });
 });
 
