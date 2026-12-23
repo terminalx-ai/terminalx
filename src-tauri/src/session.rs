@@ -7803,11 +7803,30 @@ impl SessionManager {
         runtime.map(|r| r.lock().unwrap().queued.iter().map(|q| q.message.clone()).collect()).unwrap_or_default()
     }
 
+    pub(crate) fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some("image/jpeg")
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some("image/png")
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some("image/gif")
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some("image/webp")
+        } else {
+            None
+        }
+    }
+
     fn archive_images(session_id: &str, images: &[ImageInput]) -> Result<ArchivedImages> {
         let mut refs = Vec::new();
         let mut wire = Vec::new();
         for (i, img) in images.iter().enumerate() {
-            let ext = match img.media_type.as_str() {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&img.data).context("bad image base64")?;
+            let media_type = Self::sniff_image_media_type(&bytes)
+                .map(str::to_owned)
+                .unwrap_or_else(|| img.media_type.clone());
+            let ext = match media_type.as_str() {
                 "image/jpeg" => "jpg",
                 "image/gif" => "gif",
                 "image/webp" => "webp",
@@ -7815,11 +7834,9 @@ impl SessionManager {
             };
             let dir = store::attachments_dir(session_id)?;
             let path = dir.join(format!("{}-{i}.{ext}", uuid::Uuid::now_v7()));
-            use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&img.data).context("bad image base64")?;
             std::fs::write(&path, bytes)?;
-            refs.push(ImageRef { url: path.to_string_lossy().into_owned(), media_type: Some(img.media_type.clone()), name: img.name.clone() });
-            wire.push((img.media_type.clone(), img.data.clone()));
+            refs.push(ImageRef { url: path.to_string_lossy().into_owned(), media_type: Some(media_type.clone()), name: img.name.clone() });
+            wire.push((media_type, img.data.clone()));
         }
         Ok((refs, wire))
     }

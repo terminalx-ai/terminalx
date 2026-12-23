@@ -39,6 +39,7 @@ export function connectionProblem(cause: unknown): ConnectionProblem | null {
   if (cause.message.startsWith("WebSocket connection failed")) return "network";
   if (cause.message.startsWith("RPC timed out") || /^The request timed out\.?$/i.test(cause.message)) return "no-answer";
   if (/^(Could not connect to the server|The Internet connection appears to be offline|The network connection was lost|Network request failed|Failed to fetch)\.?$/i.test(cause.message)) return "network";
+  if (/App Transport Security policy requires the use of a secure connection/i.test(cause.message)) return "network";
   return null;
 }
 
@@ -84,6 +85,7 @@ const TRANSPORT_MESSAGES = [
   /^Relay resume (credential version mismatch|confirmation missing)$/, /^Invalid E2EE ready$/, /^Invalid or out-of-order E2EE frame$/,
   /^E2EE device authentication rejected$/, /^relay_outer/, /^relay endpoint: /,
   /^Could not connect to the server\.?$/i, /^The Internet connection appears to be offline\.?$/i, /^The network connection was lost\.?$/i, /^The request timed out\.?$/i, /^Network request failed$/i, /^Failed to fetch$/i,
+  /App Transport Security policy requires the use of a secure connection/i,
 ];
 /** An address or a host name: never shown, whatever carried it. */
 const ADDRESS = /\b(wss?|https?):\/\/|\b\d{1,3}(\.\d{1,3}){3}\b|\[[0-9a-f:]+\]|\[redacted-endpoint\]/i;

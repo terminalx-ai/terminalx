@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Token } from "marked";
 import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import { markdownBlocks, textChunks } from "./markdown-blocks";
-import { callCommand, callDescription, callsLabel, commandFirstLine, deliveryNote, messageDelivery, turnRows, type TurnRow } from "./transcript-rows";
+import { callCommand, callDescription, callsLabel, commandFirstLine, deliveryNote, messageDelivery, richTurnRows, turnRows, type TurnRow } from "./transcript-rows";
 
 const turn: Turn = { key: "t1", seq: 1, ts: "", prompt: { text: "Prompt", seq: 1, ts: "" }, work: [], toolCount: 0, editedFiles: 0, live: false };
 const visibleText = (token: Token): string => "tokens" in token && token.tokens?.length ? token.tokens.map(visibleText).join("") : token.type === "br" ? "\n" : "text" in token ? token.text : token.raw;
@@ -252,5 +252,40 @@ describe("where the reader's message is", () => {
     const first = turnRows(committed);
     const second = turnRows(committed);
     expect(second).toBe(first);
+  });
+});
+
+describe("failed turns deduplicate and style error output", () => {
+  const FAILED = "The agent encountered an error. Review the conversation before continuing.";
+
+  it("does not duplicate an error row with identical turn.finalText in plain or rich fold modes", () => {
+    const failedTurn: Turn = {
+      ...turn,
+      work: [{ kind: "error", key: "e2", seq: 2, text: FAILED }],
+      finalText: FAILED,
+      detail: "INVALID_ARGUMENT (code 400): bad image",
+      completed: { seq: 3, status: "error", ts: "2026-12-23T08:52:00Z" },
+    };
+    for (const rows of [turnRows(failedTurn), richTurnRows(failedTurn)]) {
+      expect(rows.filter((r) => r.kind === "markdown")).toEqual([]);
+      const errors = rows.filter((r) => r.kind === "work" && r.item.kind === "error");
+      expect(errors).toHaveLength(1);
+      expect(errors[0].kind === "work" && errors[0].item.kind === "error" ? errors[0].item : null).toMatchObject({
+        text: FAILED,
+        detail: "INVALID_ARGUMENT (code 400): bad image",
+      });
+    }
+  });
+
+  it("keeps a failed turn's distinct standalone finalText rendered as markdown", () => {
+    const failedTurn: Turn = {
+      ...turn,
+      work: [],
+      finalText: "**Final answer** with `code`",
+      completed: { seq: 3, status: "error", ts: "2026-12-23T08:52:00Z" },
+    };
+    for (const rows of [turnRows(failedTurn), richTurnRows(failedTurn)]) {
+      expect(rows.filter((r) => r.kind === "markdown").map((r) => visibleText(r.token))).toEqual(["Final answer with code"]);
+    }
   });
 });

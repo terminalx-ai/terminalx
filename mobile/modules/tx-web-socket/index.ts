@@ -36,6 +36,7 @@ export interface TxWebSocketNativeModule {
   addListener(event: "open", listener: (e: TxWebSocketOpenEvent) => void): { remove(): void };
   addListener(event: "message", listener: (e: TxWebSocketMessageEvent) => void): { remove(): void };
   addListener(event: "close", listener: (e: TxWebSocketCloseEvent) => void): { remove(): void };
+  addListener(event: "wsError", listener: (e: TxWebSocketErrorEvent) => void): { remove(): void };
   addListener(event: "error", listener: (e: TxWebSocketErrorEvent) => void): { remove(): void };
 }
 
@@ -83,6 +84,10 @@ export class TxNativeWebSocket {
         if (event.text !== undefined) handlers.onMessage?.(event.text);
         else if (event.data !== undefined) handlers.onMessage?.(event.data);
       }),
+      this.mod.addListener("wsError", (event) => {
+        if (event.id === this.id) handlers.onError?.(event.message);
+      }),
+      // Legacy fallback for older native binaries compiled before the event was namespaced.
       this.mod.addListener("error", (event) => {
         if (event.id === this.id) handlers.onError?.(event.message);
       }),

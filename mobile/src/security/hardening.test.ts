@@ -117,6 +117,15 @@ describe("S-46: redirect:'error', strict relay/direct URL schemas, and Android c
     expect(buildProps?.[1]?.android?.usesCleartextTraffic).toBe(cleartext.base);
   });
 
+  it("enables iOS NSAllowsLocalNetworking for direct LAN ws: endpoints without disabling ATS globally", () => {
+    const appJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, "app.json"), "utf8")) as {
+      expo: { ios?: { infoPlist?: { NSAppTransportSecurity?: Record<string, unknown> } } };
+    };
+    const ats = appJson.expo.ios?.infoPlist?.NSAppTransportSecurity;
+    expect(ats?.NSAllowsLocalNetworking).toBe(true);
+    expect(ats?.NSAllowsArbitraryLoads).not.toBe(true);
+  });
+
   it("refuses cleartext to TerminalX's own servers on Android, and the phone still refuses ws: to a public host", () => {
     const cleartext = androidCleartextRules(LAN_NETWORK_SECURITY_CONFIG_XML);
     const own = [AUTH_CONFIG.authorizeEndpoint, AUTH_CONFIG.sessionEndpoint, AUTH_CONFIG.refreshEndpoint, AUTH_CONFIG.logoutEndpoint, AUTH_CONFIG.accessCodeEndpoint];

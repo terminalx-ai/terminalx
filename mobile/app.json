@@ -13,6 +13,9 @@
       "buildNumber": "17",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
         "NSLocalNetworkUsageDescription": "TerminalX connects directly to a computer you choose to pair.",
         "NSCameraUsageDescription": "Allow TerminalX to scan pairing QR codes on your computer and take photos to attach to chats.",
         "UIBackgroundModes": [

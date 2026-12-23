@@ -260,7 +260,16 @@ function WorkRow({ item }: { item: WorkItem }) {
   // `turnRows` folds calls into runs before they get here; a call drawn on its own is a run of one.
   if (item.kind === "tool") return <WorkGroup calls={[item.call]} />;
   if (item.kind === "tool_group") return <WorkGroup calls={item.calls} />;
-  if (item.kind === "error") return <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>;
+  if (item.kind === "error") {
+    const detail = item.detail?.trim();
+    const showDetail = Boolean(detail && detail !== item.text.trim());
+    return showDetail
+      ? <View style={styles.errorBlock}>
+        <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>
+        <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{detail!}</LinkedText>
+      </View>
+      : <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>;
+  }
   // `turnRows` draws these as the reader's rows; here for a work item drawn on its own.
   if (item.kind === "queued") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, true)} />;
   if (item.kind === "message") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, false)} />;
@@ -312,6 +321,7 @@ const styles = StyleSheet.create({
   deliveryMark: { fontSize: 13, lineHeight: 17, paddingTop: 2 },
   tick: { paddingTop: 2 },
   work: { gap: 8, paddingHorizontal: 2 },
+  errorBlock: { gap: 4 },
   body: { fontSize: 16, lineHeight: 23 },
   reasoning: { fontSize: 13, lineHeight: 19 },
   thought: { borderLeftWidth: 2, paddingLeft: 10 },

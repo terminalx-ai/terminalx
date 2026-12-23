@@ -69,6 +69,34 @@ function formatAttachmentBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function sniffBase64ImageMediaType(base64: string): string | null {
+  const clean = base64.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+  if (clean.startsWith("/9j/")) return "image/jpeg";
+  if (clean.startsWith("iVBORw0KGgo")) return "image/png";
+  if (clean.startsWith("R0lGODlh") || clean.startsWith("R0lGODdh")) return "image/gif";
+  if (clean.startsWith("UklGR") && clean.length >= 16) {
+    try {
+      const bin = typeof atob === "function" ? atob(clean.slice(0, 16)) : "";
+      if (bin.slice(8, 12) === "WEBP") return "image/webp";
+    } catch {
+      // Fall back to declared media type.
+    }
+  }
+  return null;
+}
+
+function alignImageFileName(name: string, mediaType: string): string {
+  const ext = mediaType === "image/jpeg" ? "jpg"
+    : mediaType === "image/png" ? "png"
+    : mediaType === "image/gif" ? "gif"
+    : mediaType === "image/webp" ? "webp"
+    : null;
+  if (!ext) return name;
+  return /\.(heic|heif|png|jpe?g|gif|webp)$/i.test(name)
+    ? name.replace(/\.(heic|heif|png|jpe?g|gif|webp)$/i, `.${ext}`)
+    : `${name}.${ext}`;
+}
+
 function splitAttachments(items: readonly InitialAttachmentItem[]): {
   images: AttachmentInput[];
   attachments: AttachmentInput[];
@@ -250,12 +278,15 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         }
       }
       data = data.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-      const isAllowedImage = ALLOWED_NEW_SESSION_IMAGE_TYPES.has(mediaType);
+      const sniffed = data ? sniffBase64ImageMediaType(data) : null;
+      const effectiveMediaType = sniffed ?? mediaType;
+      const effectiveName = sniffed ? alignImageFileName(asset.name, sniffed) : asset.name;
+      const isAllowedImage = ALLOWED_NEW_SESSION_IMAGE_TYPES.has(effectiveMediaType);
       const item: InitialAttachmentItem = {
         id: asset.id,
-        uri: asset.uri || (isAllowedImage && data ? `data:${mediaType};base64,${data}` : ""),
-        name: asset.name,
-        mediaType,
+        uri: asset.uri || (isAllowedImage && data ? `data:${effectiveMediaType};base64,${data}` : ""),
+        name: effectiveName,
+        mediaType: effectiveMediaType,
         data,
         size: estimatedBase64Bytes(data) || asset.size || 0,
         kind: isAllowedImage ? "image" : "file",
@@ -356,8 +387,9 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         result.assets.map((asset, index) => ({
           id: `lib:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
           uri: asset.uri,
-          name: asset.fileName?.replace(/\.(heic|heif)$/i, ".jpg") ?? `Photo ${attachedItems.length + index + 1}.jpg`,
-          mimeType: asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg",
+          name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Photo ${attachedItems.length + index + 1}.jpg`,
+          // With `base64` the picker hands back JPEG data, whatever the original was; `addAssets` also sniffs magic bytes.
+          mimeType: asset.base64 ? "image/jpeg" : (asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg"),
           size: null,
           base64: asset.base64,
         })),
@@ -387,8 +419,9 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         result.assets.map((asset, index) => ({
           id: `cam:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
           uri: asset.uri,
-          name: asset.fileName?.replace(/\.(heic|heif)$/i, ".jpg") ?? `Camera photo ${attachedItems.length + index + 1}.jpg`,
-          mimeType: asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg",
+          name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Camera photo ${attachedItems.length + index + 1}.jpg`,
+          // With `base64` the picker hands back JPEG data, whatever the original was; `addAssets` also sniffs magic bytes.
+          mimeType: asset.base64 ? "image/jpeg" : (asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg"),
           size: null,
           base64: asset.base64,
         })),
