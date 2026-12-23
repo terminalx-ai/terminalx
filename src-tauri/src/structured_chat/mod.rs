@@ -2596,15 +2596,21 @@ impl StructuredChatEngine {
             .cloned();
         if let Some(entry) = entry {
             entry.stopped.store(true, Ordering::SeqCst);
-            if let Some(driver) = entry
+            let driver = entry
                 .driver
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
-                .cloned()
-            {
+                .cloned();
+            if let Some(driver) = driver {
                 driver.cancel_pending_writes();
             }
+            // Fence with any in-flight guarded writer currently inside its
+            // nonblocking check-and-write critical section under
+            // `lock_portfolio_delivery()`: any writer that already passed its
+            // cancellation check completes before Stop publishes `Aborted`, and
+            // any writer acquiring the lock afterward observes cancellation.
+            let _ = crate::store::workstreams::lock_portfolio_delivery();
         }
     }
 
