@@ -83,6 +83,31 @@ beforeEach(async () => {
   await sessions.refreshWorkspaces(projectPath);
 });
 
+describe("the history a switch holds for a tab", () => {
+  it("is kept while its closed tab can be reopened, and let go once the tab is gone for good", async () => {
+    const tab = attached.tabs[0];
+    const handoffs = await import("./pendingHandoffs");
+    for (const id of [tab.id, "closed", "gone"]) handoffs.holdHandoff(id, `history of ${id}`);
+    const closed = (ids: string[]) => mocks.listeners.get("tab_state_changed")!({ payload: { workspaces: {}, closed: ids.map((id) => ({ sessionId: attached.id, tab: { ...tab, id }, closedAt: "" })) } });
+    vi.useFakeTimers();
+    try {
+      // The session drops the tab before the backend says it kept it.
+      sessions.upsertSession({ ...attached });
+      closed(["closed"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([tab.id, "closed", "gone"].map((id) => handoffs.pendingHandoff(id))).toEqual([`history of ${tab.id}`, "history of closed", undefined]);
+      closed([]);
+      sessions.upsertSession({ ...attached });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(handoffs.pendingHandoff("closed")).toBeUndefined();
+      expect(handoffs.pendingHandoff(tab.id)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      handoffs.resetPendingHandoffs();
+    }
+  });
+});
+
 describe("batched unread state", () => {
   it("marks changed tabs across rows in one bridge call and keeps unchanged rows", async () => {
     const first: SessionEntry = { ...attached, tabs: [

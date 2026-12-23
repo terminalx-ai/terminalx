@@ -14,7 +14,7 @@ import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
 import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
-import { bootTabLayouts } from "@/lib/tabLayouts";
+import { bootTabLayouts, getTabState } from "@/lib/tabLayouts";
 import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
 import { scheduleIdle } from "@/lib/idle";
@@ -1292,10 +1292,18 @@ export function sortSessions(sessions: SessionEntry[]): SessionEntry[] {
   });
 }
 
-// A switch's history held for a tab is let go once the tab is gone (closed, or its session deleted).
+// A switch's history held for a tab is let go once the tab is gone: closed and not kept to reopen, or its session
+// deleted. Looked at a moment later, once the backend has also said which closed tabs it kept.
+const HANDOFF_PRUNE_DELAY_MS = 5000;
+let pruning = false;
 listeners.add(() => {
-  if (!state.loaded || !hasHeldHandoffs()) return;
-  pruneHandoffs(new Set(state.sessions.flatMap((session) => session.tabs.map((tab) => tab.id))));
+  if (pruning || !state.loaded || !hasHeldHandoffs()) return;
+  pruning = true;
+  setTimeout(() => void bootTabLayouts().then(() => {
+    pruning = false;
+    const kept = getTabState().closed.map((closed) => closed.tab.id);
+    pruneHandoffs(new Set([...state.sessions.flatMap((session) => session.tabs.map((tab) => tab.id)), ...kept]));
+  }), HANDOFF_PRUNE_DELAY_MS);
 });
 
 // Module state lives here; a hot update would lose it, so edits reload the page.
