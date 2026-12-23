@@ -4,6 +4,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { GithubConnectWaiting } from "@/components/GithubConnectWaiting";
 import { organizationMembers } from "@/lib/organizationMembers";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import {
   INSTALLATION_STATE_LABEL,
   MAX_SELECTED_REPOSITORIES,
@@ -510,6 +511,7 @@ function RepositoryChooser({
           aria-label="Search repositories"
           type="search"
           placeholder="Filter by name"
+          {...NO_AUTOCORRECT_INPUT_PROPS}
           className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs"
           value={chooser.query}
           maxLength={200}

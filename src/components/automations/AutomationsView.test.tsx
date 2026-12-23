@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import type { Automation, AutomationRun } from "@/types/automations";
 import { openPickerSection } from "@/test/agentPicker";
@@ -920,6 +921,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
 
     // Search query yields empty filter state, Clear filters restores all
     const search = screen.getByRole("searchbox", { name: "Search automations" });
+    expectNoAutocorrect(search);
     fireEvent.change(search, { target: { value: "nonexistent-query" } });
     expect(screen.getByText("No matching automations")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));

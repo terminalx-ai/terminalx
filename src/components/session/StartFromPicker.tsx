@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PrStateIcon } from "@/components/chat/PrStateIcon";
 import { Avatar } from "@/components/issues/People";
 import { api, errorMessage, issues, type Issue, type IssueTeam, type PullRequest } from "@/lib/api";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { cn } from "@/lib/cn";
 import { initials } from "@/lib/cloudPeople";
 import { issueFilterKey } from "@/lib/issueListFilter";
@@ -497,6 +498,7 @@ export function StartFromPicker({
                   aria-activedescendant={rows.length ? `${id}-${active}` : undefined}
                   value={query}
                   placeholder={PLACEHOLDER[tab]}
+                  {...NO_AUTOCORRECT_INPUT_PROPS}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
