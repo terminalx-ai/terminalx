@@ -6,6 +6,7 @@ const pty = vi.hoisted(() => ({
   kill: vi.fn().mockResolvedValue(undefined),
   setDocked: vi.fn(),
   detachAll: vi.fn().mockResolvedValue(undefined),
+  busy: vi.fn().mockResolvedValue([]),
 }));
 const setups = vi.hoisted(() => ({ runs: [] as import("@/lib/workspaceSetup").WorkspaceSetup[], shown: null, times: {} as Record<string, { started?: number; finished?: number }> }));
 vi.mock("@/lib/workspaceSetup", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/workspaceSetup")>()), useWorkspaceSetups: () => setups, rerunSetup: vi.fn(), setupLog: vi.fn() }));
@@ -148,7 +149,7 @@ describe("the right panel's terminal dock", () => {
     expect(shown()).toEqual([first]);
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" })));
-    expect(pty.kill).toHaveBeenCalledWith(first);
+    await vi.waitFor(() => expect(pty.kill).toHaveBeenCalledWith(first));
     expect(tabNames()).toEqual(["Setup", "Run", "Terminal", "Device"]);
     expect(shown()).toEqual([second]);
   });

@@ -6,18 +6,22 @@ const pty = vi.hoisted(() => ({
   kill: vi.fn().mockResolvedValue(undefined),
   setDocked: vi.fn(),
   detachAll: vi.fn().mockResolvedValue(undefined),
+  busy: vi.fn().mockResolvedValue([]),
 }));
+const confirmInApp = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock("@/lib/confirm", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/confirm")>()), confirmInApp }));
 vi.mock("@/lib/api", () => ({ pty, errorMessage: (e: unknown) => String(e) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ id, visible }: { id: string; visible: boolean }) => <div data-testid="terminal-view" data-id={id} data-visible={visible} />,
+  TerminalView: ({ id, visible }: { id: string; visible: boolean }) => <div data-testid="terminal-view" data-id={id} data-visible={visible} tabIndex={-1} />,
 }));
 
 import { TerminalDock } from "./TerminalDock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setPrefs } from "@/lib/prefs";
 import { resetDockPlaces } from "@/lib/dockPlaces";
-import { dropSessionTerminals, openTerminal } from "@/lib/terminal";
+import { dropSessionTerminals, getInstance, openTerminal, type TerminalInstance } from "@/lib/terminal";
+import { registerShortcut, runShortcut } from "@/lib/hotkeys";
 
 const drawer = (open: boolean) => ({ open, maximized: false, onToggleMaximize: () => {}, onClose: () => {} });
 const Both = ({ drawerOpen = true, panel = true }: { drawerOpen?: boolean; panel?: boolean }) => (
@@ -108,5 +112,74 @@ describe("a session's terminals in the right panel and in the drawer", () => {
     drawnOnce();
     expect(live("under-chat")).toEqual(["s1:dock-1"]);
     expect(screen.queryByTestId("terminal-elsewhere")).toBeNull();
+  });
+});
+
+describe("closing and clearing a docked shell", () => {
+  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  const view = (id: string) => screen.getAllByTestId("terminal-view").find((node) => node.dataset.id === id)!;
+  const split = async () => {
+    await shell(1);
+    await shell(2);
+    render(<Both panel={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Split terminal" }));
+    expect(live("under-chat")).toEqual(["s1:dock-1", "s1:dock-2"]);
+  };
+
+  it.each([["the tab's ×", "Close Terminal 1"], ["Close active terminal", "Close active terminal"]])("asks before %s ends a running command", async (_, button) => {
+    await shell(2);
+    await shell(1);
+    act(() => setPrefs({ panelTerminalOpen: true }));
+    render(<TooltipProvider><TerminalDock sessionId="s1" cwd="/repo" /></TooltipProvider>);
+    fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
+    pty.busy.mockResolvedValue(["s1:dock-1"]);
+    confirmInApp.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    await settle();
+    expect(confirmInApp).toHaveBeenCalledWith(expect.objectContaining({ title: "Close “Terminal 1” while its command runs?" }));
+    expect(pty.kill).not.toHaveBeenCalled();
+    // An idle shell closes at once.
+    pty.busy.mockResolvedValue([]);
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    await settle();
+    expect(confirmInApp).toHaveBeenCalledTimes(1);
+    expect(pty.kill).toHaveBeenCalledWith("s1:dock-1");
+  });
+
+  it("clears and closes the shell in use in a split, not the first one", async () => {
+    await split();
+    const terms = [1, 2].map((n) => {
+      const term = { clear: vi.fn(), focus: vi.fn(), dispose: vi.fn(), options: {}, buffer: { normal: { length: 0 }, alternate: { length: 0 } } };
+      getInstance(`s1:dock-${n}`, () => ({ el: document.createElement("div"), term, fit: {} }) as unknown as TerminalInstance);
+      return term;
+    });
+    act(() => view("s1:dock-2").focus());
+    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    expect(terms[1].clear).toHaveBeenCalledTimes(1);
+    expect(terms[0].clear).not.toHaveBeenCalled();
+    act(() => view("s1:dock-1").focus());
+    fireEvent.click(screen.getByRole("button", { name: "Clear terminal" }));
+    expect(terms[0].clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes Close Tab for its own shell while the focus is in it, and leaves the chat's alone", async () => {
+    await split();
+    const chat = vi.fn();
+    const stop = registerShortcut("session.closeTab", chat);
+    try {
+      act(() => view("s1:dock-2").focus());
+      runShortcut("session.closeTab");
+      await settle();
+      expect(pty.kill).toHaveBeenCalledWith("s1:dock-2");
+      expect(chat).not.toHaveBeenCalled();
+      // The focus stays in the dock, so one press too many still does not reach the chat.
+      expect(screen.getByTestId("under-chat").contains(document.activeElement)).toBe(true);
+      act(() => (document.activeElement as HTMLElement).blur());
+      runShortcut("session.closeTab");
+      expect(chat).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
   });
 });

@@ -460,3 +460,27 @@ describe("interactive VNC keyboard isolation (P0-2)", () => {
     expect(newTab).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Ctrl+W in a terminal off macOS", () => {
+  const typedIn = (docked: boolean) => {
+    const place = document.createElement("div");
+    if (docked) place.setAttribute("data-panel-dock", "");
+    const xterm = document.createElement("div");
+    xterm.className = "xterm";
+    const input = document.createElement("textarea");
+    xterm.append(input);
+    place.append(xterm);
+    document.body.append(place);
+    cleanups.push(() => place.remove());
+    return press({ key: "w", code: "KeyW", ctrlKey: true }, input);
+  };
+
+  it("is the shell's in the dock, and closes the tab where the terminal is a tab", () => {
+    const closeTab = vi.fn();
+    cleanups.push(registerShortcut("session.closeTab", closeTab));
+    expect(typedIn(true).defaultPrevented).toBe(false);
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(typedIn(false).defaultPrevented).toBe(true);
+    expect(closeTab).toHaveBeenCalledTimes(1);
+  });
+});

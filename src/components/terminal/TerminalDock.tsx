@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { onRovingTabKeyDown } from "@/lib/rovingTabs";
 import { joinKeycaps } from "@/lib/shortcuts";
-import { useShortcutKeys } from "@/lib/hotkeys";
+import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
 import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
@@ -11,8 +11,9 @@ import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { claimDockShell, dockPlaceOf, nextDockPlace, openDockPlace, useDockPlaces, type DockPlace } from "@/lib/dockPlaces";
-import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, peekInstance, selectSessionTab, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, moveTerminal, openDockTerminal, peekInstance, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
+import { confirmEndShells } from "@/lib/tabActions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -127,6 +128,9 @@ export function TerminalDock({
   const current = panes.find((pane) => pane.id === picked) ?? panes.filter((pane) => isHere(pane.id)).at(-1) ?? panes.at(-1);
   const secondary = split && panes.length > 1 ? (panes.find((pane) => pane.id !== current?.id && isHere(pane.id)) ?? panes.find((pane) => pane.id !== current?.id) ?? null) : null;
   const view = picked === "setup" || picked === "run" || picked === "device" ? picked : current ? "terminal" : "setup";
+  /** In a split, the shell last typed in or clicked: the header's buttons and Close Tab are for that one. */
+  const [used, setUsed] = useState<string | null>(null);
+  const target = view === "terminal" ? [current, secondary].find((pane) => !!pane && pane.id === used && isHere(pane.id)) ?? current : undefined;
   const showingSetup = view === "setup";
   const showingRun = view === "run";
   // One Tab stop for the strip: the selected tab, or Setup when none is (the dock is closed).
@@ -208,9 +212,22 @@ export function TerminalDock({
     wasDrawerOpen.current = drawerOpen;
     if (opened && !panes.length && !setup && picked === null) void add();
   }, [drawerOpen, panes.length, setup, picked, add]);
-  const clearCurrent = () => {
-    if (!current) return;
-    const instance = peekInstance(current.id);
+  const root = useRef<HTMLElement>(null);
+  /** Close a shell, asking first when it is running a command, as its tab elsewhere does. */
+  const close = async (pane: TerminalPane) => {
+    if (!(await confirmEndShells([pane]))) return;
+    await closeTerminal(pane.id);
+    // The focus went with it: kept in the dock, so the next Close Tab is not the chat's.
+    if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus();
+  };
+  // Close Tab pressed in here is about the shell, never the chat or panel tab beside it.
+  useShortcut("session.closeTab", () => {
+    if (!showing || !root.current?.contains(document.activeElement)) return false;
+    if (target && isHere(target.id)) void close(target);
+  }, { priority: 2 });
+  const clearTarget = () => {
+    if (!target) return;
+    const instance = peekInstance(target.id);
     instance?.term.clear();
     instance?.term.focus();
   };
@@ -236,6 +253,7 @@ export function TerminalDock({
 
   return (
     <section
+      ref={root}
       aria-label={drawer ? "Terminal under the chat" : "Terminal"}
       data-testid={drawer ? "drawer-terminal" : "panel-terminal"}
       className={drawer ? "relative flex h-full min-h-0 flex-col bg-card" : "relative flex shrink-0 flex-col border-t border-hairline bg-card"}
@@ -325,7 +343,7 @@ export function TerminalDock({
                 <button
                   type="button"
                   aria-label={`Close ${label}`}
-                  onClick={() => void closeTerminal(pane.id)}
+                  onClick={() => void close(pane)}
                   className={cn(
                     "mr-0.5 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                     selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
@@ -371,16 +389,16 @@ export function TerminalDock({
             </WithTooltip>
           )}
           {drawer && <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-hairline" />}
-          {drawer && view === "terminal" && current && (
+          {drawer && target && (
             <WithTooltip label="Move to tab">
-              <Button variant="ghost" size="icon-xs" aria-label="Move to tab" onClick={() => void moveTerminal(current.id, false).catch((e) => setError(errorMessage(e)))} className="text-muted-foreground">
+              <Button variant="ghost" size="icon-xs" aria-label="Move to tab" onClick={() => void moveTerminal(target.id, false).catch((e) => setError(errorMessage(e)))} className="text-muted-foreground">
                 <LayoutPanelBottomUndock />
               </Button>
             </WithTooltip>
           )}
           {drawer && (
             <WithTooltip label="Clear terminal">
-              <Button variant="ghost" size="icon-xs" aria-label="Clear terminal" disabled={view !== "terminal" || !current} onClick={clearCurrent} className="text-muted-foreground">
+              <Button variant="ghost" size="icon-xs" aria-label="Clear terminal" disabled={!target} onClick={clearTarget} className="text-muted-foreground">
                 <Eraser />
               </Button>
             </WithTooltip>
@@ -399,9 +417,9 @@ export function TerminalDock({
               </Button>
             </WithTooltip>
           )}
-          {!drawer && open && view === "terminal" && current && (
+          {!drawer && open && target && (
             <WithTooltip label="Close active terminal">
-              <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void closeTerminal(current.id)} className="text-muted-foreground">
+              <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void close(target)} className="text-muted-foreground">
                 <X />
               </Button>
             </WithTooltip>
@@ -447,6 +465,7 @@ export function TerminalDock({
             return (
               <div
                 key={pane.id}
+                onFocusCapture={() => setUsed(pane.id)}
                 className={cn(
                   "absolute inset-y-0",
                   secondary
