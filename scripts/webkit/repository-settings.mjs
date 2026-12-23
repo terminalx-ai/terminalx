@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // PRO-131: a project's settings under the Projects group. Paths, Preview URLs and
 // Files to copy are one General page.
-// Headless WebKit exercises the editor, include-file precedence and layout.
+// Headless WebKit exercises the editor, include-file precedence and layout, and
+// that no section's tabs are hidden in a narrow window.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.REPOSITORY_SETTINGS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -88,6 +89,22 @@ try {
         "controls and long paths fit": measured.editorVisible && !measured.overflow && measured.outside.length === 0,
         "Files to copy sits on General with its cleanup controls": measured.cleanupShown,
       }, { ...measured, navEntries });
+
+      // Every section's tabs are drawn whole and can be pressed: none is scrolled out of its row or under Close.
+      const hidden = [];
+      for (const section of ["General", "Application", "Models", "Environment", "Security & Sandbox", "Account"]) {
+        await openSettingsSection(page, section);
+        hidden.push(...await settings.getByRole("tablist").evaluateAll((lists, name) => lists.flatMap((list) => {
+          const row = list.getBoundingClientRect();
+          return [...list.querySelectorAll('[role="tab"]')].filter((tab) => {
+            const box = tab.getBoundingClientRect();
+            const top = document.elementFromPoint(box.right - 6, box.top + box.height / 2);
+            return box.width > 0 && (box.left < row.left - 1 || box.right > row.right + 1 || !tab.contains(top));
+          }).map((tab) => `${name}: ${tab.textContent}`);
+        }), section));
+        if (shots) await page.screenshot({ path: join(shots, `tabs-${section.split(" ")[0].toLowerCase()}-${width}-${mode}.png`) });
+      }
+      failed += report(`${width}px ${mode}`, { "every tab of every section can be seen and pressed": hidden.length === 0 }, hidden);
       await page.close();
   }
 } finally {

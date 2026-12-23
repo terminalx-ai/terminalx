@@ -345,6 +345,18 @@ const layoutOf = (view) => view.evaluate((node) => {
   };
 });
 
+/** The model selects of a routing table whose chosen name is wider than the select draws, by its own font. */
+const cutModels = (table) => table.evaluate((node) => {
+  const pen = document.createElement("canvas").getContext("2d");
+  return [...node.querySelectorAll('select[aria-label*=" model for "]')].flatMap((select) => {
+    const style = getComputedStyle(select);
+    pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const name = select.selectedOptions[0].textContent;
+    const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return pen.measureText(name).width > room + 1 ? [`${select.getAttribute("aria-label")}: ${name} in ${Math.round(room)}`] : [];
+  });
+});
+
 /** Where the open piece sits (PRO-383): the window's right column, from the top of the workbench sheet, its header level with the title bar. */
 const columnOf = (page) => page.evaluate(() => {
   const panel = document.querySelector('[data-testid="piece-detail"]');
@@ -794,6 +806,7 @@ try {
             && table["scoped-code"] === "Sonnet 5.5,Medium,GPT-6.1 Terra,Medium" && table.review === table["scoped-code"] && table.verify === table["scoped-code"]
             && table.code === "Opus 5.5,Medium,GPT-6.1 Sol,Medium" && table.refactor === "Fable 5.2,Medium,GPT-6 Astra,Medium" && table.research === table.refactor,
           "the table says rows name tiers, and offers no reset while nothing is changed": (await tab.getByText("Rows name a tier, so a new release of a model takes its place.", { exact: false }).count()) === 1 && (await tab.getByRole("button", { name: "Reset to defaults", exact: true }).isDisabled()),
+          "the routing table names every model whole": (await cutModels(tab.getByTestId("routing-table"))).length === 0,
           "the routing table fits its page: nothing scrolls sideways, leaves it or overlaps": !routingLayout.scrolls && routingLayout.outside === 0 && !routingLayout.overlaps && routingLayout.smallest >= 10.5,
         };
         await tab.getByRole("switch", { name: "Ask before a run starts" }).click();
@@ -827,6 +840,9 @@ try {
         await page.waitForFunction(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").length === 7);
         await own.locator('[data-kind="verify"]').scrollIntoViewIfNeeded();
         const ownLayout = await layoutOf(own.getByTestId("routing-table"));
+        const ownCut = await cutModels(own.getByTestId("routing-table"));
+        if (ownCut.length) console.log(ownCut.join("\n"));
+        checks["a repository's routing table names every model whole"] = ownCut.length === 0;
         checks["a repository's routing table fits its page"] = !ownLayout.scrolls && ownLayout.outside === 0 && !ownLayout.overlaps;
         await shot(page, "settings-repository-routing");
         await ownCell("Claude Code model for code").selectOption("");

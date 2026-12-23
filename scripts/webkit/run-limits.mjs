@@ -299,10 +299,10 @@ try {
         const checks = {
           "the rows show the stored limits": (await value("Workers at once, per run")) === "4" && (await value("Workers at once, whole app")) === "8" && (await value("Budget per run, API key")) === "15" && (await value("Budget per run, subscription")) === "25" && (await value("Pause when a window passes")) === "85" && (await value("Mark a worker stalled after")) === "10",
           "a budget and stalls group says what each limit does": (await tab.textContent()).includes("Budget and stalls") && (await tab.textContent()).includes("Sessions you start by hand are not counted."),
-          // PRO-362: two cards side by side, each with its new row.
-          "the Runs and Budget and stalls cards sit side by side": await tab.evaluate((node) => {
+          // The page is one column wide: two cards, one under the other, each with its new row (PRO-362).
+          "the Budget and stalls card sits under the Runs card, as wide": await tab.evaluate((node) => {
             const [runs, budget] = ["Runs", "Budget and stalls"].map((name) => node.querySelector(`[role=group][aria-label="${name}"]`)?.getBoundingClientRect());
-            return !!runs && !!budget && Math.abs(runs.top - budget.top) < 1 && runs.right <= budget.left;
+            return !!runs && !!budget && runs.bottom <= budget.top && Math.abs(runs.left - budget.left) < 1 && Math.abs(runs.right - budget.right) < 1;
           }),
           "tries per piece and the effort ceiling show their stored values": (await value("Tries per piece")) === "3" && (await tab.getByRole("combobox", { name: "Raise effort no higher than" }).inputValue()) === "high",
           "nothing in the cards scrolls sideways, leaves them, overlaps or is too small": tidy(await layoutOf(tab)),
