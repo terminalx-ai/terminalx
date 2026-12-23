@@ -72,6 +72,17 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// next refresh before the relay host can answer it, and a revoked share
 /// stops access this promptly (contract §21.5).
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+/// Progressive fast-refresh schedule right after boot or VM thaw: discovers
+/// newly minted desktop attachments in ~125-250 ms instead of waiting out the
+/// 5 s steady-state `REFRESH_INTERVAL`, while bounding idle API traffic and
+/// settling back to `REFRESH_INTERVAL` as soon as a new attachment arrives or
+/// the 15 s ramp finishes.
+const FAST_REFRESH_STAGES: &[(Duration, Duration)] = &[
+    (Duration::from_secs(3), Duration::from_millis(250)),
+    (Duration::from_secs(8), Duration::from_millis(500)),
+    (Duration::from_secs(15), Duration::from_secs(1)),
+];
+const REFRESH_THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
 pub(crate) const STATE_DIR: &str = "cloud-workspace";
 const HOST_KEY_FILE: &str = "host-key.json";
 const STATE_FILE: &str = "runtime.json";
@@ -886,30 +897,128 @@ impl Bootstrapped {
         });
     }
 
-    /// Keep the relay token fresh in the background until the process ends.
-    /// Polls rapidly during the first 20 s after boot/resume so desktop
-    /// attachments created during startup are discovered in ~175 ms instead of 5 s.
-    pub fn spawn_refresh_loop(self: Arc<Self>, api: Arc<dyn Api + Send + Sync>) {
-        const BOOT_BURST_INTERVAL: Duration = Duration::from_millis(350);
-        const BOOT_BURST_WINDOW: Duration = Duration::from_secs(20);
-        let started = Instant::now();
-        let spawned = std::thread::Builder::new().name("cloud-refresh".into()).spawn(move || loop {
-            let interval = if started.elapsed() < BOOT_BURST_WINDOW {
-                BOOT_BURST_INTERVAL
-            } else {
-                REFRESH_INTERVAL
-            };
+    fn current_attachment_ids(&self) -> std::collections::HashSet<String> {
+        let session = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        session
+            .attachments
+            .iter()
+            .filter_map(|entry| entry.get("id").and_then(|value| value.as_str()).map(str::to_string))
+            .collect()
+    }
+
+    fn run_refresh_loop_with(
+        self: &Arc<Self>,
+        api: &dyn Api,
+        stages: &'static [(Duration, Duration)],
+        steady: Duration,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) {
+        let stopped = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        let mut started = Instant::now();
+        let mut last_wall = std::time::SystemTime::now();
+        let mut last_mono = started;
+        let mut ramp = RefreshRamp::new(stages, steady, self.current_attachment_ids());
+        let mut last_outcome: Option<Result<(), CallError>> = None;
+        while !stopped() {
+            let interval = ramp.next_interval(started.elapsed(), last_outcome.as_ref());
             std::thread::sleep(interval);
-            match self.refresh(api.as_ref()) {
-                // A rotated session may carry a new runtime generation.
-                Ok(()) => self.record_memory_baseline(),
-                // A rejection also sets `rejected`, which stops the relay host.
-                Err(error) => log::warn!("refresh the cloud workspace session: {}", describe(&error)),
+            if stopped() {
+                break;
             }
+            let now_wall = std::time::SystemTime::now();
+            let now_mono = Instant::now();
+            let wall_delta = now_wall.duration_since(last_wall).unwrap_or_default();
+            let mono_delta = now_mono.saturating_duration_since(last_mono);
+            last_wall = now_wall;
+            last_mono = now_mono;
+            if wall_delta > mono_delta.saturating_add(REFRESH_THAW_JUMP_THRESHOLD) {
+                log::info!(
+                    "cloud workspace refresh: detected clock jump ({}ms wall vs {}ms mono); resetting fast refresh ramp",
+                    wall_delta.as_millis(),
+                    mono_delta.as_millis()
+                );
+                started = now_mono;
+                ramp.reset_for_thaw(self.current_attachment_ids());
+            }
+            let outcome = self.refresh(api);
+            match &outcome {
+                // A rotated session may carry a new runtime generation.
+                Ok(()) => {
+                    self.record_memory_baseline();
+                    let session = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    ramp.note_attachments(&session.attachments);
+                }
+                // A rejection also sets `rejected`, which stops the relay host.
+                Err(error) => log::warn!("refresh the cloud workspace session: {}", describe(error)),
+            }
+            last_outcome = Some(outcome);
+        }
+    }
+
+    /// Keep the relay token fresh in the background until the process ends.
+    /// Runs a progressive fast-refresh ramp (`250ms -> 500ms -> 1s`) for the
+    /// first 15 s after boot or VM thaw (settling early once a new attachment
+    /// arrives), then drops back to steady-state `REFRESH_INTERVAL` (5 s).
+    pub fn spawn_refresh_loop(self: Arc<Self>, api: Arc<dyn Api + Send + Sync>) {
+        let spawned = std::thread::Builder::new().name("cloud-refresh".into()).spawn(move || {
+            self.run_refresh_loop_with(api.as_ref(), FAST_REFRESH_STAGES, REFRESH_INTERVAL, None);
         });
         if let Err(error) = spawned {
             log::error!("start the cloud workspace refresh loop: {error}");
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RefreshRamp {
+    stages: &'static [(Duration, Duration)],
+    steady: Duration,
+    attachment_observed: bool,
+    initial_attachment_ids: std::collections::HashSet<String>,
+}
+
+impl RefreshRamp {
+    fn new(stages: &'static [(Duration, Duration)], steady: Duration, initial_attachment_ids: std::collections::HashSet<String>) -> Self {
+        Self { stages, steady, attachment_observed: false, initial_attachment_ids }
+    }
+
+    fn next_interval(&self, elapsed: Duration, last_outcome: Option<&Result<(), CallError>>) -> Duration {
+        if matches!(last_outcome, Some(Err(CallError::Rejected))) {
+            return self.steady;
+        }
+        let base = if self.attachment_observed {
+            self.steady
+        } else {
+            self.stages
+                .iter()
+                .find(|(until, _)| elapsed < *until)
+                .map(|(_, interval)| *interval)
+                .unwrap_or(self.steady)
+        };
+        if matches!(last_outcome, Some(Err(CallError::Transient(_)))) {
+            base.max(Duration::from_secs(1)).min(self.steady)
+        } else {
+            base
+        }
+    }
+
+    fn note_attachments(&mut self, attachments: &[serde_json::Value]) {
+        if self.attachment_observed || attachments.is_empty() {
+            return;
+        }
+        // Settle early once a new attachment (not already present at boot/thaw)
+        // arrives; an entry without an `id` also counts as observed.
+        let has_new = attachments.iter().any(|entry| {
+            entry.get("id").and_then(|value| value.as_str()).is_none_or(|id| !self.initial_attachment_ids.contains(id))
+        });
+        if has_new {
+            self.attachment_observed = true;
+        }
+    }
+
+    fn reset_for_thaw(&mut self, current_attachment_ids: std::collections::HashSet<String>) {
+        self.attachment_observed = false;
+        self.initial_attachment_ids = current_attachment_ids;
     }
 }
 
@@ -1821,6 +1930,177 @@ mod tests {
         a_rejection_is_retried_within_the_window();
         a_bare_token_file_name_syncs_the_working_directory();
         a_replayed_redeem_for_the_same_host_recovers_a_lost_response();
+    }
+
+    #[test]
+    fn fast_refresh_ramp_stages_early_settle_backoff_and_thaw_reset() {
+        let initial: std::collections::HashSet<String> = ["att-existing".into()].into_iter().collect();
+        let mut ramp = RefreshRamp::new(FAST_REFRESH_STAGES, REFRESH_INTERVAL, initial);
+
+        assert_eq!(ramp.next_interval(Duration::ZERO, None), Duration::from_millis(250));
+        assert_eq!(ramp.next_interval(Duration::from_millis(2999), Some(&Ok(()))), Duration::from_millis(250));
+        assert_eq!(ramp.next_interval(Duration::from_secs(3), Some(&Ok(()))), Duration::from_millis(500));
+        assert_eq!(ramp.next_interval(Duration::from_millis(7999), Some(&Ok(()))), Duration::from_millis(500));
+        assert_eq!(ramp.next_interval(Duration::from_secs(8), Some(&Ok(()))), Duration::from_secs(1));
+        assert_eq!(ramp.next_interval(Duration::from_millis(14_999), Some(&Ok(()))), Duration::from_secs(1));
+        assert_eq!(ramp.next_interval(Duration::from_secs(15), Some(&Ok(()))), REFRESH_INTERVAL);
+
+        // Errors back off instead of spamming at 4 req/s.
+        assert_eq!(
+            ramp.next_interval(Duration::from_millis(500), Some(&Err(CallError::Transient(anyhow!("503"))))),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            ramp.next_interval(Duration::from_millis(500), Some(&Err(CallError::Rejected))),
+            REFRESH_INTERVAL
+        );
+
+        // Seeing only the attachment already present at boot does not settle early.
+        ramp.note_attachments(&[serde_json::json!({ "id": "att-existing" })]);
+        assert_eq!(ramp.next_interval(Duration::from_millis(500), Some(&Ok(()))), Duration::from_millis(250));
+
+        // Observing a new attachment immediately settles back to steady-state REFRESH_INTERVAL.
+        ramp.note_attachments(&[serde_json::json!({ "id": "att-new" })]);
+        assert_eq!(ramp.next_interval(Duration::from_millis(500), Some(&Ok(()))), REFRESH_INTERVAL);
+
+        // A VM thaw re-arms the fast initial ramp.
+        ramp.reset_for_thaw(["att-new".into()].into_iter().collect());
+        assert_eq!(ramp.next_interval(Duration::ZERO, Some(&Ok(()))), Duration::from_millis(250));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fast_initial_refresh_delivers_attachment_under_one_second_and_settles() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct RampServer {
+            credential: Mutex<Option<String>>,
+            attachments: Mutex<Vec<serde_json::Value>>,
+            refreshes: AtomicUsize,
+        }
+
+        impl Api for RampServer {
+            fn redeem(&self, _token: &str, _key: &HostKey) -> Result<Redeemed, CallError> {
+                let credential = random_credential();
+                *self.credential.lock().unwrap() = Some(credential.clone());
+                let (workspace_id, organization_id, relay_token, relay_token_expires_at, director_url) = session_fields();
+                Ok(Redeemed {
+                    v: 1,
+                    workspace_id,
+                    organization_id,
+                    relay_token,
+                    relay_token_expires_at,
+                    director_url,
+                    runtime_credential: credential,
+                    phase2_readiness: None,
+                })
+            }
+
+            fn refresh(&self, credential: &str) -> Result<Refreshed, CallError> {
+                if self.credential.lock().unwrap().as_deref() != Some(credential) {
+                    return Err(CallError::Rejected);
+                }
+                self.refreshes.fetch_add(1, Ordering::SeqCst);
+                let (workspace_id, organization_id, relay_token, relay_token_expires_at, director_url) = session_fields();
+                Ok(Refreshed {
+                    v: 1,
+                    workspace_id,
+                    organization_id,
+                    relay_token,
+                    relay_token_expires_at,
+                    director_url,
+                    attachments: self.attachments.lock().unwrap().clone(),
+                    revocations: vec![],
+                    setup: None,
+                    access_mode: Some(AccessMode::Private),
+                    quiesce: None,
+                    collaboration: None,
+                    workspace_ssh: None,
+                    ssh_updater: None,
+                    phase2_readiness: None,
+                })
+            }
+        }
+
+        // 1. Real FAST_REFRESH_STAGES + REFRESH_INTERVAL: an attachment arriving
+        // shortly after boot is discovered in < 1s (vs 5s steady-state), notifies
+        // `session_notify`, and then settles to steady-state (no more 250ms ticks).
+        let token = random_credential();
+        let server = Arc::new(RampServer {
+            credential: Mutex::new(None),
+            attachments: Mutex::new(vec![]),
+            refreshes: AtomicUsize::new(0),
+        });
+        let (_dir, config) = setup(&token);
+        let boot = Arc::new(establish(&config, server.as_ref(), &quick()).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let loop_boot = Arc::clone(&boot);
+        let loop_server = Arc::clone(&server);
+        let loop_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            loop_boot.run_refresh_loop_with(loop_server.as_ref(), FAST_REFRESH_STAGES, REFRESH_INTERVAL, Some(&loop_stop));
+        });
+
+        let started = Instant::now();
+        // Publish a pending attachment right after startup, as desktop POST /attach does.
+        *server.attachments.lock().unwrap() = vec![serde_json::json!({ "id": "att-fast-1" })];
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let notified = boot.session_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if boot.session.lock().unwrap().attachments.iter().any(|entry| entry["id"] == "att-fast-1") {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("fast initial refresh must deliver initial attachment in < 1s");
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Let the loop start its post-attachment sleep; since it settled to
+        // REFRESH_INTERVAL (5s), no further refreshes should fire over the next 450ms.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let refreshes_after_delivery = server.refreshes.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert_eq!(
+            server.refreshes.load(Ordering::SeqCst),
+            refreshes_after_delivery,
+            "refresh loop must settle to steady-state REFRESH_INTERVAL after observing the attachment"
+        );
+        stop.store(true, Ordering::Relaxed);
+        drop(handle);
+
+        // 2. Without any attachment, the loop also drops back to steady-state
+        // once the ramp window elapses.
+        static SHORT_STAGES: &[(Duration, Duration)] = &[(Duration::from_millis(75), Duration::from_millis(20))];
+        const SHORT_STEADY: Duration = Duration::from_millis(400);
+        let server2 = Arc::new(RampServer {
+            credential: Mutex::new(None),
+            attachments: Mutex::new(vec![]),
+            refreshes: AtomicUsize::new(0),
+        });
+        let (_dir2, config2) = setup(&token);
+        let boot2 = Arc::new(establish(&config2, server2.as_ref(), &quick()).unwrap());
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let loop_boot2 = Arc::clone(&boot2);
+        let loop_server2 = Arc::clone(&server2);
+        let loop_stop2 = Arc::clone(&stop2);
+        let handle2 = std::thread::spawn(move || {
+            loop_boot2.run_refresh_loop_with(loop_server2.as_ref(), SHORT_STAGES, SHORT_STEADY, Some(&loop_stop2));
+        });
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let after_ramp = server2.refreshes.load(Ordering::SeqCst);
+        assert!(after_ramp >= 3, "fast ramp must execute multiple refreshes before expiring (saw {after_ramp})");
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let during_steady = server2.refreshes.load(Ordering::SeqCst);
+        assert!(
+            during_steady - after_ramp <= 1,
+            "cadence must drop to steady-state after ramp window (delta={})",
+            during_steady - after_ramp
+        );
+        stop2.store(true, Ordering::Relaxed);
+        handle2.join().unwrap();
     }
 
     #[test]

@@ -933,7 +933,7 @@ export function refreshCloudWorkspaces(orgId: string | null = defaultOrgId(getAc
 
 /** While the window can be seen or has the focus. */
 export const POLL_FOCUSED_MS = 30_000;
-export const POLL_CHANGING_MS = 750;
+export const POLL_CHANGING_MS = 500;
 /** While the window is hidden: minimized, on another space, or wholly covered by other windows. */
 export const POLL_BACKGROUND_MS = 120_000;
 /** A burst of access changes (a share dialog, several role notifications) lists once. */
@@ -949,7 +949,7 @@ export function isChanging(item: CloudWorkspaceListItem): boolean {
 /**
  * How long until an organization's next list.
  *
- * - Seen or focused: every 30 s, and every 3 s while anything in it is
+ * - Seen or focused: every 30 s, and every 500 ms while anything in it is
  *   changing state. A window another app has the focus over is still seen, so
  *   a workspace someone just shared with this person shows within 30 s.
  * - Hidden and not focused: every 2 min, never paused. WKWebView reports
@@ -999,7 +999,7 @@ function schedulePoll(only?: string) {
   const live = booted ? liveCloudOrgIds(getAccount().status) : [];
   if (booted && usesCatalogFeed()) {
     // One request covers every live organization, at the pace of the one
-    // that needs it soonest (3 s while anything anywhere is changing state).
+    // that needs it soonest (500 ms while anything anywhere is changing state).
     clearTimers();
     if (!live.length) return clearFeedTimer();
     const delay = Math.min(...live.map((orgId) => pollDelay(state.orgs[orgId], windowState())));

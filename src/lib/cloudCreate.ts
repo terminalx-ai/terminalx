@@ -210,14 +210,30 @@ export async function quoteCreate(
   const first = Object.values(errors)[0];
   if (first) throw new CreateRefused("cloud_workspace_form_invalid", first);
   const repositories = repositoriesInput(form);
-  if (repositories.length || form.prompt.trim()) {
+  const orgId = options.orgId ?? null;
+  const needsPreflight = Boolean(repositories.length || form.prompt.trim());
+  let preflightPromise: Promise<void> | null = null;
+  if (needsPreflight) {
     options.onStep?.("checking");
-    await preflightCreate(api, form, options.orgId ?? null);
+    preflightPromise = preflightCreate(api, form, orgId);
+  } else {
+    options.onStep?.("quoting");
   }
-  options.onStep?.("quoting");
-  const setup = await api.cloudWorkspaceSetup(form.provider!, options.orgId ?? null);
-  const quote = await api.cloudWorkspaceQuote({ provider: form.provider!, ...setup.defaults, idleSuspendMinutes: form.idleSuspendMinutes ?? setup.defaults.idleSuspendMinutes }, options.orgId ?? null);
-  const launch = await personLaunchInput(form);
+  const setupPromise = Promise.resolve(api.cloudWorkspaceSetup(form.provider!, orgId));
+  // Keep any rejection from `setup` handled if preflight fails first.
+  setupPromise.catch(() => {});
+  if (preflightPromise) {
+    await preflightPromise;
+    options.onStep?.("quoting");
+  }
+  const setup = await setupPromise;
+  const [quote, launch] = await Promise.all([
+    api.cloudWorkspaceQuote(
+      { provider: form.provider!, ...setup.defaults, idleSuspendMinutes: form.idleSuspendMinutes ?? setup.defaults.idleSuspendMinutes },
+      orgId,
+    ),
+    personLaunchInput(form),
+  ]);
   const idempotencyKey = options.newKey?.() ?? crypto.randomUUID();
   return {
     quote,
