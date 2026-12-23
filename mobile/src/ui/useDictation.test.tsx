@@ -70,6 +70,18 @@ describe("dictating into the composer", () => {
     await emit("error", { error: "network", message: "The network is down." });
     expect(probe.current!.error).toBe("The network is down.");
   });
+
+  it("ignores foreign native 'error' events lacking a speech-recognition error code (e.g. TxWebSocket ATS errors)", async () => {
+    await act(async () => probe.current!.start());
+    expect(probe.current!.listening).toBe(true);
+    expect(probe.current!.error).toBeNull();
+    await emit("error", {
+      id: 1,
+      message: "The resource could not be loaded because the App Transport Security policy requires the use of a secure connection.",
+    });
+    expect(probe.current!.error).toBeNull();
+    expect(probe.current!.listening).toBe(true);
+  });
 });
 
 describe("a long dictation", () => {

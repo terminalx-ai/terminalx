@@ -6,6 +6,7 @@ import {
   type CloudImageAttachment,
 } from "@mobile/cloud/workspace";
 import { clipboardImage } from "@mobile/ui/clipboard-image";
+import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 
 export interface CloudComposerAttachment {
   id: string;
@@ -85,28 +86,29 @@ export async function processPickedAssets(
       error = `You can attach up to ${CLOUD_MAX_IMAGES} items per message.`;
       break;
     }
-    const mediaType = inferMediaType(asset.name, asset.mimeType);
-    const isImage = isAllowedCloudImageType(mediaType);
+    const declaredMediaType = inferMediaType(asset.name, asset.mimeType);
     const declaredSize = asset.size ?? 0;
     if (declaredSize > CLOUD_MAX_IMAGE_BYTES) {
       error = `${asset.name} exceeds the 5 MB limit.`;
       continue;
     }
     const rawBase64 = (asset.base64 ?? (await readBase64FromUri(asset.uri))).replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+    const { mediaType, name } = resolveImageAttachmentMeta(rawBase64, declaredMediaType, asset.name);
+    const isImage = isAllowedCloudImageType(mediaType);
     const actualSize = decodedBase64ByteLength(rawBase64) || declaredSize;
     if (actualSize <= 0) {
-      error = `${asset.name} is empty.`;
+      error = `${name} is empty.`;
       continue;
     }
     if (actualSize > CLOUD_MAX_IMAGE_BYTES || totalBytes + actualSize > CLOUD_MAX_IMAGE_BYTES * CLOUD_MAX_IMAGES) {
-      error = `${asset.name} exceeds the 5 MB attachment limit.`;
+      error = `${name} exceeds the 5 MB attachment limit.`;
       continue;
     }
     totalBytes += actualSize;
     items.push({
       id: normalizeCloudAttachmentId(asset.id),
       uri: asset.uri,
-      name: asset.name,
+      name,
       mediaType,
       data: rawBase64,
       size: actualSize,

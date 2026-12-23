@@ -173,3 +173,32 @@ fn attachments_go_with_their_session() {
     assert!(!Path::new(&files[0].path).exists());
     assert!(Path::new(&kept[0].path).exists(), "another session's are not");
 }
+
+#[test]
+fn archive_images_normalizes_mismatched_media_type_from_magic_bytes() {
+    use base64::Engine as _;
+    let _rig = Rig::new(claude_tab(None), LISTENS);
+    // Real JPEG header bytes mislabeled as `image/png` (as iOS ImagePicker with base64+quality returns for PNG screenshots).
+    let jpeg_bytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+    let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    let webp_bytes = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+    let gif_bytes = b"GIF89a\x01\x00\x01\x00";
+
+    assert_eq!(SessionManager::sniff_image_media_type(&jpeg_bytes), Some("image/jpeg"));
+    assert_eq!(SessionManager::sniff_image_media_type(png_bytes), Some("image/png"));
+    assert_eq!(SessionManager::sniff_image_media_type(webp_bytes), Some("image/webp"));
+    assert_eq!(SessionManager::sniff_image_media_type(gif_bytes), Some("image/gif"));
+    assert_eq!(SessionManager::sniff_image_media_type(b"plain text"), None);
+
+    let input = ImageInput {
+        media_type: "image/png".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(jpeg_bytes),
+        name: Some("Screenshot.png".into()),
+    };
+    let (refs, wire) = SessionManager::archive_images(SESSION, &[input]).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].media_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(refs[0].name.as_deref(), Some("Screenshot.jpg"));
+    assert!(refs[0].url.ends_with(".jpg"), "expected .jpg extension, got {}", refs[0].url);
+    assert_eq!(wire[0].0, "image/jpeg");
+}

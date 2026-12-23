@@ -57,6 +57,7 @@ import type { MobilePlatformInfo } from "@mobile/voice/twoWayVoice";
 import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
 import { VoiceModeBar } from "@mobile/ui/voice/VoiceModeBar";
 import { clipboardImage, pasteFromMenu } from "@mobile/ui/clipboard-image";
+import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
 import { agentConversations } from "@mobile/data/session-navigation";
@@ -1719,8 +1720,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         setAttachmentError("Attachments may total up to 5 MB.");
         continue;
       }
+      const resolved = resolveImageAttachmentMeta(data, mediaType, asset.name);
       totalBytes += actualSize;
-      picked.push({ id: asset.id, uri: asset.uri, name: asset.name, mediaType, data, size: actualSize });
+      picked.push({ id: asset.id, uri: asset.uri, name: resolved.name, mediaType: resolved.mediaType, data, size: actualSize });
     }
     if (picked.length) setAttachments((current) => [...current, ...picked]);
   };

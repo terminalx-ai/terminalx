@@ -117,6 +117,8 @@ describe("no transport message reaches a screen (#983)", () => {
     expect(screenMessage(new Error("Open this conversation on your computer."), "fallback")).toBe("Open this conversation on your computer.");
     expect(screenMessage(new Error("Could not reach 192.0.2.4"), "fallback")).toBe("fallback");
     expect(screenMessage(new Error("ws://mac.local:6768 refused"), "fallback")).toBe("fallback");
+    expect(screenMessage(new Error("The resource could not be loaded because the App Transport Security policy requires the use of a secure connection."), "fallback")).toBe("fallback");
+    expect(connectionProblem(new Error("The resource could not be loaded because the App Transport Security policy requires the use of a secure connection."))).toBe("network");
     expect(screenMessage(new RelayOuterError(4408, "", false), "fallback")).toBe("fallback");
     expect(screenMessage("not an error", "fallback")).toBe("fallback");
   });
