@@ -3910,7 +3910,7 @@ impl SessionManager {
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
-        let mut next_queued: Option<(PendingMessage, u64, u64)> = None;
+        let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
         let retire_signed_out = {
@@ -4268,7 +4268,7 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev)| {
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)| {
             self.dispatch_structured_queued(
                 rt_arc,
                 session_id,
@@ -4276,6 +4276,7 @@ impl SessionManager {
                 next,
                 expected_turn_gen,
                 expected_stop_rev,
+                expected_lent_grant_id,
             )
             .err()
         });
@@ -5000,8 +5001,12 @@ impl SessionManager {
                 let weak_provider_states = Arc::downgrade(&manager.provider_states);
                 crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
                     move |provider: &str, grant_id: &str| {
+                        // First cancel and fence any in-flight writes on matching drivers
+                        // without removing them yet, then invalidate TabRuntimes (advancing
+                        // `stop_rev` and withdrawing queues), and finally stop/remove the
+                        // drivers so no queued dispatcher can relaunch before invalidation.
                         if let Some(sc) = weak_sc.upgrade() {
-                            sc.retire_lent_grant(provider, grant_id);
+                            sc.cancel_pending_writes_for_lent_grant(provider, grant_id);
                         }
                         if let Some(tabs) = weak_tabs.upgrade() {
                             let matched: Vec<Arc<Mutex<TabRuntime>>> = tabs
@@ -5181,6 +5186,9 @@ impl SessionManager {
                                     }
                                 }
                             }
+                        }
+                        if let Some(sc) = weak_sc.upgrade() {
+                            sc.retire_lent_grant(provider, grant_id);
                         }
                     },
                 ));
@@ -8593,6 +8601,10 @@ impl SessionManager {
                 rt.structured_callback_token = None;
                 rt.turn_local_owner_generation = None;
                 rt.portfolio_manager_prompts.clear();
+                // Cancel and fence any in-flight structured stdin writes BEFORE
+                // publishing Aborted or stopped status so an accepted prompt
+                // cannot still deliver after abort.
+                self.structured_chat.cancel_pending_writes(session_id, tab_id);
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
@@ -9706,9 +9718,17 @@ impl SessionManager {
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
-    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64, u64)> {
+    fn claim_next_structured_queued(
+        &self,
+        rt: &mut TabRuntime,
+    ) -> Option<(PendingMessage, u64, u64, Option<String>)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
+        }
+        if let Some(ref gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                return None;
+            }
         }
         let next = rt.queued.remove(0);
         let provider_session_id = match &rt.engine {
@@ -9729,16 +9749,18 @@ impl SessionManager {
         rt.open_turn();
         let expected_turn_gen = rt.turn_generation;
         let expected_stop_rev = rt.stop_rev;
+        let expected_lent_grant_id = rt.lent_grant_id.clone();
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some((next, expected_turn_gen, expected_stop_rev))
+        Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
     /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
     /// entry is missing and the tab exists in `index`, while fencing against
-    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)` and pinning
-    /// both cleanup and final delivery to the exact engine `instance_id`.
+    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)`, credential
+    /// boundary changes via `expected_lent_grant_id`, and pinning both cleanup
+    /// and final delivery to the exact engine `instance_id`.
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -9747,16 +9769,37 @@ impl SessionManager {
         next: PendingMessage,
         expected_turn_gen: u64,
         expected_stop_rev: u64,
+        expected_lent_grant_id: Option<String>,
     ) -> std::result::Result<(), String> {
-        // Fence against Stop that completed after `claim_next_structured_queued` released `rt`.
+        let lent_grant_expired = |harness: &str| {
+            expected_lent_grant_id
+                .as_deref()
+                .is_some_and(|gid| !crate::remote::auth_relay::is_lent_grant_active(harness, gid))
+        };
+        // Fence against Stop or lent-grant expiry/replacement after `claim_next_structured_queued`.
         {
-            let rt = rt_arc.lock().unwrap();
+            let mut rt = rt_arc.lock().unwrap();
             if rt.stopping
                 || rt.stop_rev != expected_stop_rev
                 || !rt.turn_open
                 || rt.turn_generation != expected_turn_gen
             {
                 return Ok(());
+            }
+            if rt.lent_grant_id != expected_lent_grant_id || lent_grant_expired(&rt.harness) {
+                let message = "Temporary lent credential expired or changed before queued prompt delivery.".to_string();
+                rt.portfolio_manager_prompts.remove(&next.seq);
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(message);
             }
         }
         // The turn it waited for is over, and a change asked for meanwhile is
@@ -9804,13 +9847,41 @@ impl SessionManager {
                                 return Err(message);
                             }
                         };
-                    // Re-check before spawning so a Stop during launch prep never starts a driver.
+                    // Re-check before spawning so a Stop or lent-grant expiry/change
+                    // during launch prep never starts a replacement driver across
+                    // credential boundaries.
+                    if lent_grant_id != expected_lent_grant_id
+                        || lent_grant_expired(&tab.harness)
+                    {
+                        let message = "Temporary lent credential expired or changed before queued prompt launch.".to_string();
+                        let mut rt = rt_arc.lock().unwrap();
+                        if rt.stopping
+                            || rt.stop_rev != expected_stop_rev
+                            || !rt.turn_open
+                            || rt.turn_generation != expected_turn_gen
+                        {
+                            return Ok(());
+                        }
+                        rt.portfolio_manager_prompts.remove(&next.seq);
+                        self.publish(
+                            &mut rt,
+                            Payload::PromptWithdrawn {
+                                prompt_seq: next.seq,
+                                unconfirmed: false,
+                            },
+                            None,
+                        );
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                        return Err(message);
+                    }
                     {
                         let rt = rt_arc.lock().unwrap();
                         if rt.stopping
                             || rt.stop_rev != expected_stop_rev
                             || !rt.turn_open
                             || rt.turn_generation != expected_turn_gen
+                            || rt.lent_grant_id != expected_lent_grant_id
                         {
                             return Ok(());
                         }
@@ -9832,11 +9903,26 @@ impl SessionManager {
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
-                            if rt.stopping
+                            let superseded = rt.stopping
                                 || rt.stop_rev != expected_stop_rev
                                 || !rt.turn_open
-                                || rt.turn_generation != expected_turn_gen
-                            {
+                                || rt.turn_generation != expected_turn_gen;
+                            let grant_changed = rt.lent_grant_id != expected_lent_grant_id
+                                || lent_grant_expired(&rt.harness);
+                            if superseded || grant_changed {
+                                if !superseded {
+                                    rt.portfolio_manager_prompts.remove(&next.seq);
+                                    self.publish(
+                                        &mut rt,
+                                        Payload::PromptWithdrawn {
+                                            prompt_seq: next.seq,
+                                            unconfirmed: false,
+                                        },
+                                        None,
+                                    );
+                                    rt.turn_open = false;
+                                    self.set_status(&mut rt, TabStatus::Idle);
+                                }
                                 // Only stop if THIS dispatcher created a brand-new instance
                                 // (never killing a replacement driver reused by `start_session`).
                                 drop(rt);
@@ -9847,7 +9933,13 @@ impl SessionManager {
                                         info.instance_id,
                                     );
                                 }
-                                return Ok(());
+                                if superseded {
+                                    return Ok(());
+                                }
+                                return Err(
+                                    "Temporary lent credential expired or changed before queued prompt delivery."
+                                        .to_string(),
+                                );
                             }
                             target_instance_id = Some(info.instance_id);
                             // Synchronize freshest persisted permission mode onto the newly
@@ -9966,6 +10058,21 @@ impl SessionManager {
             {
                 return Ok(());
             }
+            if rt.lent_grant_id != expected_lent_grant_id || lent_grant_expired(&rt.harness) {
+                let message = "Temporary lent credential expired or changed before queued prompt delivery.".to_string();
+                rt.portfolio_manager_prompts.remove(&next.seq);
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(message);
+            }
             rt.portfolio_manager_prompts.remove(&next.seq)
         };
         let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
@@ -10075,7 +10182,7 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -10083,6 +10190,7 @@ impl SessionManager {
                                 next,
                                 expected_turn_gen,
                                 expected_stop_rev,
+                                expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
@@ -10113,7 +10221,7 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -10121,6 +10229,7 @@ impl SessionManager {
                                 next,
                                 expected_turn_gen,
                                 expected_stop_rev,
+                                expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }

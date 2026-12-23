@@ -500,6 +500,31 @@ impl StructuredChatEngine {
         }
     }
 
+    /// Cancel any in-flight guarded stdin writes for all live sessions bound to
+    /// `(provider, grant_id)` and wait on the delivery-lock fence without removing
+    /// the session entries yet. Called before `TabRuntime` teardown so no driver
+    /// can deliver during retirement and no queued dispatcher can observe a removed
+    /// driver before `TabRuntime` advances `stop_rev`.
+    pub fn cancel_pending_writes_for_lent_grant(&self, provider: &str, grant_id: &str) {
+        let entries: Vec<Arc<StructuredSessionEntry>> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions
+                .values()
+                .filter(|entry| {
+                    entry
+                        .lent_grant
+                        .as_ref()
+                        .is_some_and(|(p, gid)| p == provider && gid == grant_id)
+                })
+                .cloned()
+                .collect()
+        };
+        for entry in entries {
+            Self::cancel_entry_pending_writes(&entry);
+        }
+        let _ = crate::store::workstreams::lock_portfolio_delivery();
+    }
+
     /// Immediately stop and remove ONLY structured sessions still bound to
     /// `(provider, grant_id)` (never clobbering replacement grants) and selectively
     /// retire any pooled Codex servers tagged with that grant.
