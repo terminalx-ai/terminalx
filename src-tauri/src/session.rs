@@ -18228,7 +18228,7 @@ impl SessionManager {
     /// The legacy writer retries a full PTY as before. V2 retries also
     /// recheck original authority and tab state before each physical Enter,
     /// releasing both locks while waiting for capacity.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn submit_collaboration_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         self.submit_guarded_prompt(runtime, permit, None, None, pane, sequences, watched, stopped)

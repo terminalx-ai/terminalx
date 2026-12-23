@@ -1910,7 +1910,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        index::save(&[entry.clone()]).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
         let sections = local_sections::edit(local_sections::SectionEdit::Create {
             name: "Translation waves".into(),
             emoji: None,

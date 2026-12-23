@@ -2984,7 +2984,7 @@ impl Terminals {
 
     /// One nonblocking physical attempt. A caller can hold its tab/mode
     /// guard here without holding it while the PTY waits for input capacity.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn try_write_for_process(&self, id: &str, pid: u32, data: &[u8]) -> Result<usize> {
         self.try_write_for_process_fenced(id, pid, data, || Ok(()))
     }

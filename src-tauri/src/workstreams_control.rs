@@ -764,7 +764,7 @@ mod tests {
         // 3. Archiving pm_sess refuses delivery and never brings the archived session back.
         crate::session_archive::set_archived(
             sink.as_ref(),
-            &[pm_sess.id.clone()],
+            std::slice::from_ref(&pm_sess.id),
             true,
             crate::session_archive::By::Person,
         )
@@ -882,7 +882,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             crate::session_archive::set_archived(
                 sink.as_ref(),
-                &[fifth_sess.id.clone()],
+                std::slice::from_ref(&fifth_sess.id),
                 true,
                 crate::session_archive::By::Person,
             )

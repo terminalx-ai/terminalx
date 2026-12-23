@@ -1755,23 +1755,6 @@ impl EphemeralGrantStore {
         active
     }
 
-    #[cfg(test)]
-    pub fn is_grant_active(&self, provider: RelayCli, grant_id: &str, now_ms: u64) -> bool {
-        let (active, retired) = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let retired = self.prune_expired_locked(&mut guard, now_ms);
-            let active = guard
-                .active
-                .get(&provider)
-                .is_some_and(|g| g.grant_id == grant_id && now_ms < g.expires_at);
-            (active, retired)
-        };
-        for (cli, gid) in retired {
-            notify_lent_grant_retired(cli.id(), &gid);
-        }
-        active
-    }
-
     /// Build a production `LaunchGrant` for an active, unexpired lent ephemeral grant
     /// ONLY when no explicit account override was requested (`requested_account.is_none()`),
     /// so explicit account assignments (`local` or named accounts) are never overridden.
