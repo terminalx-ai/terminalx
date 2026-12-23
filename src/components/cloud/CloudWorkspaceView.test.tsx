@@ -36,7 +36,7 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     options = {};
-    loadAddon() {}
+    loadAddon() {} attachCustomKeyEventHandler() {}
     open() {}
     write() {}
     focus() {}

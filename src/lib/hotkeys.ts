@@ -92,6 +92,15 @@ export function inTerminal(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest(".xterm, .terminal-host");
 }
 
+/**
+ * Off macOS, Ctrl+W typed in a docked terminal is the shell's: it deletes the word before the cursor. The dock lies
+ * beside a chat, so the app's Close Tab on the same keys would close that chat instead. A terminal that is a tab
+ * itself keeps Close Tab, and on macOS ⌘W is never a key the shell reads.
+ */
+function isDockedShellKey(e: KeyboardEvent, chord: string | null): boolean {
+  return !isMac && chord === "mod+w" && e.target instanceof Element && !!e.target.closest("[data-panel-dock]");
+}
+
 /** Escape belongs to an open surface before background tabs or reminders. A surface may exclude its own inline list. */
 export function hasEscapeOverlay(except?: Element | null): boolean {
   return openOverlays().some((element) => element !== except);
@@ -189,7 +198,7 @@ function install() {
       if (!chord && !physical) return;
       // The shell's keys are the terminal's, whatever is bound to them.
       const typedInTerminal = inTerminal(e.target);
-      if (typedInTerminal && ((chord && isTerminalReserved(chord)) || (physical && isTerminalReserved(physical)))) return;
+      if (typedInTerminal && ((chord && isTerminalReserved(chord)) || (physical && isTerminalReserved(physical)) || isDockedShellKey(e, chord))) return;
       const keymap = currentKeymap();
       for (let i = bindings.length - 1; i >= 0; i--) {
         const b = bindings[i];

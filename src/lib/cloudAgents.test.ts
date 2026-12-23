@@ -13,6 +13,7 @@ vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 import {
   applyLiveTab,
   applyLiveTabs,
+  dropCloudAgents,
   changeCloudFollowUp,
   changesFollowUps,
   FOLLOW_UPS_OLD_RUNTIME,
@@ -46,7 +47,7 @@ import {
   stopCloudAgent,
   POLL_MAX_MS,
 } from "./cloudAgents";
-import { getTabLog } from "./agentEvents";
+import { getTabLog, mergeTabEvents, subscribeTabLog } from "./agentEvents";
 import { getDraft, setDraft } from "./drafts";
 import { buildTranscript } from "./transcript";
 import { projectCloudSessions } from "./cloudDashboard";
@@ -282,6 +283,35 @@ describe("cloud agent tabs store", () => {
     await flushCloudAgentCache(scope);
     expect(backend.cache["t-1"].tab.hasMessages).toBe(true);
     expect(backend.cache["t-1"].events).toEqual(events);
+  });
+
+  it("keeps a closed tab's conversation while the chat that goes on from it shows it, and no longer than its session", async () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 1 }), tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    const said = [ev(1, { type: "user_message", text: "hi", queued: false })];
+    mergeTabEvents("s-1", "t-1", said);
+    const stop = subscribeTabLog("s-1", "t-1", () => {});
+    applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    expect(getCloudAgents(scope).tabs.map((tab) => tab.tabId)).toEqual(["t-2"]);
+    expect(getTabLog("s-1", "t-1").events).toEqual(said);
+    // The session itself is gone from here, so nothing of it stays, shown or not.
+    mergeTabEvents("s-1", "t-2", [ev(1, { type: "user_message", text: "more", queued: false }, "s-1", "t-2")]);
+    const other = subscribeTabLog("s-1", "t-2", () => {});
+    applyLiveTabs(scope, []);
+    expect(getTabLog("s-1", "t-2").events).toEqual([]);
+    expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    stop();
+    other();
+  });
+
+  it.each([["signing out", () => resetCloudAgents()], ["deleting the workspace", () => dropCloudAgents(scope)]])("%s clears a closed tab's conversation that is still on screen", (_, leave) => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 1 }), tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    mergeTabEvents("s-1", "t-1", [ev(1, { type: "user_message", text: "hi", queued: false })]);
+    const stop = subscribeTabLog("s-1", "t-1", () => {});
+    applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+    expect(getTabLog("s-1", "t-1").events).toHaveLength(1);
+    leave();
+    expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    stop();
   });
 
   it("opens a tab from the cache, then a newer checkpoint, and never reads a checkpoint once it streams live", async () => {

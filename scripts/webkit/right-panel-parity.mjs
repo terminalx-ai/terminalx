@@ -348,7 +348,11 @@ try {
     const hubStripMetrics = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="hub-action-list"]');
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
+      const dock = document.querySelector('[data-testid="panel-terminal"]');
+      const dockToggle = dock?.querySelector('button[aria-expanded]');
+      const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
       const listRect = list?.getBoundingClientRect();
+      const dockRect = dock?.getBoundingClientRect();
       const hasAllSections = [
         "hub-section-prs",
         "hub-section-subagents",
@@ -363,7 +367,9 @@ try {
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
         hasAllSections,
         nativeControls: hub ? hub.querySelectorAll('select, input[type="checkbox"]').length : 1,
-        noDock: !document.querySelector('[data-right-panel] [data-testid="panel-terminal"]'),
+        dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
+        dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
+        hasDockHide: !!dockHide,
       };
     });
     // Also verify narrow 300px Overview + bottom dock ("Device" tab unclipped inside tablist).
@@ -373,8 +379,18 @@ try {
     await page.waitForTimeout(80);
     const narrowOverview300 = await page.evaluate(() => {
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
+      const dock = document.querySelector('[data-testid="panel-terminal"]');
+      const hideBtn = dock?.querySelector('[data-testid="terminal-dock-hide"]');
+      const dockBox = dock?.getBoundingClientRect();
+      const hideBox = hideBtn?.getBoundingClientRect();
       return {
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
+        dockFits:
+          !!dockBox &&
+          !!hideBox &&
+          dock.scrollWidth <= dock.clientWidth + 1 &&
+          hideBox.right <= dockBox.right + 1 &&
+          hideBox.width > 0,
       };
     });
     await page.evaluate(() => {
@@ -616,8 +632,9 @@ try {
       document.documentElement.style.setProperty("--panel-w", "420px");
     });
 
-    // 12c. A local session's dock is in the terminal drawer under the chat, not at the foot of this panel.
-    const noDockInPanel = (await page.locator('[data-right-panel] [data-testid="panel-terminal"]').count()) === 0;
+    // 12c. Direct 1-click Hide bottom terminal dock button hides the dock cleanly.
+    await page.getByTestId("terminal-dock-hide").click();
+    const dockHiddenAfterClick = (await page.getByTestId("panel-terminal").count()) === 0;
 
     // 13. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
     const composer = page.locator("[data-composer-box]").first();
@@ -643,15 +660,18 @@ try {
     });
 
     failed += report(`right-panel-parity (${mode})`, {
-      "Vertical Overview Hub action list, live sections, and no dock at its foot":
+      "Vertical Overview Hub action list, live sections, 300px dock fit & Hide button":
         hubStripMetrics.listH > 0 &&
         !hubStripMetrics.listOverflow &&
         !hubStripMetrics.hubOverflow &&
         hubStripMetrics.hasAllSections &&
         hubStripMetrics.nativeControls === 0 &&
-        hubStripMetrics.noDock &&
+        hubStripMetrics.dockVisible &&
+        hubStripMetrics.dockCollapsed &&
+        hubStripMetrics.hasDockHide &&
         !narrowOverview300.hubOverflow &&
-        noDockInPanel,
+        narrowOverview300.dockFits &&
+        dockHiddenAfterClick,
       "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
         turnReviewMetrics.sidebarToggleCount === 1 &&
         turnReviewMetrics.toggleStateBeforeOpen === "closed" &&
@@ -713,7 +733,7 @@ try {
       turnReviewMetrics,
       railAt300,
       railDismissedByEscape,
-      noDockInPanel,
+      dockHiddenAfterClick,
       hubChangesText,
       changesTabText,
       fileRowMetrics,

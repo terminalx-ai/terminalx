@@ -1,18 +1,19 @@
 import { useMemo, useRef, useState } from "react";
 import { BotsSidebarSection, botSourceLabel } from "@/components/bots/BotsSidebarSection";
-import { LocalSidebarSections } from "./LocalSidebarSections";
+import { LocalSidebarSections, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { SquarePen } from "@/icons";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarQuickJump, useSidebarScrollRestore } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, sessionsUnderBots, useAutoPin, useMetaHeld, useSidebarQuickJump, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -36,6 +37,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const prefs = usePrefs();
   const { sidebarLayout, sidebarSort } = prefs;
   const byStatus = sidebarLayout === "status";
@@ -133,31 +135,37 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     [showLocal, showArchived, conversations],
   );
   const liveRowFacts = useSessionRowFacts(statusLocalSessions);
-  const quickJumpValue = useMemo(() => {
+  const { slots, list: sidebarList } = useMemo(() => {
     const slots = new Map<string, number>();
+    // Every session has its place in the list; only the rows on screen get a number.
+    const list = new Set<string>();
     if (showLocal && !showArchived) {
-      const push = (id: string) => {
-        if (slots.size >= 9 || slots.has(id)) return;
+      const push = (id: string, drawn = true) => {
+        list.add(id);
+        if (!drawn || slots.size >= 9 || slots.has(id)) return;
         slots.set(id, slots.size + 1);
       };
       // Numbered as drawn: a filter opens every group, and a folded one still shows the open session's row.
-      const pushStatusGroups = (items: readonly SessionEntry[], scope: string, foldsOnlyIdle = false) => {
+      const pushStatusGroups = (items: readonly SessionEntry[], scope: string, foldsOnlyIdle = false, drawn = true) => {
         for (const group of groupSessionsByStatus(items, liveRowFacts, sessionPipelines(pipelines))) {
           const open = filter.active || (foldsOnlyIdle && group.status !== "idle") || isFoldOpen(prefs.sidebarSections, `status:${scope}:${group.status}`, true);
-          for (const s of group.sessions) if (open || s.id === store.selectedSessionId) push(s.id);
+          for (const s of group.sessions) push(s.id, drawn && (open || s.id === store.selectedSessionId));
         }
       };
-      if (!byStatus && pinned.length > 0 && (!visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true))) {
-        for (const s of orderConversations(pinned, selectedRow, false, sidebarSort, order)) push(s.id);
+      if (!byStatus) {
+        for (const id of sessionsUnderBots(store.sessions, bots, sidebarSort, order)) list.add(id);
+        const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
+        for (const s of orderConversations(pinned, selectedRow, false, sidebarSort, order)) push(s.id, pinnedOpen);
       }
       for (const { section, items } of sectioned.sections) {
-        if (filter.active && items.length === 0) continue;
-        if (!filter.active && !isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true)) continue;
+        const sectionOpen = filter.active || isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true);
         const sectionItems = order.custom ? customSessionOrder(items, order) : items;
         if (byStatus) {
-          pushStatusGroups(sectionItems, `local-section:${section.id}`);
+          pushStatusGroups(sectionItems, `local-section:${section.id}`, false, sectionOpen);
         } else {
-          for (const s of sectionItems) push(s.id);
+          const { shown, folded } = sectionRows(section, sectionItems, { portfolioOn, filtered: filter.active });
+          for (const s of shown) push(s.id, sectionOpen);
+          for (const s of folded) push(s.id, false);
         }
       }
       if (byStatus) {
@@ -169,16 +177,15 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
           isFoldOpen(prefs.sidebarSections, "removed-workspaces:chats", false) ||
           filter.active ||
           removed.some((s) => s.id === store.selectedSessionId);
-        if (removed.length > 0 && removedOpen) {
-          for (const s of removed) push(s.id);
-        }
+        for (const s of removed) push(s.id, removedOpen);
       }
     }
-    return { held: metaHeld, slots };
+    return { slots, list: showLocal && !showArchived ? [...list] : null };
   }, [
     showLocal,
     showArchived,
-    metaHeld,
+    bots,
+    store.sessions,
     byStatus,
     pinned,
     visibility.showPinnedHeader,
@@ -187,6 +194,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     sidebarSort,
     order,
     sectioned.sections,
+    portfolioOn,
     filter.active,
     liveRowFacts,
     pipelines,
@@ -195,7 +203,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     removed,
     store.selectedSessionId,
   ]);
-  useSidebarQuickJump(quickJumpValue.slots);
+  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots }), [metaHeld, slots]);
+  useSidebarQuickJump(slots, sidebarList, folded);
 
   const openArchivedSubView = () => {
     if (filter.filter !== "all") setSidebarFilter("all");

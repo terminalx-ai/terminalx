@@ -11,14 +11,19 @@ const NO_STREAM: StreamBlock[] = [];
 /** How far back a chain of switches is followed. */
 const MAX_SWITCHES = 12;
 
+type SourceTab = Pick<TabEntry, "id" | "harness">;
+
 /**
  * The tab of this session a conversation was handed over from, when its first message is a handoff.
- * A handoff from another session, or to a tab already shown, is not followed.
+ * A handoff from another session, or to a tab already shown, is not followed. A tab closed since is no longer among
+ * the session's, but the handoff names it and its agent, which is all it takes to read it.
  */
-export function handoffSource(firstPrompt: string | undefined, sessionId: string, tabs: readonly TabEntry[], shown: ReadonlySet<string>): TabEntry | null {
+export function handoffSource(firstPrompt: string | undefined, sessionId: string, tabs: readonly TabEntry[], shown: ReadonlySet<string>): SourceTab | null {
   const parsed = firstPrompt ? parseContinuationPrompt(firstPrompt) : null;
   if (!parsed?.tabId || shown.has(parsed.tabId) || (parsed.sessionId !== null && parsed.sessionId !== sessionId)) return null;
-  return tabs.find((tab) => tab.id === parsed.tabId) ?? null;
+  const open = tabs.find((tab) => tab.id === parsed.tabId);
+  if (open) return open;
+  return parsed.sessionId && parsed.originalProvider ? { id: parsed.tabId, harness: parsed.originalProvider } : null;
 }
 
 interface Props {
@@ -76,7 +81,7 @@ export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabI
   );
 }
 
-function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { tab: TabEntry; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt" | "waitingFor">) {
+function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { tab: SourceTab; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt" | "waitingFor">) {
   const { cwd, webLinksOnly, remote = false, fileSourceKey, fileRoot, gitSourceKey, read } = rest;
   const log = useTabLogEvents(logSessionId, tab.id);
   useEffect(() => {

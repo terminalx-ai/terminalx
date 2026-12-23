@@ -225,8 +225,19 @@ async function pathPreview(facts: FileFacts): Promise<Pick<Attachment, "previewU
   return {};
 }
 
+/** Files handed to a tab whose view is not there yet to take them, and the views that are. */
+const carried = new Map<string, Attachment[]>();
+const takers = new Map<string, (items: Attachment[]) => void>();
+
+/** Puts files queued in one tab's composer into `tabId`'s, as a switch of agent does with what was typed. */
+function carryAttachments(tabId: string, items: Attachment[]) {
+  const take = takers.get(tabId);
+  if (take) take(items);
+  else carried.set(tabId, [...(carried.get(tabId) ?? []), ...items]);
+}
+
 /** A session tab owns its queue while the chat composer is unmounted in terminal view. */
-export function useAttachmentDraft(protectWindow = true) {
+export function useAttachmentDraft(protectWindow = true, tabId?: string) {
   const [attachments, setAttachmentState] = useState<Attachment[]>([]);
   const current = useRef(attachments);
   // Keep the preservation check and the count current even between an async
@@ -236,6 +247,16 @@ export function useAttachmentDraft(protectWindow = true) {
     setAttachmentState(current.current);
   }, []);
   const pendingInput = useRef(0);
+  // The queue files being read now were offered to, and the tab it has gone to since, if it has.
+  const queue = useRef<{ movedTo: string | null }>({ movedTo: null });
+  const moveTo = useCallback((to: string) => {
+    const files = current.current;
+    queue.current.movedTo = to;
+    queue.current = { movedTo: null };
+    if (!files.length) return;
+    setAttachments(() => []);
+    carryAttachments(to, files);
+  }, [setAttachments]);
   // Places taken by files admitted but still being read, so two offers close together cannot both fill the last places.
   const reading = useRef(0);
   const [notAdded, setNotAdded] = useState(0);
@@ -244,7 +265,20 @@ export function useAttachmentDraft(protectWindow = true) {
   useLayoutEffect(() => protectWindow ? registerWindowDraft(() =>
     current.current.some((a) => !a.refused) || aside.current > 0 || pendingInput.current > 0,
   ) : undefined, [protectWindow]);
-  return { attachments, current, setAttachments, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice };
+  useLayoutEffect(() => {
+    if (!tabId) return;
+    const take = (items: Attachment[]) => setAttachments((list) => [...list, ...items]);
+    takers.set(tabId, take);
+    const waiting = carried.get(tabId);
+    if (waiting) {
+      carried.delete(tabId);
+      take(waiting);
+    }
+    return () => {
+      if (takers.get(tabId) === take) takers.delete(tabId);
+    };
+  }, [setAttachments, tabId]);
+  return { attachments, current, setAttachments, queue, moveTo, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice };
 }
 
 export type AttachmentDraft = ReturnType<typeof useAttachmentDraft>;
@@ -302,11 +336,18 @@ export function useAttachments({
 }): Attachments {
   const imagesOnly = !anyFile;
   const localDraft = useAttachmentDraft(sharedDraft === undefined);
-  const { attachments, current, setAttachments, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice } = sharedDraft ?? localDraft;
-  const readInput = useCallback(async (read: () => Promise<void>) => {
+  const { attachments, current, setAttachments, queue, pendingInput, reading, aside, notAdded, setNotAdded, notice, setNotice } = sharedDraft ?? localDraft;
+  /** What a read queues, given once it is done: into this tab, or the one its queue moved to meanwhile. */
+  const readInput = useCallback(async (read: (put: (items: Attachment[]) => void) => Promise<void>) => {
+    const offeredTo = queue.current;
     pendingInput.current++;
-    try { await read(); } finally { pendingInput.current--; }
-  }, [pendingInput]);
+    try {
+      await read((items) => {
+        if (offeredTo.movedTo) carryAttachments(offeredTo.movedTo, items);
+        else setAttachments((list) => [...list, ...items]);
+      });
+    } finally { pendingInput.current--; }
+  }, [pendingInput, queue, setAttachments]);
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   // The drop target is registered once, so it reads the draft through a ref
@@ -340,7 +381,7 @@ export function useAttachments({
   }, [textareaRef]);
 
   /** Admit an offer by the rules, read what was admitted, and put every chip up in the order offered. */
-  const offer = useCallback(async (items: Candidate[], verb: OfferVerb) => {
+  const offer = useCallback(async (items: Candidate[], verb: OfferVerb, put: (items: Attachment[]) => void) => {
     if (!items.length) return;
     const queued = current.current.filter((a) => !a.refused).length + reading.current;
     const admission = admit(queued, items);
@@ -365,11 +406,11 @@ export function useAttachments({
       if (reason) added.push({ id: nextId(), name: item.name, refused: reason });
       else if (body) added.push({ id: nextId(), name: item.name, size: item.size, ...body });
     }
-    if (added.length) setAttachments((list) => [...list, ...added]);
-  }, [current, reading, setAttachments, setNotAdded]);
+    if (added.length) put(added);
+  }, [current, reading, setNotAdded]);
 
   // A cloud tab takes images and nothing else, capped at CLOUD_MAX_IMAGES immediately on attach.
-  const addCloudImages = useCallback(async (images: (Omit<Attachment, "id"> | null)[], skipped: string[]) => {
+  const addCloudImages = useCallback(async (images: (Omit<Attachment, "id"> | null)[], skipped: string[], put: (items: Attachment[]) => void) => {
     const valid = images.filter((a): a is Omit<Attachment, "id"> => !!a);
     const existing = current.current.filter((a) => !a.refused && !!a.image).length;
     const room = Math.max(0, CLOUD_MAX_IMAGES - existing);
@@ -378,7 +419,7 @@ export function useAttachments({
     for (const dropped of valid.slice(room)) {
       if (dropped.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(dropped.previewUrl);
     }
-    if (kept.length) setAttachments((list) => [...list, ...kept.map((a) => ({ ...a, id: nextId() }))]);
+    if (kept.length) put(kept.map((a) => ({ ...a, id: nextId() })));
     setNotAdded(overflow);
     if (overflow > 0) {
       const limitMsg = `At most ${CLOUD_MAX_IMAGES} images can be attached to one message.`;
@@ -386,14 +427,14 @@ export function useAttachments({
     } else {
       setNotice(skipped.length ? notAttached(skipped) : null);
     }
-  }, [current, setAttachments, setNotAdded, setNotice]);
+  }, [current, setNotAdded, setNotice]);
 
-  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[], fullTexts?: readonly (string | undefined)[]) => readInput(async () => {
+  const addFiles = useCallback((list: File[], verb: OfferVerb = "dropped", notes?: readonly (string | undefined)[], fullTexts?: readonly (string | undefined)[]) => readInput(async (put) => {
     if (disabledReason) {
       if (list.length) setNotice(disabledReason);
       return;
     }
-    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder, fullTexts?.[index])), verb);
+    if (!imagesOnly) return offer(list.map((f, index) => browserCandidate(f, notes?.[index], imageEncoder, fullTexts?.[index])), verb, put);
     const skipped: string[] = [];
     const images: Omit<Attachment, "id">[] = [];
     for (const f of list) {
@@ -416,10 +457,10 @@ export function useAttachments({
         ...(processed.reencoded ? { note: reencodedLabel(processed.reencoded) } : {}),
       });
     }
-    await addCloudImages(images, skipped);
+    await addCloudImages(images, skipped, put);
   }), [disabledReason, imagesOnly, offer, addCloudImages, readInput, imageEncoder, setNotice]);
 
-  const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async () => {
+  const addInputs = useCallback((list: FileInput[], notes?: readonly (string | undefined)[]) => readInput(async (put) => {
     if (disabledReason) {
       if (list.length) setNotice(disabledReason);
       return;
@@ -442,7 +483,7 @@ export function useAttachments({
           skipped.push(file.name);
         }
       }
-      await addCloudImages(images, skipped);
+      await addCloudImages(images, skipped, put);
       return;
     }
     await offer(list.map((file, index): Candidate => {
@@ -461,11 +502,11 @@ export function useAttachments({
           return { file, ...(notes?.[index] ? { note: notes[index] } : {}) };
         },
       };
-    }), "picked");
+    }), "picked", put);
   }), [disabledReason, imagesOnly, offer, addCloudImages, readInput, setNotice]);
 
   const addPaths = useCallback(
-    (paths: string[], verb: OfferVerb = "dropped") => readInput(async () => {
+    (paths: string[], verb: OfferVerb = "dropped") => readInput(async (put) => {
       if (disabledReason) {
         if (paths.length) setNotice(disabledReason);
         return;
@@ -478,7 +519,7 @@ export function useAttachments({
           if (img) images.push({ name: img.name, size: Math.floor((img.data.length * 3) / 4), image: { mediaType: img.mediaType, data: img.data, name: img.name }, previewUrl: `data:${img.mediaType};base64,${img.data}` });
           else skipped.push(baseName(path));
         }
-        await addCloudImages(images, skipped);
+        await addCloudImages(images, skipped, put);
       } else {
         let facts: FileFacts[];
         try {
@@ -508,7 +549,7 @@ export function useAttachments({
             new Error("The file could not be read or was removed before it could be attached."),
           );
         }
-        await offer(facts.filter((f) => !f.unreadable).map(pathCandidate), verb);
+        await offer(facts.filter((f) => !f.unreadable).map(pathCandidate), verb, put);
       }
       textareaRef.current?.focus();
     }),

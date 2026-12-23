@@ -429,19 +429,23 @@ it.each([
   expect(screen.getByRole("button", { name: "Disconnect Priya's iPhone" })).toBeTruthy();
 });
 
-it("shows phone access for a local session until its terminal drawer, which has the Device tab, is open", async () => {
+it("shows phone access for a local session unless one of its docks, which have the Device tab, is on screen", async () => {
   sessionStore.sessions = [{ id: "here", projectPath: "/repo", cwd: "/repo", title: "Here", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false, tabs: [] } as never];
   sessionStore.selectedSessionId = "here" as never;
   pairing.devices = [device({ connection: { transport: "relay", since: "2026-11-17T00:00:00Z" } })];
   try {
-    // The right panel has no Device tab, so its being open hides nothing.
-    act(() => setPrefs({ panelOpen: true, terminalDrawerOpen: false }));
+    // The right panel's dock can be hidden, and then its being open hides nothing here.
+    act(() => setPrefs({ panelOpen: true, panelTerminalDock: false, terminalDrawerOpen: false }));
     render(<AppShell />);
     expect(await screen.findByRole("button", { name: "Device · 1 connected phone" })).toBeTruthy();
     act(() => setPrefs({ terminalDrawerOpen: true }));
     expect(screen.queryByRole("button", { name: "Device · 1 connected phone" })).toBeNull();
-  } finally {
     act(() => setPrefs({ terminalDrawerOpen: false }));
+    expect(screen.getByRole("button", { name: "Device · 1 connected phone" })).toBeTruthy();
+    act(() => setPrefs({ panelTerminalDock: true }));
+    expect(screen.queryByRole("button", { name: "Device · 1 connected phone" })).toBeNull();
+  } finally {
+    act(() => setPrefs({ terminalDrawerOpen: false, panelTerminalDock: true }));
     sessionStore.sessions = [];
   }
 });

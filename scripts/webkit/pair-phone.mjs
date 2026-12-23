@@ -189,8 +189,7 @@ try {
       await deviceStatus.waitFor();
       await page.evaluate(() => window.__PW_STUB__.emit("status_bar_settings", { visible: false }));
       await page.locator("[data-status-bar]").waitFor({ state: "hidden" });
-      // Closed, the terminal drawer keeps its dock in the page, out of sight.
-      const panelHidden = !(await dock.isVisible());
+      const panelHidden = await dock.count() === 0;
       const statusAtBottomRight = await deviceStatus.evaluate((button) => {
         const box = button.getBoundingClientRect();
         return box.left > innerWidth / 2 && box.bottom > innerHeight - 24;
@@ -206,12 +205,16 @@ try {
       await page.evaluate(() => window.__PAIRING__.reconnect());
       await deviceStatus.waitFor();
 
-      // Live remote access is discoverable and can be ended from the terminal drawer.
+      // Live remote access is discoverable and can be ended from the folded dock.
+      await page.keyboard.press("Meta+E");
+      await page.locator("aside[data-right-panel]").waitFor();
       await showLegacyBottomDock(page);
       const deviceTab = dock.getByRole("tab", { name: "Device · 1", exact: true });
-      await deviceTab.waitFor();
+      const toggle = dock.getByRole("button", { name: "Show Device tab (1 connected phone)", exact: true });
+      await toggle.waitFor();
       await settle(page);
       const dockOnly = await deviceStatus.count() === 0;
+      const collapsed = (await toggle.getAttribute("aria-expanded")) === "false";
       const bannerGone = await page.getByTestId("phone-connected-bar").count() === 0;
       const placement = await deviceTab.evaluate((tab) => {
         const terminal = tab.previousElementSibling;
@@ -219,13 +222,13 @@ try {
         const box = tab.getBoundingClientRect();
         return {
           besideTerminal: terminal?.textContent.trim() === "Terminal" && terminal.getBoundingClientRect().right <= box.left,
-          inDrawer: !!tab.closest('[data-testid="terminal-drawer"][data-state="open"]'),
+          lowerRight: box.left > innerWidth / 2 && box.top > innerHeight / 2,
           fits: box.top >= row.top && box.bottom <= row.bottom && box.right <= Math.min(row.right, innerWidth),
           unselected: tab.getAttribute("aria-selected") === "false",
         };
       });
       await snap("device-collapsed");
-      await deviceTab.click();
+      await toggle.click();
       const devicePanel = dock.getByRole("tabpanel", { name: /^Device/ });
       const disconnect = devicePanel.getByRole("button", { name: "Disconnect Paresh’s iPhone" });
       await disconnect.waitFor();
@@ -234,10 +237,10 @@ try {
       await disconnect.click();
       await devicePanel.getByText("No devices connected", { exact: true }).waitFor();
       failed += report(`${name}, Device dock`, {
-        "Device is immediately after Terminal in the drawer and fits its tab row": placement.besideTerminal && placement.inDrawer && placement.fits,
-        "a connection leaves the tab unselected": placement.unselected,
+        "Device is immediately after Terminal in the lower-right dock and fits its tab row": placement.besideTerminal && placement.lowerRight && placement.fits,
+        "a connection leaves the tab unselected and the dock collapsed": placement.unselected && collapsed,
         "there is no floating connection banner": bannerGone,
-        "the tab opens Device and the panel explains remote access": explainsAccess,
+        "the collapsed toggle opens Device and the panel explains remote access": explainsAccess,
         "the Device tab takes over from the lower-right Device button": dockOnly,
         "Disconnect clears the tab count and keeps the phone paired": await dock.getByRole("tab", { name: "Device", exact: true }).count() === 1 &&
           await page.evaluate(async () => (await window.__PW_STUB__.answers.pairing_status()).devices.some((device) => device.id === "phone-1" && !device.connection)),

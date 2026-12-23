@@ -51,7 +51,7 @@ function twoAgents() {
     prepare_continuation: ({ sessionId, tabId }) => ({ sessionId, tabId, title: "Project scripts", provider: "claude", providerSessionId: null, cwd: "/repos/sample", sourceActive: false, transcriptPath: "/repos/sample/transcript.jsonl", fullUnavailableReason: null, lastPrompt: said[0].text, lastUpdate: said[2].text, partialCapture: null }),
     add_tab: log("add_tab", ({ tab: made }) => ({ ...tab("tab-" + window.__calls.length, made.harness, made.model), title: null })),
     remove_tab: log("remove_tab", () => null),
-    send_message: log("send_message", () => ({ events: [], inInput: false })),
+    send_message: log("send_message", ({ sessionId, tabId, text }) => ({ events: [{ id: "sent-" + tabId, seq: 1, sessionId, tabId, harness: "claude", ts: at, payload: { type: "user_message", text, queued: false } }], inInput: false })),
     set_active_tab: null,
     ensure_tab_started: null,
   });
@@ -65,6 +65,8 @@ try {
   for (const colorScheme of ["light", "dark"]) {
     const extra = `(() => {
       window.__PW_STUB__.answers.load_tab_events = ({ tabId }) => {
+        // The chat it was handed over from is gone, as the backend says of a tab it no longer keeps.
+        if (tabId === "source") throw new Error("tab not found");
         const payloads = [
           { type: "user_message", text: ${JSON.stringify(handoff)}, queued: false },
           { type: "turn_started" },
@@ -156,6 +158,21 @@ try {
       "switching sends nothing": sentBefore === 0,
       "the first message carries the history": sent.includes("Continue work from the prior TerminalX conversation") && sent.includes("/repos/sample/transcript.jsonl") && sent.endsWith("Now add a test for it"),
     }, { ...shown, sent: sent.slice(0, 120) });
+
+    // The first agent's chat is closed, and then the session changes: a turn, a title and a status all send this.
+    await again.keyboard.press("Meta+Shift+BracketLeft");
+    await again.waitForTimeout(400);
+    await again.keyboard.press("Meta+KeyW");
+    await again.waitForFunction(() => window.__calls.some((call) => call.cmd === "remove_tab" && call.args.tabId === "first"));
+    await again.evaluate(() => {
+      const { answers, emit } = window.__PW_STUB__;
+      const { tabId } = window.__calls.find((call) => call.cmd === "send_message").args;
+      const [session] = answers.list_sessions;
+      emit("session_updated", { ...session, activeTab: tabId, tabs: [{ ...session.tabs[0], id: tabId }] });
+    });
+    await again.waitForTimeout(400);
+    const closed = await again.evaluate(() => [...document.querySelectorAll("[data-chat-scroller]")].find((el) => el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === "visible")?.innerText ?? "");
+    failed += report(`chat-old-agent-closed ${colorScheme}`, { "the earlier conversation stays once its own chat is closed": closed.includes("They are described in docs/scripts.md") }, { closed: closed.slice(0, 200) });
     await again.close();
 
     for (const loading of [false, true]) {
@@ -188,6 +205,15 @@ try {
         "the new agent's answer follows it": after.indexOf("I have the history") > after.indexOf("chunk 3 of 3"),
         "one line says the agent changed": (after.match(/Switched from Claude/g) ?? []).length === 1,
       }, { before: before.slice(0, 200), after: after.slice(0, 400), asked: asked.map(({ method, tabId, agent }) => ({ method, tabId, agent })) });
+      if (!loading) {
+        await vm.keyboard.press("Meta+Shift+BracketLeft");
+        await vm.waitForTimeout(400);
+        await vm.keyboard.press("Meta+KeyW");
+        await vm.waitForFunction(() => window.__PW_RUNTIME__.asked.some((call) => call.method === "session.close"));
+        await vm.waitForTimeout(600);
+        const closed = await chat();
+        failed += report(`${name}-old-agent-closed ${colorScheme}`, { "the earlier conversation stays once its own chat is closed": closed.includes("chunk 3 of 3") && closed.includes("I have the history") }, { closed: closed.slice(0, 300) });
+      }
       await vm.close();
     }
   }

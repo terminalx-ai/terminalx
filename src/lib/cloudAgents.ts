@@ -3,7 +3,7 @@ import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity } from "@/lib/agentEvents";
+import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity, tabLogShown } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
@@ -91,6 +91,8 @@ interface Store {
   /** The account the store was made for: its cache is read and written for it alone. */
   account: string;
   tabs: Map<string, CloudAgentTab>;
+  /** Closed tabs whose conversation a chat of the same session still shows above its own, with that session. */
+  continued: Map<string, string>;
   outbox: OutboxEntry[];
   loaded: boolean;
   liveListed: boolean;
@@ -181,6 +183,7 @@ function store(scope: CloudAgentScope): Store {
       scope,
       account,
       tabs: new Map(),
+      continued: new Map(),
       outbox: [],
       loaded: false,
       liveListed: false,
@@ -233,6 +236,13 @@ export function getCloudAgents(scope: CloudAgentScope): CloudAgentsSnapshot {
   return store(scope).snapshot;
 }
 
+/** Every conversation of this store, a closed one still shown included. */
+function dropLogs(s: Store) {
+  for (const tab of s.tabs.values()) if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
+  for (const [tabId, sessionId] of s.continued) dropTabLog(sessionId, tabId);
+  s.continued.clear();
+}
+
 /**
  * Forget every workspace's tabs, their unsent drafts and polling (sign-out,
  * another user signing in, tests). Saves still queued are dropped, not
@@ -243,7 +253,7 @@ export function resetCloudAgents() {
   for (const s of stores.values()) {
     if (s.poll) clearTimeout(s.poll);
     for (const timer of s.saves.values()) clearTimeout(timer);
-    for (const tab of s.tabs.values()) if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
+    dropLogs(s);
   }
   stores.clear();
   caughtUp.clear();
@@ -264,7 +274,7 @@ export function dropCloudAgents(scope: CloudAgentScope): number {
   if (s.poll) clearTimeout(s.poll);
   for (const timer of s.saves.values()) clearTimeout(timer);
   s.saves.clear();
-  for (const tab of s.tabs.values()) if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
+  dropLogs(s);
   const count = s.tabs.size;
   stores.delete(k);
   const ids = new Set(s.tabs.keys());
@@ -804,6 +814,7 @@ export function applyLiveTabs(scope: CloudAgentScope, tabs: AgentTabInfo[]) {
     if (seen.has(tabId)) continue;
     forgetTab(s, tab);
   }
+  dropEndedConversations(s);
   s.loaded = true;
   s.liveListed = true;
   publish(s);
@@ -814,9 +825,23 @@ function forgetTab(s: Store, tab: CloudAgentTab) {
   const pending = s.saves.get(tab.tabId);
   if (pending) clearTimeout(pending);
   s.saves.delete(tab.tabId);
-  if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
+  const { sessionId } = tab.info;
+  if (sessionId && tabLogShown(sessionId, tab.tabId)) s.continued.set(tab.tabId, sessionId);
+  else if (sessionId) dropTabLog(sessionId, tab.tabId);
   if (!isDevScope(s.scope)) void queueCacheMutation(s, tab.tabId,
     (owner) => mutateCache(s, owner, tab.tabId, null)).catch(() => undefined);
+}
+
+/** A closed tab's conversation is kept for the chat that goes on from it, so it goes once its session has no tab here. */
+function dropEndedConversations(s: Store) {
+  const sessions = new Set([...s.tabs.values()].map((tab) => tab.info.sessionId));
+  for (const [tabId, sessionId] of [...s.continued]) {
+    if (!s.tabs.has(tabId)) {
+      if (sessions.has(sessionId)) continue;
+      dropTabLog(sessionId, tabId);
+    }
+    s.continued.delete(tabId);
+  }
 }
 
 export async function syncLiveTabs(scope: CloudAgentScope, client: WorkspaceRpcClient) {
@@ -1246,6 +1271,7 @@ export async function closeCloudAgentTab(scope: CloudAgentScope, tabId: string, 
   if (!tab) return;
   if (tab.info.sessionId) await client.closeAgentTab(tab.info.sessionId, tabId, true);
   forgetTab(s, tab);
+  dropEndedConversations(s);
   publish(s);
 }
 

@@ -705,6 +705,16 @@ describe("status grouping shortcuts and last-response descending order", () => {
       ["idle-oldest-reply", `${mod}4`],
     ]);
 
+    // Next and Previous session go down the list as grouped, into a folded group too, and around its ends.
+    const { stepVisibleSession } = await import("@/lib/sessionNavigation");
+    const steps = (direction: 1 | -1, count: number) => Array.from({ length: count }, () => {
+      act(() => stepVisibleSession(direction));
+      return store.getSessionStore().selectedSessionId;
+    });
+    expect(steps(1, 5)).toEqual(["idle-newest-reply", "idle-mid-reply", "idle-oldest-reply", "run-new", "run-old"]);
+    expect(steps(-1, 3)).toEqual(["run-new", "idle-oldest-reply", "idle-mid-reply"]);
+    act(() => store.selectSession("run-old"));
+
     // Group By None numbers them as that list draws them: active sessions, then idle ones, each by last response.
     act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
     expect(rowBadges()).toEqual([
@@ -718,6 +728,10 @@ describe("status grouping shortcuts and last-response descending order", () => {
     fireEvent.click(screen.getByRole("button", { name: "Idle 3" }));
     expect(rowBadges().map(([, badge]) => badge)).toEqual([`${mod}1`, `${mod}2`]);
     fireEvent.click(screen.getByRole("button", { name: "Idle 3" }));
+
+    act(() => store.selectSession("run-new"));
+    expect(steps(1, 5)).toEqual(["run-old", "idle-newest-reply", "idle-mid-reply", "idle-oldest-reply", "run-new"]);
+    act(() => store.selectSession("run-old"));
 
     // Mod+3 now jumps to idle-newest-reply.
     act(() => { fireEvent.keyDown(window, { key: "3", code: "Digit3", metaKey: isMac, ctrlKey: !isMac }); });

@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { TerminalMoveButton } from "./TerminalMoveButton";
+import { TerminalMenu } from "./TerminalMenu";
 import { TERMINAL_KEYS, TerminalTools, useTerminalKey } from "./TerminalTools";
 import { Eraser, SquareTerminal as TerminalIcon } from "@/icons";
 import { shortPath } from "@/lib/paths";
@@ -18,8 +19,7 @@ import { acknowledgeTerminalResize, coordinateTerminalResize, isOutputResize, re
 import { TerminalBufferCleanup } from "@/lib/terminalBufferCleanup";
 import { terminalColorHex } from "@/lib/terminalColor";
 import { createTerminalLinkHandler } from "@/lib/terminalLinks";
-import { confirmInApp } from "@/lib/confirm";
-import { formatTerminalPastePreview, sanitizeTerminalPaste } from "@/lib/terminalDrop";
+import { attachTerminalClipboard } from "@/lib/terminalClipboard";
 import { hideWebgl, recoverWebgl, showWebgl } from "@/lib/terminalWebgl";
 import { onAppResume } from "@/lib/appResume";
 import { subscribeAppZoom } from "@/lib/appZoom";
@@ -199,37 +199,10 @@ export function createTerminal(mode: "dark" | "light"): TerminalInstance {
   followTerminalTypography(term, fit);
   term.open(el);
   el.querySelector(".xterm-viewport")?.classList.add("scrollbar-thin");
-  let disposed = false;
-  const onPaste = (event: ClipboardEvent) => {
-    const raw = event.clipboardData?.getData("text/plain");
-    if (!raw) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    const prepared = sanitizeTerminalPaste(raw, term.modes.bracketedPasteMode);
-    if (!prepared.text) return;
-    if (prepared.multiLine) {
-      const note = prepared.strippedControls
-        ? "Control characters were removed for safety.\n\n"
-        : "";
-      void confirmInApp({
-        title: `Paste ${prepared.lines} lines into terminal?`,
-        body: `${note}${formatTerminalPastePreview(prepared.text)}`,
-        action: "Paste",
-        cancel: "Cancel",
-      }).then((confirmed) => {
-        if (!confirmed || disposed) return;
-        term.paste(prepared.text);
-        term.focus();
-      });
-      return;
-    }
-    term.paste(prepared.text);
-  };
-  el.addEventListener("paste", onPaste, true);
+  const detachClipboard = attachTerminalClipboard(term, el);
   const origDispose = term.dispose.bind(term);
   term.dispose = () => {
-    disposed = true;
-    el.removeEventListener("paste", onPaste, true);
+    detachClipboard();
     origDispose();
   };
   return { el, term, fit };
@@ -540,7 +513,9 @@ export function TerminalView({
       <EnvironmentNotice id={id} active={visible && !create} />
       {!create && <LocalTerminalLinks id={id} active={shown} />}
       {/* Clipped: until it is fitted again, a grid taller than its new box must not scroll the view and hide the rows above it. */}
-      <div ref={host} className="terminal-host min-h-0 w-full flex-1 overflow-hidden px-2.5 pt-1.5 scrollbar-thin" />
+      <TerminalMenu id={id} onClear={shell ? clear : undefined}>
+        <div ref={host} className="terminal-host min-h-0 w-full flex-1 overflow-hidden px-2.5 pt-1.5 scrollbar-thin" />
+      </TerminalMenu>
       <TerminalDropHint drop={drop} />
     </div>
   );

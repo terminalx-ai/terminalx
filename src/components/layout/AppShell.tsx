@@ -522,8 +522,8 @@ export function AppShell() {
   // "New session" from a session: a dialog over it, which goes back to it when closed.
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
-  // The terminal drawer has the Device tab; a bot's chat has no drawer.
-  const localDockVisible = prefs.terminalDrawerOpen && !botView && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  // Both of a session's docks have the Device tab: the drawer's, and the right panel's unless it is hidden there.
+  const localDockVisible = (prefs.terminalDrawerOpen || (prefs.panelOpen && prefs.panelTerminalDock !== false)) && !botView && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
   // Keep the full-screen New Session composer clean on entry: its right panel uses local state so entering
   // New Session never inherits `prefs.panelOpen` from active sessions, while toggling still works locally.
   const newSessionScreen = !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && !opening && store.view === "new";

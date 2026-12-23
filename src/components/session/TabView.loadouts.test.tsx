@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@/types/session";
 import { mouseClick } from "@/test/press";
@@ -41,7 +41,10 @@ import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoado
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { continuationPrompt } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
+import { useRef } from "react";
+import { useAttachmentDraft, useAttachments } from "@/components/chat/useImageAttachments";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -792,11 +795,15 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       ["that could not be read", { historyRead: false, hasMessages: true }, "connection lost"],
       ["whose saved copy came without its messages", { historyRead: true, hasMessages: true }, null],
     ])("continues a VM chat %s instead of replacing its tab", async (_, tab, error) => {
+      setDraft("remote-tab-2", "");
+      setDraft(session.tabs[0].id, "One more thing");
       const { addSessionTab, open } = remoteTab(tab, error);
       await pickCodex();
       await waitFor(() => expect(open).toHaveBeenCalledOnce());
       expect(open.mock.calls[0][0]).toMatchObject({ agent: "codex" });
       expect(open.mock.calls[0][0].prompt).toContain("/w/t.jsonl");
+      await waitFor(() => expect(getDraft("remote-tab-2")).toBe("One more thing"));
+      expect(getDraft(session.tabs[0].id)).toBe("");
       expect(addSessionTab).not.toHaveBeenCalled();
     });
 
@@ -809,6 +816,69 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       await waitFor(() => expect(addSessionTab).toHaveBeenCalledOnce());
       expect(open).not.toHaveBeenCalled();
     });
+  });
+
+  describe("what is typed and attached but not sent", () => {
+    beforeEach(() => {
+      resetPendingHandoffs();
+      setPrefs({ favourites: [], favouritesMigrated: true });
+      addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
+      addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
+      vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:preview"), revokeObjectURL: vi.fn() }));
+    });
+    const said = (events: number) => Array.from({ length: events }, () => ({ id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", payload: { type: "user_message", text: "Hello there", queued: false } }));
+    const cards = (tab: number) => [...screen.getByTestId(`view-${tab}`).querySelectorAll("*")].filter((node) => /shot\.png/.test(node.getAttribute("aria-label") ?? "") || node.textContent === "shot.png").length;
+
+    it.each([["a chat with history", 1], ["an empty chat", 0]])("goes with the reader from %s to the agent they switch to", async (_, events) => {
+      setDraft("tab-codex", "");
+      historyInvoke({ load_tab_events: (args) => (args?.tabId === "tab-codex" ? [] : said(events)), add_tab: newCodexTab, remove_tab: () => null });
+      function Both({ next }: { next: boolean }) {
+        return <TooltipProvider>
+          <div data-testid="view-1"><TabView session={session} tab={session.tabs[0]} active={!next} /></div>
+          {next && <div data-testid="view-2"><TabView session={session} tab={newCodexTab()} active /></div>}
+        </TooltipProvider>;
+      }
+      const view = render(<Both next={false} />);
+      if (events) await screen.findByText("Hello there");
+      const composer = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-composer]");
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+      await act(async () => { fireEvent.paste(composer.querySelector("textarea") ?? composer, { clipboardData: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], types: ["Files"], getData: () => "" } }); });
+      await waitFor(() => expect(cards(1)).toBeGreaterThan(0));
+      act(() => { setDraft(session.tabs[0].id, "Also update the readme"); });
+
+      fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+      await waitFor(() => expect(getDraft("tab-codex")).toBe("Also update the readme"));
+      expect(getDraft(session.tabs[0].id)).toBe("");
+      view.rerender(<Both next />);
+      await waitFor(() => expect(cards(2)).toBeGreaterThan(0));
+      expect(cards(1)).toBe(0);
+    });
+  });
+
+  it("takes a file still being read along to the agent switched to", async () => {
+    const { result } = renderHook(() => {
+      const from = useAttachmentDraft(false, "from-tab");
+      const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+      return { from, to: useAttachmentDraft(false, "to-tab"), inputs: useAttachments({ sharedDraft: from, textareaRef, draft: "", onDraftChange: () => {} }) };
+    });
+    let adding!: Promise<unknown>;
+    act(() => { adding = Promise.resolve(result.current.inputs.addInputs([{ name: "late.txt", data: "aGk=", mediaType: "text/plain" }])); result.current.from.moveTo("to-tab"); });
+    await act(async () => { await adding; });
+    expect(result.current.to.attachments.map((item) => item.name)).toEqual(["late.txt"]);
+    expect(result.current.from.attachments).toEqual([]);
+  });
+
+  it("keeps showing the earlier chat after its tab is closed", async () => {
+    resetPendingHandoffs();
+    const earlier = { ...session.tabs[0], id: "closed-tab" };
+    historyInvoke({ load_tab_events: (args) => args?.tabId === "closed-tab" ? [{ id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: "closed-tab", harness: "claude", payload: { type: "user_message", text: "Where are the scripts?", queued: false } }] : [] });
+    holdHandoff(session.tabs[0].id, continuationPrompt({ sessionId: session.id, tabId: earlier.id, title: "Work", cwd: "/workspace", provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/t.jsonl", fullUnavailableReason: null, lastPrompt: "Where are the scripts?", lastUpdate: null, partialCapture: null } as never, "full"));
+    render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+    await screen.findByText("Where are the scripts?");
   });
 
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {

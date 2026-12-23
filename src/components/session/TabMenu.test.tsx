@@ -38,6 +38,10 @@ vi.mock("@/components/ui/menu", () => {
   );
   const Pass = ({ children }: { children: ReactNode }) => <>{children}</>;
   return {
+    ContextMenu: Pass,
+    ContextMenuTrigger: Pass,
+    ContextMenuContent: Pass,
+    MenuKbd: () => null,
     ContextMenuItem: Item,
     ContextMenuCheckboxItem: ({ children, checked, onCheckedChange, disabled }: { children: ReactNode; checked?: boolean; onCheckedChange?: (on: boolean) => void; disabled?: boolean }) => (
       <div role="menuitemcheckbox" aria-checked={!!checked} aria-disabled={disabled || undefined} onClick={() => !disabled && onCheckedChange?.(!checked)}>{children}</div>

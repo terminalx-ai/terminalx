@@ -97,6 +97,29 @@ describe("sessions on paired machines (PRO-346)", () => {
     expect(sessions.getSessionStore().selectedSessionId).toBeNull();
   });
 
+  it("steps down the sidebar's own list, then the machine sessions, from the row a folded session or a worker belongs to", async () => {
+    const { navigation, sessions } = await boot(true);
+    const local = (id: string, day: number, parent?: string) => sessions.upsertSession({ id, projectPath: "/x", cwd: "/x", title: id, created: `2026-10-0${day}`, modified: `2026-10-0${day}`, archived: false, pinned: false, worktreeRemoved: false, tabs: [], ...(parent ? { parent: { sessionId: parent } } : {}) } as never);
+    local("first", 1); local("second", 9); local("third", 5); local("reviewer", 8); local("worker", 7, "second");
+    const owner = Symbol("test-sidebar");
+    navigation.setActiveSidebarList(owner, ["first", "second", "third"], new Map([["reviewer", "first"]]));
+    const from = (id: string, direction: 1 | -1 = 1) => {
+      sessions.selectSession(id);
+      navigation.stepVisibleSession(direction);
+      return sessions.getSessionStore().selectedSessionId;
+    };
+    try {
+      expect(from("first")).toBe("second");
+      expect(from("second")).toBe("third");
+      expect(from("third")).toBe(key("waits"));
+      expect(from("first", -1)).toBe(key("idle"));
+      expect(from("reviewer")).toBe("second");
+      expect(from("worker")).toBe("third");
+    } finally {
+      navigation.setActiveSidebarList(owner, null);
+    }
+  });
+
   it("uses active sidebar quick-jump slots strictly and returns null for out-of-range slots", async () => {
     const { navigation, sessions } = await boot(true);
     const owner = Symbol("test-sidebar");

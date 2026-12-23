@@ -6,7 +6,7 @@ import { botChatTitle } from "@/components/bots/BotChatRow";
 import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
-import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
+import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
@@ -49,7 +49,7 @@ import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
-import { listedUnderBot, type BotSessionSource } from "@/lib/botChats";
+import { actingBotOf, listedUnderBot, type BotSessionSource } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { hasEscapeOverlay, registerHotkey, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -86,7 +86,7 @@ import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import type { Project, TabEntry, Workspace } from "@/types/session";
 import type { SessionEntry } from "@/types/session";
 import { isFoldOpen, useFold } from "./useFold";
-import { setActiveSidebarQuickJumpSlots } from "@/lib/sessionNavigation";
+import { setActiveSidebarList, setActiveSidebarQuickJumpSlots } from "@/lib/sessionNavigation";
 import { LeadGlyph, LeadHoverCard, LeadTrailing, QueuedPieceRow, RunFamiliesContext, StarterMark, TryMark, WorkerMark, WorkerTier, leadsRun, useLeadFamily, useLeadSummary, useWorkerPiece, type RunFamilies } from "./RunRows";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
@@ -402,6 +402,11 @@ export const QuickJumpContext = createContext<{ held: boolean; slots: ReadonlyMa
   slots: new Map(),
 });
 
+/** The sessions listed under their bots rather than in the list, bot by bot, each bot's in the list's order. */
+export function sessionsUnderBots(sessions: readonly SessionEntry[], bots: readonly { id: string }[], sort: Parameters<typeof orderConversations>[3], order: Parameters<typeof orderConversations>[4]): string[] {
+  return bots.flatMap((bot) => orderConversations(sessions.filter((session) => !session.archived && actingBotOf(session) === bot.id), null, false, sort, order).map((session) => session.id));
+}
+
 /** Tracks whether the primary command modifier (Meta on macOS, Control elsewhere) is currently held. */
 export function useMetaHeld(): boolean {
   const [held, setHeld] = useState(false);
@@ -431,9 +436,10 @@ export function useMetaHeld(): boolean {
 /**
  * Bind Cmd+1..9 (Ctrl+1..9 off macOS) to switch directly to the visible sidebar
  * session assigned to that quick-jump slot. Respects open modal overlays and any
- * explicit user shortcut override bound to `mod+<n>`.
+ * explicit user shortcut override bound to `mod+<n>`. `list` is every session of the sidebar from top to bottom, which
+ * Next and Previous session follow; null while it shows something else. `rows`: the row a session folded into another has.
  */
-export function useSidebarQuickJump(slots: ReadonlyMap<string, number>): void {
+export function useSidebarQuickJump(slots: ReadonlyMap<string, number>, list: readonly string[] | null, rows: ReadonlyMap<string, string>): void {
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
   const ownerRef = useRef<symbol | null>(null);
@@ -442,8 +448,14 @@ export function useSidebarQuickJump(slots: ReadonlyMap<string, number>): void {
     setActiveSidebarQuickJumpSlots(ownerRef.current!, slots);
   }, [slots]);
   useEffect(() => {
+    setActiveSidebarList(ownerRef.current!, list, rows);
+  }, [list, rows]);
+  useEffect(() => {
     const owner = ownerRef.current!;
-    return () => setActiveSidebarQuickJumpSlots(owner, null);
+    return () => {
+      setActiveSidebarQuickJumpSlots(owner, null);
+      setActiveSidebarList(owner, null);
+    };
   }, []);
   useEffect(() => {
     const disposers: Array<() => void> = [];
@@ -713,7 +725,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const unpinned = useMemo(() => (pinned.length ? listed.filter((session) => !session.pinned || session.archived) : listed), [listed, pinned]);
   const sectionedSessions = useMemo(() => groupLocalSessions(unpinned, localSections), [unpinned, localSections]);
   // Where a project nests the sessions others started (orchestration), a quick chat goes to its parent's project too.
-  const nestChildren = useExperimentalSettings()?.orchestratorRuns === true;
+  const experimental = useExperimentalSettings();
+  const nestChildren = experimental?.orchestratorRuns === true;
+  const portfolioOn = experimental?.portfolio === true;
   const { groups: rawGroups, chats } = useMemo(
     () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, false, sidebarSort, order, nestChildren),
     [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, sidebarSort, order, nestChildren],
@@ -762,71 +776,84 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     })),
     [sectionedSessions.sections, store.selectedSessionId, sidebarSort, order],
   );
-  const quickJumpSlots = useMemo(() => {
+  const { slots: quickJumpSlots, list: sidebarList } = useMemo(() => {
     const slots = new Map<string, number>();
-    if (!showLocal || showArchived) return slots;
-    const push = (id: string) => {
-      if (slots.size >= 9 || slots.has(id)) return;
+    if (!showLocal || showArchived) return { slots, list: null };
+    // Every session has its place in the list; only the rows on screen get a number.
+    const list = new Set<string>();
+    const push = (id: string, drawn = true) => {
+      list.add(id);
+      if (!drawn || slots.size >= 9 || slots.has(id)) return;
       slots.set(id, slots.size + 1);
     };
-    if (pinned.length > 0 && (!visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true))) {
-      for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id);
-    }
+    for (const id of sessionsUnderBots(store.sessions, bots, sidebarSort, order)) list.add(id);
+    const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
+    for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id, pinnedOpen);
     for (const { section, items } of sectionedGroups) {
-      if (filter.active && items.length === 0) continue;
-      if (!filter.active && !isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true)) continue;
-      for (const s of items) push(s.id);
+      const open = filter.active || isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true);
+      const { shown, folded } = sectionRows(section, items, { portfolioOn, filtered: filter.active });
+      for (const s of shown) push(s.id, open);
+      for (const s of folded) push(s.id, false);
     }
     const projectsHeading = sectioned || hasSections || groupBy === "environment";
     const projectsOpen = !projectsHeading || isFoldOpen(prefs.sidebarSections, "list:projects", true);
     const projectFiltered = filter.active || hasViewFilter;
     const tabbedBranch = branchSessionsAsTabs(prefs);
     const asTabs = tabbedBranch && !picking;
-    if (projectsOpen) {
-      for (const group of groups) {
-        const projectKey = canon(group.path);
-        const groupOpen = projectFiltered || isFoldOpen(prefs.sidebarSections, `project:${projectKey}`, true);
-        if (!groupOpen) continue;
-        const workspaces = store.workspaces[group.path] ?? [];
-        const nested = nestChildren ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} };
-        const live = projectBranchRows(group, nested.top, workspaces).filter((entry) => !entry.key.startsWith("removed:"));
-        const selectedInOverflow = live
-          .slice(PROJECT_VISIBLE_LIMIT)
-          .some((entry) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId)));
-        const collapsedOverflow = !projectFiltered && !expandedProjectRows.has(projectKey) && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
-        const shown = collapsedOverflow ? live.slice(0, PROJECT_VISIBLE_LIMIT) : live;
-        for (const { key, branch, sessions } of shown) {
-          if (key.startsWith("quick:")) {
-            push(sessions[0].id);
-          } else if (sessions.length === 1 || asTabs) {
-            const tabbed = sessions.filter((s) => s.tabs.length > 0);
-            const bare = sessions.filter((s) => !s.tabs.length);
-            if (!bare.length || sessions.length === 1) {
-              push((sessions.find((s) => s.id === store.selectedSessionId) ?? sessions[0]).id);
-            } else {
-              if (tabbed.length > 0) push((tabbed.find((s) => s.id === store.selectedSessionId) ?? tabbed[0]).id);
-              for (const s of bare) push(s.id);
-            }
+    for (const group of groups) {
+      const projectKey = canon(group.path);
+      const groupOpen = projectsOpen && (projectFiltered || isFoldOpen(prefs.sidebarSections, `project:${projectKey}`, true));
+      const workspaces = store.workspaces[group.path] ?? [];
+      const nested: ReturnType<typeof nestWorkers> = nestChildren ? nestWorkers(group.sessions, runs) : { top: group.sessions, workersOf: {} };
+      // A session's place in the list, with the workers drawn under it, whether or not its row has a number.
+      const place = (sessions: readonly SessionEntry[]) => {
+        for (const s of sessions) {
+          if (list.has(s.id)) continue;
+          list.add(s.id);
+          place(nested.workersOf[s.id] ?? []);
+        }
+      };
+      const branchRows = projectBranchRows(group, nested.top, workspaces);
+      const live = branchRows.filter((entry) => !entry.key.startsWith("removed:"));
+      const selectedInOverflow = live
+        .slice(PROJECT_VISIBLE_LIMIT)
+        .some((entry) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId)));
+      const collapsedOverflow = !projectFiltered && !expandedProjectRows.has(projectKey) && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
+      for (const [index, { key, branch, sessions }] of live.entries()) {
+        place(sessions);
+        if (!groupOpen || (collapsedOverflow && index >= PROJECT_VISIBLE_LIMIT)) continue;
+        if (key.startsWith("quick:")) {
+          push(sessions[0].id);
+        } else if (sessions.length === 1 || asTabs) {
+          const tabbed = sessions.filter((s) => s.tabs.length > 0);
+          const bare = sessions.filter((s) => !s.tabs.length);
+          if (!bare.length || sessions.length === 1) {
+            push((sessions.find((s) => s.id === store.selectedSessionId) ?? sessions[0]).id);
           } else {
-            const foldKey = key.startsWith("branch:") ? branch : key;
-            const holdsSelected = sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
-            const branchOpen =
-              isFoldOpen(prefs.sidebarSections, `branch:${projectKey}:${foldKey}`, false) ||
-              holdsSelected ||
-              projectFiltered ||
-              (tabbedBranch && picking);
-            if (branchOpen) {
-              for (const s of sessions) push(s.id);
-            }
+            if (tabbed.length > 0) push((tabbed.find((s) => s.id === store.selectedSessionId) ?? tabbed[0]).id);
+            for (const s of bare) push(s.id);
+          }
+        } else {
+          const foldKey = key.startsWith("branch:") ? branch : key;
+          const holdsSelected = sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
+          const branchOpen =
+            isFoldOpen(prefs.sidebarSections, `branch:${projectKey}:${foldKey}`, false) ||
+            holdsSelected ||
+            projectFiltered ||
+            (tabbedBranch && picking);
+          if (branchOpen) {
+            for (const s of sessions) push(s.id);
           }
         }
       }
+      for (const { key, sessions } of branchRows) if (key.startsWith("removed:")) place(sessions);
     }
-    if (chats.length > 0 && isFoldOpen(prefs.sidebarSections, "list:chats", true)) {
-      for (const s of chats) push(s.id);
-    }
-    return slots;
+    const chatsOpen = isFoldOpen(prefs.sidebarSections, "list:chats", true);
+    for (const s of chats) push(s.id, chatsOpen);
+    return { slots, list: [...list] };
   }, [
+    bots,
+    store.sessions,
     showLocal,
     showArchived,
     pinned,
@@ -837,6 +864,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     sidebarSort,
     order,
     sectionedGroups,
+    portfolioOn,
     filter.active,
     hasViewFilter,
     sectioned,
@@ -850,7 +878,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     expandedRowsVersion,
   ]);
   const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: quickJumpSlots }), [metaHeld, quickJumpSlots]);
-  useSidebarQuickJump(quickJumpSlots);
+  useSidebarQuickJump(quickJumpSlots, sidebarList, reviewers);
   const run = (action: () => Promise<unknown>) => () => {
     action().then(() => setError(null), (cause) => setError(errorMessage(cause)));
   };

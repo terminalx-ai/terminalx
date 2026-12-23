@@ -44,7 +44,8 @@ describe("the conversation before a switch", () => {
   it("follows a handoff back to the tab it came from in this session only", () => {
     expect(handoffSource(handoffFrom("claude-tab", "claude"), SESSION, tabs, new Set(["antigravity-tab"]))?.id).toBe("claude-tab");
     expect(handoffSource("List three primes", SESSION, tabs, new Set())).toBeNull();
-    expect(handoffSource(handoffFrom("missing-tab", "claude"), SESSION, tabs, new Set())).toBeNull();
+    // Its tab was closed since: the handoff says which chat it was, and which agent's.
+    expect(handoffSource(handoffFrom("closed-tab", "codex"), SESSION, tabs, new Set())).toEqual({ id: "closed-tab", harness: "codex" });
     // Another session's conversation, or one already shown, is not drawn again here.
     expect(handoffSource(handoffFrom("claude-tab", "claude").replace(`"workspaceId": "${SESSION}"`, '"workspaceId": "elsewhere"'), SESSION, tabs, new Set())).toBeNull();
     expect(handoffSource(handoffFrom("claude-tab", "claude"), SESSION, tabs, new Set(["claude-tab"]))).toBeNull();
@@ -91,6 +92,31 @@ describe("the conversation before a switch", () => {
     expect(earlier.querySelector("img[src*='/home/vm']")).toBeNull();
     unmount();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the earlier chats in place, without a gap, when their tabs are closed", async () => {
+    mocks.events = {
+      "claude-tab": turn("claude-tab", "claude", "List three primes below 20.", "2, 3, 5"),
+      "antigravity-tab": turn("antigravity-tab", "antigravity", handoffFrom("claude-tab", "claude"), "Picked up: the sum is 10."),
+    };
+    const chat = (open: TabEntry[]) => <EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={open} currentTabId="current-tab" firstPrompt={handoffFrom("antigravity-tab", "antigravity")} cwd="/work" />;
+    const { rerender } = render(chat(tabs));
+    const answer = await screen.findByText("2, 3, 5");
+    for (const open of [[claude, current], [current]]) {
+      rerender(chat(open));
+      // The very same turns: drawn again, the chat would lose the reader's place.
+      expect(screen.getByText("2, 3, 5")).toBe(answer);
+      expect(screen.getByTestId("earlier-conversation").textContent).toContain("Picked up: the sum is 10.");
+    }
+  });
+
+  it("draws only the line naming the agent when the closed chat can no longer be read", async () => {
+    mocks.events = {};
+    mocks.invoke.mockImplementationOnce(async () => { throw new Error("tab not found"); });
+    render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={[current]} currentTabId="current-tab" firstPrompt={handoffFrom("gone-tab", "claude")} waitingFor={{ agent: "codex" }} cwd="/work" />);
+    expect((await screen.findByTestId("switch-waiting")).textContent).toContain("Switched from Claude to Codex");
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events", expect.objectContaining({ tabId: "gone-tab" })));
+    expect(screen.queryAllByRole("button", { name: "Copy answer" })).toHaveLength(0);
   });
 
   it("draws nothing when the conversation did not come from a switch in this session", () => {

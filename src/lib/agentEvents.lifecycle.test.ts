@@ -32,6 +32,33 @@ it("drops closed local tab and session transcripts, and ignores their late event
   expect(events.getTabLog("s1", "t2").version).toBe(0);
 });
 
+it("keeps a closed tab's transcript while a chat that goes on from it still shows it", async () => {
+  const events = await import("./agentEvents");
+  await events.subscribeAgentEvents();
+  events.setTabStatus("s1", "t1", "idle");
+  const stop = events.subscribeTabLog("s1", "t1", () => {});
+  mocks.sessions[0].tabs = [{ id: "t2" }];
+  // Closed, then anything else changes in the session: a turn, a new title, a status.
+  for (let i = 0; i < 3; i++) mocks.handlers.get("session_updated")!({ payload: mocks.sessions[0] });
+  expect(events.getTabLog("s1", "t1").version).toBeGreaterThan(0);
+  stop();
+  mocks.handlers.get("session_updated")!({ payload: mocks.sessions[0] });
+  expect(events.getTabLog("s1", "t1").version).toBe(0);
+});
+
+it("does not empty a closed tab's transcript when it is read again, even one that was reset", async () => {
+  const events = await import("./agentEvents");
+  mocks.sessions = [{ id: "s1", tabs: [{ id: "t1", resetLogId: "reset-1" } as { id: string }, { id: "t2" }] }];
+  const said = { id: "e1", sessionId: "s1", tabId: "t1", harness: "claude", seq: 1, ts: "now", payload: { type: "assistant_text" as const, text: "kept" } };
+  mocks.loadEvents.mockResolvedValue([said]);
+  await events.loadTab("s1", "t1");
+  mocks.sessions = [{ id: "s1", tabs: [{ id: "t2" }] }];
+  const reading = events.loadTab("s1", "t1");
+  expect(events.getTabLog("s1", "t1").events).toEqual([said]);
+  await reading;
+  expect(events.getTabLog("s1", "t1").events).toEqual([said]);
+});
+
 it("does not resurrect a transcript whose history finishes loading after it closed", async () => {
   const events = await import("./agentEvents");
   let finish!: (value: unknown[]) => void;
