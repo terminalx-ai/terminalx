@@ -6,7 +6,7 @@ import { botChatTitle } from "@/components/bots/BotChatRow";
 import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
-import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
+import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
@@ -725,7 +725,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const unpinned = useMemo(() => (pinned.length ? listed.filter((session) => !session.pinned || session.archived) : listed), [listed, pinned]);
   const sectionedSessions = useMemo(() => groupLocalSessions(unpinned, localSections), [unpinned, localSections]);
   // Where a project nests the sessions others started (orchestration), a quick chat goes to its parent's project too.
-  const nestChildren = useExperimentalSettings()?.orchestratorRuns === true;
+  const experimental = useExperimentalSettings();
+  const nestChildren = experimental?.orchestratorRuns === true;
+  const portfolioOn = experimental?.portfolio === true;
   const { groups: rawGroups, chats } = useMemo(
     () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, false, sidebarSort, order, nestChildren),
     [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, sidebarSort, order, nestChildren],
@@ -789,7 +791,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id, pinnedOpen);
     for (const { section, items } of sectionedGroups) {
       const open = filter.active || isFoldOpen(prefs.sidebarSections, `local-section:${section.id}`, true);
-      for (const s of items) push(s.id, open);
+      const { shown, folded } = sectionRows(section, items, { portfolioOn, filtered: filter.active });
+      for (const s of shown) push(s.id, open);
+      for (const s of folded) push(s.id, false);
     }
     const projectsHeading = sectioned || hasSections || groupBy === "environment";
     const projectsOpen = !projectsHeading || isFoldOpen(prefs.sidebarSections, "list:projects", true);
@@ -860,6 +864,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     sidebarSort,
     order,
     sectionedGroups,
+    portfolioOn,
     filter.active,
     hasViewFilter,
     sectioned,

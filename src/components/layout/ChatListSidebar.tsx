@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { BotsSidebarSection, botSourceLabel } from "@/components/bots/BotsSidebarSection";
-import { LocalSidebarSections } from "./LocalSidebarSections";
+import { LocalSidebarSections, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { SquarePen } from "@/icons";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/lib/issuePipeline";
@@ -36,6 +37,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const prefs = usePrefs();
   const { sidebarLayout, sidebarSort } = prefs;
   const byStatus = sidebarLayout === "status";
@@ -161,7 +163,9 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         if (byStatus) {
           pushStatusGroups(sectionItems, `local-section:${section.id}`, false, sectionOpen);
         } else {
-          for (const s of sectionItems) push(s.id, sectionOpen);
+          const { shown, folded } = sectionRows(section, sectionItems, { portfolioOn, filtered: filter.active });
+          for (const s of shown) push(s.id, sectionOpen);
+          for (const s of folded) push(s.id, false);
         }
       }
       if (byStatus) {
@@ -190,6 +194,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     sidebarSort,
     order,
     sectioned.sections,
+    portfolioOn,
     filter.active,
     liveRowFacts,
     pipelines,
