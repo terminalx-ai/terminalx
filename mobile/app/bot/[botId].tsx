@@ -373,6 +373,7 @@ export function BotDetailView({
   );
 
   const embedsLiveChat = Boolean(isEmbedded && value && activeChat && host && params.compose !== "1");
+  const isCompactFoldable = isEmbedded && split.formFactor === "foldable";
 
   return (
     <KeyboardAvoidingView
@@ -385,16 +386,17 @@ export function BotDetailView({
       {/* Slim Persistent Header (SuperDesign 45.07) */}
       <View
         testID="bot-detail-header"
-        style={[styles.header, { borderBottomColor: palette.border }]}
+        style={[styles.header, isCompactFoldable && styles.headerCompact, { borderBottomColor: palette.border }]}
       >
         {isEmbedded ? (
           split.onToggleSidebar ? (
             <GlassIconButton
               testID="split-sidebar-toggle"
               label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              size={isCompactFoldable ? 36 : 40}
               icon={split.sidebarCollapsed
-                ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
-                : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+                ? <PanelLeftOpen size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />
+                : <PanelLeftClose size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />}
               onPress={split.onToggleSidebar}
             />
           ) : null
@@ -405,7 +407,7 @@ export function BotDetailView({
             onPress={() => router.back()}
           />
         )}
-        {bot ? <BotAvatar bot={bot} size={34} dot={botStatusDot} /> : null}
+        {bot ? <BotAvatar bot={bot} size={isCompactFoldable ? 30 : 34} dot={botStatusDot} /> : null}
         <View style={styles.titles}>
           <Text
             accessibilityRole="header"
@@ -413,7 +415,7 @@ export function BotDetailView({
             style={[styles.nameLine, { color: palette.ink }]}
           >
             {name}
-            {bot?.roleTitle ? (
+            {bot?.roleTitle && !isCompactFoldable ? (
               <Text style={[styles.roleInline, { color: palette.muted }]}>
                 {` · ${bot.roleTitle}`}
               </Text>
@@ -443,6 +445,7 @@ export function BotDetailView({
           <GlassIconButton
             testID="bot-pause"
             label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`}
+            size={isCompactFoldable ? 36 : 40}
             disabled={switching || !connected}
             icon={
               bot.paused ? (
@@ -463,6 +466,7 @@ export function BotDetailView({
             onPress={() => openInspector(inspectorTab)}
             style={({ pressed }) => [
               styles.inspectorBtn,
+              isCompactFoldable && styles.inspectorBtnCompact,
               {
                 backgroundColor: inspectorOpen ? palette.accent : palette.raised,
                 borderColor: inspectorOpen ? palette.accent : palette.border,
@@ -475,14 +479,16 @@ export function BotDetailView({
               color={inspectorOpen ? palette.accentInk : palette.ink}
               strokeWidth={2}
             />
-            <Text
-              style={[
-                styles.inspectorBtnText,
-                { color: inspectorOpen ? palette.accentInk : palette.ink },
-              ]}
-            >
-              Inspector
-            </Text>
+            {!isCompactFoldable ? (
+              <Text
+                style={[
+                  styles.inspectorBtnText,
+                  { color: inspectorOpen ? palette.accentInk : palette.ink },
+                ]}
+              >
+                Inspector
+              </Text>
+            ) : null}
             {inspectorBadgeCount > 0 && !inspectorOpen ? (
               <View
                 testID="bot-inspector-badge"
@@ -501,7 +507,7 @@ export function BotDetailView({
       {embedsLiveChat && value && activeChat && host ? (
         <View testID="bot-embedded-live-chat" style={styles.embeddedChatRoot}>
           {value.bot.paused || asking.length > 0 || chats.length > 1 || openSuggestionsCount > 0 ? (
-            <View style={[styles.embeddedChatTopStrip, { borderBottomColor: palette.border }]}>
+            <View style={[styles.embeddedChatTopStrip, isCompactFoldable && styles.embeddedChatTopStripCompact, { borderBottomColor: palette.border }]}>
               {value.bot.paused ? (
                 <Card style={styles.paused}>
                   <Text style={[styles.pausedText, { color: palette.ink }]}>
@@ -1062,6 +1068,7 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   embeddedChatRoot: { flex: 1, minHeight: 0 },
   embeddedChatTopStrip: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  embeddedChatTopStripCompact: { paddingHorizontal: 12, paddingVertical: 6, gap: 6 },
   embeddedChatBody: { flex: 1, minHeight: 0 },
   header: {
     flexDirection: "row",
@@ -1071,6 +1078,12 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerCompact: {
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingTop: 4,
+    paddingBottom: 7,
   },
   titles: { flex: 1, gap: 2 },
   nameLine: { fontSize: 16, fontWeight: "700" },
@@ -1091,6 +1104,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  inspectorBtnCompact: {
+    minWidth: 36,
+    paddingHorizontal: 10,
+    justifyContent: "center",
   },
   inspectorBtnText: { fontSize: 13, fontWeight: "600" },
   inspectorBadge: {

@@ -233,6 +233,7 @@ function AutomationsListScreen() {
       : `${hostName} offline`
     : `${hostName} · Connected · ${state.canDriveLocal ? "Driver" : "Viewer"}`;
 
+  const compactScope = layout.isSplit || layout.width < 430;
   const infoColors = toneColors(palette, "info");
   const dangerColors = toneColors(palette, "danger");
   const accentColors = toneColors(palette, "accent");
@@ -398,7 +399,7 @@ function AutomationsListScreen() {
                   : orgCount;
             const showOfflinePill = option.key === "local" && state.localOffline;
             const displayLabel =
-              layout.isSplit && option.key === "organization" ? "Org" : option.label;
+              compactScope && option.key === "organization" ? "Org" : option.label;
             return (
               <Pressable
                 key={option.key}
@@ -409,7 +410,7 @@ function AutomationsListScreen() {
                 onPress={() => setScope(option.key)}
                 style={[
                   styles.segmentButton,
-                  layout.isSplit && styles.segmentButtonCompact,
+                  compactScope && styles.segmentButtonCompact,
                   active
                     ? {
                         backgroundColor: palette.card,
@@ -419,9 +420,9 @@ function AutomationsListScreen() {
                     : null,
                 ]}
               >
-                {!layout.isSplit && option.key === "local" ? (
+                {!compactScope && option.key === "local" ? (
                   <Laptop size={13} color={active ? palette.accent : palette.muted} />
-                ) : !layout.isSplit && option.key === "organization" ? (
+                ) : !compactScope && option.key === "organization" ? (
                   <Cloud size={13} color={active ? palette.accent : palette.muted} />
                 ) : null}
                 <Text
@@ -696,15 +697,21 @@ function AutomationsListScreen() {
         {!state.loading || state.automations.length > 0 ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.muted }]}>
+              <Text numberOfLines={1} style={[styles.sectionTitle, { color: palette.muted }]}>
                 {scope === "organization"
-                  ? `ORGANIZATION SCHEDULES · ${state.automations.length}`
+                  ? layout.isSplit
+                    ? `ORG SCHEDULES · ${state.automations.length}`
+                    : `ORGANIZATION SCHEDULES · ${state.automations.length}`
                   : scope === "local"
-                    ? `LOCAL AUTOMATIONS · ${state.automations.length}`
-                    : `SCHEDULED & EVENT JOBS · ${state.automations.length}`}
+                    ? layout.isSplit
+                      ? `LOCAL · ${state.automations.length}`
+                      : `LOCAL AUTOMATIONS · ${state.automations.length}`
+                    : layout.isSplit
+                      ? `JOBS · ${state.automations.length}`
+                      : `SCHEDULED & EVENT JOBS · ${state.automations.length}`}
               </Text>
               {state.automations.length > 0 ? (
-                <Text style={[styles.sectionMeta, { color: palette.muted }]}>
+                <Text numberOfLines={1} style={[styles.sectionMeta, { color: palette.muted }]}>
                   {enabledVisibleCount} enabled
                 </Text>
               ) : null}
@@ -1041,14 +1048,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
     paddingHorizontal: 4,
   },
   sectionTitle: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 12,
     fontWeight: "600",
     letterSpacing: 0.7,
   },
   sectionMeta: {
+    flexShrink: 0,
     fontSize: 12,
   },
   list: {

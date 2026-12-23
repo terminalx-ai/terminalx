@@ -488,23 +488,27 @@ export function SessionDetailView({
         />
       </>
     ) : null}
-    {hideHeader && (terminalOffered || workspaceClient) ? (
-      <View
+    {hideHeader && (terminalOffered || workspaceClient || hasArtifacts || hasHostAdmin || hasPreviewsSnapshots) ? (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
         testID="embedded-session-tools"
         style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          paddingHorizontal: 14,
-          paddingVertical: 6,
+          flexGrow: 0,
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderBottomColor: palette.border,
           backgroundColor: palette.page,
         }}
+        contentContainerStyle={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 12,
+          paddingVertical: 5,
+        }}
       >
         {terminalOffered ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <>
             <Pressable
               testID="embedded-mode-chat"
               accessibilityRole="tab"
@@ -543,8 +547,8 @@ export function SessionDetailView({
             >
               <Text style={{ fontSize: 12, fontWeight: terminal ? "600" : "500", color: terminal ? palette.ink : palette.muted }}>Terminal</Text>
             </Pressable>
-          </View>
-        ) : <View />}
+          </>
+        ) : null}
         {workspaceClient ? (
           <Pressable
             testID="embedded-open-changes"
@@ -563,7 +567,60 @@ export function SessionDetailView({
             <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Changes</Text>
           </Pressable>
         ) : null}
-      </View>
+        {hasArtifacts ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Artifacts"
+            onPress={() => {
+              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId } });
+            }}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Artifacts</Text>
+          </Pressable>
+        ) : null}
+        {hasHostAdmin ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Run actions and setup"
+            onPress={() => setRunActionsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Actions</Text>
+          </Pressable>
+        ) : null}
+        {hasPreviewsSnapshots ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previews and snapshots"
+            onPress={() => setPreviewsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Previews</Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
     ) : null}
     <SessionChangesModal
       visible={changesOpen}
@@ -578,7 +635,7 @@ export function SessionDetailView({
       activeTabId={tabId}
       onClose={() => setChangesOpen(false)}
     />
-    {hasArtifacts || hasHostAdmin || hasPreviewsSnapshots ? (
+    {!hideHeader && (hasArtifacts || hasHostAdmin || hasPreviewsSnapshots) ? (
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
         {hasArtifacts ? (
           <Pressable
