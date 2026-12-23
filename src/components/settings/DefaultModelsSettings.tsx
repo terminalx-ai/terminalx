@@ -334,12 +334,14 @@ export function DefaultModelsSettings() {
                 />
               ))
             )}
-            <div className="flex items-center gap-3 px-4 py-3">
-              {org && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              {org ? (
                 <label className="flex items-center gap-2 text-xs text-foreground">
                   <Switch aria-label={`Share with ${org.name}`} checked={!!shared} disabled={shareBusy || shared === null || !hasShareableSlots} onCheckedChange={(on) => void toggleShare(on)} />
                   Share with {org.name}
                 </label>
+              ) : (
+                <span className="text-xs text-muted-foreground">Share pinned favourites with a link</span>
               )}
               <Button className="ml-auto rounded-full" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
             </div>

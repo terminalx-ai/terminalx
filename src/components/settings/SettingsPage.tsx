@@ -299,7 +299,7 @@ const projectNavClass = (selected: boolean) => cn(
 );
 
 const subTabClass = (active: boolean) => cn(
-  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
     ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -703,7 +703,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     (activePrimarySpec.dedicated ? offeredSubSections.length > 0 : offeredSubSections.length > 1)
   );
   const showingProjectPages = !dedicated && section === "repositories" && !!project;
-  const showStickySubTabs = showSubTabs && !showingProjectPages;
+  const showStickySubTabs = showSubTabs;
+  const stickySubTabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showStickySubTabs) return;
+    const activeTab = stickySubTabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeTab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [showStickySubTabs, primaryTab, section, dedicated]);
   const mountedSectionForSearch = dedicated ? null : section;
   const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
@@ -1119,13 +1125,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
             {showStickySubTabs && (
-              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background">
+              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background px-5 min-[720px]:px-[3.25rem]">
                 <div
+                  ref={stickySubTabsRef}
                   role="tablist"
                   aria-label={`${activePrimarySpec.label} sections`}
                   className={cn(
-                    "mx-auto flex w-full flex-wrap items-center gap-1 px-5 py-3 min-[720px]:px-10 min-[720px]:pr-12",
-                    !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
+                    "mx-auto flex w-full flex-nowrap items-center gap-0.5 overflow-x-auto scrollbar-none py-3",
+                    !dedicated && section === "stats" ? "max-w-[53rem]" : "max-w-[39rem]",
                   )}
                 >
                   {activePrimarySpec.dedicated && (
@@ -1319,8 +1326,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   )}
 
                   {showingProjectPages && project && (
-                    <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
-                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-wrap items-center gap-1">
+                    <div className="mb-5 border-b border-hairline pb-3">
+                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-nowrap items-center gap-1 overflow-x-auto scrollbar-none">
                         {projectPages(project).map((entry) => {
                           const Icon = entry.icon;
                           const current = entry.page === page;
@@ -1338,29 +1345,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           );
                         })}
                       </div>
-                      {offeredSubSections.some((key) => key !== "repositories") && (
-                        <div
-                          role="tablist"
-                          aria-label={`${activePrimarySpec.label} sections`}
-                          className="flex flex-wrap items-center gap-1"
-                        >
-                          {offeredSubSections.filter((key) => key !== "repositories").map((key) => {
-                            const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
-                            return (
-                              <button
-                                key={key}
-                                type="button"
-                                role="tab"
-                                aria-selected={false}
-                                onClick={() => choose(key)}
-                                className={subTabClass(false)}
-                              >
-                                <span>{label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </div>
                   )}
 
