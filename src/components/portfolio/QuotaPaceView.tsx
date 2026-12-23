@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AlertCircle, ArrowDown, ArrowUp, Gauge, RefreshCw, Sparkles } from "@/icons";
 import { cn } from "@/lib/cn";
 import {
@@ -211,7 +212,7 @@ export function QuotaPaceView({
             aria-label="Refresh pace report"
             className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
           >
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw className="size-3.5" />}
           </button>
         </div>
       </header>
