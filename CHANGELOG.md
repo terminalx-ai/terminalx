@@ -1,5 +1,13 @@
 # TerminalX changelog
 
+## 0.2.79
+
+- Portfolio Control Room & Quota Pace Engine: added the experimental Phase 6 Portfolio Control Room, Compact Workstream Sidebar, Structured Reports, and Live Quota Pace Engine (off by default) (#2092).
+- Automation CLI/MCP & Computer Use: added automation CLI and MCP commands and enabled computer use targeting TerminalX windows (#2088).
+- Agent turns & Autopilot reliability: stopped timing out live agents that go silent while working while cleanly completing quiet reopened ACP turns (#2087); tightened `Asker` `note_sent` ordering, stale PR-head stop clearing, and pushed-notice state checks (#2089); and unwrapped Claude Code `pasted_content` tags in `Asker::submitted` for pipeline turns (#2093).
+- Desktop UX polish: made the Session Overview menu more compact and anchored it to the right edge so it stays clear of messages (#2090), and removed the proactive long-session composer warning banner (#2091).
+- Mobile & CI hygiene: fixed iOS ATS error leaks, image MIME mismatches, and duplicate mobile error cards (#2094); bumped mobile to `0.1.14` (build `18`); and resolved main Vitest guard checks and the Linux `ureq_closed_socket` test flake (#2095).
+
 ## 0.2.78
 
 - Autopilot automatic CI fixing: added opt-in automatic CI check fixing in Autopilot with per-project and per-run switches, per-job failed log collection, guarded single-commit pushes, protected-file and moved-test checks, diff previews before approval, and unified failure phrasing across engine and UI (#2069, #2070, #2072, #2073, #2074, #2081, #2083, #2086).
