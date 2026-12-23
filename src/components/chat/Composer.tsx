@@ -2494,7 +2494,8 @@ export function Composer({
             />
           )}
 
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div aria-hidden className="min-w-0 flex-1" />
+          <div className="flex shrink-0 items-center gap-1">
             {contextQuotaIndicator === "inline" && !isNarrow && (
               <ContextPopover
                 tab={tab}

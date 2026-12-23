@@ -705,7 +705,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
               branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
               <Segmented<"single" | "combined">
                 aria-label="Diff view mode"
