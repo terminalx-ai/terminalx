@@ -490,9 +490,9 @@ function ColumnStripe({ column }: { column: DashboardState }) {
 function Snippet({ who, text, tone, icon }: { who: string; text?: string | null; tone?: "warning"; icon?: ReactNode }) {
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-snug">
-      <span className="flex shrink-0 items-center gap-1 text-2xs text-faint">
-        {icon}
-        {who}
+      <span className="flex min-w-0 max-w-[55%] items-center gap-1 text-2xs text-faint" title={who}>
+        {icon && <span className="shrink-0">{icon}</span>}
+        <span className="min-w-0 truncate">{who}</span>
       </span>
       <span className={cn("min-w-0 flex-1 truncate", tone === "warning" ? "text-warning" : "text-muted-foreground", !text && "text-faint")}>
         {text ?? "—"}

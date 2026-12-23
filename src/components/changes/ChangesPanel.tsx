@@ -699,7 +699,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
         </div>
       ) : (
         <div data-testid="changes-header" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-[11.5rem] flex-1 items-center gap-1.5">
             <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
               currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
             {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}

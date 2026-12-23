@@ -1,5 +1,5 @@
 import { basename } from "@/lib/paths";
-import { PresenceFaces, OwnerProfile, useTeamOverview } from "./TeamOverview";
+import { MultiOrgPresenceFaces, PresenceFaces, OwnerProfile, useTeamOverview } from "./TeamOverview";
 import { ThisComputer } from "@/lib/platform";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { loadRosterIn, usePeople, userIdForEmail } from "@/lib/cloudPeople";
@@ -479,7 +479,7 @@ export function AgentDashboard() {
         </div>
         {/* On one line this takes what it needs first, down to New session alone, and the search the rest; with no room for that much the line breaks. */}
         <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 @min-[1100px]:max-w-max @min-[1100px]:grow-[1000] @min-[1100px]:basis-[140px] @min-[1100px]:flex-nowrap @min-[1100px]:justify-end">
-          {[...visibleIds].map((orgId) => <PresenceFaces key={orgId} orgId={orgId} />)}
+          <MultiOrgPresenceFaces orgIds={[...visibleIds]} />
           {showLegacyPeople && <ActiveNow people={people} />}
           <NewSessionButton onClick={() => openNewSession()} />
         </div>
