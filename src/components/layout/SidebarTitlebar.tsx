@@ -681,7 +681,7 @@ function ProjectFilterMenu() {
         event.preventDefault(); search.current?.focus();
       }
     }}>
-      <input ref={search} aria-label="Search projects" placeholder="Search projects…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+      <input ref={search} aria-label="Search projects" placeholder="Search projects…" spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
         if (event.key === "Escape") return;
         event.stopPropagation();
         if (event.key === "ArrowDown" || event.key === "Tab") {

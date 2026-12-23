@@ -510,6 +510,10 @@ function RepositoryChooser({
           aria-label="Search repositories"
           type="search"
           placeholder="Filter by name"
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          autoComplete="off"
           className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs"
           value={chooser.query}
           maxLength={200}

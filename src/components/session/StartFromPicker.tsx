@@ -497,6 +497,10 @@ export function StartFromPicker({
                   aria-activedescendant={rows.length ? `${id}-${active}` : undefined}
                   value={query}
                   placeholder={PLACEHOLDER[tab]}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;

@@ -160,6 +160,10 @@ describe("NewSessionView on a paired remote machine", () => {
     fireEvent.click(screen.getByTestId("machine-branch"));
     const menu = await screen.findByTestId("base-branch-menu");
     const search = within(menu).getByRole("combobox", { name: "Search branches" });
+    expect(search.getAttribute("spellcheck")).toBe("false");
+    expect(search.getAttribute("autocorrect")).toBe("off");
+    expect(search.getAttribute("autocapitalize")).toBe("off");
+    expect(search.getAttribute("autocomplete")).toBe("off");
     await waitFor(() => expect(within(menu).getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual(["main default branch", "feat/login"]));
     fireEvent.change(search, { target: { value: "login" } });
     fireEvent.keyDown(search, { key: "Enter" });

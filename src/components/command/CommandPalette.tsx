@@ -1974,6 +1974,8 @@ export function CommandPalette({
             aria-activedescendant={selectableRows[selected]?.id}
             autoComplete="off"
             spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
           />
           {searching && <ProcessingMark label="Searching" className="size-3.5 shrink-0 text-faint" />}

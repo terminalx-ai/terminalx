@@ -101,6 +101,8 @@ function Restore({ sessionId }: { sessionId: string }) {
                     disabled={busy}
                     autoComplete="off"
                     spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="off"
                     autoFocus
                   />
                 )}

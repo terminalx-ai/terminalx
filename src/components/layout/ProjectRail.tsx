@@ -555,6 +555,10 @@ export function ProjectAppearance({ project }: { project: Project }) {
         }}
         className="mb-2.5 h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
         aria-label="Project name"
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        autoComplete="off"
       />
       <ProjectIconPicker project={project} />
     </div>

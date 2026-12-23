@@ -300,7 +300,12 @@ describe("NewBotModal menus and functionality", () => {
 
     fireEvent.click(screen.getByTestId("new-bot-link-project"));
     const menu = screen.getByTestId("new-bot-project-menu");
-    fireEvent.change(within(menu).getByTestId("new-bot-project-search"), { target: { value: "beta" } });
+    const search = within(menu).getByTestId("new-bot-project-search");
+    expect(search.getAttribute("spellcheck")).toBe("false");
+    expect(search.getAttribute("autocorrect")).toBe("off");
+    expect(search.getAttribute("autocapitalize")).toBe("off");
+    expect(search.getAttribute("autocomplete")).toBe("off");
+    fireEvent.change(search, { target: { value: "beta" } });
     expect(within(menu).queryByTestId("new-bot-project-option-alpha")).toBeNull();
     fireEvent.click(within(menu).getByTestId("new-bot-project-option-beta-api"));
 

@@ -343,6 +343,10 @@ describe("folder projects", () => {
     expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
 
     const search = within(menu).getByTestId("project-picker-search");
+    expect(search.getAttribute("spellcheck")).toBe("false");
+    expect(search.getAttribute("autocorrect")).toBe("off");
+    expect(search.getAttribute("autocapitalize")).toBe("off");
+    expect(search.getAttribute("autocomplete")).toBe("off");
     await waitFor(() => expect(document.activeElement).toBe(search));
 
     // Pressing Enter on an empty search box does not switch projects.

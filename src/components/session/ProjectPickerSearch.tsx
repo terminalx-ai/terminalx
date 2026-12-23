@@ -57,6 +57,10 @@ export function ProjectPickerSearch({
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder="Search projects…"
           aria-label="Search projects"
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          autoComplete="off"
           data-testid={testId}
           onKeyDown={(event) => {
             if (event.key === "Escape") return;

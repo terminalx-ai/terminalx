@@ -1467,6 +1467,10 @@ export function AutomationEditor({
                       onChange={(event) => patch({ baseRef: event.target.value.trim() ? event.target.value : null })}
                       className={`${AUTOMATION_INPUT} font-mono`}
                       placeholder="Default branch (HEAD)"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      autoComplete="off"
                     />
                   </label>
                   <span className="text-2xs text-faint">Git ref new run worktrees branch from.</span>

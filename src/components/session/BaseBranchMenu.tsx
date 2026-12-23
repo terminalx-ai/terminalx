@@ -142,6 +142,10 @@ export function BaseBranchMenu({
               aria-activedescendant={rows.length ? `${id}-${active}` : undefined}
               value={query}
               placeholder="Search branches"
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;

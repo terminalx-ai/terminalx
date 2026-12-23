@@ -474,6 +474,10 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                   type="search"
                   placeholder="Filter by name"
                   maxLength={200}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  autoComplete="off"
                   className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}

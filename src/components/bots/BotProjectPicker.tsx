@@ -126,6 +126,9 @@ export function BotProjectPicker({
                       placeholder="Search projects…"
                       aria-label="Search projects"
                       spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      autoComplete="off"
                       data-testid="new-bot-project-search"
                       className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
                     />

@@ -75,6 +75,10 @@ export function SearchField({ inputRef, query, onQuery }: { inputRef: RefObject<
         }}
         placeholder="Search sessions, branches, PRs"
         aria-label="Search sessions"
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        autoComplete="off"
         className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
       />
       {query ? (

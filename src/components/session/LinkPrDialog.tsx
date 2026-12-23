@@ -135,6 +135,10 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
                 }
               }}
               placeholder="Search open PRs by number, title or branch"
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
             />
             {!found && !error && <ProcessingMark label="Loading open pull requests" className="size-3.5 shrink-0 text-faint" />}

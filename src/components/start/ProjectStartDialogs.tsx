@@ -228,6 +228,10 @@ function GithubProjectDialog() {
                 onKeyDown={(event) => event.key === "Enter" && searched && void clone()}
                 placeholder="Search your repositories"
                 aria-label="Search your repositories"
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
                 disabled={busy}
                 className={FIELD}
               />

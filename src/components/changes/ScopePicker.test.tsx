@@ -16,7 +16,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import type { GitSource } from "@/lib/gitSource";
 import type { CommitInfo } from "@/types/session";
-import { ScopePicker } from "./ScopePicker";
+import { ScopePicker, TargetPicker } from "./ScopePicker";
 
 let cwd: string;
 const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -106,4 +106,24 @@ it("reports an unresolved base without falling back to unbounded history", async
   render(<ScopePicker {...props()} />);
   expect(await screen.findByText("Could not load branch commits.")).toBeTruthy();
   expect(source.logCommits).not.toHaveBeenCalled();
+});
+
+it("disables spell check and autocorrect on the comparison branch search input", () => {
+  render(
+    <TargetPicker
+      branches={[{ name: "main", remote: false, current: false }]}
+      value={null}
+      label="main"
+      busy={false}
+      open
+      onOpenChange={vi.fn()}
+      onApply={vi.fn()}
+      inputRef={{ current: null }}
+    />,
+  );
+  const input = screen.getByRole("textbox", { name: "Branch to compare against" });
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  expect(input.getAttribute("autocorrect")).toBe("off");
+  expect(input.getAttribute("autocapitalize")).toBe("off");
+  expect(input.getAttribute("autocomplete")).toBe("off");
 });
