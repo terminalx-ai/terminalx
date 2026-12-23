@@ -46,8 +46,8 @@ pub struct AcpParseOutput {
     pub events: Vec<StructuredEvent>,
     pub outbound_frames: Vec<Value>,
     /// When a Portfolio Manager prompt is emitted in `outbound_frames`, the
-    /// session id that must still be authorized before writing `session/prompt`.
-    pub portfolio_guard_session: Option<String>,
+    /// `(session_id, tab_id)` that must still be authorized before writing `session/prompt`.
+    pub portfolio_guard_target: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +62,7 @@ struct QueuedPrompt {
     text: String,
     images: Vec<PromptImage>,
     #[serde(default)]
-    portfolio_manager_session_id: Option<String>,
+    portfolio_manager_target: Option<(String, String)>,
 }
 
 /// Serializable state snapshot of [`AcpProtocol`] carried across `exec()` handover.
@@ -732,13 +732,13 @@ impl AcpProtocol {
         &mut self,
         prompt: &str,
         images: &[PromptImage],
-        portfolio_manager_session_id: Option<String>,
+        portfolio_manager_target: Option<(String, String)>,
     ) -> AcpParseOutput {
         let mut out = AcpParseOutput::default();
         let queued = QueuedPrompt {
             text: prompt.to_string(),
             images: images.to_vec(),
-            portfolio_manager_session_id,
+            portfolio_manager_target,
         };
         if let Some(q) = self.pending_tool_question.take() {
             out.events.push(StructuredEvent::RuntimeRequestResolved {
@@ -819,7 +819,7 @@ impl AcpProtocol {
         let id = self.alloc_id();
         self.pending_prompt_id = Some(id);
         let blocks = build_acp_prompt_blocks(&prompt.text, &prompt.images, self.supports_image_prompt);
-        out.portfolio_guard_session = prompt.portfolio_manager_session_id.clone();
+        out.portfolio_guard_target = prompt.portfolio_manager_target.clone();
         self.in_flight_prompts.push_back((id, prompt));
         if reset_cancel_retry {
             self.cancel_retry_attempted = false;
@@ -924,7 +924,7 @@ impl AcpProtocol {
                     QueuedPrompt {
                         text,
                         images: Vec::new(),
-                        portfolio_manager_session_id: None,
+                        portfolio_manager_target: None,
                     }
                 });
                 self.cancel_paused_turn_and_queue(prompt, true, &mut out);

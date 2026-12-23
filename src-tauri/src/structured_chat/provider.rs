@@ -923,11 +923,12 @@ pub trait StructuredProvider: Send + Sync {
     fn send_portfolio_manager_prompt_with_images(
         &self,
         session_id: &str,
+        tab_id: &str,
         prompt: &str,
         images: &[PromptImage],
     ) -> anyhow::Result<()> {
         let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
-        crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
         self.send_prompt_with_images(prompt, images)
     }
 
@@ -1111,8 +1112,8 @@ pub struct WriteRequest {
     bytes: Vec<u8>,
     reply: mpsc::Sender<std::io::Result<()>>,
     /// When set, the stdin writer thread itself acquires `lock_portfolio_delivery()`
-    /// and verifies `verify_live_portfolio_manager_locked` right before writing.
-    portfolio_manager_session_id: Option<String>,
+    /// and verifies `verify_live_portfolio_manager_tab_locked` right before writing.
+    portfolio_manager_target: Option<(String, String)>,
     /// Set by the caller on timeout so queued requests are dropped without writing.
     cancelled: Arc<AtomicBool>,
     /// Optional per-driver cancellation flag (e.g. a pooled Codex driver's close
@@ -1157,21 +1158,21 @@ impl TimeoutStdin {
     pub fn write_json_guarded(
         &self,
         frame: &Value,
-        portfolio_manager_session_id: Option<&str>,
+        portfolio_manager_target: Option<(&str, &str)>,
     ) -> std::io::Result<()> {
-        self.write_json_guarded_with_cancel(frame, portfolio_manager_session_id, None)
+        self.write_json_guarded_with_cancel(frame, portfolio_manager_target, None)
     }
 
     pub fn write_json_guarded_with_cancel(
         &self,
         frame: &Value,
-        portfolio_manager_session_id: Option<&str>,
+        portfolio_manager_target: Option<(&str, &str)>,
         driver_cancelled: Option<Arc<AtomicBool>>,
     ) -> std::io::Result<()> {
         let mut bytes = serde_json::to_vec(frame)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         bytes.push(b'\n');
-        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_session_id, driver_cancelled)
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_target, driver_cancelled)
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) -> std::io::Result<()> {
@@ -1181,15 +1182,15 @@ impl TimeoutStdin {
     pub fn write_bytes_guarded(
         &self,
         bytes: Vec<u8>,
-        portfolio_manager_session_id: Option<&str>,
+        portfolio_manager_target: Option<(&str, &str)>,
     ) -> std::io::Result<()> {
-        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_session_id, None)
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_target, None)
     }
 
     pub fn write_bytes_guarded_with_cancel(
         &self,
         bytes: Vec<u8>,
-        portfolio_manager_session_id: Option<&str>,
+        portfolio_manager_target: Option<(&str, &str)>,
         driver_cancelled: Option<Arc<AtomicBool>>,
     ) -> std::io::Result<()> {
         let tx = self
@@ -1205,7 +1206,8 @@ impl TimeoutStdin {
         tx.send(WriteRequest {
             bytes,
             reply: reply_tx,
-            portfolio_manager_session_id: portfolio_manager_session_id.map(str::to_string),
+            portfolio_manager_target: portfolio_manager_target
+                .map(|(sid, tid)| (sid.to_string(), tid.to_string())),
             cancelled: Arc::clone(&cancelled),
             driver_cancelled,
         })
@@ -1260,7 +1262,7 @@ impl Drop for NonblockingGuard {
 fn write_guarded_nonblocking(
     file: &mut std::fs::File,
     bytes: &[u8],
-    session_id: &str,
+    portfolio_manager_target: Option<(&str, &str)>,
     cancelled: &AtomicBool,
     driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
@@ -1292,9 +1294,11 @@ fn write_guarded_nonblocking(
                 offset == 0,
             );
         }
-        let step = {
+        let step = if let Some((session_id, tab_id)) = portfolio_manager_target {
             let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
+                    session_id, tab_id,
+                )?;
                 Ok(guard)
             });
             match pm {
@@ -1312,6 +1316,16 @@ fn write_guarded_nonblocking(
                     std::io::ErrorKind::PermissionDenied,
                     err.to_string(),
                 )),
+            }
+        } else {
+            let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
+            if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                ))
+            } else {
+                file.write(&bytes[offset..])
             }
         };
         match step {
@@ -1370,7 +1384,7 @@ impl Drop for PipeWaitGuard {
 fn write_guarded_nonblocking_windows(
     stdin: &std::process::ChildStdin,
     bytes: &[u8],
-    session_id: &str,
+    portfolio_manager_target: Option<(&str, &str)>,
     cancelled: &AtomicBool,
     driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
@@ -1400,9 +1414,11 @@ fn write_guarded_nonblocking_windows(
                 offset == 0,
             );
         }
-        let step = {
+        let step = if let Some((session_id, tab_id)) = portfolio_manager_target {
             let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
+                    session_id, tab_id,
+                )?;
                 Ok(guard)
             });
             match pm {
@@ -1424,6 +1440,20 @@ fn write_guarded_nonblocking_windows(
                     std::io::ErrorKind::PermissionDenied,
                     err.to_string(),
                 )),
+            }
+        } else {
+            let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
+            if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                ))
+            } else {
+                crate::harness::host::try_write_pipe_nowait_cancellable(
+                    stdin,
+                    &bytes[offset..],
+                    &is_cancelled,
+                )
             }
         };
         match step {
@@ -2315,12 +2345,18 @@ impl StdioChild {
                         } else {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => match req.portfolio_manager_session_id.as_deref() {
-                                    Some(session_id) => {
+                                Some(file) => {
+                                    if req.portfolio_manager_target.is_some()
+                                        || req.driver_cancelled.is_some()
+                                    {
+                                        let pm_target = req
+                                            .portfolio_manager_target
+                                            .as_ref()
+                                            .map(|(s, t)| (s.as_str(), t.as_str()));
                                         let (res, non_fatal) = write_guarded_nonblocking(
                                             file,
                                             &req.bytes,
-                                            session_id,
+                                            pm_target,
                                             &req.cancelled,
                                             req.driver_cancelled.as_deref(),
                                             &retired_for_writer,
@@ -2328,9 +2364,10 @@ impl StdioChild {
                                         );
                                         non_fatal_refusal = non_fatal;
                                         res
+                                    } else {
+                                        file.write_all(&req.bytes).and_then(|_| file.flush())
                                     }
-                                    None => file.write_all(&req.bytes).and_then(|_| file.flush()),
-                                },
+                                }
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2661,33 +2698,39 @@ impl StdioChild {
                             "Provider stdin write cancelled or retired before delivery",
                         ))
                     } else {
-                        match req.portfolio_manager_session_id.as_deref() {
-                            Some(session_id) => {
-                                #[cfg(windows)]
-                                {
-                                    let (res, non_fatal) = write_guarded_nonblocking_windows(
-                                        &raw_stdin,
-                                        &req.bytes,
-                                        session_id,
-                                        &req.cancelled,
-                                        req.driver_cancelled.as_deref(),
-                                        &retired_for_writer,
-                                        STDIN_WRITE_TIMEOUT,
-                                    );
-                                    non_fatal_refusal = non_fatal;
-                                    res
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    let _ = session_id;
+                        if req.portfolio_manager_target.is_some() || req.driver_cancelled.is_some() {
+                            let pm_target = req
+                                .portfolio_manager_target
+                                .as_ref()
+                                .map(|(s, t)| (s.as_str(), t.as_str()));
+                            #[cfg(windows)]
+                            {
+                                let (res, non_fatal) = write_guarded_nonblocking_windows(
+                                    &raw_stdin,
+                                    &req.bytes,
+                                    pm_target,
+                                    &req.cancelled,
+                                    req.driver_cancelled.as_deref(),
+                                    &retired_for_writer,
+                                    STDIN_WRITE_TIMEOUT,
+                                );
+                                non_fatal_refusal = non_fatal;
+                                res
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                if pm_target.is_some() {
                                     non_fatal_refusal = true;
                                     Err(std::io::Error::new(
                                         std::io::ErrorKind::Unsupported,
                                         "Nonblocking guarded stdin is not available on this platform",
                                     ))
+                                } else {
+                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
                                 }
                             }
-                            None => raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()),
+                        } else {
+                            raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
                         }
                     };
                     let failed = res.is_err() && !non_fatal_refusal;

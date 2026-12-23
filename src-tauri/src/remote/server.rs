@@ -6430,6 +6430,19 @@ impl WorkspaceRpc {
             .ok_or_else(|| RpcError::not_found("no such session"))?;
         let only = params.get("tabId").and_then(Value::as_str);
         let closing: Vec<String> = session.tabs.iter().filter(|tab| only.is_none_or(|id| id == tab.id)).map(|tab| tab.id.clone()).collect();
+        let remove = params.get("remove").and_then(Value::as_bool) == Some(true);
+        // Fence tab admissions across Stop through removal so a concurrent send
+        // cannot reopen a tab that is being closed and deleted.
+        let _removing = remove.then(|| {
+            crate::issue_pipeline::admission::fence(
+                crate::issue_pipeline::admission::Kind::Refuse(
+                    crate::issue_pipeline::admission::SESSION_DELETED,
+                ),
+                closing.iter().map(|tab_id| {
+                    crate::issue_pipeline::admission::Scope::Tab(session.id.clone(), tab_id.clone())
+                }),
+            )
+        });
         // Without agents (tests) nothing is running to stop.
         if let Some(manager) = &self.sessions {
             for tab_id in &closing {
@@ -6445,7 +6458,7 @@ impl WorkspaceRpc {
                 }
             }
         }
-        if params.get("remove").and_then(Value::as_bool) == Some(true) {
+        if remove {
             let pane_ids: Vec<_> = session.tabs.iter().filter(|tab| closing.contains(&tab.id)).map(crate::store::index::TabEntry::pane_id).collect();
             self.terminals.kill_all_and_wait_confirmed(&pane_ids, std::time::Duration::from_secs(5)).map_err(RpcError::internal)?;
             if closing.len() == session.tabs.len() {

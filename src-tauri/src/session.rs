@@ -4511,6 +4511,7 @@ impl SessionManager {
         let outdated = !Self::structured_work_open(&rt) && self.structured_chat.settings_outdated(&session_id, &tab_id);
         let mut target_instance_id = self.structured_chat.current_instance_id(&session_id, &tab_id);
         let needs_start = outdated
+            || target_instance_id.is_none()
             || !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
         if needs_start {
@@ -4626,7 +4627,7 @@ impl SessionManager {
                 return Err(err);
             }
             if require_live_portfolio_manager {
-                if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager(&session_id) {
+                if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(&session_id, &tab_id) {
                     if let Some(tx) = receipt {
                         let _ = tx.send(Err(err.to_string()));
                     }
@@ -4774,7 +4775,7 @@ impl SessionManager {
             || !rt.last_background_tasks.is_empty()
             || !rt.structured_active_subagents.is_empty();
         if require_live_portfolio_manager {
-            crate::store::workstreams::verify_live_portfolio_manager(&session_id)
+            crate::store::workstreams::verify_live_portfolio_manager_tab(&session_id, &tab_id)
                 .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
         }
         // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
@@ -4996,6 +4997,7 @@ impl SessionManager {
                 let weak_host = Arc::downgrade(&manager.host);
                 let weak_sink = Arc::downgrade(&manager.sink);
                 let weak_secrets = Arc::downgrade(&manager.secret_handles);
+                let weak_provider_states = Arc::downgrade(&manager.provider_states);
                 crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
                     move |provider: &str, grant_id: &str| {
                         if let Some(sc) = weak_sc.upgrade() {
@@ -5014,9 +5016,11 @@ impl SessionManager {
                                     if rt.harness == provider
                                         && rt.lent_grant_id.as_deref() == Some(grant_id)
                                     {
+                                        rt.stop_rev = rt.stop_rev.wrapping_add(1);
                                         rt.lent_grant_id = None;
                                         rt.structured_callback_token = None;
                                         rt.turn_local_owner_generation = None;
+                                        rt.portfolio_manager_prompts.clear();
                                         let pane = match &rt.engine {
                                             Engine::Cli(p) => Some(p.pane_id.clone()),
                                             _ => None,
@@ -5024,6 +5028,46 @@ impl SessionManager {
                                         let had_child = rt.child.take().is_some();
                                         let host_key = key_of(&rt.session_id, &rt.tab_id);
                                         let mut emitted: Vec<AgentEvent> = Vec::new();
+                                        // Withdraw all queued prompts so a replacement driver
+                                        // under new credentials can never dispatch prompts queued
+                                        // under the revoked lent grant.
+                                        let withdrawn = std::mem::take(&mut rt.queued);
+                                        if !withdrawn.is_empty() {
+                                            if let Some(states) = weak_provider_states.upgrade() {
+                                                let mut states =
+                                                    states.lock().unwrap_or_else(|e| e.into_inner());
+                                                if let Some(state) = states.get_mut(&host_key) {
+                                                    for pending in &withdrawn {
+                                                        state
+                                                            .queue
+                                                            .cancel(pending.seq, &pending.message.id);
+                                                    }
+                                                }
+                                            }
+                                            for pending in withdrawn {
+                                                rt.stdio_followups.authorities.remove(&pending.seq);
+                                                rt.seq += 1;
+                                                let ev = AgentEvent {
+                                                    id: uuid::Uuid::now_v7().to_string(),
+                                                    session_id: rt.session_id.clone(),
+                                                    tab_id: rt.tab_id.clone(),
+                                                    harness: rt.harness.clone(),
+                                                    seq: rt.seq,
+                                                    ts: index::now(),
+                                                    message_ts: None,
+                                                    prompt_request_id: None,
+                                                    subagent: None,
+                                                    payload: Payload::PromptWithdrawn {
+                                                        prompt_seq: pending.seq,
+                                                        unconfirmed: false,
+                                                    },
+                                                };
+                                                if let Ok(line) = serde_json::to_string(&ev) {
+                                                    let _ = store::append_line(&rt.log_path, &line);
+                                                }
+                                                emitted.push(ev);
+                                            }
+                                        }
                                         // Drain all pending asks & MCP questions so structured
                                         // questions never stay permanently stuck after retirement.
                                         let pending_ids: Vec<String> =
@@ -5712,7 +5756,7 @@ impl SessionManager {
         #[cfg(unix)]
         let _pm_guard = if pm_guarded {
             match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)?;
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
                 Ok(guard)
             }) {
                 Ok(guard) => Some(guard),
@@ -7989,7 +8033,7 @@ impl SessionManager {
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
         if from.require_live_portfolio_manager {
-            if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager(session_id) {
+            if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id) {
                 drop(admission);
                 self.forget_baseline(session_id, tab_id);
                 return Err(err);
@@ -8521,7 +8565,7 @@ impl SessionManager {
         let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         let mut rt = rt_arc.lock().unwrap();
         if require_live_portfolio_manager {
-            crate::store::workstreams::verify_live_portfolio_manager(session_id)
+            crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)
                 .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
         }
         if let Some(permit) = &prompt.collaboration { Self::check_collaboration_permit(permit, &rt)?; }
@@ -8646,6 +8690,7 @@ impl SessionManager {
         {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
+        let stop_rev_before = rt.stop_rev;
         let maybe_codex_fallback = codex_stdio::selected(&tab)
             && tab.provider_session_id.is_none()
             && tab.fork_from.is_none()
@@ -8658,13 +8703,20 @@ impl SessionManager {
                 tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
             }
             rt = rt_arc.lock().unwrap();
+            if rt.stopping || rt.stop_rev != stop_rev_before {
+                let err = anyhow!("Turn was stopped while checking Codex availability.");
+                if let Some(tx) = receipt {
+                    let _ = tx.send(Err(err.to_string()));
+                }
+                return Err(err);
+            }
             if let Some(dispatch_id) = auto_resume_dispatch_id {
                 if rt.stopping || !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
                     bail!("auto-resume dispatch was cancelled while checking fallback");
                 }
             }
             if require_live_portfolio_manager {
-                crate::store::workstreams::verify_live_portfolio_manager(session_id)
+                crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)
                     .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
             }
         }
@@ -8767,7 +8819,7 @@ impl SessionManager {
         let _pm_delivery_guard = if require_live_portfolio_manager {
             let guard = crate::store::workstreams::lock_portfolio_delivery()
                 .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
-            crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)
+            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)
                 .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
             Some(guard)
         } else {
@@ -9014,7 +9066,7 @@ impl SessionManager {
                     crate::issue_pipeline::admission::check(&session, &tab)?;
                     let _pm_guard = if write.delivery.portfolio_manager {
                         let guard = crate::store::workstreams::lock_portfolio_delivery()?;
-                        crate::store::workstreams::verify_live_portfolio_manager_locked(&session)?;
+                        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&session, &tab)?;
                         Some(guard)
                     } else {
                         None
@@ -9250,7 +9302,7 @@ impl SessionManager {
                     let me = rt.me.clone();
                     let privacy = crate::data_privacy::remote_ticket();
                     let mobile = mobile.cloned();
-                    let pm_session = portfolio_manager.then(|| rt.session_id.clone());
+                    let pm_target = portfolio_manager.then(|| (rt.session_id.clone(), rt.tab_id.clone()));
                     let child = rt.child.clone();
                     std::thread::spawn(move || {
                         #[cfg(test)] {
@@ -9271,13 +9323,13 @@ impl SessionManager {
                         };
                         if admitted.is_err()
                             || mobile.as_ref().is_some_and(|permit| !permit.valid())
-                            || pm_session.as_deref().is_some_and(|sid| crate::store::workstreams::verify_live_portfolio_manager(sid).is_err())
+                            || pm_target.as_ref().is_some_and(|(sid, tid)| crate::store::workstreams::verify_live_portfolio_manager_tab(sid, tid).is_err())
                         {
                             withdraw(false);
                             return;
                         }
                         if !current(&runtime.lock().unwrap()) { return; }
-                        let line = if mobile.is_some() || pm_session.is_some() {
+                        let line = if mobile.is_some() || pm_target.is_some() {
                             use opencode::{PhysicalOutcome, WriteAdmission};
                             match opencode::perform_mobile(&tag, &method, &url, body.as_ref(),
                                 || current(&runtime.lock().unwrap()), |write| {
@@ -9290,9 +9342,9 @@ impl SessionManager {
                                     };
                                     let rt = runtime.lock().unwrap();
                                     if !current(&rt) { return WriteAdmission::Refused; }
-                                    let _pm = match pm_session.as_deref() {
-                                        Some(sid) => match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                                            crate::store::workstreams::verify_live_portfolio_manager_locked(sid)?;
+                                    let _pm = match pm_target.as_ref() {
+                                        Some((sid, tid)) => match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(sid, tid)?;
                                             Ok(guard)
                                         }) {
                                             Ok(guard) => Some(guard),
@@ -9324,7 +9376,7 @@ impl SessionManager {
                         manager.stall_disproved(&mut rt);
                         // Session opening can schedule a fallback or the
                         // original prompt. Neither may shed its sender.
-                        manager.apply_actions_with_delivery(&mut rt, actions, mobile.as_ref(), pm_session.is_some());
+                        manager.apply_actions_with_delivery(&mut rt, actions, mobile.as_ref(), pm_target.is_some());
                         if let Some((request, allow)) = answer {
                             manager.permission_delivered(&mut rt, &request, allow);
                             let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
@@ -14673,14 +14725,18 @@ impl SessionManager {
                     }
                 }
                 let _owner_attachment = owner_attachment.as_ref().map(|attachment| attachment.enter()).transpose()?;
-                let pm_session = portfolio_manager.as_ref().map(|(session_id, _)| session_id.as_str());
-                if let Some(session_id) = pm_session {
-                    crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+                let pm_tab_id = portfolio_manager.as_ref().map(|_| rt_arc.lock().unwrap().tab_id.clone());
+                let pm_target = portfolio_manager
+                    .as_ref()
+                    .zip(pm_tab_id.as_deref())
+                    .map(|((session_id, _), tab_id)| (session_id.as_str(), tab_id));
+                if let Some((session_id, tab_id)) = pm_target {
+                    crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)?;
                 }
                 admitted_to_writer = true;
                 still_there()?;
                 for path in &attachments {
-                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_session, ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
+                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
                 }
                 let unread = || terminals.unread_input(&pane);
                 if !attachments.is_empty() {
@@ -14689,7 +14745,7 @@ impl SessionManager {
                 }
                 let body = tui::body_bytes(&text);
                 still_there()?;
-                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_session, ready.as_ref(), &pane, &body)?;
+                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, ready.as_ref(), &pane, &body)?;
                 stage("body_written", serde_json::json!({ "bytes": body.len(), "attachments": attachments.len(), "input": input }));
                 let (read, read_after) = tui::await_read(unread, tui::PASTE_READ_TIMEOUT);
                 if read == tui::PasteRead::Unread {
@@ -14705,7 +14761,7 @@ impl SessionManager {
                 }
                 std::thread::sleep(tui::submit_delay(body.len()).saturating_sub(read_after.elapsed()));
                 still_there()?;
-                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_session, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
+                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
                     return Ok(false);
                 }
                 stage("submit_written", serde_json::json!({ "paste": read.as_str(), "drawn": drawn }));
@@ -16945,7 +17001,7 @@ impl SessionManager {
             }
             let _pm_guard = if pm_guarded {
                 match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                    crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)?;
+                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
                     Ok(guard)
                 }) {
                     Ok(guard) => Some(guard),
@@ -17889,7 +17945,7 @@ impl SessionManager {
         self.submit_guarded_prompt(runtime, permit, None, pane, sequences, watched, stopped)
     }
 
-    fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<&str>, pane: &str,
+    fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         let (seq, receipt_seq) = sequences;
         let started = Instant::now();
@@ -17904,9 +17960,9 @@ impl SessionManager {
                     || {
                         #[cfg(unix)]
                         let _pm = portfolio_manager
-                            .map(|session_id| {
+                            .map(|(session_id, tab_id)| {
                                 let guard = crate::store::workstreams::lock_portfolio_delivery()?;
-                                crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
                                 Ok::<_, anyhow::Error>(guard)
                             })
                             .transpose()?;
@@ -17934,7 +17990,7 @@ impl SessionManager {
         }
     }
 
-    fn write_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<&str>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
+    fn write_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
         // Preserve the legacy retrying writer (including flush and its stall
         // budget). Collaboration v2 and guarded Portfolio Manager writes use
         // nonblocking writes under leaf locks and release them on WouldBlock.
@@ -17956,9 +18012,9 @@ impl SessionManager {
                 anyhow::ensure!(matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready))), "Terminal instance changed before input");
                 #[cfg(unix)]
                 let _pm = portfolio_manager
-                    .map(|session_id| {
+                    .map(|(session_id, tab_id)| {
                         let guard = crate::store::workstreams::lock_portfolio_delivery()?;
-                        crate::store::workstreams::verify_live_portfolio_manager_locked(session_id)?;
+                        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
                         Ok::<_, anyhow::Error>(guard)
                     })
                     .transpose()?;
@@ -18297,7 +18353,7 @@ impl SessionManager {
                                 let _pm_guard = if pm_guarded {
                                     let guard = crate::store::workstreams::lock_portfolio_delivery()
                                         .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string()))?;
-                                    crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)
+                                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)
                                         .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string()))?;
                                     Some(guard)
                                 } else {
@@ -18527,7 +18583,7 @@ impl SessionManager {
             let witness = Self::collaboration_witness(&rt);
             if original.as_ref().is_some_and(|context| context.sender().check(RequiredAction::Drive, witness.as_ref()).is_err())
                 || pending.privacy.as_ref().is_some_and(|ticket| !ticket.valid())
-                || (pm_guarded && crate::store::workstreams::verify_live_portfolio_manager(&rt.session_id).is_err()) {
+                || (pm_guarded && crate::store::workstreams::verify_live_portfolio_manager_tab(&rt.session_id, &rt.tab_id).is_err()) {
                 if let Some(original) = original { original.withdraw(); }
                 self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
                 continue;
@@ -18556,7 +18612,7 @@ impl SessionManager {
             };
             let _pm_guard = if pm_guarded {
                 match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                    crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)?;
+                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
                     Ok(guard)
                 }) {
                     Ok(guard) => Some(guard),
@@ -19268,7 +19324,7 @@ impl SessionManager {
                 let (attempt, called) = reservation.try_chunk(&binding, original.correlation(), witness.as_ref(), |_| Ok(()), || {
                     let _pm_guard = if pm_guarded {
                         match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
-                            crate::store::workstreams::verify_live_portfolio_manager_locked(&rt.session_id)?;
+                            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
                             Ok(guard)
                         }) {
                             Ok(guard) => Some(guard),

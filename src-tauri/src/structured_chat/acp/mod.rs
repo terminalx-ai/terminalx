@@ -217,8 +217,8 @@ impl AcpStdioDriver {
                         for frame in parsed.outbound_frames {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
-                                if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                                    if let Err(err) = stdin.write_json_guarded(&frame, Some(pm_session)) {
+                                if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
+                                    if let Err(err) = stdin.write_json_guarded(&frame, Some((pm_session, pm_tab))) {
                                         if let Some(id) = frame.get("id").and_then(Value::as_u64) {
                                             proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                         }
@@ -329,8 +329,8 @@ impl AcpStdioDriver {
                         for frame in parsed.outbound_frames {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
-                                if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                                    if let Err(err) = stdin.write_json_guarded(&frame, Some(pm_session)) {
+                                if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
+                                    if let Err(err) = stdin.write_json_guarded(&frame, Some((pm_session, pm_tab))) {
                                         if let Some(id) = frame.get("id").and_then(Value::as_u64) {
                                             proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                         }
@@ -445,22 +445,34 @@ impl StructuredProvider for AcpStdioDriver {
     fn send_portfolio_manager_prompt_with_images(
         &self,
         session_id: &str,
+        tab_id: &str,
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
         // Verify before queueing or building any `session/prompt` frame.
-        crate::store::workstreams::verify_live_portfolio_manager(session_id)?;
+        crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)?;
         let out = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .build_prompt_output_guarded(prompt, images, Some(session_id.to_string()));
+            .build_prompt_output_guarded(
+                prompt,
+                images,
+                Some((session_id.to_string(), tab_id.to_string())),
+            );
         for frame in out.outbound_frames {
             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
             if is_prompt {
-                if let Err(err) = self.child.stdin.write_json_guarded(&frame, Some(session_id)) {
+                if let Err(err) = self
+                    .child
+                    .stdin
+                    .write_json_guarded(&frame, Some((session_id, tab_id)))
+                {
                     if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
+                        self.protocol
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .discard_in_flight_prompt(id);
                     }
                     return Err(err.into());
                 }
@@ -485,8 +497,12 @@ impl StructuredProvider for AcpStdioDriver {
         for frame in out.outbound_frames {
             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
             if is_prompt {
-                if let Some(ref pm_session) = out.portfolio_guard_session {
-                    if let Err(err) = self.child.stdin.write_json_guarded(&frame, Some(pm_session)) {
+                if let Some((ref pm_session, ref pm_tab)) = out.portfolio_guard_target {
+                    if let Err(err) = self
+                        .child
+                        .stdin
+                        .write_json_guarded(&frame, Some((pm_session, pm_tab)))
+                    {
                         if let Some(id) = frame.get("id").and_then(Value::as_u64) {
                             self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                         }

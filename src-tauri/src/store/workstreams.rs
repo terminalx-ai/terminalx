@@ -57,17 +57,18 @@ pub(crate) struct PortfolioDeliveryGuard {
     _in_proc: std::sync::MutexGuard<'static, ()>,
 }
 
+pub(crate) fn lock_in_proc_delivery() -> std::sync::MutexGuard<'static, ()> {
+    PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn lock_portfolio_delivery() -> Result<PortfolioDeliveryGuard> {
-    let in_proc = PORTFOLIO_DELIVERY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let in_proc = lock_in_proc_delivery();
     let dir = workstreams_dir()?;
     let file = store::transaction::write_lock(&dir.join(".delivery.lock"), LOCK_TIMEOUT)?;
     Ok(PortfolioDeliveryGuard { _file: file, _in_proc: in_proc })
 }
 
-/// Verify under an active [`PortfolioDeliveryGuard`] that `experimental.portfolio`
-/// is enabled on disk, `session_id` is still the designated Portfolio Manager,
-/// and that session exists and is not archived.
-pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<()> {
+fn verify_live_portfolio_manager_inner(session_id: &str, tab_id: Option<&str>) -> Result<()> {
     let dir = workstreams_dir()?;
     crate::store::index::with_transaction_lock(|| {
         if !crate::store::settings::portfolio_enabled_fresh()? {
@@ -88,8 +89,27 @@ pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<(
         if entry.archived {
             bail!("Portfolio Manager session is archived and cannot receive Portfolio requests.");
         }
+        if let Some(tab_id) = tab_id {
+            if !entry.tabs.iter().any(|t| t.id == tab_id) {
+                bail!("Portfolio Manager tab no longer exists.");
+            }
+        }
         Ok(())
     })
+}
+
+/// Verify under an active [`PortfolioDeliveryGuard`] that `experimental.portfolio`
+/// is enabled on disk, `session_id` is still the designated Portfolio Manager,
+/// and that session exists and is not archived.
+pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<()> {
+    verify_live_portfolio_manager_inner(session_id, None)
+}
+
+/// Verify under an active [`PortfolioDeliveryGuard`] that `experimental.portfolio`
+/// is enabled on disk, `session_id` is still the live non-archived Portfolio
+/// Manager, and `tab_id` still exists in that session.
+pub(crate) fn verify_live_portfolio_manager_tab_locked(session_id: &str, tab_id: &str) -> Result<()> {
+    verify_live_portfolio_manager_inner(session_id, Some(tab_id))
 }
 
 /// Acquire [`lock_portfolio_delivery`] and verify `session_id` is still the live,
@@ -97,6 +117,13 @@ pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<(
 pub(crate) fn verify_live_portfolio_manager(session_id: &str) -> Result<()> {
     let _delivery = lock_portfolio_delivery()?;
     verify_live_portfolio_manager_locked(session_id)
+}
+
+/// Acquire [`lock_portfolio_delivery`] and verify `session_id`/`tab_id` is still
+/// a live tab of the non-archived Portfolio Manager while `experimental.portfolio` is enabled.
+pub(crate) fn verify_live_portfolio_manager_tab(session_id: &str, tab_id: &str) -> Result<()> {
+    let _delivery = lock_portfolio_delivery()?;
+    verify_live_portfolio_manager_tab_locked(session_id, tab_id)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

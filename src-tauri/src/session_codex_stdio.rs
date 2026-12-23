@@ -958,7 +958,7 @@ impl SessionManager {
                 anyhow::ensure!(self.host.get(&rt.key()).is_some_and(|live| Arc::ptr_eq(&live, child)), "Codex child has been replaced or exited");
                 let _pm_delivery_guard = if let Some(sender) = sender.filter(|sender| sender.portfolio_manager) {
                     let guard = crate::store::workstreams::lock_portfolio_delivery()?;
-                    if let Err(error) = crate::store::workstreams::verify_live_portfolio_manager_locked(&sender.session) {
+                    if let Err(error) = crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&sender.session, &sender.tab) {
                         drop(guard);
                         if offset > 0 {
                             return Err(error).context("Portfolio Manager authority changed during a partial frame");

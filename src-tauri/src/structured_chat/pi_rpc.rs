@@ -520,6 +520,7 @@ impl StructuredProvider for PiRpcDriver {
     fn send_portfolio_manager_prompt_with_images(
         &self,
         session_id: &str,
+        tab_id: &str,
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
@@ -528,7 +529,9 @@ impl StructuredProvider for PiRpcDriver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .build_prompt_with_images(prompt, images);
-        self.child.stdin.write_json_guarded(&frame, Some(session_id))?;
+        self.child
+            .stdin
+            .write_json_guarded(&frame, Some((session_id, tab_id)))?;
         Ok(())
     }
 

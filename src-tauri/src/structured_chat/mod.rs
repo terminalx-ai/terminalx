@@ -2333,7 +2333,12 @@ impl StructuredChatEngine {
             }
         };
         if require_live_portfolio_manager {
-            driver.send_portfolio_manager_prompt_with_images(session_id, &effective_prompt, images)
+            driver.send_portfolio_manager_prompt_with_images(
+                session_id,
+                tab_id,
+                &effective_prompt,
+                images,
+            )
         } else {
             driver.send_prompt_with_images(&effective_prompt, images)
         }
@@ -2771,9 +2776,28 @@ impl StructuredChatEngine {
             .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
-    /// Check whether a structured session driver is currently alive.
+    /// Check whether a structured session driver is currently alive and not stopped.
     pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
-        self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let Some(entry) = entry else {
+            return false;
+        };
+        if entry.stopped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let alive = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|d| d.is_alive());
+        alive
     }
 
     /// The process a structured session runs in, while it is alive.

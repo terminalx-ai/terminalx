@@ -1417,6 +1417,7 @@ impl StructuredProvider for ClaudeStdioDriver {
     fn send_portfolio_manager_prompt_with_images(
         &self,
         session_id: &str,
+        tab_id: &str,
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
@@ -1425,7 +1426,11 @@ impl StructuredProvider for ClaudeStdioDriver {
             .unwrap_or_else(|e| e.into_inner())
             .begin_prompt();
         let frame = build_user_message_frame_with_images(prompt, images);
-        if let Err(err) = self.child.stdin.write_json_guarded(&frame, Some(session_id)) {
+        if let Err(err) = self
+            .child
+            .stdin
+            .write_json_guarded(&frame, Some((session_id, tab_id)))
+        {
             self.parser
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
