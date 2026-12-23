@@ -1422,7 +1422,7 @@ impl EphemeralGrantStore {
         out
     }
 
-    fn prune_expired_locked(guard: &mut GrantStoreState, now_ms: u64) -> Vec<(RelayCli, String)> {
+    fn prune_expired_locked(&self, guard: &mut GrantStoreState, now_ms: u64) -> Vec<(RelayCli, String)> {
         let expired: Vec<RelayCli> = guard
             .active
             .iter()
@@ -1433,6 +1433,14 @@ impl EphemeralGrantStore {
         for cli in expired {
             if let Some(old) = guard.active.remove(&cli) {
                 retired.push((cli, old.grant_id.clone()));
+            }
+        }
+        if !retired.is_empty() {
+            let mut fast = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
+            for (cli, gid) in &retired {
+                if fast.get(cli).is_some_and(|(cur, _)| cur == gid) {
+                    fast.remove(cli);
+                }
             }
         }
         retired
@@ -1520,7 +1528,7 @@ impl EphemeralGrantStore {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         retire_after_unlock
             .0
-            .extend(Self::prune_expired_locked(&mut guard, now_ms));
+            .extend(self.prune_expired_locked(&mut guard, now_ms));
         if header.runtime_generation != guard.runtime_generation {
             drop(guard);
             return Err(RpcError::new("conflict", "grant runtime generation advanced during apply"));
@@ -1734,15 +1742,7 @@ impl EphemeralGrantStore {
         let (active, retired) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let now_ms = current_unix_ms();
-            let retired = Self::prune_expired_locked(&mut guard, now_ms);
-            if !retired.is_empty() {
-                let mut fast = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
-                for (cli, gid) in &retired {
-                    if fast.get(cli).is_some_and(|(cur, _)| cur == gid) {
-                        fast.remove(cli);
-                    }
-                }
-            }
+            let retired = self.prune_expired_locked(&mut guard, now_ms);
             let active = guard
                 .active
                 .get(&provider)
@@ -1759,15 +1759,7 @@ impl EphemeralGrantStore {
     pub fn is_grant_active(&self, provider: RelayCli, grant_id: &str, now_ms: u64) -> bool {
         let (active, retired) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let retired = Self::prune_expired_locked(&mut guard, now_ms);
-            if !retired.is_empty() {
-                let mut fast = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
-                for (cli, gid) in &retired {
-                    if fast.get(cli).is_some_and(|(cur, _)| cur == gid) {
-                        fast.remove(cli);
-                    }
-                }
-            }
+            let retired = self.prune_expired_locked(&mut guard, now_ms);
             let active = guard
                 .active
                 .get(&provider)
@@ -1798,7 +1790,7 @@ impl EphemeralGrantStore {
         }
         let (result, retired) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let retired = Self::prune_expired_locked(&mut guard, now_ms);
+            let retired = self.prune_expired_locked(&mut guard, now_ms);
             let lg = guard.active.get(&provider).and_then(|grant| match provider {
                 RelayCli::Claude => {
                     let mut lg = crate::cloud_grants::LaunchGrant::local(
@@ -1844,7 +1836,7 @@ impl EphemeralGrantStore {
     pub fn active_tmpfs_path(&self, provider: RelayCli) -> Option<PathBuf> {
         let now_ms = current_unix_ms();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_expired_locked(&mut guard, now_ms);
+        self.prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).and_then(|g| g.tmpfs_file.clone())
     }
 
@@ -1852,7 +1844,7 @@ impl EphemeralGrantStore {
     pub fn active_summary(&self, provider: RelayCli) -> Option<AppliedGrantSummary> {
         let now_ms = current_unix_ms();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_expired_locked(&mut guard, now_ms);
+        self.prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).map(|g| AppliedGrantSummary {
             provider: g.provider.id().to_string(),
             credential_id: g.credential_id.clone(),
@@ -1868,7 +1860,7 @@ impl EphemeralGrantStore {
     pub(crate) fn active_material_len(&self, provider: RelayCli) -> Option<usize> {
         let now_ms = current_unix_ms();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_expired_locked(&mut guard, now_ms);
+        self.prune_expired_locked(&mut guard, now_ms);
         guard.active.get(&provider).map(|g| g.material_json.len())
     }
 }

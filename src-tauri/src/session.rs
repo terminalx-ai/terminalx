@@ -5783,6 +5783,17 @@ impl SessionManager {
         let pm_guarded = rt.portfolio_manager_prompts.contains(&seq)
             || matches!(&rt.engine, Engine::Cli(cli) if cli.echoed.iter().any(|echo| echo.seq == seq && echo.portfolio_manager_required));
         let has_lent_grant = rt.lent_grant_id.is_some();
+        #[cfg(not(unix))]
+        if pm_guarded || has_lent_grant {
+            // Blocking Windows ConPTY writers cannot enforce atomic nonblocking
+            // Portfolio Manager or lent-grant delivery without risking stalling
+            // the global delivery fence; refuse retries cleanly.
+            return Nudged::Written(false);
+        }
+        let guarded = permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
+            || pm_guarded
+            || has_lent_grant;
+        let pid = if guarded { self.terminals.pid(pane) } else { None };
         #[cfg(unix)]
         let _pm_guard = if pm_guarded {
             match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
@@ -5795,36 +5806,46 @@ impl SessionManager {
         } else {
             None
         };
-        #[cfg(not(unix))]
-        if pm_guarded || has_lent_grant {
-            // Blocking Windows ConPTY writers cannot enforce atomic nonblocking
-            // Portfolio Manager or lent-grant delivery without risking stalling
-            // the global delivery fence; refuse retries cleanly.
-            return Nudged::Written(false);
-        }
-        #[cfg(unix)]
-        let _grant_guard = if has_lent_grant {
-            Some(crate::store::workstreams::lock_in_proc_delivery())
-        } else {
-            None
-        };
         if let Some(ref gid) = rt.lent_grant_id {
             if !crate::remote::auth_relay::is_lent_grant_active_fast(&rt.harness, gid) {
                 return Nudged::Written(false);
             }
         }
-        let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) || pm_guarded || has_lent_grant {
-            self.terminals.pid(pane).context("terminal process missing")
-                .and_then(|pid| self.terminals.try_write_for_process(pane, pid, tui::SUBMIT))
-                .and_then(|written| { anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete"); Ok(()) })
+        let write_result = if guarded {
+            let harness = rt.harness.as_str();
+            let lent_grant_id = rt.lent_grant_id.as_deref();
+            pid.context("terminal process missing")
+                .and_then(|pid| {
+                    self.terminals.try_write_for_process_fenced(pane, pid, tui::SUBMIT, || {
+                        #[cfg(unix)]
+                        let guard = if has_lent_grant {
+                            Some(crate::store::workstreams::lock_in_proc_delivery())
+                        } else {
+                            None
+                        };
+                        #[cfg(not(unix))]
+                        let guard: Option<()> = None;
+                        if let Some(gid) = lent_grant_id {
+                            anyhow::ensure!(
+                                crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                                "Temporary lent credential has expired or been revoked."
+                            );
+                        }
+                        Ok(guard)
+                    })
+                })
+                .and_then(|written| {
+                    anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete");
+                    Ok(())
+                })
         } else {
             self.terminals.write(pane, tui::SUBMIT)
-        }.map_err(|e| log::warn!("[{pane}] write the Enter again: {e:#}")).is_ok();
+        };
         #[cfg(unix)]
-        {
-            drop(_grant_guard);
-            drop(_pm_guard);
-        }
+        drop(_pm_guard);
+        let written = write_result
+            .map_err(|e| log::warn!("[{pane}] write the Enter again: {e:#}"))
+            .is_ok();
         if let (true, Engine::Cli(p)) = (written, &mut rt.engine) {
             p.entered_at = Some(now);
         }
@@ -18243,22 +18264,28 @@ impl SessionManager {
                                 Ok::<_, anyhow::Error>(guard)
                             })
                             .transpose()?;
-                        #[cfg(unix)]
-                        let _grant = if has_lent_grant {
-                            Some(crate::store::workstreams::lock_in_proc_delivery())
-                        } else {
-                            None
-                        };
-                        if let Some((harness, gid)) = effective_grant {
-                            anyhow::ensure!(
-                                rt.lent_grant_id.as_deref() == Some(gid)
-                                    && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
-                                "Temporary lent credential has expired or been revoked."
-                            );
-                        }
                         if !guarded { return self.terminals.write(pane, tui::SUBMIT); }
                         let pid = pid.context("terminal process missing")?;
-                        anyhow::ensure!(self.terminals.try_write_for_process(pane, pid, tui::SUBMIT)? == tui::SUBMIT.len(), "terminal submit incomplete");
+                        let rt_lent_grant_id = rt.lent_grant_id.as_deref();
+                        let written = self.terminals.try_write_for_process_fenced(pane, pid, tui::SUBMIT, || {
+                            #[cfg(unix)]
+                            let guard = if has_lent_grant {
+                                Some(crate::store::workstreams::lock_in_proc_delivery())
+                            } else {
+                                None
+                            };
+                            #[cfg(not(unix))]
+                            let guard: Option<()> = None;
+                            if let Some((harness, gid)) = effective_grant {
+                                anyhow::ensure!(
+                                    rt_lent_grant_id == Some(gid)
+                                        && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                                    "Temporary lent credential has expired or been revoked."
+                                );
+                            }
+                            Ok(guard)
+                        })?;
+                        anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete");
                         Ok(())
                     })
             };
@@ -18324,20 +18351,25 @@ impl SessionManager {
                         Ok::<_, anyhow::Error>(guard)
                     })
                     .transpose()?;
-                #[cfg(unix)]
-                let _grant = if has_lent_grant {
-                    Some(crate::store::workstreams::lock_in_proc_delivery())
-                } else {
-                    None
-                };
-                if let Some((harness, gid)) = effective_grant {
-                    anyhow::ensure!(
-                        rt.lent_grant_id.as_deref() == Some(gid)
-                            && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
-                        "Temporary lent credential has expired or been revoked."
-                    );
-                }
-                self.terminals.try_write_for_process(pane, pid, &bytes[offset..])
+                let rt_lent_grant_id = rt.lent_grant_id.as_deref();
+                self.terminals.try_write_for_process_fenced(pane, pid, &bytes[offset..], || {
+                    #[cfg(unix)]
+                    let guard = if has_lent_grant {
+                        Some(crate::store::workstreams::lock_in_proc_delivery())
+                    } else {
+                        None
+                    };
+                    #[cfg(not(unix))]
+                    let guard: Option<()> = None;
+                    if let Some((harness, gid)) = effective_grant {
+                        anyhow::ensure!(
+                            rt_lent_grant_id == Some(gid)
+                                && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                            "Temporary lent credential has expired or been revoked."
+                        );
+                    }
+                    Ok(guard)
+                })
             };
             match attempted {
                 Ok(_) if offset == bytes.len() => return Ok(()), // guarded flush

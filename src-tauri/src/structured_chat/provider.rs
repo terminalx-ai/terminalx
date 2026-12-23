@@ -1461,7 +1461,7 @@ fn write_guarded_nonblocking_windows(
             !crate::remote::auth_relay::is_lent_grant_active_fast(provider, grant_id)
         })
     };
-    let is_aborted = || is_cancelled() || grant_revoked();
+    let is_aborted = || grant_revoked() || is_cancelled();
 
     while offset < bytes.len() {
         if is_cancelled() {

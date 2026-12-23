@@ -2085,7 +2085,8 @@ impl Terminals {
             }
         })?;
         self.spawn(sink, id, spec)?;
-        if let Some(group) = self.panes.lock().unwrap().get(id).map(|pane| pane.group.clone()) {
+        let group = self.panes.lock().unwrap().get(id).map(|pane| pane.group.clone());
+        if let Some(group) = group {
             send.send(StoppingPane { id: id.into(), group }).map_err(|_| anyhow!("Network setup monitor stopped"))?;
         }
         Ok(())
@@ -2143,7 +2144,8 @@ impl Terminals {
     /// still finds the agent's last words above the prompt.
     pub fn respawn(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>) -> Result<()> {
         let printed = self.read_output(id).unwrap_or_default();
-        if let Some(pane) = self.panes.lock().unwrap().remove(id) {
+        let removed = self.panes.lock().unwrap().remove(id);
+        if let Some(pane) = removed {
             pane.group.terminate();
         }
         let inferred_session = is_shell_id(id).then(|| shell_session(id)).flatten();
@@ -2982,16 +2984,49 @@ impl Terminals {
 
     /// One nonblocking physical attempt. A caller can hold its tab/mode
     /// guard here without holding it while the PTY waits for input capacity.
+    #[cfg(test)]
     pub(crate) fn try_write_for_process(&self, id: &str, pid: u32, data: &[u8]) -> Result<usize> {
-        // Keep pane identity stable through this nonblocking syscall.
-        let panes = self.panes.lock().unwrap();
+        self.try_write_for_process_fenced(id, pid, data, || Ok(()))
+    }
+
+    /// One nonblocking physical attempt that acquires pane identity, liveness,
+    /// and input locks nonblockingly (returning `WouldBlock` on contention so
+    /// callers retry outside any delivery fence), then invokes `enter_fence`
+    /// immediately before the physical write syscall so leaf write fences
+    /// (`WRITE_FENCE_MUTEX`) are never held while waiting on PTY locks.
+    pub(crate) fn try_write_for_process_fenced<G>(
+        &self,
+        id: &str,
+        pid: u32,
+        data: &[u8],
+        enter_fence: impl FnOnce() -> Result<G>,
+    ) -> Result<usize> {
+        // Keep pane identity stable through this nonblocking syscall without
+        // blocking any caller's write fence on contended PTY locks.
+        let panes = match self.panes.try_lock() {
+            Ok(panes) => panes,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => anyhow::bail!("terminal panes lock poisoned"),
+        };
         let pane = panes.get(id).context("no such terminal")?;
-        anyhow::ensure!(pane.pid == Some(pid) && *pane.alive.lock().unwrap(), "terminal process changed before input");
+        let alive = match pane.alive.try_lock() {
+            Ok(alive) => *alive,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => anyhow::bail!("terminal liveness lock poisoned"),
+        };
+        anyhow::ensure!(pane.pid == Some(pid) && alive, "terminal process changed before input");
         let mut input = match pane.input.try_lock() {
             Ok(input) => input,
-            Err(std::sync::TryLockError::WouldBlock) => return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+            }
             Err(std::sync::TryLockError::Poisoned(_)) => anyhow::bail!("terminal input lock poisoned"),
         };
+        let _fence = enter_fence()?;
         if data.is_empty() { input.writer.flush()?; return Ok(0); }
         let count = input.writer.write(data)?;
         if count > 0 { input.stalled = false; }
@@ -3366,7 +3401,8 @@ impl Terminals {
             self.scrollback_tracker.set_retained_bytes(remaining);
         }
         self.scrollback_tracker.unregister_live(id);
-        if let Some(pane) = self.panes.lock().unwrap().remove(id) {
+        let removed = self.panes.lock().unwrap().remove(id);
+        if let Some(pane) = removed {
             if is_shell_id(id) {
                 self.persist_shell_snapshot_from_pane(id, &pane);
             }
