@@ -582,8 +582,8 @@ pub fn compute_window_pace(
     let mut samples: Vec<UsagePaceSample> = series
         .samples
         .iter()
-        .cloned()
         .filter(|s| s.ts >= cutoff)
+        .cloned()
         .collect();
     if let Some(live) = live_window {
         let live_used = f64::from(live.used_percent).clamp(0.0, 100.0);
@@ -953,10 +953,6 @@ struct HourGroupBucket {
 }
 
 impl HourGroupBucket {
-    fn new() -> Self {
-        Self::default()
-    }
-
     fn add(&mut self, point: &AttributionUsagePoint) {
         let tw = token_weight(point);
         self.weighted_tokens += tw;
@@ -1092,7 +1088,7 @@ pub fn compute_attribution(
             .entry((hour_age, point.agent.clone(), point.account_id.clone()))
             .or_default()
             .entry(group_key)
-            .or_insert_with(HourGroupBucket::new)
+            .or_default()
             .add(point);
     }
 
@@ -1385,6 +1381,7 @@ where
 
 /// Build a full [`QuotaPaceSnapshot`] from `history`, optional live observations,
 /// attribution usage points, `range`, `reserve_pct`, and `now`.
+#[cfg(test)]
 pub fn build_snapshot(
     history: &UsagePaceHistory,
     live: &[LiveWindowObservation],

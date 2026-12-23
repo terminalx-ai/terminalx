@@ -5771,6 +5771,7 @@ impl SessionManager {
         }
         let pm_guarded = rt.portfolio_manager_prompts.contains(&seq)
             || matches!(&rt.engine, Engine::Cli(cli) if cli.echoed.iter().any(|echo| echo.seq == seq && echo.portfolio_manager_required));
+        let has_lent_grant = rt.lent_grant_id.is_some();
         #[cfg(unix)]
         let _pm_guard = if pm_guarded {
             match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
@@ -5789,7 +5790,17 @@ impl SessionManager {
             // Portfolio Manager delivery; refuse retries cleanly.
             return Nudged::Written(false);
         }
-        let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) || pm_guarded {
+        let _grant_guard = if !pm_guarded && has_lent_grant {
+            Some(crate::store::workstreams::lock_in_proc_delivery())
+        } else {
+            None
+        };
+        if let Some(ref gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                return Nudged::Written(false);
+            }
+        }
+        let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) || pm_guarded || has_lent_grant {
             self.terminals.pid(pane).context("terminal process missing")
                 .and_then(|pid| self.terminals.try_write_for_process(pane, pid, tui::SUBMIT))
                 .and_then(|written| { anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete"); Ok(()) })
@@ -9817,6 +9828,7 @@ impl SessionManager {
     /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)`, credential
     /// boundary changes via `expected_lent_grant_id`, and pinning both cleanup
     /// and final delivery to the exact engine `instance_id`.
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -15037,12 +15049,12 @@ impl SessionManager {
     /// and its Enter is not written (#746). Asked under the same lock as an
     /// interrupt's, so a stop is either before the Enter or its Escape after.
     /// `false` when the Enter was held back.
-    fn submit_composer_prompt(rt_arc: &Arc<Mutex<TabRuntime>>, seq: Option<u64>, receipt_seq: Option<u64>, watched: bool, stopped: impl FnOnce(&TabRuntime) -> bool, write: impl FnOnce() -> Result<()>) -> Result<bool> {
+    fn submit_composer_prompt(rt_arc: &Arc<Mutex<TabRuntime>>, seq: Option<u64>, receipt_seq: Option<u64>, watched: bool, stopped: impl FnOnce(&TabRuntime) -> bool, write: impl FnOnce(&TabRuntime) -> Result<()>) -> Result<bool> {
         let mut rt = rt_arc.lock().unwrap();
         if stopped(&rt) {
             return Ok(false);
         }
-        write()?;
+        write(&rt)?;
         if let Engine::Cli(p) = &mut rt.engine {
             for seq in receipt_seq.into_iter().chain(seq) {
                 if let Some(echo) = p.echoed.iter_mut().find(|echo| echo.seq == seq) {
@@ -18154,11 +18166,13 @@ impl SessionManager {
     /// The legacy writer retries a full PTY as before. V2 retries also
     /// recheck original authority and tab state before each physical Enter,
     /// releasing both locks while waiting for capacity.
+    #[cfg(test)]
     fn submit_collaboration_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         self.submit_guarded_prompt(runtime, permit, None, pane, sequences, watched, stopped)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         let (seq, receipt_seq) = sequences;
@@ -18167,11 +18181,13 @@ impl SessionManager {
         loop {
             let result = {
                 let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-                let guarded = permit.is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
-                    || portfolio_manager.is_some();
                 Self::submit_composer_prompt(runtime, seq, receipt_seq, watched,
                     |rt| stopped(rt) || permit.is_some_and(|permit| Self::check_collaboration_permit(permit, rt).is_err()),
-                    || {
+                    |rt| {
+                        let has_lent_grant = rt.lent_grant_id.is_some();
+                        let guarded = permit.is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
+                            || portfolio_manager.is_some()
+                            || has_lent_grant;
                         #[cfg(unix)]
                         let _pm = portfolio_manager
                             .map(|(session_id, tab_id)| {
@@ -18183,6 +18199,17 @@ impl SessionManager {
                         #[cfg(not(unix))]
                         if portfolio_manager.is_some() {
                             bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
+                        }
+                        let _grant = if portfolio_manager.is_none() && has_lent_grant {
+                            Some(crate::store::workstreams::lock_in_proc_delivery())
+                        } else {
+                            None
+                        };
+                        if let Some(ref gid) = rt.lent_grant_id {
+                            anyhow::ensure!(
+                                crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid),
+                                "Temporary lent credential has expired or been revoked."
+                            );
                         }
                         if !guarded { return self.terminals.write(pane, tui::SUBMIT); }
                         let pid = pid.context("terminal process missing")?;
@@ -18210,7 +18237,11 @@ impl SessionManager {
         // nonblocking writes under leaf locks and release them on WouldBlock.
         {
             let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-            if portfolio_manager.is_none() && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2()) {
+            let has_lent_grant = runtime.lock().unwrap().lent_grant_id.is_some();
+            if portfolio_manager.is_none()
+                && !has_lent_grant
+                && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2())
+            {
                 return self.terminals.write(pane, bytes);
             }
         }
@@ -18235,6 +18266,17 @@ impl SessionManager {
                 #[cfg(not(unix))]
                 if portfolio_manager.is_some() {
                     bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
+                }
+                let _grant = if portfolio_manager.is_none() && rt.lent_grant_id.is_some() {
+                    Some(crate::store::workstreams::lock_in_proc_delivery())
+                } else {
+                    None
+                };
+                if let Some(ref gid) = rt.lent_grant_id {
+                    anyhow::ensure!(
+                        crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid),
+                        "Temporary lent credential has expired or been revoked."
+                    );
                 }
                 self.terminals.try_write_for_process(pane, pid, &bytes[offset..])
             };

@@ -1284,16 +1284,21 @@ impl Drop for NonblockingGuard {
 /// - If cancelled or authorization is revoked after a partial write (`offset > 0`),
 ///   returns `non_fatal_refusal = false` so the writer thread breaks and closes
 ///   stdin immediately, safely retiring the partial frame.
+#[cfg(any(unix, windows))]
+struct GuardedWriteOpts<'a> {
+    portfolio_manager_target: Option<(&'a str, &'a str)>,
+    lent_grant: Option<(&'a str, &'a str)>,
+    cancelled: &'a AtomicBool,
+    driver_cancelled: Option<&'a AtomicBool>,
+    retired: &'a AtomicBool,
+    timeout: Duration,
+}
+
 #[cfg(unix)]
 fn write_guarded_nonblocking(
     file: &mut std::fs::File,
     bytes: &[u8],
-    portfolio_manager_target: Option<(&str, &str)>,
-    lent_grant: Option<(&str, &str)>,
-    cancelled: &AtomicBool,
-    driver_cancelled: Option<&AtomicBool>,
-    retired: &AtomicBool,
-    timeout: Duration,
+    opts: &GuardedWriteOpts<'_>,
 ) -> (std::io::Result<()>, bool) {
     use std::os::unix::io::AsRawFd;
 
@@ -1302,16 +1307,16 @@ fn write_guarded_nonblocking(
         return (Err(err), true);
     }
     let _restore = NonblockingGuard { fd };
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + opts.timeout;
     let mut offset = 0usize;
     let is_cancelled = || {
-        cancelled.load(Ordering::Acquire)
-            || driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
-            || retired.load(Ordering::Acquire)
+        opts.cancelled.load(Ordering::Acquire)
+            || opts.driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.retired.load(Ordering::Acquire)
             || Instant::now() >= deadline
     };
     let grant_revoked = || {
-        lent_grant.is_some_and(|(provider, grant_id)| {
+        opts.lent_grant.is_some_and(|(provider, grant_id)| {
             !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
         })
     };
@@ -1335,7 +1340,7 @@ fn write_guarded_nonblocking(
                 offset == 0,
             );
         }
-        let step = if let Some((session_id, tab_id)) = portfolio_manager_target {
+        let step = if let Some((session_id, tab_id)) = opts.portfolio_manager_target {
             let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
                 crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
                     session_id, tab_id,
@@ -1435,28 +1440,23 @@ impl Drop for PipeWaitGuard {
 fn write_guarded_nonblocking_windows(
     stdin: &std::process::ChildStdin,
     bytes: &[u8],
-    portfolio_manager_target: Option<(&str, &str)>,
-    lent_grant: Option<(&str, &str)>,
-    cancelled: &AtomicBool,
-    driver_cancelled: Option<&AtomicBool>,
-    retired: &AtomicBool,
-    timeout: Duration,
+    opts: &GuardedWriteOpts<'_>,
 ) -> (std::io::Result<()>, bool) {
     use std::os::windows::io::AsRawHandle;
 
     let _restore = PipeWaitGuard {
         handle: stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
     };
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + opts.timeout;
     let mut offset = 0usize;
     let is_cancelled = || {
-        cancelled.load(Ordering::Acquire)
-            || driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
-            || retired.load(Ordering::Acquire)
+        opts.cancelled.load(Ordering::Acquire)
+            || opts.driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.retired.load(Ordering::Acquire)
             || Instant::now() >= deadline
     };
     let grant_revoked = || {
-        lent_grant.is_some_and(|(provider, grant_id)| {
+        opts.lent_grant.is_some_and(|(provider, grant_id)| {
             !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
         })
     };
@@ -1481,7 +1481,7 @@ fn write_guarded_nonblocking_windows(
                 offset == 0,
             );
         }
-        let step = if let Some((session_id, tab_id)) = portfolio_manager_target {
+        let step = if let Some((session_id, tab_id)) = opts.portfolio_manager_target {
             let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
                 crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
                     session_id, tab_id,
@@ -2435,16 +2435,16 @@ impl StdioChild {
                                             .lent_grant
                                             .as_ref()
                                             .map(|(p, g)| (p.as_str(), g.as_str()));
-                                        let (res, non_fatal) = write_guarded_nonblocking(
-                                            file,
-                                            &req.bytes,
-                                            pm_target,
+                                        let opts = GuardedWriteOpts {
+                                            portfolio_manager_target: pm_target,
                                             lent_grant,
-                                            &req.cancelled,
-                                            req.driver_cancelled.as_deref(),
-                                            &retired_for_writer,
-                                            STDIN_WRITE_TIMEOUT,
-                                        );
+                                            cancelled: &req.cancelled,
+                                            driver_cancelled: req.driver_cancelled.as_deref(),
+                                            retired: &retired_for_writer,
+                                            timeout: STDIN_WRITE_TIMEOUT,
+                                        };
+                                        let (res, non_fatal) =
+                                            write_guarded_nonblocking(file, &req.bytes, &opts);
                                         non_fatal_refusal = non_fatal;
                                         res
                                     } else {
@@ -2795,16 +2795,16 @@ impl StdioChild {
                                 .map(|(p, g)| (p.as_str(), g.as_str()));
                             #[cfg(windows)]
                             {
-                                let (res, non_fatal) = write_guarded_nonblocking_windows(
-                                    &raw_stdin,
-                                    &req.bytes,
-                                    pm_target,
+                                let opts = GuardedWriteOpts {
+                                    portfolio_manager_target: pm_target,
                                     lent_grant,
-                                    &req.cancelled,
-                                    req.driver_cancelled.as_deref(),
-                                    &retired_for_writer,
-                                    STDIN_WRITE_TIMEOUT,
-                                );
+                                    cancelled: &req.cancelled,
+                                    driver_cancelled: req.driver_cancelled.as_deref(),
+                                    retired: &retired_for_writer,
+                                    timeout: STDIN_WRITE_TIMEOUT,
+                                };
+                                let (res, non_fatal) =
+                                    write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts);
                                 non_fatal_refusal = non_fatal;
                                 res
                             }

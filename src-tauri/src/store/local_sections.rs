@@ -127,6 +127,7 @@ pub fn load() -> Result<SectionState> {
     Ok(snapshot(&load_file()?))
 }
 
+#[cfg(test)]
 pub fn get_undo_entry(edit_id: &str) -> Result<Option<SectionUndoEntry>> {
     let file = load_file()?;
     Ok(file.local_sections_history.into_iter().find(|entry| entry.edit_id == edit_id))
@@ -386,6 +387,7 @@ fn apply_edit_in_place(file: &mut IndexFile, edit: SectionEdit) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn edit(edit: SectionEdit) -> Result<SectionState> {
     edit_checked(edit, || Ok(()))
 }
@@ -465,6 +467,7 @@ where
     res.map_err(E::from)
 }
 
+#[cfg(test)]
 pub fn edit_with_undo(
     edit: SectionEdit,
     actor_session_id: Option<String>,
@@ -581,6 +584,7 @@ where
     res.map_err(E::from)
 }
 
+#[cfg(test)]
 pub fn revert(edit_id: &str) -> Result<SectionState> {
     let (state, _) = revert_authorized::<anyhow::Error, _>(edit_id, |_, _, _| Ok(RevertScope::Global))?;
     Ok(state)

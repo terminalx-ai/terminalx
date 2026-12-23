@@ -1315,6 +1315,9 @@ impl EphemeralGrantStore {
                 .map(|(cli, g)| (cli, g.grant_id.clone()))
                 .collect()
         };
+        if !retired.is_empty() {
+            drop(crate::store::workstreams::lock_in_proc_delivery());
+        }
         for (cli, gid) in retired {
             notify_lent_grant_retired(cli.id(), &gid);
         }

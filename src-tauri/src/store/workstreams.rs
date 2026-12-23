@@ -101,6 +101,7 @@ fn verify_live_portfolio_manager_inner(session_id: &str, tab_id: Option<&str>) -
 /// Verify under an active [`PortfolioDeliveryGuard`] that `experimental.portfolio`
 /// is enabled on disk, `session_id` is still the designated Portfolio Manager,
 /// and that session exists and is not archived.
+#[cfg(test)]
 pub(crate) fn verify_live_portfolio_manager_locked(session_id: &str) -> Result<()> {
     verify_live_portfolio_manager_inner(session_id, None)
 }
@@ -114,6 +115,7 @@ pub(crate) fn verify_live_portfolio_manager_tab_locked(session_id: &str, tab_id:
 
 /// Acquire [`lock_portfolio_delivery`] and verify `session_id` is still the live,
 /// non-archived Portfolio Manager while `experimental.portfolio` is enabled.
+#[cfg(test)]
 pub(crate) fn verify_live_portfolio_manager(session_id: &str) -> Result<()> {
     let _delivery = lock_portfolio_delivery()?;
     verify_live_portfolio_manager_locked(session_id)
@@ -574,10 +576,12 @@ where
     }
 }
 
+#[cfg(test)]
 fn publish_report_in(dir: &Path, input: PublishReportInput, cap: usize) -> Result<WorkstreamReport> {
     publish_report_in_authorized::<anyhow::Error, _>(dir, input, cap, |_| Ok((None, None)))
 }
 
+#[cfg(test)]
 pub fn publish_report(input: PublishReportInput) -> Result<WorkstreamReport> {
     publish_report_in(&workstreams_dir()?, input, MAX_CHANGELOG_ENTRIES)
 }
@@ -679,6 +683,7 @@ where
     }
 }
 
+#[cfg(test)]
 pub fn set_portfolio_manager(session_id: Option<String>) -> Result<WorkstreamReportsState> {
     set_portfolio_manager_cas_authorized::<anyhow::Error, _>(session_id, false, || Ok(()))
 }

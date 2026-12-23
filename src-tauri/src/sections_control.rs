@@ -258,7 +258,7 @@ fn optional_str(params: &Value, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn section_id_arg<'a>(params: &'a Value) -> Result<&'a str, ControlError> {
+fn section_id_arg(params: &Value) -> Result<&str, ControlError> {
     params
         .get("id")
         .or_else(|| params.get("sectionId"))

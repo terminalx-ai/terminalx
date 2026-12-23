@@ -2517,6 +2517,18 @@ impl StructuredChatEngine {
             cancel_flag.store(true, Ordering::SeqCst);
             cancelled_sidekick = true;
         }
+        let sidekicks: Vec<Arc<dyn StructuredProvider>> = entry
+            .active_sidekick_drivers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for sidekick in sidekicks {
+            sidekick.cancel_pending_writes();
+            cancelled_sidekick = true;
+        }
+        if cancelled_sidekick {
+            drop(crate::store::workstreams::lock_in_proc_delivery());
+        }
         let driver = entry
             .driver
             .lock()

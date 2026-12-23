@@ -976,6 +976,27 @@ impl SessionManager {
                 } else {
                     None
                 };
+                let _grant_delivery_guard = if _pm_delivery_guard.is_none() && rt.lent_grant_id.is_some() {
+                    Some(crate::store::workstreams::lock_in_proc_delivery())
+                } else {
+                    None
+                };
+                if let Some(ref gid) = rt.lent_grant_id {
+                    if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                        drop(_grant_delivery_guard);
+                        drop(_pm_delivery_guard);
+                        if offset > 0 {
+                            bail!("Temporary lent credential expired or was revoked during a partial Codex frame");
+                        }
+                        if let Engine::CodexStdio(engine) = &mut rt.engine {
+                            engine.withdraw(&frame);
+                        }
+                        if frame.delivers_prompt() {
+                            self.withdraw_codex_prompt(&mut rt, sender.and_then(|s| s.seq))?;
+                        }
+                        return Ok(());
+                    }
+                }
                 // A nonblocking syscall is the only physical write under the
                 // authority locks. Reader/Stop can run between attempts, even
                 // when the child never reads or produces a full stdout pipe.
