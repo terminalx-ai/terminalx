@@ -1317,7 +1317,7 @@ fn write_guarded_nonblocking(
     };
     let grant_revoked = || {
         opts.lent_grant.is_some_and(|(provider, grant_id)| {
-            !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
+            !crate::remote::auth_relay::is_lent_grant_active_fast(provider, grant_id)
         })
     };
 
@@ -1350,15 +1350,15 @@ fn write_guarded_nonblocking(
             match pm {
                 Ok(_pm_guard) => {
                     let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
-                    if is_cancelled() {
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Provider stdin write timed out, cancelled, or retired before completion",
-                        ))
-                    } else if grant_revoked() {
+                    if grant_revoked() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             "Temporary lent credential has expired or been revoked",
+                        ))
+                    } else if is_cancelled() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
                     } else {
                         file.write(&bytes[offset..])
@@ -1371,15 +1371,15 @@ fn write_guarded_nonblocking(
             }
         } else {
             let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
-            if is_cancelled() {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "Provider stdin write timed out, cancelled, or retired before completion",
-                ))
-            } else if grant_revoked() {
+            if grant_revoked() {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "Temporary lent credential has expired or been revoked",
+                ))
+            } else if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
                 ))
             } else {
                 file.write(&bytes[offset..])
@@ -1458,7 +1458,7 @@ fn write_guarded_nonblocking_windows(
     };
     let grant_revoked = || {
         opts.lent_grant.is_some_and(|(provider, grant_id)| {
-            !crate::remote::auth_relay::is_lent_grant_active(provider, grant_id)
+            !crate::remote::auth_relay::is_lent_grant_active_fast(provider, grant_id)
         })
     };
     let is_aborted = || is_cancelled() || grant_revoked();
@@ -1492,15 +1492,15 @@ fn write_guarded_nonblocking_windows(
             match pm {
                 Ok(_pm_guard) => {
                     let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
-                    if is_cancelled() {
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Provider stdin write timed out, cancelled, or retired before completion",
-                        ))
-                    } else if grant_revoked() {
+                    if grant_revoked() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             "Temporary lent credential has expired or been revoked",
+                        ))
+                    } else if is_cancelled() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
                     } else {
                         crate::harness::host::try_write_pipe_nowait_cancellable(
@@ -1517,15 +1517,15 @@ fn write_guarded_nonblocking_windows(
             }
         } else {
             let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
-            if is_cancelled() {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "Provider stdin write timed out, cancelled, or retired before completion",
-                ))
-            } else if grant_revoked() {
+            if grant_revoked() {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "Temporary lent credential has expired or been revoked",
+                ))
+            } else if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
                 ))
             } else {
                 crate::harness::host::try_write_pipe_nowait_cancellable(

@@ -1244,6 +1244,10 @@ pub struct EphemeralGrantStore {
     tmpfs_override: Mutex<Option<PathBuf>>,
     disable_system_tmpfs: std::sync::atomic::AtomicBool,
     state: Arc<Mutex<GrantStoreState>>,
+    /// Dedicated fast, side-effect-free `(grant_id, expires_at)` mirror used by
+    /// leaf physical writers under `WRITE_FENCE_MUTEX`. Never held across
+    /// filesystem I/O, helper handshakes, or `self.state`.
+    fast_active: Arc<Mutex<HashMap<RelayCli, (String, u64)>>>,
 }
 
 struct GrantStoreState {
@@ -1271,6 +1275,7 @@ impl EphemeralGrantStore {
                 highest_epoch: HashMap::new(),
                 active: HashMap::new(),
             })),
+            fast_active: Arc::new(Mutex::new(HashMap::new())),
         };
         // Proactively sweep abandoned or expired grant namespaces left by prior
         // crashed runtimes immediately at startup without waiting for a new grant.
@@ -1309,11 +1314,16 @@ impl EphemeralGrantStore {
             guard.recipient_secret = next_secret;
             guard.recipient_public = next_public;
             guard.highest_epoch.clear();
-            guard
+            let drained: Vec<(RelayCli, String)> = guard
                 .active
                 .drain()
                 .map(|(cli, g)| (cli, g.grant_id.clone()))
-                .collect()
+                .collect();
+            self.fast_active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            drained
         };
         if !retired.is_empty() {
             drop(crate::store::workstreams::lock_in_proc_delivery());
@@ -1603,6 +1613,7 @@ impl EphemeralGrantStore {
         let expires_at_abs = header.expires_at;
         let grant_id_for_reaper = header.grant_id.clone();
         let weak_state = Arc::downgrade(&self.state);
+        let weak_fast = Arc::downgrade(&self.fast_active);
         if let Err(err) = std::thread::Builder::new()
             .name("tx-grant-expiry-reaper".into())
             .spawn(move || {
@@ -1634,6 +1645,15 @@ impl EphemeralGrantStore {
                             .get(&provider)
                             .is_some_and(|g| g.grant_id == grant_id_for_reaper)
                         {
+                            if let Some(fast_arc) = weak_fast.upgrade() {
+                                let mut fast = fast_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                if fast
+                                    .get(&provider)
+                                    .is_some_and(|(gid, _)| gid == &grant_id_for_reaper)
+                                {
+                                    fast.remove(&provider);
+                                }
+                            }
                             guard.active.remove(&provider).map(|g| g.grant_id.clone())
                         } else {
                             None
@@ -1659,6 +1679,10 @@ impl EphemeralGrantStore {
         if let Some(old) = guard.active.insert(provider, active) {
             retire_after_unlock.0.push((provider, old.grant_id.clone()));
         }
+        self.fast_active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(provider, (header.grant_id.clone(), header.expires_at));
         drop(guard);
         if !retire_after_unlock.0.is_empty() {
             drop(crate::store::workstreams::lock_in_proc_delivery());
@@ -1678,6 +1702,10 @@ impl EphemeralGrantStore {
     pub fn revoke(&self, provider: RelayCli) -> RevokedGrantSummary {
         let removed = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.fast_active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&provider);
             guard.active.remove(&provider)
         };
         let revoked = removed.is_some();
@@ -1691,10 +1719,55 @@ impl EphemeralGrantStore {
         }
     }
 
+    /// Fast, nonblocking, side-effect-free liveness check used under leaf write
+    /// fences (`WRITE_FENCE_MUTEX`). Samples `current_unix_ms()` after acquiring
+    /// `fast_active` so expiry is never validated against a stale timestamp.
+    pub fn is_grant_active_fast(&self, provider: RelayCli, grant_id: &str) -> bool {
+        let guard = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = current_unix_ms();
+        guard
+            .get(&provider)
+            .is_some_and(|(gid, expires_at)| gid == grant_id && now_ms < *expires_at)
+    }
+
+    pub fn is_grant_active_now(&self, provider: RelayCli, grant_id: &str) -> bool {
+        let (active, retired) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now_ms = current_unix_ms();
+            let retired = Self::prune_expired_locked(&mut guard, now_ms);
+            if !retired.is_empty() {
+                let mut fast = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
+                for (cli, gid) in &retired {
+                    if fast.get(cli).is_some_and(|(cur, _)| cur == gid) {
+                        fast.remove(cli);
+                    }
+                }
+            }
+            let active = guard
+                .active
+                .get(&provider)
+                .is_some_and(|g| g.grant_id == grant_id && now_ms < g.expires_at);
+            (active, retired)
+        };
+        for (cli, gid) in retired {
+            notify_lent_grant_retired(cli.id(), &gid);
+        }
+        active
+    }
+
+    #[cfg(test)]
     pub fn is_grant_active(&self, provider: RelayCli, grant_id: &str, now_ms: u64) -> bool {
         let (active, retired) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let retired = Self::prune_expired_locked(&mut guard, now_ms);
+            if !retired.is_empty() {
+                let mut fast = self.fast_active.lock().unwrap_or_else(|e| e.into_inner());
+                for (cli, gid) in &retired {
+                    if fast.get(cli).is_some_and(|(cur, _)| cur == gid) {
+                        fast.remove(cli);
+                    }
+                }
+            }
             let active = guard
                 .active
                 .get(&provider)
@@ -1957,7 +2030,29 @@ pub fn is_lent_grant_active(harness: &str, grant_id: &str) -> bool {
     };
     service
         .grant_store()
-        .is_grant_active(provider, grant_id, current_unix_ms())
+        .is_grant_active_now(provider, grant_id)
+}
+
+/// Nonblocking, side-effect-free lent-grant liveness check for leaf physical
+/// writers holding `WRITE_FENCE_MUTEX` (never acquires `GrantStoreState`).
+pub fn is_lent_grant_active_fast(harness: &str, grant_id: &str) -> bool {
+    let Some(provider) = RelayCli::parse(harness) else {
+        return false;
+    };
+    let Some(slot) = INSTALLED_AUTH_RELAY.get() else {
+        return false;
+    };
+    let Some(service) = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|w| w.upgrade())
+    else {
+        return false;
+    };
+    service
+        .grant_store()
+        .is_grant_active_fast(provider, grant_id)
 }
 
 fn current_unix_ms() -> u64 {

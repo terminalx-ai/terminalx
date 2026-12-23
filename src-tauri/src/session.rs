@@ -5809,7 +5809,7 @@ impl SessionManager {
             None
         };
         if let Some(ref gid) = rt.lent_grant_id {
-            if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+            if !crate::remote::auth_relay::is_lent_grant_active_fast(&rt.harness, gid) {
                 return Nudged::Written(false);
             }
         }
@@ -5820,6 +5820,11 @@ impl SessionManager {
         } else {
             self.terminals.write(pane, tui::SUBMIT)
         }.map_err(|e| log::warn!("[{pane}] write the Enter again: {e:#}")).is_ok();
+        #[cfg(unix)]
+        {
+            drop(_grant_guard);
+            drop(_pm_guard);
+        }
         if let (true, Engine::Cli(p)) = (written, &mut rt.engine) {
             p.entered_at = Some(now);
         }
@@ -18247,7 +18252,7 @@ impl SessionManager {
                         if let Some((harness, gid)) = effective_grant {
                             anyhow::ensure!(
                                 rt.lent_grant_id.as_deref() == Some(gid)
-                                    && crate::remote::auth_relay::is_lent_grant_active(harness, gid),
+                                    && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
                                 "Temporary lent credential has expired or been revoked."
                             );
                         }
@@ -18328,7 +18333,7 @@ impl SessionManager {
                 if let Some((harness, gid)) = effective_grant {
                     anyhow::ensure!(
                         rt.lent_grant_id.as_deref() == Some(gid)
-                            && crate::remote::auth_relay::is_lent_grant_active(harness, gid),
+                            && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
                         "Temporary lent credential has expired or been revoked."
                     );
                 }

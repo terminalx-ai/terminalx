@@ -982,7 +982,7 @@ impl SessionManager {
                     None
                 };
                 if let Some(ref gid) = rt.lent_grant_id {
-                    if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                    if !crate::remote::auth_relay::is_lent_grant_active_fast(&rt.harness, gid) {
                         drop(_grant_delivery_guard);
                         drop(_pm_delivery_guard);
                         if offset > 0 {
@@ -1005,6 +1005,10 @@ impl SessionManager {
                 let written = tests::try_write_stdin(child, &bytes[offset..]);
                 #[cfg(not(test))]
                 let written = child.try_write_stdin(&bytes[offset..]);
+                // Release delivery fences immediately after the nonblocking syscall,
+                // before `permission_delivered()` / `index::update_tab()` or logging.
+                drop(_grant_delivery_guard);
+                drop(_pm_delivery_guard);
                 match written {
                     Ok(0) => bail!("Codex input pipe closed; delivery is uncertain and will not be replayed"),
                     Ok(written) => {
