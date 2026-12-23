@@ -941,6 +941,10 @@ pub trait StructuredProvider: Send + Sync {
     /// Cancel the currently running turn cleanly without PTY keystroke stuffing.
     fn cancel_turn(&self) -> anyhow::Result<bool>;
 
+    /// Immediately signal any in-flight guarded stdin writes to cancel without
+    /// acquiring protocol locks, so Stop can fence writers before publishing Abort.
+    fn cancel_pending_writes(&self) {}
+
     /// Gracefully shut down or release the underlying structured process/lease.
     fn close(&self) -> anyhow::Result<()>;
 
@@ -1409,7 +1413,11 @@ fn write_guarded_nonblocking_windows(
                             "Provider stdin write timed out, cancelled, or retired before completion",
                         ))
                     } else {
-                        crate::harness::host::try_write_pipe_nowait(stdin, &bytes[offset..])
+                        crate::harness::host::try_write_pipe_nowait_cancellable(
+                            stdin,
+                            &bytes[offset..],
+                            &is_cancelled,
+                        )
                     }
                 }
                 Err(err) => Err(std::io::Error::new(

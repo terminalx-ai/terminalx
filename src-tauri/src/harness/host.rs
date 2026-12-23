@@ -131,6 +131,15 @@ impl LiveChild {
 /// halving chunk sizes up to `STDIN_CHUNK` and returning `WouldBlock` when full.
 #[cfg(windows)]
 pub(crate) fn try_write_pipe_nowait(stdin: &std::process::ChildStdin, bytes: &[u8]) -> std::io::Result<usize> {
+    try_write_pipe_nowait_cancellable(stdin, bytes, || false)
+}
+
+#[cfg(windows)]
+pub(crate) fn try_write_pipe_nowait_cancellable(
+    stdin: &std::process::ChildStdin,
+    bytes: &[u8],
+    is_cancelled: impl Fn() -> bool,
+) -> std::io::Result<usize> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
     let handle = stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
@@ -144,6 +153,12 @@ pub(crate) fn try_write_pipe_nowait(stdin: &std::process::ChildStdin, bytes: &[u
     }
     let mut size = bytes.len().min(STDIN_CHUNK);
     loop {
+        if is_cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "child input pipe write cancelled",
+            ));
+        }
         let written = write_now(handle, &bytes[..size])?;
         if written > 0 {
             return Ok(written);

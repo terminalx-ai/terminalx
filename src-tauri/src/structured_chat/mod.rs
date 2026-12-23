@@ -2583,8 +2583,34 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    /// Immediately signal any in-flight guarded stdin writes on `(session_id, tab_id)`
+    /// to cancel without blocking on protocol locks. Called by Stop before publishing
+    /// `TurnCompleted(Aborted)` so no stalled writer can deliver after Stop begins.
+    pub fn cancel_pending_writes(&self, session_id: &str, tab_id: &str) {
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(entry) = entry {
+            entry.stopped.store(true, Ordering::SeqCst);
+            if let Some(driver) = entry
+                .driver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .cloned()
+            {
+                driver.cancel_pending_writes();
+            }
+        }
+    }
+
     /// Stop and remove a structured session cleanly.
     pub fn stop_session(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
+        self.cancel_pending_writes(session_id, tab_id);
         let key = tab_key(session_id, tab_id);
         self.lent_grants
             .lock()

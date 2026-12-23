@@ -10547,6 +10547,10 @@ impl SessionManager {
                 rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.stop_in_flight = true;
                 rt.stopping = true;
+                // Cancel any in-flight guarded structured stdin writes BEFORE
+                // publishing Aborted or updating tab status so a stalled writer
+                // cannot resume and deliver during Stop teardown.
+                self.structured_chat.cancel_pending_writes(session_id, tab_id);
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);

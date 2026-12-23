@@ -1454,6 +1454,10 @@ impl StructuredProvider for ClaudeStdioDriver {
         Ok(())
     }
 
+    fn cancel_pending_writes(&self) {
+        self.child.stdin.close();
+    }
+
     fn cancel_turn(&self) -> anyhow::Result<bool> {
         if !self.is_alive() {
             return Ok(false);

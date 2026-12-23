@@ -2416,6 +2416,10 @@ impl StructuredProvider for PooledCodexDriver {
         Ok(false)
     }
 
+    fn cancel_pending_writes(&self) {
+        self.cancel_writes.store(true, Ordering::SeqCst);
+    }
+
     fn close(&self) -> anyhow::Result<()> {
         self.close_internal(None)
     }

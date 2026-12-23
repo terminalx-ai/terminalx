@@ -506,6 +506,10 @@ impl StructuredProvider for AcpStdioDriver {
         Ok(())
     }
 
+    fn cancel_pending_writes(&self) {
+        self.child.stdin.close();
+    }
+
     fn cancel_turn(&self) -> anyhow::Result<bool> {
         let out = self
             .protocol
