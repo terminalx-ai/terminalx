@@ -359,12 +359,12 @@ export function AboutUpdatesSection({
 export function AboutHelpSection({ onOpenDiagnostics }: { onOpenDiagnostics?: () => void }) {
   return (
     <RegisteredSetting setting="about.help">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5" data-testid="about-help-group">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-3 px-4 py-3.5" data-testid="about-help-group">
+        <div className="min-w-0">
           <div className="text-sm font-medium text-foreground">Help &amp; diagnostics</div>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Read docs, send feedback, or inspect local app diagnostics.</p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="outline"

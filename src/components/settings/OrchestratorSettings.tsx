@@ -243,7 +243,7 @@ export function OrchestratorTab() {
   return (
     <div className="flex flex-col gap-5 @container/orchestrator" data-testid="orchestrator-settings">
       <p className="text-xs text-muted-foreground">How a lead session splits work across worker sessions: whether it asks first, how far it may split, the permissions its workers run with, which model each kind of piece starts on, and the limits a run stays inside. A repository can answer for itself in its own settings.</p>
-      <div data-compact-grid="" className="grid items-start gap-5 @[38rem]/orchestrator:grid-cols-2">
+      <div data-compact-grid="" className="grid items-start gap-5 @[52rem]/orchestrator:grid-cols-2">
         <Card title="Runs">
           <CardRow><RegisteredSetting setting="orchestrator.requireApproval"
             control={<Switch aria-label="Ask before a run starts" checked={settings?.requireApproval ?? true} disabled={!ready} onCheckedChange={(on) => void save({ requireApproval: on })} />}
@@ -273,13 +273,13 @@ export function OrchestratorTab() {
         </Card>
         <Card title="Budget and stalls">
           <CardRow><RegisteredSetting setting="orchestrator.budgetDollars"
-            control={<CapField stack label="Budget per run, API key" offLabel="No limit" fallback={DEFAULT_DOLLARS} value={settings?.budgetDollars} min={0.01} max={MAX_DOLLARS} step={0.01} prefix="$" disabled={!ready} onSave={(value) => value !== null && void save({ budgetDollars: value })} />}
+            control={<CapField label="Budget per run, API key" offLabel="No limit" fallback={DEFAULT_DOLLARS} value={settings?.budgetDollars} min={0.01} max={MAX_DOLLARS} step={0.01} prefix="$" disabled={!ready} onSave={(value) => value !== null && void save({ budgetDollars: value })} />}
           /></CardRow>
           <CardRow><RegisteredSetting setting="orchestrator.budgetPoints"
-            control={<CapField stack label="Budget per run, subscription" offLabel="No limit" fallback={DEFAULT_POINTS} value={settings?.budgetPoints} min={1} max={100} suffix="pts" disabled={!ready} onSave={(value) => value !== null && void save({ budgetPoints: value })} />}
+            control={<CapField label="Budget per run, subscription" offLabel="No limit" fallback={DEFAULT_POINTS} value={settings?.budgetPoints} min={1} max={100} suffix="pts" disabled={!ready} onSave={(value) => value !== null && void save({ budgetPoints: value })} />}
           /></CardRow>
           <CardRow><RegisteredSetting setting="orchestrator.windowCeiling"
-            control={<CapField stack label="Pause when a window passes" offLabel="Off" offText={CEILING_OFF} fallback={DEFAULT_CEILING} value={settings?.windowCeiling} min={1} max={100} suffix="%" disabled={!ready} onSave={(value) => value !== null && void save({ windowCeiling: value })} />}
+            control={<CapField label="Pause when a window passes" offLabel="Off" offText={CEILING_OFF} fallback={DEFAULT_CEILING} value={settings?.windowCeiling} min={1} max={100} suffix="%" disabled={!ready} onSave={(value) => value !== null && void save({ windowCeiling: value })} />}
           /></CardRow>
           <CardRow><RegisteredSetting setting="orchestrator.stallMinutes"
             control={<NumberField label="Mark a worker stalled after" value={settings?.stallMinutes} min={1} max={MAX_STALL_MINUTES} suffix="min" disabled={!ready} onSave={(value) => value !== null && void save({ stallMinutes: value })} />}
