@@ -43,6 +43,7 @@ import { useApp } from "@mobile/state/AppProvider";
 import { useHostWords } from "@mobile/state/host-words";
 import { AccountChoices } from "@mobile/ui/AccountChoices";
 import { clipboardImage } from "@mobile/ui/clipboard-image";
+import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { BranchPrPickerSheet, type StartTargetTab } from "@mobile/ui/lifecycle/BranchPrPickerSheet";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { ProjectGlyph } from "@mobile/ui/ProjectGlyph";
@@ -67,34 +68,6 @@ function formatAttachmentBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function sniffBase64ImageMediaType(base64: string): string | null {
-  const clean = base64.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-  if (clean.startsWith("/9j/")) return "image/jpeg";
-  if (clean.startsWith("iVBORw0KGgo")) return "image/png";
-  if (clean.startsWith("R0lGODlh") || clean.startsWith("R0lGODdh")) return "image/gif";
-  if (clean.startsWith("UklGR") && clean.length >= 16) {
-    try {
-      const bin = typeof atob === "function" ? atob(clean.slice(0, 16)) : "";
-      if (bin.slice(8, 12) === "WEBP") return "image/webp";
-    } catch {
-      // Fall back to declared media type.
-    }
-  }
-  return null;
-}
-
-function alignImageFileName(name: string, mediaType: string): string {
-  const ext = mediaType === "image/jpeg" ? "jpg"
-    : mediaType === "image/png" ? "png"
-    : mediaType === "image/gif" ? "gif"
-    : mediaType === "image/webp" ? "webp"
-    : null;
-  if (!ext) return name;
-  return /\.(heic|heif|png|jpe?g|gif|webp)$/i.test(name)
-    ? name.replace(/\.(heic|heif|png|jpe?g|gif|webp)$/i, `.${ext}`)
-    : `${name}.${ext}`;
 }
 
 function splitAttachments(items: readonly InitialAttachmentItem[]): {
@@ -278,9 +251,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         }
       }
       data = data.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-      const sniffed = data ? sniffBase64ImageMediaType(data) : null;
-      const effectiveMediaType = sniffed ?? mediaType;
-      const effectiveName = sniffed ? alignImageFileName(asset.name, sniffed) : asset.name;
+      const { mediaType: effectiveMediaType, name: effectiveName } = resolveImageAttachmentMeta(data, mediaType, asset.name);
       const isAllowedImage = ALLOWED_NEW_SESSION_IMAGE_TYPES.has(effectiveMediaType);
       const item: InitialAttachmentItem = {
         id: asset.id,

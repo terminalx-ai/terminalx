@@ -302,6 +302,8 @@ describe("transport WebSocket factory (iOS TxWebSocket + fallback)", () => {
     };
     mock.emit("wsError", { id: 1, message: "namespaced socket error" });
     mock.emit("error", { id: 1, message: "legacy socket error" });
+    mock.emit("error", null);
+    mock.emit("error", { error: "network", message: "foreign speech error without id" });
     mock.emit("wsError", { id: 99, message: "other socket error" });
     expect(seen).toEqual(["namespaced socket error", "legacy socket error"]);
   });

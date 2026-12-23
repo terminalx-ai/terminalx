@@ -77,22 +77,22 @@ export class TxNativeWebSocket {
     this.id = this.mod.connect(url, protocols);
     this.subs = [
       this.mod.addListener("open", (event) => {
-        if (event.id === this.id) handlers.onOpen?.();
+        if (event?.id === this.id) handlers.onOpen?.();
       }),
       this.mod.addListener("message", (event) => {
-        if (event.id !== this.id) return;
+        if (event?.id !== this.id) return;
         if (event.text !== undefined) handlers.onMessage?.(event.text);
         else if (event.data !== undefined) handlers.onMessage?.(event.data);
       }),
       this.mod.addListener("wsError", (event) => {
-        if (event.id === this.id) handlers.onError?.(event.message);
+        if (event?.id === this.id) handlers.onError?.(event.message);
       }),
       // Legacy fallback for older native binaries compiled before the event was namespaced.
       this.mod.addListener("error", (event) => {
-        if (event.id === this.id) handlers.onError?.(event.message);
+        if (event?.id === this.id) handlers.onError?.(event.message);
       }),
       this.mod.addListener("close", (event) => {
-        if (event.id !== this.id) return;
+        if (event?.id !== this.id) return;
         this.cleanup();
         handlers.onClose?.({ code: event.code, reason: event.reason, wasClean: event.wasClean });
       }),

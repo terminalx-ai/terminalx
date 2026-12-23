@@ -198,6 +198,7 @@ fn archive_images_normalizes_mismatched_media_type_from_magic_bytes() {
     let (refs, wire) = SessionManager::archive_images(SESSION, &[input]).unwrap();
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].media_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(refs[0].name.as_deref(), Some("Screenshot.jpg"));
     assert!(refs[0].url.ends_with(".jpg"), "expected .jpg extension, got {}", refs[0].url);
     assert_eq!(wire[0].0, "image/jpeg");
 }

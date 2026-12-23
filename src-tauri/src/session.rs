@@ -7835,7 +7835,16 @@ impl SessionManager {
             let dir = store::attachments_dir(session_id)?;
             let path = dir.join(format!("{}-{i}.{ext}", uuid::Uuid::now_v7()));
             std::fs::write(&path, bytes)?;
-            refs.push(ImageRef { url: path.to_string_lossy().into_owned(), media_type: Some(media_type.clone()), name: img.name.clone() });
+            let aligned_name = img.name.as_deref().map(|raw| {
+                let p = Path::new(raw);
+                if media_type != img.media_type {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) {
+                        return format!("{stem}.{ext}");
+                    }
+                }
+                raw.to_string()
+            });
+            refs.push(ImageRef { url: path.to_string_lossy().into_owned(), media_type: Some(media_type.clone()), name: aligned_name });
             wire.push((media_type, img.data.clone()));
         }
         Ok((refs, wire))

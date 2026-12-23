@@ -176,6 +176,19 @@ function isFailedTurn(turn: Turn): boolean {
   return Boolean(turn.completed && turn.completed.status !== "ok" && turn.completed.status !== "aborted");
 }
 
+function pushTextWorkItem(rows: TurnRow[], item: Extract<WorkItem, { text: string }>): void {
+  const chunks = textChunks(item.text);
+  const distinctDetail = item.kind === "error" && item.detail?.trim() && item.detail.trim() !== item.text.trim()
+    ? item.detail.trim()
+    : undefined;
+  for (const [index, text] of chunks.entries()) {
+    const chunkItem = item.kind === "error"
+      ? { ...item, text, detail: index === chunks.length - 1 ? distinctDetail : undefined }
+      : { ...item, text };
+    rows.push({ key: `${item.key}:${index}`, kind: "work", item: chunkItem, startsTurn: false });
+  }
+}
+
 function appendTurnFinal(rows: TurnRow[], turn: Turn, addMarkdown: (key: string, text: string, ts?: string) => void): void {
   const finalText = turn.finalText;
   if (!finalText) return;
@@ -186,11 +199,12 @@ function appendTurnFinal(rows: TurnRow[], turn: Turn, addMarkdown: (key: string,
       (item): item is Extract<WorkItem, { kind: "error" }> => item.kind === "error" && item.text.trim() === trimmed,
     );
     if (matchingError) {
-      if (turn.detail && !matchingError.detail) {
+      const turnDetail = turn.detail?.trim();
+      if (turnDetail && !matchingError.detail?.trim() && turnDetail !== matchingError.text.trim()) {
         for (let i = rows.length - 1; i >= 0; i--) {
           const row = rows[i];
           if (row.kind === "work" && row.item.kind === "error" && row.key.startsWith(`${matchingError.key}:`)) {
-            rows[i] = { ...row, item: { ...row.item, detail: turn.detail } };
+            rows[i] = { ...row, item: { ...row.item, detail: turnDetail } };
             break;
           }
         }
@@ -297,13 +311,8 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
       else if (item.kind === "message") addMessage(item.key, item, false);
       else if (item.kind === "queued") addMessage(item.key, item, true);
-      else if ("text" in item) {
-        const chunks = textChunks(item.text);
-        for (const [index, text] of chunks.entries()) {
-          const chunkItem = item.kind === "error" && index < chunks.length - 1 ? { ...item, text, detail: undefined } : { ...item, text };
-          rows.push({ key: `${item.key}:${index}`, kind: "work", item: chunkItem, startsTurn: false });
-        }
-      } else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
+      else if ("text" in item) pushTextWorkItem(rows, item);
+      else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
     }
     appendTurnFinal(rows, turn, addMarkdown);
     if (rows.length) rows[0].startsTurn = true;
@@ -337,13 +346,8 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     // A message the agent took mid-turn, or one still queued for it, is the reader's, drawn like the prompt.
     else if (item.kind === "message") addMessage(item.key, item, false);
     else if (item.kind === "queued") addMessage(item.key, item, true);
-    else if ("text" in item) {
-      const chunks = textChunks(item.text);
-      for (const [index, text] of chunks.entries()) {
-        const chunkItem = item.kind === "error" && index < chunks.length - 1 ? { ...item, text, detail: undefined } : { ...item, text };
-        rows.push({ key: `${item.key}:${index}`, kind: "work", item: chunkItem, startsTurn: false });
-      }
-    } else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
+    else if ("text" in item) pushTextWorkItem(rows, item);
+    else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
   }
   appendTurnFinal(rows, turn, addMarkdown);
   if (rows.length) rows[0].startsTurn = true;

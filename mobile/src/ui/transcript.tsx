@@ -262,13 +262,12 @@ function WorkRow({ item }: { item: WorkItem }) {
   if (item.kind === "tool_group") return <WorkGroup calls={item.calls} />;
   if (item.kind === "error") {
     const detail = item.detail?.trim();
-    const showDetail = Boolean(detail && detail !== item.text.trim());
-    return showDetail
-      ? <View style={styles.errorBlock}>
-        <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>
-        <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{detail!}</LinkedText>
-      </View>
-      : <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>;
+    const primary = <LinkedText style={[styles.body, { color: palette.danger }]}>{item.text}</LinkedText>;
+    if (!detail || detail === item.text.trim()) return primary;
+    return <View style={styles.errorBlock}>
+      {primary}
+      <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{detail}</LinkedText>
+    </View>;
   }
   // `turnRows` draws these as the reader's rows; here for a work item drawn on its own.
   if (item.kind === "queued") return <ReaderBubble text={item.text} ts={item.messageTs} note={deliveryNote(item)} images={item.images} delivery={messageDelivery(item, true)} />;
