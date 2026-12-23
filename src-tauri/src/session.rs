@@ -1707,6 +1707,9 @@ pub struct TabRuntime {
     /// Composer/queued prompt sequences that require live Portfolio Manager
     /// verification before any physical write, Enter nudge, or queued replay.
     portfolio_manager_prompts: HashSet<u64>,
+    /// Enqueue-time `lent_grant_id` bound to each queued `StructuredStdio` prompt
+    /// `seq` so prompts queued under one credential can never execute under another.
+    queued_lent_grants: HashMap<u64, Option<String>>,
     /// True while publishing a guarded Portfolio Manager prompt so
     /// `record_message_activity` never resurrects an archived session.
     suppress_unarchive: bool,
@@ -4439,6 +4442,7 @@ impl SessionManager {
                             // from a previously exited dead driver (preventing stale
                             // `structured_callback_token` from discarding replacement output).
                             rt.lent_grant_id = lent_grant_id;
+                            mgr.withdraw_mismatched_queued_grants(&mut rt);
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -4666,6 +4670,7 @@ impl SessionManager {
                 }
             }
             rt.lent_grant_id = lent_grant_id;
+            self.withdraw_mismatched_queued_grants(&mut rt);
             rt.structured_callback_token = Some(cb_token);
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
@@ -4741,6 +4746,8 @@ impl SessionManager {
             if require_live_portfolio_manager {
                 rt.portfolio_manager_prompts.insert(user_ev.seq);
             }
+            let bound_grant = rt.lent_grant_id.clone();
+            rt.queued_lent_grants.insert(user_ev.seq, bound_grant);
             rt.queued.push(PendingMessage {
                 message: QueuedMessage {
                     id: uuid::Uuid::now_v7().to_string(),
@@ -4812,6 +4819,7 @@ impl SessionManager {
             }
             rt.turn_started_at = Some(ActiveInstant::now());
         }
+        let expected_lent_grant_id = rt.lent_grant_id.clone();
         drop(rt);
 
         if !needs_start && !steering_mid_turn {
@@ -4826,6 +4834,7 @@ impl SessionManager {
             &session_id,
             &tab_id,
             target_instance_id,
+            Some(expected_lent_grant_id.as_deref()),
             &prompt.agent,
             &prompt_images,
             require_live_portfolio_manager,
@@ -5026,6 +5035,7 @@ impl SessionManager {
                                         rt.structured_callback_token = None;
                                         rt.turn_local_owner_generation = None;
                                         rt.portfolio_manager_prompts.clear();
+                                        rt.queued_lent_grants.clear();
                                         let pane = match &rt.engine {
                                             Engine::Cli(p) => Some(p.pane_id.clone()),
                                             _ => None,
@@ -6113,7 +6123,7 @@ impl SessionManager {
             agent_worked_in_turn: false,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
-            collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
+            collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), queued_lent_grants: HashMap::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
@@ -8601,6 +8611,7 @@ impl SessionManager {
                 rt.structured_callback_token = None;
                 rt.turn_local_owner_generation = None;
                 rt.portfolio_manager_prompts.clear();
+                rt.queued_lent_grants.clear();
                 // Cancel and fence any in-flight structured stdin writes BEFORE
                 // publishing Aborted or stopped status so an accepted prompt
                 // cannot still deliver after abort.
@@ -9685,11 +9696,48 @@ impl SessionManager {
     /// Withdraw every item remaining in `rt.queued` and clear associated
     /// provider queue / stdio authority tracking without running `drain_provider_queue`.
     fn withdraw_all_queued(&self, rt: &mut TabRuntime) {
+        rt.queued_lent_grants.clear();
         for pending in std::mem::take(&mut rt.queued) {
+            rt.portfolio_manager_prompts.remove(&pending.seq);
             self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
             rt.stdio_followups.authorities.remove(&pending.seq);
             self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
         }
+    }
+
+    /// Withdraw any queued prompts whose enqueue-time lent-grant binding no longer
+    /// matches `rt.lent_grant_id` or whose lent grant is no longer active.
+    fn withdraw_mismatched_queued_grants(&self, rt: &mut TabRuntime) {
+        let mut kept = Vec::with_capacity(rt.queued.len());
+        for pending in std::mem::take(&mut rt.queued) {
+            let bound = rt
+                .queued_lent_grants
+                .get(&pending.seq)
+                .cloned()
+                .unwrap_or_else(|| rt.lent_grant_id.clone());
+            let expired = bound
+                .as_deref()
+                .is_some_and(|gid| !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid));
+            if bound != rt.lent_grant_id || expired {
+                rt.queued_lent_grants.remove(&pending.seq);
+                rt.portfolio_manager_prompts.remove(&pending.seq);
+                self.with_provider_state(rt, |state| {
+                    state.queue.cancel(pending.seq, &pending.message.id);
+                });
+                rt.stdio_followups.authorities.remove(&pending.seq);
+                self.publish(
+                    rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: pending.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+            } else {
+                kept.push(pending);
+            }
+        }
+        rt.queued = kept;
     }
 
     /// Close an open turn directly with `TurnStatus::Aborted` without invoking
@@ -9725,12 +9773,21 @@ impl SessionManager {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
+        self.withdraw_mismatched_queued_grants(rt);
+        if rt.queued.is_empty() {
+            return None;
+        }
         if let Some(ref gid) = rt.lent_grant_id {
             if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                self.withdraw_all_queued(rt);
                 return None;
             }
         }
         let next = rt.queued.remove(0);
+        let expected_lent_grant_id = rt
+            .queued_lent_grants
+            .remove(&next.seq)
+            .unwrap_or_else(|| rt.lent_grant_id.clone());
         let provider_session_id = match &rt.engine {
             Engine::StructuredStdio(state) => state.provider_session_id.clone(),
             _ => None,
@@ -9749,7 +9806,6 @@ impl SessionManager {
         rt.open_turn();
         let expected_turn_gen = rt.turn_generation;
         let expected_stop_rev = rt.stop_rev;
-        let expected_lent_grant_id = rt.lent_grant_id.clone();
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
         Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id))
@@ -9797,6 +9853,7 @@ impl SessionManager {
                     },
                     None,
                 );
+                self.withdraw_mismatched_queued_grants(&mut rt);
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
                 return Err(message);
@@ -9871,6 +9928,7 @@ impl SessionManager {
                             },
                             None,
                         );
+                        self.withdraw_mismatched_queued_grants(&mut rt);
                         rt.turn_open = false;
                         self.set_status(&mut rt, TabStatus::Idle);
                         return Err(message);
@@ -9920,6 +9978,7 @@ impl SessionManager {
                                         },
                                         None,
                                     );
+                                    self.withdraw_mismatched_queued_grants(&mut rt);
                                     rt.turn_open = false;
                                     self.set_status(&mut rt, TabStatus::Idle);
                                 }
@@ -9957,6 +10016,7 @@ impl SessionManager {
                                 }
                             }
                             rt.lent_grant_id = lent_grant_id;
+                            self.withdraw_mismatched_queued_grants(&mut rt);
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -10069,6 +10129,7 @@ impl SessionManager {
                     },
                     None,
                 );
+                self.withdraw_mismatched_queued_grants(&mut rt);
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
                 return Err(message);
@@ -10089,6 +10150,7 @@ impl SessionManager {
             session_id,
             tab_id,
             Some(pinned_instance_id),
+            Some(expected_lent_grant_id.as_deref()),
             &next.message.text,
             &prompt_images,
             is_portfolio_manager,

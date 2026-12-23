@@ -450,7 +450,7 @@ impl Rig {
             incidents: Default::default(),
             stalled_at: None,
             agent_worked_in_turn: false,
-            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
+            last_settings_report: None, collaboration_stance: None, collaboration_raw: None, collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), queued_lent_grants: HashMap::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
