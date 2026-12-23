@@ -188,6 +188,13 @@ describe("labels", () => {
     expect(environmentErrorMessage({ code: "cloud_environment_outcome_unknown" })).toMatch(/may or may not/);
     expect(environmentErrorMessage({ code: "something-new" })).toMatch(/could not reach/);
   });
+
+  it("blames the server for an invalid request only when the server answered", () => {
+    expect(environmentErrorMessage({ code: "cloud_workspace_request_invalid", status: 422 })).toBe("The server refused that request as invalid.");
+    for (const status of [undefined, null]) {
+      expect(environmentErrorMessage({ code: "cloud_workspace_request_invalid", status })).toBe("TerminalX did not send that request, because part of it is not valid. Update TerminalX and try again.");
+    }
+  });
 });
 
 describe("failed build summary (PRO-389)", () => {

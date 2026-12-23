@@ -611,7 +611,10 @@ export function environmentErrorMessage(error: unknown): string {
     case "cloud_environment_confirmation_required":
       return "Confirm before continuing.";
     case "cloud_workspace_request_invalid":
-      return "The server refused that request as invalid.";
+      // Without a status no server answered: the app stopped the request itself, and pressing again cannot help.
+      return typeof failure?.status === "number"
+        ? "The server refused that request as invalid."
+        : "TerminalX did not send that request, because part of it is not valid. Update TerminalX and try again.";
     case "cloud_environment_outcome_unknown":
       return "TerminalX lost the response, so the change may or may not have been applied. The environment has been refreshed; check it before trying again.";
     case "account_context_changed_after_send":

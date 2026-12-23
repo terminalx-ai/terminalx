@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use url::Url;
 
 use crate::account::{AccountContext, AccountManager};
+use crate::cloud_workspaces::CloudWorkspaceProviderId;
 use crate::organization_compute::OrganizationComputeError as EnvironmentError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -147,9 +148,10 @@ fn http_error(status: u16, response: ureq::Response) -> EnvironmentError {
     EnvironmentError { code, status: Some(status), retry_after_seconds: None }
 }
 
-/// A provider id as the server names them (`machine0`, `local-docker`).
+/// A provider id by the rule the provider list is read with, so every listed
+/// provider can have an environment (`local-docker`, `terminalx_managed`).
 fn is_provider(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 32 && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    CloudWorkspaceProviderId::valid(value)
 }
 
 /// A version or recipe id: one path segment, nothing that could leave it.
@@ -442,6 +444,30 @@ mod tests {
     }
 
     #[test]
+    fn every_provider_route_takes_an_id_the_provider_list_can_hold() {
+        // TerminalX's own compute has an underscore in its id.
+        let id = "terminalx_managed";
+        assert!(crate::cloud_workspaces::CloudWorkspaceProviderId::try_from(id.to_string()).is_ok());
+        let definition = json!({ "installScript": "", "repositories": [] });
+        let recipe = json!({ "baseRevision": 0, "definition": definition, "observations": [] });
+        type Call<'a> = &'a dyn Fn(&OrganizationEnvironmentService) -> Result<Value, EnvironmentError>;
+        let calls: [(&str, &str, Call); 5] = [
+            ("GET", "", &|environment| environment.status(id)),
+            ("PUT", "", &|environment| environment.update(id, 0, &definition, &revision())),
+            ("POST", "/builds", &|environment| environment.build(id, "0b8f6a52-0c1f-4c35", true, &revision())),
+            ("GET", "/recipes", &|environment| environment.recipes(id)),
+            ("POST", "/recipes", &|environment| environment.propose_recipe(id, &recipe, &revision())),
+        ];
+        for (verb, tail, call) in calls {
+            // Checked before the server waits for a request that a refusal would never send.
+            assert_ne!(call(&service(&unreachable_base())).unwrap_err().code, INVALID, "{verb} {tail}");
+            let (base, server) = serve_once("200 OK", STATUS);
+            call(&service(&base)).unwrap();
+            assert!(server.join().unwrap().starts_with(&format!("{verb} /v1/desktop/orgs/org-1/cloud-environments/{id}{tail} ")), "{verb} {tail}");
+        }
+    }
+
+    #[test]
     fn nothing_that_spends_or_replaces_is_sent_without_its_confirmation() {
         let environment = service(&unreachable_base());
         let revision = revision();
@@ -456,6 +482,9 @@ mod tests {
         let revision = revision();
         assert_eq!(environment.status("../cloud-compute").unwrap_err().code, INVALID);
         assert_eq!(environment.status("Local Docker").unwrap_err().code, INVALID);
+        assert_eq!(environment.status("").unwrap_err().code, INVALID);
+        assert_eq!(environment.status("_managed").unwrap_err().code, INVALID);
+        assert_eq!(environment.status("terminalx_managed/builds").unwrap_err().code, INVALID);
         assert_eq!(environment.version("version/../../x").unwrap_err().code, INVALID);
         assert_eq!(environment.rollback("", &revision).unwrap_err().code, INVALID);
         assert_eq!(environment.dismiss_recipe("recipe?x=1", &revision).unwrap_err().code, INVALID);
