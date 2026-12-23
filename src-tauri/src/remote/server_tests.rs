@@ -2244,6 +2244,48 @@ async fn closing_a_session_leaves_its_idle_tabs_alone() {
     assert!(!closed, "nothing was stopped, so nothing says the session closed");
 }
 
+/// The agent of a session was switched, so its chat goes on in a second tab, and the first one is closed.
+/// The second still shows what was said in the first, so whoever may read the session may read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_chat_can_be_read_while_its_session_goes_on() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    let (session, first) = seed_chat(&f.root);
+    index::update_session(&session.id, |entry| {
+        let mut next = entry.tabs[0].clone();
+        next.id = "tab-next".into();
+        next.provider_session_id = None;
+        entry.tabs.push(next);
+        Ok(())
+    })
+    .unwrap();
+    let (peer, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let read = json!({ "sessionId": session.id, "tabId": first });
+    let open = call(&f.rpc, &peer, "session.subscribe", read.clone()).await.unwrap()["events"].clone();
+    assert_eq!(open.as_array().unwrap().len(), 3);
+
+    call(&f.rpc, &peer, "session.close", json!({ "sessionId": session.id, "tabId": first, "remove": true, "clientRequestId": "close-first" })).await.unwrap();
+    assert_eq!(index::get(&session.id).unwrap().tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>(), ["tab-next"]);
+    let closed = call(&f.rpc, &peer, "session.subscribe", read.clone()).await.unwrap();
+    let said = |events: &Value| events.as_array().unwrap().iter().map(|entry| entry["event"]["payload"].clone()).collect::<Vec<_>>();
+    assert_eq!(said(&closed["events"]), said(&open), "all of it, as when it was open");
+
+    // Only what was closed in this very session, and nothing can be sent to it.
+    for (session_id, tab_id) in [(session.id.as_str(), "tab-unknown"), ("another-session", first.as_str())] {
+        assert_eq!(code(call(&f.rpc, &peer, "session.subscribe", json!({ "sessionId": session_id, "tabId": tab_id })).await), "not_found");
+    }
+    assert_eq!(code(call(&f.rpc, &peer, "session.send", json!({ "sessionId": session.id, "tabId": first, "text": "hi", "clientRequestId": "send-closed" })).await), "not_found");
+
+    // Its last tab closed, the session is gone, and its closed chats with it.
+    call(&f.rpc, &peer, "session.close", json!({ "sessionId": session.id, "tabId": "tab-next", "remove": true, "clientRequestId": "close-next" })).await.unwrap();
+    assert_eq!(code(call(&f.rpc, &peer, "session.subscribe", read).await), "not_found");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_a_sessions_last_tab_with_remove_closes_its_terminals() {
     let _home = crate::store::temp_home();

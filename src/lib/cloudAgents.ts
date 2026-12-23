@@ -93,6 +93,8 @@ interface Store {
   tabs: Map<string, CloudAgentTab>;
   /** Closed tabs whose conversation a chat of the same session still shows above its own, with that session. */
   continued: Map<string, string>;
+  /** Those of them read whole from the runtime: nothing more is said in a closed chat. */
+  readWhole: Set<string>;
   outbox: OutboxEntry[];
   loaded: boolean;
   liveListed: boolean;
@@ -184,6 +186,7 @@ function store(scope: CloudAgentScope): Store {
       account,
       tabs: new Map(),
       continued: new Map(),
+      readWhole: new Set(),
       outbox: [],
       loaded: false,
       liveListed: false,
@@ -241,6 +244,7 @@ function dropLogs(s: Store) {
   for (const tab of s.tabs.values()) if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
   for (const [tabId, sessionId] of s.continued) dropTabLog(sessionId, tabId);
   s.continued.clear();
+  s.readWhole.clear();
 }
 
 /**
@@ -841,6 +845,7 @@ function dropEndedConversations(s: Store) {
       dropTabLog(sessionId, tabId);
     }
     s.continued.delete(tabId);
+    s.readWhole.delete(tabId);
   }
 }
 
@@ -1175,13 +1180,15 @@ export async function followCloudAgentTab(scope: CloudAgentScope, tabId: string,
  * checkpoint, then live while the runtime is up. Unlike opening it, this does
  * not count as looking at it and wakes nothing. Returns the cleanup.
  */
-export function readCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null): () => void {
+export function readCloudAgentTab(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null, sessionId?: string): () => void {
   let ended = false;
   let stop: (() => void) | null = null;
   const read = async () => {
     await refreshFromCheckpoint(scope, tabId).catch(() => false);
     if (ended || client?.connection.state !== "connected") return;
-    const leave = await followCloudAgentTab(scope, tabId, client);
+    const open = !sessionId || await tabListed(scope, tabId, (leave) => { stop = leave; });
+    if (ended) return;
+    const leave = await (open ? followCloudAgentTab(scope, tabId, client) : readClosedTab(scope, sessionId, tabId, client));
     if (ended) leave();
     else stop = leave;
   };
@@ -1190,6 +1197,60 @@ export function readCloudAgentTab(scope: CloudAgentScope, tabId: string, client:
   return () => {
     ended = true;
     stop?.();
+  };
+}
+
+/**
+ * Whether the workspace has this tab open, once its own tab list says so: one known from the cache alone may have been
+ * closed elsewhere since. `leaving` gets what ends the wait.
+ */
+function tabListed(scope: CloudAgentScope, tabId: string, leaving: (leave: () => void) => void): Promise<boolean> {
+  const s = store(scope);
+  return new Promise((resolve) => {
+    const check = () => {
+      if (s.tabs.get(tabId)?.source !== "live" && !s.liveListed) return;
+      s.listeners.delete(check);
+      resolve(s.tabs.has(tabId));
+    };
+    s.listeners.add(check);
+    leaving(() => s.listeners.delete(check));
+    check();
+  });
+}
+
+/**
+ * Read what the runtime kept of a closed tab, for the chat of the same session that goes on from it. It is read once:
+ * nothing more is said in it. A runtime that no longer has it, or is older and does not serve it, refuses.
+ */
+async function readClosedTab(scope: CloudAgentScope, sessionId: string, tabId: string, client: WorkspaceRpcClient): Promise<() => void> {
+  const s = store(scope);
+  if (cloudAgentsAccessDenied(scope) || (s.readWhole.has(tabId) && getTabLog(sessionId, tabId).events.length)) return () => {};
+  const events: AgentEvent[] = [];
+  let left = false;
+  let done = false;
+  let unsubscribe: (() => void) | null = null;
+  const end = () => {
+    unsubscribe?.();
+    unsubscribe = null;
+  };
+  const stop = await client.subscribeSession(sessionId, tabId, (event) => { if (!done) events.push(event as AgentEvent); }, {
+    onReplayed: () => {
+      if (done) return;
+      done = true;
+      // Another account, or no access any more, since it was asked for.
+      if (!left && stores.get(cloudAgentsKey(scope)) === s && !cloudAgentsAccessDenied(scope)) {
+        s.continued.set(tabId, sessionId);
+        s.readWhole.add(tabId);
+        mergeTabEvents(sessionId, tabId, events);
+      }
+      end();
+    },
+  });
+  if (done) stop();
+  else unsubscribe = stop;
+  return () => {
+    left = true;
+    end();
   };
 }
 
