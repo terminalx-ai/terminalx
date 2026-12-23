@@ -1111,6 +1111,10 @@ pub struct WriteRequest {
     portfolio_manager_session_id: Option<String>,
     /// Set by the caller on timeout so queued requests are dropped without writing.
     cancelled: Arc<AtomicBool>,
+    /// Optional per-driver cancellation flag (e.g. a pooled Codex driver's close
+    /// signal, set BEFORE acquiring the driver's protocol mutex) checked on every
+    /// nonblocking write attempt alongside `cancelled` and child `retired`.
+    driver_cancelled: Option<Arc<AtomicBool>>,
 }
 
 /// Stdin handle backed by a dedicated writer thread with a bounded write
@@ -1151,20 +1155,38 @@ impl TimeoutStdin {
         frame: &Value,
         portfolio_manager_session_id: Option<&str>,
     ) -> std::io::Result<()> {
+        self.write_json_guarded_with_cancel(frame, portfolio_manager_session_id, None)
+    }
+
+    pub fn write_json_guarded_with_cancel(
+        &self,
+        frame: &Value,
+        portfolio_manager_session_id: Option<&str>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
+    ) -> std::io::Result<()> {
         let mut bytes = serde_json::to_vec(frame)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         bytes.push(b'\n');
-        self.write_bytes_guarded(bytes, portfolio_manager_session_id)
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_session_id, driver_cancelled)
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) -> std::io::Result<()> {
-        self.write_bytes_guarded(bytes, None)
+        self.write_bytes_guarded_with_cancel(bytes, None, None)
     }
 
     pub fn write_bytes_guarded(
         &self,
         bytes: Vec<u8>,
         portfolio_manager_session_id: Option<&str>,
+    ) -> std::io::Result<()> {
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_session_id, None)
+    }
+
+    pub fn write_bytes_guarded_with_cancel(
+        &self,
+        bytes: Vec<u8>,
+        portfolio_manager_session_id: Option<&str>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
     ) -> std::io::Result<()> {
         let tx = self
             .sender
@@ -1181,6 +1203,7 @@ impl TimeoutStdin {
             reply: reply_tx,
             portfolio_manager_session_id: portfolio_manager_session_id.map(str::to_string),
             cancelled: Arc::clone(&cancelled),
+            driver_cancelled,
         })
         .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
@@ -1235,6 +1258,7 @@ fn write_guarded_nonblocking(
     bytes: &[u8],
     session_id: &str,
     cancelled: &AtomicBool,
+    driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
     timeout: Duration,
 ) -> (std::io::Result<()>, bool) {
@@ -1247,9 +1271,15 @@ fn write_guarded_nonblocking(
     let _restore = NonblockingGuard { fd };
     let deadline = Instant::now() + timeout;
     let mut offset = 0usize;
+    let is_cancelled = || {
+        cancelled.load(Ordering::Acquire)
+            || driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || retired.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+    };
 
     while offset < bytes.len() {
-        if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if is_cancelled() {
             return (
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
@@ -1265,7 +1295,7 @@ fn write_guarded_nonblocking(
             });
             match pm {
                 Ok(_pm_guard) => {
-                    if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if is_cancelled() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             "Provider stdin write timed out, cancelled, or retired before completion",
@@ -1338,6 +1368,7 @@ fn write_guarded_nonblocking_windows(
     bytes: &[u8],
     session_id: &str,
     cancelled: &AtomicBool,
+    driver_cancelled: Option<&AtomicBool>,
     retired: &AtomicBool,
     timeout: Duration,
 ) -> (std::io::Result<()>, bool) {
@@ -1348,9 +1379,15 @@ fn write_guarded_nonblocking_windows(
     };
     let deadline = Instant::now() + timeout;
     let mut offset = 0usize;
+    let is_cancelled = || {
+        cancelled.load(Ordering::Acquire)
+            || driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || retired.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+    };
 
     while offset < bytes.len() {
-        if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if is_cancelled() {
             return (
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
@@ -1366,7 +1403,7 @@ fn write_guarded_nonblocking_windows(
             });
             match pm {
                 Ok(_pm_guard) => {
-                    if cancelled.load(Ordering::Acquire) || retired.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if is_cancelled() {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             "Provider stdin write timed out, cancelled, or retired before completion",
@@ -2258,7 +2295,10 @@ impl StdioChild {
                             hold_stdin.wait_thawed();
                         };
                         let mut non_fatal_refusal = false;
-                        let res = if req.cancelled.load(Ordering::Acquire) || retired_for_writer.load(Ordering::Acquire) {
+                        let res = if req.cancelled.load(Ordering::Acquire)
+                            || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                            || retired_for_writer.load(Ordering::Acquire)
+                        {
                             non_fatal_refusal = true;
                             Err(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
@@ -2274,6 +2314,7 @@ impl StdioChild {
                                             &req.bytes,
                                             session_id,
                                             &req.cancelled,
+                                            req.driver_cancelled.as_deref(),
                                             &retired_for_writer,
                                             STDIN_WRITE_TIMEOUT,
                                         );
@@ -2602,7 +2643,10 @@ impl StdioChild {
             .spawn(move || {
                 while let Ok(req) = write_rx.recv() {
                     let mut non_fatal_refusal = false;
-                    let res = if req.cancelled.load(Ordering::Acquire) || retired_for_writer.load(Ordering::Acquire) {
+                    let res = if req.cancelled.load(Ordering::Acquire)
+                        || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                        || retired_for_writer.load(Ordering::Acquire)
+                    {
                         non_fatal_refusal = true;
                         Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
@@ -2618,6 +2662,7 @@ impl StdioChild {
                                         &req.bytes,
                                         session_id,
                                         &req.cancelled,
+                                        req.driver_cancelled.as_deref(),
                                         &retired_for_writer,
                                         STDIN_WRITE_TIMEOUT,
                                     );

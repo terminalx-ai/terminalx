@@ -1851,10 +1851,13 @@ impl SharedCodexServer {
         &self,
         frame: &Value,
         portfolio_manager_session_id: Option<&str>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
     ) -> anyhow::Result<()> {
-        self.child
-            .stdin
-            .write_json_guarded(frame, portfolio_manager_session_id)?;
+        self.child.stdin.write_json_guarded_with_cancel(
+            frame,
+            portfolio_manager_session_id,
+            driver_cancelled,
+        )?;
         Ok(())
     }
 
@@ -1907,6 +1910,9 @@ pub struct PooledCodexDriver {
     listener_id: u64,
     protocol: Arc<Mutex<CodexProtocol>>,
     closed: Arc<AtomicBool>,
+    /// Set BEFORE acquiring `protocol` in `close_internal()` so any in-flight
+    /// guarded `TimeoutStdin` write held under `protocol` cancels immediately.
+    cancel_writes: Arc<AtomicBool>,
     /// Dedicated unpooled server (used when isolated secrets or lent grants are
     /// injected so credentials never leak across tabs sharing the warm pool).
     dedicated: bool,
@@ -1973,8 +1979,10 @@ impl PooledCodexDriver {
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
         let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let cancel_writes = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let cancel_for_cb = Arc::clone(&cancel_writes);
         let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
@@ -2026,7 +2034,11 @@ impl PooledCodexDriver {
                     );
                     if is_prompt_frame {
                         if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                            if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                            if let Err(err) = server_for_cb.send_guarded(
+                                &out_frame,
+                                Some(pm_session),
+                                Some(Arc::clone(&cancel_for_cb)),
+                            ) {
                                 if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
                                     p.pending_turn_req_ids.remove(&req_id);
                                 }
@@ -2062,6 +2074,7 @@ impl PooledCodexDriver {
             listener_id,
             protocol,
             closed,
+            cancel_writes,
             dedicated,
         })
     }
@@ -2082,8 +2095,10 @@ impl PooledCodexDriver {
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
         let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let cancel_writes = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let cancel_for_cb = Arc::clone(&cancel_writes);
         let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
@@ -2131,7 +2146,11 @@ impl PooledCodexDriver {
                     );
                     if is_prompt_frame {
                         if let Some(ref pm_session) = parsed.portfolio_guard_session {
-                            if let Err(err) = server_for_cb.send_guarded(&out_frame, Some(pm_session)) {
+                            if let Err(err) = server_for_cb.send_guarded(
+                                &out_frame,
+                                Some(pm_session),
+                                Some(Arc::clone(&cancel_for_cb)),
+                            ) {
                                 if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
                                     p.pending_turn_req_ids.remove(&req_id);
                                 }
@@ -2162,6 +2181,7 @@ impl PooledCodexDriver {
             listener_id,
             protocol,
             closed,
+            cancel_writes,
             dedicated: false,
         }
     }
@@ -2232,6 +2252,10 @@ impl PooledCodexDriver {
     }
 
     fn close_internal(&self, sync_grace: Option<Duration>) -> anyhow::Result<()> {
+        // Signal any in-flight guarded `TimeoutStdin` write BEFORE waiting on
+        // `self.protocol`, so a stalled write cancels immediately while keeping
+        // `self.closed` + `p.interrupt_on_turn_start` atomic under `protocol`.
+        self.cancel_writes.store(true, Ordering::SeqCst);
         let (interrupt_frame, keep_listener_for_early_interrupt) = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
             if self.closed.swap(true, Ordering::SeqCst) {
@@ -2315,7 +2339,11 @@ impl PooledCodexDriver {
         };
         if is_direct_prompt {
             if let Some(session_id) = portfolio_manager_session_id {
-                if let Err(err) = self.lease.server.send_guarded(&frame, Some(session_id)) {
+                if let Err(err) = self.lease.server.send_guarded(
+                    &frame,
+                    Some(session_id),
+                    Some(Arc::clone(&self.cancel_writes)),
+                ) {
                     if let Some(req_id) = frame.get("id").and_then(Value::as_u64) {
                         p.pending_turn_req_ids.remove(&req_id);
                     }
