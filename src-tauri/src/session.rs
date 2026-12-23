@@ -2322,6 +2322,9 @@ struct PromptDelivery {
     /// Optional `(session_id, seq)` when this prompt requires live Portfolio
     /// Manager authorization before any physical PTY write or Enter submit.
     portfolio_manager: Option<(String, u64)>,
+    /// Optional `(harness, grant_id)` captured under `TabRuntime` at enqueue
+    /// time so a revoked PTY lent grant can never bypass final delivery checks.
+    lent_grant: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5152,7 +5155,10 @@ impl SessionManager {
                                             }
                                             emitted.push(ev);
                                         }
-                                        if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                                        if matches!(
+                                            rt.engine,
+                                            Engine::StructuredStdio(_) | Engine::Cli(_)
+                                        ) {
                                             rt.engine = Engine::None;
                                         }
                                         let status_change = if rt.status != TabStatus::Idle {
@@ -5785,11 +5791,13 @@ impl SessionManager {
             None
         };
         #[cfg(not(unix))]
-        if pm_guarded {
+        if pm_guarded || has_lent_grant {
             // Blocking Windows ConPTY writers cannot enforce atomic nonblocking
-            // Portfolio Manager delivery; refuse retries cleanly.
+            // Portfolio Manager or lent-grant delivery without risking stalling
+            // the global delivery fence; refuse retries cleanly.
             return Nudged::Written(false);
         }
+        #[cfg(unix)]
         let _grant_guard = if !pm_guarded && has_lent_grant {
             Some(crate::store::workstreams::lock_in_proc_delivery())
         } else {
@@ -8630,7 +8638,7 @@ impl SessionManager {
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
-                if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                if matches!(rt.engine, Engine::StructuredStdio(_) | Engine::Cli(_)) {
                     rt.engine = Engine::None;
                 }
                 self.set_stopped_status(&mut rt);
@@ -14654,6 +14662,7 @@ impl SessionManager {
             held_fallback,
             auto_resume: auto_resume_fence,
             portfolio_manager: require_live_portfolio_manager.then(|| (entry.id.clone(), ev.seq)),
+            lent_grant: rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid)),
         });
         Ok(SendOutcome { queued, events: vec![ev], in_input: false })
     }
@@ -14746,7 +14755,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume, portfolio_manager } = delivery;
+        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume, portfolio_manager, lent_grant } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -14956,13 +14965,22 @@ impl SessionManager {
                     .as_ref()
                     .zip(pm_tab_id.as_deref())
                     .map(|((session_id, _), tab_id)| (session_id.as_str(), tab_id));
+                let lent_grant_ref = lent_grant
+                    .as_ref()
+                    .map(|(harness, gid)| (harness.as_str(), gid.as_str()));
                 if let Some((session_id, tab_id)) = pm_target {
                     crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)?;
+                }
+                if let Some((harness, gid)) = lent_grant_ref {
+                    anyhow::ensure!(
+                        crate::remote::auth_relay::is_lent_grant_active(harness, gid),
+                        "Temporary lent credential has expired or been revoked."
+                    );
                 }
                 admitted_to_writer = true;
                 still_there()?;
                 for path in &attachments {
-                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
+                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
                 }
                 let unread = || terminals.unread_input(&pane);
                 if !attachments.is_empty() {
@@ -14971,7 +14989,7 @@ impl SessionManager {
                 }
                 let body = tui::body_bytes(&text);
                 still_there()?;
-                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, ready.as_ref(), &pane, &body)?;
+                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, ready.as_ref(), &pane, &body)?;
                 stage("body_written", serde_json::json!({ "bytes": body.len(), "attachments": attachments.len(), "input": input }));
                 let (read, read_after) = tui::await_read(unread, tui::PASTE_READ_TIMEOUT);
                 if read == tui::PasteRead::Unread {
@@ -14987,7 +15005,7 @@ impl SessionManager {
                 }
                 std::thread::sleep(tui::submit_delay(body.len()).saturating_sub(read_after.elapsed()));
                 still_there()?;
-                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
+                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
                     return Ok(false);
                 }
                 stage("submit_written", serde_json::json!({ "paste": read.as_str(), "drawn": drawn }));
@@ -18169,11 +18187,11 @@ impl SessionManager {
     #[cfg(test)]
     fn submit_collaboration_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
-        self.submit_guarded_prompt(runtime, permit, None, pane, sequences, watched, stopped)
+        self.submit_guarded_prompt(runtime, permit, None, None, pane, sequences, watched, stopped)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, pane: &str,
+    fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, expected_lent_grant: Option<(&str, &str)>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         let (seq, receipt_seq) = sequences;
         let started = Instant::now();
@@ -18184,10 +18202,16 @@ impl SessionManager {
                 Self::submit_composer_prompt(runtime, seq, receipt_seq, watched,
                     |rt| stopped(rt) || permit.is_some_and(|permit| Self::check_collaboration_permit(permit, rt).is_err()),
                     |rt| {
-                        let has_lent_grant = rt.lent_grant_id.is_some();
+                        let effective_grant = expected_lent_grant
+                            .or_else(|| rt.lent_grant_id.as_deref().map(|gid| (rt.harness.as_str(), gid)));
+                        let has_lent_grant = effective_grant.is_some();
                         let guarded = permit.is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
                             || portfolio_manager.is_some()
                             || has_lent_grant;
+                        #[cfg(not(unix))]
+                        if portfolio_manager.is_some() || has_lent_grant {
+                            bail!("Guarded Portfolio Manager or lent-grant delivery requires nonblocking PTY support.");
+                        }
                         #[cfg(unix)]
                         let _pm = portfolio_manager
                             .map(|(session_id, tab_id)| {
@@ -18196,18 +18220,16 @@ impl SessionManager {
                                 Ok::<_, anyhow::Error>(guard)
                             })
                             .transpose()?;
-                        #[cfg(not(unix))]
-                        if portfolio_manager.is_some() {
-                            bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
-                        }
+                        #[cfg(unix)]
                         let _grant = if portfolio_manager.is_none() && has_lent_grant {
                             Some(crate::store::workstreams::lock_in_proc_delivery())
                         } else {
                             None
                         };
-                        if let Some(ref gid) = rt.lent_grant_id {
+                        if let Some((harness, gid)) = effective_grant {
                             anyhow::ensure!(
-                                crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid),
+                                rt.lent_grant_id.as_deref() == Some(gid)
+                                    && crate::remote::auth_relay::is_lent_grant_active(harness, gid),
                                 "Temporary lent credential has expired or been revoked."
                             );
                         }
@@ -18231,13 +18253,15 @@ impl SessionManager {
         }
     }
 
-    fn write_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn write_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, expected_lent_grant: Option<(&str, &str)>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
         // Preserve the legacy retrying writer (including flush and its stall
         // budget). Collaboration v2 and guarded Portfolio Manager writes use
         // nonblocking writes under leaf locks and release them on WouldBlock.
         {
             let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-            let has_lent_grant = runtime.lock().unwrap().lent_grant_id.is_some();
+            let has_lent_grant =
+                expected_lent_grant.is_some() || runtime.lock().unwrap().lent_grant_id.is_some();
             if portfolio_manager.is_none()
                 && !has_lent_grant
                 && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2())
@@ -18255,6 +18279,13 @@ impl SessionManager {
                 let rt = runtime.lock().unwrap();
                 if let Some(permit) = permit { Self::check_collaboration_permit(permit, &rt)?; }
                 anyhow::ensure!(matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready))), "Terminal instance changed before input");
+                let effective_grant = expected_lent_grant
+                    .or_else(|| rt.lent_grant_id.as_deref().map(|gid| (rt.harness.as_str(), gid)));
+                let has_lent_grant = effective_grant.is_some();
+                #[cfg(not(unix))]
+                if portfolio_manager.is_some() || has_lent_grant {
+                    bail!("Guarded Portfolio Manager or lent-grant delivery requires nonblocking PTY support.");
+                }
                 #[cfg(unix)]
                 let _pm = portfolio_manager
                     .map(|(session_id, tab_id)| {
@@ -18263,18 +18294,16 @@ impl SessionManager {
                         Ok::<_, anyhow::Error>(guard)
                     })
                     .transpose()?;
-                #[cfg(not(unix))]
-                if portfolio_manager.is_some() {
-                    bail!("Guarded Portfolio Manager delivery requires nonblocking PTY support.");
-                }
-                let _grant = if portfolio_manager.is_none() && rt.lent_grant_id.is_some() {
+                #[cfg(unix)]
+                let _grant = if portfolio_manager.is_none() && has_lent_grant {
                     Some(crate::store::workstreams::lock_in_proc_delivery())
                 } else {
                     None
                 };
-                if let Some(ref gid) = rt.lent_grant_id {
+                if let Some((harness, gid)) = effective_grant {
                     anyhow::ensure!(
-                        crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid),
+                        rt.lent_grant_id.as_deref() == Some(gid)
+                            && crate::remote::auth_relay::is_lent_grant_active(harness, gid),
                         "Temporary lent credential has expired or been revoked."
                     );
                 }
