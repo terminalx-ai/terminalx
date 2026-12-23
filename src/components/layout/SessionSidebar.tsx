@@ -1,4 +1,5 @@
 import { basename, trimTrailingSeparators } from "@/lib/paths";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
@@ -1251,6 +1252,7 @@ export function ArchivedSidebarView({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Filter archived sessions…"
             aria-label="Filter archived sessions"
+            {...NO_AUTOCORRECT_INPUT_PROPS}
             data-testid="sidebar-archived-search"
             className="h-8 w-full min-w-0 rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-inset focus:ring-ring/30"
           />

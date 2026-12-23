@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { Bot, BotRoleTemplate } from "@/types/bots";
 import type { PlaceChoice } from "./useBotPlace";
 
@@ -300,7 +301,9 @@ describe("NewBotModal menus and functionality", () => {
 
     fireEvent.click(screen.getByTestId("new-bot-link-project"));
     const menu = screen.getByTestId("new-bot-project-menu");
-    fireEvent.change(within(menu).getByTestId("new-bot-project-search"), { target: { value: "beta" } });
+    const search = within(menu).getByTestId("new-bot-project-search");
+    expectNoAutocorrect(search);
+    fireEvent.change(search, { target: { value: "beta" } });
     expect(within(menu).queryByTestId("new-bot-project-option-alpha")).toBeNull();
     fireEvent.click(within(menu).getByTestId("new-bot-project-option-beta-api"));
 

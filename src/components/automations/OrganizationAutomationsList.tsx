@@ -17,6 +17,7 @@ import { consoleUrl } from "@/lib/consoleUrl";
 import { errorCode } from "@/lib/cloudTerminals";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 
 import { ThisComputer } from "@/lib/platform";
 type Scope = "all" | "local" | "cloud";
@@ -279,6 +280,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                 }
               }}
               placeholder="Search automations…"
+              {...NO_AUTOCORRECT_INPUT_PROPS}
               className="h-8 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
             />
             {search && (

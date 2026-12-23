@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
@@ -16,7 +17,7 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 import type { GitSource } from "@/lib/gitSource";
 import type { CommitInfo } from "@/types/session";
-import { ScopePicker } from "./ScopePicker";
+import { ScopePicker, TargetPicker } from "./ScopePicker";
 
 let cwd: string;
 const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -106,4 +107,21 @@ it("reports an unresolved base without falling back to unbounded history", async
   render(<ScopePicker {...props()} />);
   expect(await screen.findByText("Could not load branch commits.")).toBeTruthy();
   expect(source.logCommits).not.toHaveBeenCalled();
+});
+
+it("disables spell check and autocorrect on the comparison branch search input", () => {
+  render(
+    <TargetPicker
+      branches={[{ name: "main", remote: false, current: false }]}
+      value={null}
+      label="main"
+      busy={false}
+      open
+      onOpenChange={vi.fn()}
+      onApply={vi.fn()}
+      inputRef={{ current: null }}
+    />,
+  );
+  const input = screen.getByRole("textbox", { name: "Branch to compare against" });
+  expectNoAutocorrect(input);
 });
