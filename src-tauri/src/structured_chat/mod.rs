@@ -527,7 +527,7 @@ impl StructuredChatEngine {
         for entry in entries {
             Self::cancel_entry_pending_writes(&entry);
         }
-        let _ = crate::store::workstreams::lock_portfolio_delivery();
+        drop(crate::store::workstreams::lock_in_proc_delivery());
     }
 
     /// Immediately stop and remove ONLY structured sessions still bound to
@@ -2769,13 +2769,14 @@ impl StructuredChatEngine {
         if let Some(entry) = entry {
             Self::cancel_entry_pending_writes(&entry);
         }
-        // Unconditionally fence with any in-flight guarded writer currently
-        // inside its nonblocking check-and-write critical section under
-        // `lock_portfolio_delivery()` (even if a concurrent grant retirement
-        // already removed the entry from `self.sessions`): any writer already
-        // past its cancellation check completes before Stop publishes `Aborted`,
-        // and any writer acquiring the lock afterward observes cancellation.
-        let _ = crate::store::workstreams::lock_portfolio_delivery();
+        // Unconditionally fence with any in-flight guarded writer in this
+        // process currently inside its nonblocking check-and-write critical
+        // section under `PORTFOLIO_DELIVERY_MUTEX` (acquired by both
+        // `lock_in_proc_delivery()` and `lock_portfolio_delivery()`), without
+        // waiting on any cross-process file lock: any writer already past its
+        // cancellation check completes before Stop publishes `Aborted`, and any
+        // writer acquiring the mutex afterward observes cancellation.
+        drop(crate::store::workstreams::lock_in_proc_delivery());
     }
 
     /// Stop and remove a structured session cleanly.

@@ -1504,7 +1504,7 @@ fn write_guarded_nonblocking_windows(
                         crate::harness::host::try_write_pipe_nowait_cancellable(
                             stdin,
                             &bytes[offset..],
-                            &is_aborted,
+                            is_aborted,
                         )
                     }
                 }
@@ -1529,7 +1529,7 @@ fn write_guarded_nonblocking_windows(
                 crate::harness::host::try_write_pipe_nowait_cancellable(
                     stdin,
                     &bytes[offset..],
-                    &is_aborted,
+                    is_aborted,
                 )
             }
         };

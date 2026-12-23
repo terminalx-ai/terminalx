@@ -632,6 +632,9 @@ fn write_document(path: &Path, document: &Value) -> Result<()> {
 
 pub(super) fn save(settings: &Settings) -> Result<()> {
     let path = super::file_path()?;
+    // Serialize the actual settings-file commit (never Keychain I/O) against
+    // Portfolio Manager delivery verification.
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     crate::store::transaction::run(&path.with_extension("lock"), Duration::from_secs(5), || {
         let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
         let state = files.entry(path.clone()).or_default();
