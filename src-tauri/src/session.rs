@@ -5042,8 +5042,10 @@ impl SessionManager {
                                         rt.turn_local_owner_generation = None;
                                         rt.portfolio_manager_prompts.clear();
                                         rt.queued_lent_grants.clear();
-                                        let pane = match &rt.engine {
-                                            Engine::Cli(p) => Some(p.pane_id.clone()),
+                                        let stopping_pane = match &rt.engine {
+                                            Engine::Cli(p) => weak_terms
+                                                .upgrade()
+                                                .and_then(|terms| terms.begin_stop(&p.pane_id)),
                                             _ => None,
                                         };
                                         let had_child = rt.child.take().is_some();
@@ -5170,12 +5172,12 @@ impl SessionManager {
                                         } else {
                                             None
                                         };
-                                        Some((pane, had_child, host_key, emitted, status_change))
+                                        Some((stopping_pane, had_child, host_key, emitted, status_change))
                                     } else {
                                         None
                                     }
                                 };
-                                if let Some((pane_opt, had_child, host_key, emitted, status_change)) =
+                                if let Some((stopping_pane, had_child, host_key, emitted, status_change)) =
                                     retire_target
                                 {
                                     if let Some(sink) = weak_sink.upgrade() {
@@ -5193,10 +5195,10 @@ impl SessionManager {
                                             );
                                         }
                                     }
-                                    if let Some(pane_id) = pane_opt {
-                                        if let Some(terms) = weak_terms.upgrade() {
-                                            terms.kill(&pane_id);
-                                        }
+                                    if let Some(stopping_pane) = stopping_pane {
+                                        std::thread::spawn(move || {
+                                            stopping_pane.wait(Duration::from_secs(2));
+                                        });
                                     }
                                     if had_child {
                                         if let Some(host) = weak_host.upgrade() {
@@ -8623,8 +8625,11 @@ impl SessionManager {
         if let Some(ref lent_gid) = rt.lent_grant_id {
             if !crate::remote::auth_relay::is_lent_grant_active(&tab.harness, lent_gid) {
                 let expired_gid = lent_gid.clone();
-                let pane_id = match &rt.engine {
-                    Engine::Cli(p) => Some(p.pane_id.clone()),
+                // Detach and signal the exact original PTY process group while still
+                // holding `TabRuntime` so a concurrent launch reusing the pane id
+                // can never be killed.
+                let stopping_pane = match &rt.engine {
+                    Engine::Cli(p) => self.terminals.begin_stop(&p.pane_id),
                     _ => None,
                 };
                 let had_child = rt.child.take().is_some();
@@ -8647,8 +8652,10 @@ impl SessionManager {
                 self.set_stopped_status(&mut rt);
                 drop(rt);
                 self.structured_chat.retire_lent_grant(&tab.harness, &expired_gid);
-                if let Some(pid) = pane_id {
-                    self.terminals.kill(&pid);
+                if let Some(stopping_pane) = stopping_pane {
+                    std::thread::spawn(move || {
+                        stopping_pane.wait(Duration::from_secs(2));
+                    });
                 }
                 if had_child {
                     self.host.kill(&key_of(session_id, tab_id));
@@ -18271,18 +18278,20 @@ impl SessionManager {
         // nonblocking writes under leaf locks and release them on WouldBlock.
         {
             let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-            let (has_lent_grant, instance_valid) = {
+            let (has_lent_grant, instance_valid, legacy_pid) = {
                 let rt = runtime.lock().unwrap();
                 let has_grant = expected_lent_grant.is_some() || rt.lent_grant_id.is_some();
                 let valid = matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready)));
-                (has_grant, valid)
+                let pid = if valid { self.terminals.pid(pane) } else { None };
+                (has_grant, valid, pid)
             };
             if portfolio_manager.is_none()
                 && !has_lent_grant
                 && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2())
             {
                 anyhow::ensure!(instance_valid, "Terminal instance changed before input");
-                return self.terminals.write(pane, bytes);
+                let pid = legacy_pid.context("terminal process missing")?;
+                return self.terminals.write_for_process(pane, pid, bytes);
             }
         }
         let pid = self.terminals.pid(pane).context("terminal process missing")?;
