@@ -289,4 +289,22 @@ describe("transport WebSocket factory (iOS TxWebSocket + fallback)", () => {
     expect(disconnectCause).toBeInstanceOf(RelayOuterError);
     expect((disconnectCause as RelayOuterError).code).toBe(4408);
   });
+
+  it("forwards namespaced 'wsError' and legacy 'error' native events without dropping errors", () => {
+    const mock = createMockNativeWebSocketModule();
+    const seen: string[] = [];
+    const socket = createTransportWebSocket("wss://relay.terminalx.dev/v1/connect/h4", {
+      platformOS: "ios",
+      nativeModule: mock.nativeModule,
+    });
+    socket.onerror = (event) => {
+      seen.push((event as unknown as { message?: string }).message ?? "");
+    };
+    mock.emit("wsError", { id: 1, message: "namespaced socket error" });
+    mock.emit("error", { id: 1, message: "legacy socket error" });
+    mock.emit("error", null);
+    mock.emit("error", { error: "network", message: "foreign speech error without id" });
+    mock.emit("wsError", { id: 99, message: "other socket error" });
+    expect(seen).toEqual(["namespaced socket error", "legacy socket error"]);
+  });
 });

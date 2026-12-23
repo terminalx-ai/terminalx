@@ -31,7 +31,7 @@ public final class TxWebSocketModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("TxWebSocket")
-    Events("open", "message", "close", "error")
+    Events("open", "message", "close", "wsError")
 
     Function("connect") { (url: URL, protocols: [String]) -> Int in
       let connection = self.withLock { () -> Connection in
@@ -149,7 +149,7 @@ public final class TxWebSocketModule: Module {
     guard let connection = connection(for: task) else { return }
     let (requested, failure) = withLock { (connection.requestedCloseCode, connection.failure) }
     if requested == nil, let message = failure ?? error?.localizedDescription {
-      sendEvent("error", ["id": connection.id, "message": message])
+      sendEvent("wsError", ["id": connection.id, "message": message])
     }
     // A task that ends without a close frame is an abnormal closure (1006); one cancelled locally
     // reports the requested close code.

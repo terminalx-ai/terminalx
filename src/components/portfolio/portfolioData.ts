@@ -21,7 +21,7 @@ import {
 } from "@/lib/workstreams";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { SessionEntry } from "@/types/session";
-import { isCloudKey, machineKeyKind } from "@/types/target";
+import { isCloudKey, isLocalKey, machineKeyKind } from "@/types/target";
 
 // ---- Shared Workstream, Report, Changelog & Quota Pace Contracts ------------
 
@@ -276,14 +276,22 @@ function ensureReportsListener() {
   }).catch(() => {});
 }
 
+function subscribeReports(listener: () => void) {
+  reportsListeners.add(listener);
+  return () => {
+    reportsListeners.delete(listener);
+  };
+}
+
+function getReportsSnapshot() {
+  return reportsStore;
+}
+
 export function usePortfolioReports() {
   const snapshot = useSyncExternalStore(
-    (listener) => {
-      reportsListeners.add(listener);
-      return () => reportsListeners.delete(listener);
-    },
-    () => reportsStore,
-    () => reportsStore,
+    subscribeReports,
+    getReportsSnapshot,
+    getReportsSnapshot,
   );
   useEffect(() => {
     ensureReportsListener();
@@ -578,12 +586,20 @@ function acquireQuotaSubscription(): () => void {
   };
 }
 
+function subscribeQuota(listener: () => void) {
+  quotaListeners.add(listener);
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+function subscribeNoop(_listener: () => void) {
+  return () => {};
+}
+
 export function usePortfolioQuotaPace(range: QuotaPaceRange = "6h") {
   const state = useSyncExternalStore(
-    (listener) => {
-      quotaListeners.add(listener);
-      return () => quotaListeners.delete(listener);
-    },
+    subscribeQuota,
     () => getQuotaRangeState(range),
     () => getQuotaRangeState(range),
   );
@@ -801,19 +817,21 @@ export async function sendPromptToPortfolioManager(
 }
 
 export function openPortfolioThread(sessionId: string): void {
-  if (isCloudKey(sessionId)) {
-    openCloudSession(sessionId);
+  if (isLocalKey(sessionId)) {
+    selectSession(sessionId);
     return;
   }
   if (machineKeyKind(sessionId) === "session") {
     openMachineSession(sessionId);
     return;
   }
-  selectSession(sessionId);
+  if (isCloudKey(sessionId)) {
+    openCloudSession(sessionId);
+  }
 }
 
 export async function archiveFinishedWorkstreamThreads(sessionIds: readonly string[]): Promise<void> {
-  const localIds = sessionIds.filter((id) => !isCloudKey(id) && machineKeyKind(id) !== "session");
+  const localIds = sessionIds.filter(isLocalKey);
   if (localIds.length === 0) return;
   await archiveSessions(localIds, true);
 }
@@ -1381,11 +1399,7 @@ export function usePortfolioNavIndicator(enabled = true): {
   const machineSessions = useMachineDashboard();
   const cloudSessions = useCloudDashboard();
   const quotaState = useSyncExternalStore(
-    (listener) => {
-      if (!enabled) return () => {};
-      quotaListeners.add(listener);
-      return () => quotaListeners.delete(listener);
-    },
+    enabled ? subscribeQuota : subscribeNoop,
     () => (enabled ? getQuotaRangeState("6h") : DEFAULT_QUOTA_STATE),
     () => DEFAULT_QUOTA_STATE,
   );

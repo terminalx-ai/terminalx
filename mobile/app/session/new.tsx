@@ -43,6 +43,7 @@ import { useApp } from "@mobile/state/AppProvider";
 import { useHostWords } from "@mobile/state/host-words";
 import { AccountChoices } from "@mobile/ui/AccountChoices";
 import { clipboardImage } from "@mobile/ui/clipboard-image";
+import { resolveImageAttachmentMeta } from "@mobile/ui/image-mime";
 import { BranchPrPickerSheet, type StartTargetTab } from "@mobile/ui/lifecycle/BranchPrPickerSheet";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { ProjectGlyph } from "@mobile/ui/ProjectGlyph";
@@ -250,12 +251,13 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         }
       }
       data = data.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-      const isAllowedImage = ALLOWED_NEW_SESSION_IMAGE_TYPES.has(mediaType);
+      const { mediaType: effectiveMediaType, name: effectiveName } = resolveImageAttachmentMeta(data, mediaType, asset.name);
+      const isAllowedImage = ALLOWED_NEW_SESSION_IMAGE_TYPES.has(effectiveMediaType);
       const item: InitialAttachmentItem = {
         id: asset.id,
-        uri: asset.uri || (isAllowedImage && data ? `data:${mediaType};base64,${data}` : ""),
-        name: asset.name,
-        mediaType,
+        uri: asset.uri || (isAllowedImage && data ? `data:${effectiveMediaType};base64,${data}` : ""),
+        name: effectiveName,
+        mediaType: effectiveMediaType,
         data,
         size: estimatedBase64Bytes(data) || asset.size || 0,
         kind: isAllowedImage ? "image" : "file",
@@ -356,8 +358,9 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         result.assets.map((asset, index) => ({
           id: `lib:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
           uri: asset.uri,
-          name: asset.fileName?.replace(/\.(heic|heif)$/i, ".jpg") ?? `Photo ${attachedItems.length + index + 1}.jpg`,
-          mimeType: asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg",
+          name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Photo ${attachedItems.length + index + 1}.jpg`,
+          // With `base64` the picker hands back JPEG data, whatever the original was; `addAssets` also sniffs magic bytes.
+          mimeType: asset.base64 ? "image/jpeg" : (asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg"),
           size: null,
           base64: asset.base64,
         })),
@@ -387,8 +390,9 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         result.assets.map((asset, index) => ({
           id: `cam:${asset.assetId ?? asset.uri}:${Date.now()}:${index}`,
           uri: asset.uri,
-          name: asset.fileName?.replace(/\.(heic|heif)$/i, ".jpg") ?? `Camera photo ${attachedItems.length + index + 1}.jpg`,
-          mimeType: asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg",
+          name: asset.fileName?.replace(/\.(heic|heif|png)$/i, ".jpg") ?? `Camera photo ${attachedItems.length + index + 1}.jpg`,
+          // With `base64` the picker hands back JPEG data, whatever the original was; `addAssets` also sniffs magic bytes.
+          mimeType: asset.base64 ? "image/jpeg" : (asset.mimeType && ALLOWED_NEW_SESSION_IMAGE_TYPES.has(asset.mimeType.toLowerCase()) ? asset.mimeType : "image/jpeg"),
           size: null,
           base64: asset.base64,
         })),

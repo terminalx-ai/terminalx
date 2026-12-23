@@ -56,6 +56,10 @@ export function useDictation(onText: (said: string) => void, options?: UseDictat
   });
   useSpeechRecognitionEvent("end", () => { setListening(false); setLevels(quiet()); });
   useSpeechRecognitionEvent("error", (event) => {
+    // Ignore foreign native module `"error"` events (e.g. older `TxWebSocket`
+    // builds emitting `{ id, message }` without a speech-recognition `error`
+    // code) that can collide on the shared event name.
+    if (!event || typeof event.error !== "string" || !event.error.trim()) return;
     setListening(false);
     if (!QUIET.has(event.error)) setError(event.message || "Dictation stopped.");
   });

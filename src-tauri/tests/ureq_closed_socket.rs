@@ -44,7 +44,8 @@ fn answer_of_a_server_that_closes(body: &'static str) -> String {
             stream.read_exact(&mut byte).unwrap();
             head.push(byte[0]);
         }
-        write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(response.as_bytes()).unwrap();
         told.recv_timeout(Duration::from_secs(60)).expect("ureq no longer logs the line this test waits for");
         drop(stream);
         closed.send(()).unwrap();
