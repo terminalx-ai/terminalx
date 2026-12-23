@@ -1,4 +1,5 @@
 import { bindingText } from "@/lib/shortcuts";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { isAbsolute } from "@/lib/paths";
 import { useEffect, useMemo, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
@@ -125,10 +126,7 @@ export function LinkDirectoryDialog({
           }}
           placeholder="Filter sessions and folders, or paste a path…"
           autoFocus
-          spellCheck={false}
-          autoCorrect="off"
-          autoCapitalize="off"
-          autoComplete="off"
+          {...NO_AUTOCORRECT_INPUT_PROPS}
           className="w-full rounded-md border border-hairline bg-background px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring/40"
         />
 

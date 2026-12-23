@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, gh, type OpenPr, type PrLinkCandidates } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { showPanelTab } from "@/lib/panelTab";
 import { authorInitials, authorTint, checkBadge, filterOpenPrs, linkPr, onAnotherBranch } from "@/lib/prLinks";
 import { prIdentity } from "@/lib/sessionPrs";
@@ -135,10 +136,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
                 }
               }}
               placeholder="Search open PRs by number, title or branch"
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              autoComplete="off"
+              {...NO_AUTOCORRECT_INPUT_PROPS}
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
             />
             {!found && !error && <ProcessingMark label="Loading open pull requests" className="size-3.5 shrink-0 text-faint" />}

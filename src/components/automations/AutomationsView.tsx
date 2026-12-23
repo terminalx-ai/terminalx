@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openOverlays, overlayOrPopoverOpen } from "@/lib/hotkeys";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { confirmInApp } from "@/lib/confirm";
 import { copyText } from "@/lib/clipboard";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -1038,6 +1039,7 @@ export function AutomationsView({
                         }
                       }}
                       placeholder="Search automations… (/)"
+                      {...NO_AUTOCORRECT_INPUT_PROPS}
                       className="h-8 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
                     />
                     {search && (

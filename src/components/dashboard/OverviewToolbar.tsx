@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/menu";
 import { initials } from "@/lib/cloudPeople";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { relativeTime } from "@/lib/time";
 import { keycaps, useKeymap, joinKeycaps } from "@/lib/shortcuts";
 import { TABLE_COLUMNS, REQUIRED_COLUMN, type DashboardPreferences, type DashboardSort, type Inclusion, type TableColumn, type TableColumnId } from "@terminalx/portable/dashboard";
@@ -75,10 +76,7 @@ export function SearchField({ inputRef, query, onQuery }: { inputRef: RefObject<
         }}
         placeholder="Search sessions, branches, PRs"
         aria-label="Search sessions"
-        spellCheck={false}
-        autoCorrect="off"
-        autoCapitalize="off"
-        autoComplete="off"
+        {...NO_AUTOCORRECT_INPUT_PROPS}
         className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
       />
       {query ? (

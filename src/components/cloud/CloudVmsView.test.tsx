@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import type { CloudCatalogState } from "@/lib/cloudCatalog";
 import type { CloudDashboardSession } from "@/lib/cloudDashboard";
@@ -414,6 +415,7 @@ describe("CloudVmsView", () => {
 
     renderView();
     const search = screen.getByTestId("cloud-vms-search");
+    expectNoAutocorrect(search);
     fireEvent.change(search, { target: { value: "oauth" } });
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-2"]);
   });

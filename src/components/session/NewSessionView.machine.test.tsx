@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { MachineProject, WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import type { MachineAgentReport } from "@/lib/machineNewSession";
 import { pairedMachine } from "@/components/machines/machineFixtures.test-utils";
@@ -160,10 +161,7 @@ describe("NewSessionView on a paired remote machine", () => {
     fireEvent.click(screen.getByTestId("machine-branch"));
     const menu = await screen.findByTestId("base-branch-menu");
     const search = within(menu).getByRole("combobox", { name: "Search branches" });
-    expect(search.getAttribute("spellcheck")).toBe("false");
-    expect(search.getAttribute("autocorrect")).toBe("off");
-    expect(search.getAttribute("autocapitalize")).toBe("off");
-    expect(search.getAttribute("autocomplete")).toBe("off");
+    expectNoAutocorrect(search);
     await waitFor(() => expect(within(menu).getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual(["main default branch", "feat/login"]));
     fireEvent.change(search, { target: { value: "login" } });
     fireEvent.keyDown(search, { key: "Enter" });

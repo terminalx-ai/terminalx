@@ -3,6 +3,7 @@ import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, ChevronsUpDown, CircleDot, GitBranch, GitCommitHorizontal, History, Layers, MessageSquare } from "@/icons";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { joinKeycaps } from "@/lib/shortcuts";
 import type { ChangesChoice, TurnCheckpoint } from "@/lib/changesScope";
@@ -217,7 +218,7 @@ export function TargetPicker({ open, onOpenChange, label, value, branches, busy,
       <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} align="start" sideOffset={4} collisionPadding={12} sticky="always" className="z-(--z-menu) flex max-h-[min(24rem,var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in" aria-label="Branches to compare against"
         onOpenAutoFocus={(event) => { event.preventDefault(); inputRef.current?.focus(); inputRef.current?.select(); }}>
         <form className="shrink-0 p-1" onSubmit={(event) => { event.preventDefault(); if (!busy) apply(query.trim() || null); }}>
-          <input ref={inputRef} aria-label="Branch to compare against" placeholder="Branch or commit…" spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" value={query} onChange={(event) => setQuery(event.target.value)}
+          <input ref={inputRef} aria-label="Branch to compare against" placeholder="Branch or commit…" {...NO_AUTOCORRECT_INPUT_PROPS} value={query} onChange={(event) => setQuery(event.target.value)}
             className="h-7 w-full rounded-md bg-well px-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
         <div className="mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin">

@@ -381,9 +381,6 @@ export function AddProjectDialog({
                   placeholder="my-project"
                   disabled={busy}
                   spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  autoComplete="off"
                   className={PILL_INPUT}
                 />
               </div>

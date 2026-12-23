@@ -4,6 +4,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { GithubConnectWaiting } from "@/components/GithubConnectWaiting";
 import { organizationMembers } from "@/lib/organizationMembers";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import {
   INSTALLATION_STATE_LABEL,
   MAX_SELECTED_REPOSITORIES,
@@ -474,10 +475,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                   type="search"
                   placeholder="Filter by name"
                   maxLength={200}
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  autoComplete="off"
+                  {...NO_AUTOCORRECT_INPUT_PROPS}
                   className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}

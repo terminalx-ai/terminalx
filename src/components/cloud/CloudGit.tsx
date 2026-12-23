@@ -412,10 +412,6 @@ function BranchControl({ remote, branch, manage, tick, onChanged }: { remote: Re
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="feature/name"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            autoComplete="off"
             className="h-6 w-36 rounded-md border border-hairline bg-transparent px-1 font-mono text-xs outline-none focus:border-ring"
           />
           <Button size="xs" type="submit" disabled={!name.trim() || busy}>

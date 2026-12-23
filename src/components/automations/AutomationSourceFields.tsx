@@ -485,7 +485,7 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
       </div>
       <label className={AUTOMATION_LABEL}>
         Base branch
-        <input value={source.base ?? ""} onChange={(event) => onChange({ base: event.target.value || null })} className={`${AUTOMATION_INPUT} font-mono`} placeholder="Any" spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" />
+        <input value={source.base ?? ""} onChange={(event) => onChange({ base: event.target.value || null })} className={`${AUTOMATION_INPUT} font-mono`} placeholder="Any" />
       </label>
       <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Pull request events">
         <legend className="mb-1.5 font-medium text-foreground">Wake on</legend>

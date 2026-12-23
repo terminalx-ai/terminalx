@@ -5,6 +5,7 @@ import { normalizeRepositoryIdentity } from "@terminalx/portable/repositoryIdent
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, type CloudSelectedRepositories } from "@/lib/api";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { blankIdentity, cloudOrgArg, getCloudCatalog, placeCloudProjects, setCloudRepositories } from "@/lib/cloudCatalog";
 import { errorCode } from "@/lib/cloudTerminals";
 import { getPrefs, setPrefs } from "@/lib/prefs";
@@ -113,10 +114,7 @@ export function AddRepositoryDialog({ orgId, orgName, onClose }: { orgId: string
               onChange={(event) => setFilter(event.target.value)}
               placeholder="Filter repositories"
               aria-label="Filter repositories"
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              autoComplete="off"
+              {...NO_AUTOCORRECT_INPUT_PROPS}
               className="h-8 rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
             />
             <ul className="max-h-72 overflow-y-auto scrollbar-thin" role="listbox" aria-label="Repositories">
@@ -198,10 +196,6 @@ export function NewBlankProjectDialog({ orgId, orgName, onClose }: { orgId: stri
             onChange={(event) => setName(event.target.value)}
             placeholder="scratch"
             aria-label="Project name"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            autoComplete="off"
             className="h-8 w-full rounded-md bg-well px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
           />
           {problem && <p className="mt-1 text-xs text-destructive">{problem}</p>}

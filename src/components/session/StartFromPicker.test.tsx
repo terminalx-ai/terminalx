@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { StartFromPicker, branchByline, updatedLine, type StartFromTab } from "./StartFromPicker";
@@ -29,10 +30,7 @@ afterEach(cleanup);
 it("opens an in-use branch's session with the keyboard and deduplicates remote branches", async () => {
   render(<Harness />);
   const input = screen.getByRole("combobox", { name: "Search branches, issues or pull requests" });
-  expect(input.getAttribute("spellcheck")).toBe("false");
-  expect(input.getAttribute("autocorrect")).toBe("off");
-  expect(input.getAttribute("autocapitalize")).toBe("off");
-  expect(input.getAttribute("autocomplete")).toBe("off");
+  expectNoAutocorrect(input);
   await screen.findByRole("option", { name: "feature/other New worktree" });
   expect(screen.queryByText("origin/feature/other")).toBeNull();
   expect(document.activeElement).toBe(input);

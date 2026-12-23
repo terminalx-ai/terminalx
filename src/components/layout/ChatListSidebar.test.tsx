@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
@@ -582,10 +583,7 @@ describe("status grouping and view controls (PRO-164)", () => {
     const trigger = await screen.findByRole("menuitem", { name: /^Project/ });
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     const search = await screen.findByRole("textbox", { name: "Search projects" });
-    expect(search.getAttribute("spellcheck")).toBe("false");
-    expect(search.getAttribute("autocorrect")).toBe("off");
-    expect(search.getAttribute("autocapitalize")).toBe("off");
-    expect(search.getAttribute("autocomplete")).toBe("off");
+    expectNoAutocorrect(search);
     await waitFor(() => expect(document.activeElement).toBe(search));
     const all = screen.getByRole("menuitemradio", { name: "All projects" });
     // With no query, mouse users still get the usual highlighted result.

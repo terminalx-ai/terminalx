@@ -166,7 +166,7 @@ function RepositoryEditor({
         </label>
         <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
           Default branch
-          <input aria-label={`Default branch of ${label}`} className={inputClass} value={repository.defaultBranch} disabled={disabled} spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" onChange={(event) => onChange({ ...repository, defaultBranch: event.target.value })} />
+          <input aria-label={`Default branch of ${label}`} className={inputClass} value={repository.defaultBranch} disabled={disabled} onChange={(event) => onChange({ ...repository, defaultBranch: event.target.value })} />
         </label>
         <Button size="sm" variant="ghost" aria-label={`Remove ${label}`} disabled={disabled} onClick={onRemove}>
           Remove

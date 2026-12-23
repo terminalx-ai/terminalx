@@ -332,10 +332,6 @@ export function CloudCreateWorkspace({
                   aria-label={`Base branch of ${repository.fullName}`}
                   className={`${inputBaseClass} w-36 sm:w-40 font-mono text-xs`}
                   placeholder={selected?.find((item) => item.cloneUrl === repository.cloneUrl)?.defaultBranch ?? "default branch"}
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  autoComplete="off"
                   value={repository.ref}
                   onChange={(event) =>
                     setForm((current) => ({

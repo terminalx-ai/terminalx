@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Kbd } from "@/components/ui/tooltip";
 import { bindingText, chordOf } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import {
   attachProject,
@@ -228,10 +229,7 @@ function GithubProjectDialog() {
                 onKeyDown={(event) => event.key === "Enter" && searched && void clone()}
                 placeholder="Search your repositories"
                 aria-label="Search your repositories"
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                autoComplete="off"
+                {...NO_AUTOCORRECT_INPUT_PROPS}
                 disabled={busy}
                 className={FIELD}
               />

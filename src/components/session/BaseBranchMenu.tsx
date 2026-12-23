@@ -3,6 +3,7 @@ import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, GitBranch, Search } from "@/icons";
 import { errorMessage } from "@/lib/api";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { cn } from "@/lib/cn";
 import { useSessionStore } from "@/lib/sessions";
 import { fetchBranches, peekBranches } from "@/lib/startupCache";
@@ -142,10 +143,7 @@ export function BaseBranchMenu({
               aria-activedescendant={rows.length ? `${id}-${active}` : undefined}
               value={query}
               placeholder="Search branches"
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              autoComplete="off"
+              {...NO_AUTOCORRECT_INPUT_PROPS}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;

@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { HarnessInfo, Project, SessionEntry } from "@/types/session";
 
 const { dragDropListener, invoke, openDialog } = vi.hoisted(() => ({ dragDropListener: vi.fn(), invoke: vi.fn(), openDialog: vi.fn() }));
@@ -343,10 +344,7 @@ describe("folder projects", () => {
     expect(optionNames()).toEqual(["degenx-v2", "JEPA", "june", "totemv2", "wintermute"]);
 
     const search = within(menu).getByTestId("project-picker-search");
-    expect(search.getAttribute("spellcheck")).toBe("false");
-    expect(search.getAttribute("autocorrect")).toBe("off");
-    expect(search.getAttribute("autocapitalize")).toBe("off");
-    expect(search.getAttribute("autocomplete")).toBe("off");
+    expectNoAutocorrect(search);
     await waitFor(() => expect(document.activeElement).toBe(search));
 
     // Pressing Enter on an empty search box does not switch projects.

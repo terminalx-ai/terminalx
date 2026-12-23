@@ -1,4 +1,5 @@
 import { selectSidebarSort, useSidebarOrder } from "@/lib/sidebarOrder";
+import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
@@ -681,7 +682,7 @@ function ProjectFilterMenu() {
         event.preventDefault(); search.current?.focus();
       }
     }}>
-      <input ref={search} aria-label="Search projects" placeholder="Search projects…" spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+      <input ref={search} aria-label="Search projects" placeholder="Search projects…" {...NO_AUTOCORRECT_INPUT_PROPS} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
         if (event.key === "Escape") return;
         event.stopPropagation();
         if (event.key === "ArrowDown" || event.key === "Tab") {
