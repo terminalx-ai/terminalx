@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   Layers,
   Monitor,
   Pause,
@@ -136,7 +137,7 @@ export function PortfolioOverview({
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="portfolio-overview">
       {/* Top Header */}
-      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-hairline px-6">
+      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-hairline px-6 py-2">
         <h1 className="m-0 text-base font-semibold tracking-tight text-foreground">Workstreams</h1>
         {latestPriorityTs && (
           <span className="rounded-full border border-border bg-veil-raised px-2.5 py-0.5 text-2xs text-muted-foreground">
@@ -181,15 +182,16 @@ export function PortfolioOverview({
           );
         })()}
 
-        <div className="ml-auto flex items-center gap-2.5">
-          <label className="inline-flex items-center gap-1.5 rounded-full border border-border bg-veil-raised px-2.5 py-1 text-xs text-secondary-foreground">
-            <Monitor className="size-3.5 text-muted-foreground" aria-hidden />
+        <div aria-hidden className="min-w-0 flex-1" />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="relative inline-flex items-center gap-1.5 rounded-full border border-border bg-veil-raised py-1 pl-2.5 pr-2 text-xs text-secondary-foreground">
+            <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <select
               aria-label="Filter by host"
               data-testid="portfolio-host-filter"
               value={hostFilter}
               onChange={(e) => onHostFilterChange(e.target.value)}
-              className="bg-transparent text-xs text-secondary-foreground outline-none"
+              className="appearance-none bg-transparent pr-4 text-xs leading-tight text-secondary-foreground outline-none"
             >
               {hostOptions.map((opt) => (
                 <option key={opt.id} value={opt.id} className="bg-card text-foreground">
@@ -197,8 +199,12 @@ export function PortfolioOverview({
                 </option>
               ))}
             </select>
+            <ChevronDown
+              className="pointer-events-none absolute right-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
           </label>
-          <span className="text-2xs text-faint">
+          <span className="shrink-0 whitespace-nowrap text-2xs text-faint">
             Updated {updatedAt ? formatRelativeTime(updatedAt) : "just now"}
           </span>
         </div>
@@ -216,16 +222,16 @@ export function PortfolioOverview({
 
       {/* Table Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-        <div className="mb-2.5 flex items-center justify-between">
-          <span className="text-3xs font-semibold uppercase tracking-wider text-faint">
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <span className="min-w-0 text-3xs font-semibold uppercase tracking-wider text-faint">
             Active &amp; Queued Workstreams
           </span>
           <button
             type="button"
             onClick={() => setCreating((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-veil-raised px-2 py-1 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-border bg-veil-raised px-2 py-1 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
           >
-            <Plus className="size-3" />
+            <Plus className="size-3 shrink-0" />
             <span>New workstream</span>
           </button>
         </div>

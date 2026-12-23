@@ -673,11 +673,11 @@ function RootedFileTreeView({
     <div className="flex h-full min-h-0 flex-col bg-card">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3" data-testid="file-tree-header">
         <FolderTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-[55%] shrink-0 truncate text-sm font-medium text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
+        <span className="min-w-[4rem] max-w-[52%] shrink truncate text-sm font-medium text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
           {rootName}
         </span>
         {branch && (
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint" title={branch} data-testid="file-tree-branch">
+          <span className="min-w-[3.5rem] flex-1 truncate font-mono text-xs text-faint" title={branch} data-testid="file-tree-branch">
             {branch}
           </span>
         )}

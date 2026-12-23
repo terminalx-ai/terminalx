@@ -196,6 +196,25 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
     {!visible.length && !othersOnly && <span className="text-2xs text-faint">No one online</span>}
   </span>;
 }
+/** Renders live presence across visible orgs without repeating "Presence unavailable" once per org. */
+export function MultiOrgPresenceFaces({ orgIds, className }: { orgIds: readonly string[]; className?: string }) {
+  useCloudPresenceVersion();
+  const { status } = useAccount();
+  const privacy = useDataPrivacy();
+  if (!orgIds.length) return null;
+  const states = orgIds.map((orgId) => ({
+    orgId,
+    state: !privacy.enabled && phase2Ready(status, orgId, "presence") ? cloudPresence.snapshot(orgId).state : ("unavailable" as const),
+  }));
+  const live = states.filter((entry) => entry.state === "live");
+  if (live.length > 0) {
+    return <>{live.map(({ orgId }) => <PresenceFaces key={orgId} orgId={orgId} className={className} />)}</>;
+  }
+  const lead = states.find((entry) => entry.state === "loading")
+    ?? states.find((entry) => entry.state === "stale")
+    ?? states[0];
+  return <PresenceFaces orgId={lead.orgId} className={className} />;
+}
 export function OwnerProfile({ orgId, userId, name, photoUrl, avatarOnly = false }: { orgId: string; userId: string; name: string | null; photoUrl?: string | null; avatarOnly?: boolean }) {
   const { roster, error } = useOrganizationRoster(orgId, true);
   const presence = useReadyPresence(orgId);

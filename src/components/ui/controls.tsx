@@ -108,7 +108,7 @@ export function Segmented<T extends string>({
           disabled={disabled || o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            "relative z-10 whitespace-nowrap rounded-full px-3 font-medium transition-colors",
+            "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-full px-3 font-medium transition-colors",
             o.value === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             packed && o.value === value && "bg-(--surface-thumb) shadow-hairline",
             o.disabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",

@@ -133,7 +133,7 @@ export function TurnChanges({
             onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
             data-testid="turn-changes-toggle"
-            className="-ml-1.5 flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            className="-ml-1.5 flex min-w-0 basis-[11rem] flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             <span className="min-w-0 truncate font-medium text-foreground/90 tabular-nums">
               {changes.length} {changes.length === 1 ? "file" : "files"} changed

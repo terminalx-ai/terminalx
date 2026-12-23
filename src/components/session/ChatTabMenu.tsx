@@ -330,10 +330,10 @@ export function ChatTabMenu({
           />
         )}
         <span className="grid min-w-0 grid-cols-[minmax(0,max-content)]" data-testid="session-chat-tab-menu-name">
-          {/* One line high: with no room for a letter the name wraps below it, out of sight, and no lone "…" is left. */}
+          {/* One line high: with no room for a readable prefix the name wraps below it, out of sight, and no 2-letter stub is left. */}
           <span className="flex h-4 min-w-0 flex-wrap overflow-hidden leading-4">
             <span aria-hidden className="h-4 w-0" />
-            <span className="min-w-[2ch] grow basis-0 truncate font-medium text-foreground">{activeLabel}</span>
+            <span className="min-w-[6ch] grow basis-0 truncate font-medium text-foreground">{activeLabel}</span>
           </span>
         </span>
         <span className="shrink-0 font-mono text-2xs tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
