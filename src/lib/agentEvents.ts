@@ -483,7 +483,9 @@ export function applyEvent(ev: AgentEvent) {
 
 export async function loadTab(sessionId: string, tabId: string, resetGeneration?: string) {
   const k = key(sessionId, tabId);
-  const generation = resetGeneration ?? getSessions().sessions.find((s) => s.id === sessionId)?.tabs.find((t) => t.id === tabId)?.resetLogId;
+  const tab = getSessions().sessions.find((s) => s.id === sessionId)?.tabs.find((t) => t.id === tabId);
+  // A closed tab is no longer reset: what is known of its history still holds.
+  const generation = resetGeneration ?? (tab ? tab.resetLogId : historyGenerations.get(k));
   syncHistoryGeneration(sessionId, tabId, generation);
   const log = getLog(k);
   if (log.loaded && log.compactionContinuityKnown) return;
@@ -662,6 +664,11 @@ export async function retryLoadTab(sessionId: string, tabId: string) {
   await reloadTabHistory(sessionId, tabId).catch(() => undefined);
 }
 
+/** Whether something on screen shows this tab's log: its own view, or a chat that goes on from it. */
+export function tabLogShown(sessionId: string, tabId: string): boolean {
+  return !!listeners.get(key(sessionId, tabId))?.size;
+}
+
 /** Forget a tab's log, e.g. a cloud tab that was closed. */
 export function dropTabLog(sessionId: string, tabId: string) {
   const k = key(sessionId, tabId);
@@ -824,8 +831,9 @@ export async function subscribeAgentEvents() {
             void loadTab(session.id, tab.id, tab.resetLogId).catch(() => undefined);
           }
         }
+        // A closed tab's transcript goes too, unless it is on screen: a chat that goes on from it still shows it.
         const kept = new Set(session.tabs.map((tab) => key(session.id, tab.id)));
-        for (const k of logs.keys()) if (k.startsWith(`${session.id}/`) && !kept.has(k)) {
+        for (const k of logs.keys()) if (k.startsWith(`${session.id}/`) && !kept.has(k) && !listeners.get(k)?.size) {
           logs.delete(k);
           touch(k, true);
         }

@@ -41,7 +41,6 @@ import { EarlierConversation } from "@/components/chat/EarlierConversation";
 import { ForkedFromLine, useParentChat } from "@/components/chat/ForkedFromLine";
 import { ATTACHMENT_ONLY_MESSAGE, continuationPrompt, parseContinuationPrompt, replaceUserMessage, withUserMessage, type ContextMode, type Launched } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, releaseHandoff, usePendingHandoff } from "@/lib/pendingHandoffs";
-import { useTabState } from "@/lib/tabLayouts";
 import { FirstMessage } from "@/components/chat/FirstMessage";
 import { hasTextPreview, textSnippet, TEXT_PREVIEW_BYTES } from "@/components/chat/AttachmentPreview";
 import type { EditablePromptFile } from "@/components/chat/MessageActions";
@@ -1708,12 +1707,6 @@ export function TabView({
       actions: [{ label: "Replace the draft", primary: true, run: put }],
     });
   }, [tab.id, focusDraftEnd, local, attachmentDraft]);
-  // A chat closed after its conversation went on in another agent is still read above it, while it is kept to reopen.
-  const closedTabs = useTabState().closed;
-  const earlierTabs = useMemo(
-    () => (local ? [...session.tabs, ...closedTabs.filter((closed) => closed.sessionId === session.id).map((closed) => closed.tab)] : session.tabs),
-    [closedTabs, local, session.id, session.tabs],
-  );
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   // A switch waiting for the reader's next message holds the history that message will carry.
   const waitingHandoff = usePendingHandoff(tab.id);
@@ -2484,7 +2477,7 @@ export function TabView({
           // A handoff names the session by the id it has where it runs.
           sessionId={local ? session.id : backend.logSessionId}
           logSessionId={backend.logSessionId}
-          tabs={earlierTabs}
+          tabs={session.tabs}
           currentTabId={tab.id}
           firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
           cwd={local ? session.cwd : backend.checkoutPath ?? undefined}

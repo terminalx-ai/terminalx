@@ -46,7 +46,6 @@ import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pending
 import { useRef } from "react";
 import { useAttachmentDraft, useAttachments } from "@/components/chat/useImageAttachments";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
-import { getTabState, resetTabLayouts } from "@/lib/tabLayouts";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
 class QuietResizeObserver {
@@ -873,19 +872,13 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(result.current.from.attachments).toEqual([]);
   });
 
-  it("keeps showing the earlier chat after its tab is closed, while it can be reopened", async () => {
+  it("keeps showing the earlier chat after its tab is closed", async () => {
     resetPendingHandoffs();
     const earlier = { ...session.tabs[0], id: "closed-tab" };
     historyInvoke({ load_tab_events: (args) => args?.tabId === "closed-tab" ? [{ id: "ev-1", seq: 1, ts: "2026-12-01T10:00:00.000Z", sessionId: session.id, tabId: "closed-tab", harness: "claude", payload: { type: "user_message", text: "Where are the scripts?", queued: false } }] : [] });
     holdHandoff(session.tabs[0].id, continuationPrompt({ sessionId: session.id, tabId: earlier.id, title: "Work", cwd: "/workspace", provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/t.jsonl", fullUnavailableReason: null, lastPrompt: "Where are the scripts?", lastUpdate: null, partialCapture: null } as never, "full"));
-    const before = getTabState();
-    resetTabLayouts({ workspaces: {}, closed: [{ sessionId: session.id, tab: earlier, closedAt: "" }, { sessionId: "another", tab: { ...earlier, id: "other" }, closedAt: "" }] });
-    try {
-      render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
-      await screen.findByText("Where are the scripts?");
-    } finally {
-      resetTabLayouts({ workspaces: before.workspaces, closed: before.closed });
-    }
+    render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+    await screen.findByText("Where are the scripts?");
   });
 
   it("preserves unsent composer draft when switching provider on an empty tab (local and Cloud VM)", async () => {
