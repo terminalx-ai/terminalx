@@ -192,7 +192,7 @@ describe("labels", () => {
   it("blames the server for an invalid request only when the server answered", () => {
     expect(environmentErrorMessage({ code: "cloud_workspace_request_invalid", status: 422 })).toBe("The server refused that request as invalid.");
     for (const status of [undefined, null]) {
-      expect(environmentErrorMessage({ code: "cloud_workspace_request_invalid", status })).toBe("TerminalX did not send that request, because part of it is not valid. Update TerminalX and try again.");
+      expect(environmentErrorMessage({ code: "cloud_workspace_request_invalid", status })).toBe("This is a problem in TerminalX, not in your organization. Update TerminalX and try again.");
     }
   });
 });
