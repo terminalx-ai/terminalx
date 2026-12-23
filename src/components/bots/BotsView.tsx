@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
 import { botDoing, botLastActive, useFleetSpend } from "@/lib/botChats";
@@ -81,10 +82,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
   const sessions = useSessionStore().sessions;
   const automations = useAutomationStore().automations;
   const { status: accountStatus } = useAccount();
-  const orgs = useMemo(
-    () => (accountStatus.state === "signed-in" ? (accountStatus.organizations ?? []) : []),
-    [accountStatus],
-  );
+  const orgs = useMemo(() => namedOrganizations(accountStatus), [accountStatus]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);

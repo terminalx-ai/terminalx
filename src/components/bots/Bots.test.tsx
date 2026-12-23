@@ -26,7 +26,21 @@ const mocks = vi.hoisted(() => ({
     spentToday: vi.fn(),
   },
   switches: { bots: true } as { bots: boolean } | null,
+  /** The signed-in account's organizations; null leaves the account as the app starts, signed out. */
+  organizations: null as { id: string; name: string; slug: string; role: string }[] | null,
 }));
+
+// Whole, not over the real module: that one loads the naming rule before this mock is in place.
+vi.mock("@/lib/account", () => {
+  const signedOut = { status: { state: "signed-out", identity: null, expiresAt: null, lastError: null }, ready: true, busy: false };
+  let signedIn: { of: unknown; account: unknown } | null = null;
+  const account = () => {
+    if (!mocks.organizations) return signedOut;
+    if (signedIn?.of !== mocks.organizations) signedIn = { of: mocks.organizations, account: { ...signedOut, status: { ...signedOut.status, state: "signed-in", organizations: mocks.organizations } } };
+    return signedIn!.account;
+  };
+  return { useAccount: account, getAccount: account, subscribeAccount: () => () => {}, refreshAccount: vi.fn(async () => undefined), refreshAccountRoles: vi.fn(async () => undefined), noteListedOrgRole: vi.fn() };
+});
 
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), botsApi: mocks.api }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -86,6 +100,7 @@ beforeEach(() => {
   mocks.api.pauseHeld.mockResolvedValue({ bots: [], entries: [], errors: [] });
   mocks.api.spentToday.mockResolvedValue({ usd: 0, day: "2026-11-20" });
   mocks.switches = { bots: true };
+  mocks.organizations = null;
   resetBotsPageForTests();
   localStorage.clear();
 });
@@ -407,6 +422,14 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
   const atlas = bot("a", "Atlas");
   const iris = bot("i", "Iris", { roleTemplateId: "ux-designer", roleTitle: "UX designer", reportsTo: "a", worksIn: ["personal", "org-1"] });
   const ghost = bot("g", "Ghost", { roleTemplateId: "from-the-future", roleTitle: "Future role", reportsTo: "gone", runsOn: "cloudWorkspace", worksIn: [], paused: { at: "2026-11-20T11:00:00Z", by: "owner" } });
+
+  it.each([["cards", undefined], ["paused list", { at: "2026-11-20T11:00:00Z", by: "owner" as const }]])("tells organizations with the same name apart on the %s", async (_where, paused) => {
+    mocks.organizations = [{ id: "org-1", name: "Demo", slug: "demo", role: "member" }, { id: "org-2", name: "Demo", slug: "demo-2", role: "member" }];
+    await boot(listOf(4, [bot("a", "Atlas", { worksIn: ["org-1"], paused }), bot("i", "Iris", { worksIn: ["org-2"], paused })]));
+    render(<Screen />);
+    expect(main().getByText("Demo · demo")).toBeTruthy();
+    expect(main().getByText("Demo · demo-2")).toBeTruthy();
+  });
 
   it("renders clean single-column bot cards with live spend, hides empty NeedsYou bar, and wires Setup to openBotInspector", async () => {
     mocks.api.spentToday.mockImplementation(async (id: string) => ({ usd: id === "a" ? 0.94 : id === "i" ? 1.56 : 0, day: "2026-11-20" }));

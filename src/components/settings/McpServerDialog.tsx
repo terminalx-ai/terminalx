@@ -123,7 +123,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
             <Checkbox label="Claude Code" checked={agents.claudeCode} onChange={(on) => setAgents({ ...agents, claudeCode: on })}><span className="text-xs text-foreground">Claude Code</span></Checkbox>
             <Checkbox label="Codex" checked={agents.codex} onChange={(on) => setAgents({ ...agents, codex: on })}><span className="text-xs text-foreground">Codex</span></Checkbox>
             {row === null && organizations.length > 0 && <Segmented aria-label="Who it is for" className="ml-auto" value={url ? scope : "me"} onChange={setScope}
-              options={[{ value: "me", label: "Just me" }, ...organizations.map((org) => ({ value: org.id, label: org.name, disabled: !url, title: url ? `Installed for everyone in ${org.name}` : "Only a URL server can be shared" }))]} />}
+              options={[{ value: "me", label: "Just me" }, ...organizations.map((org) => ({ value: org.id, label: orgName(org.id), disabled: !url, title: url ? `Installed for everyone in ${orgName(org.id)}` : "Only a URL server can be shared" }))]} />}
           </div>}
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </div>

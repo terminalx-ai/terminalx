@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage, fs, skills } from "@/lib/api";
@@ -246,7 +247,10 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const searchRef = useRef<HTMLInputElement>(null);
   const tabRefs = useRef<Record<CustomizationsTab, HTMLButtonElement | null>>({ marketplace: null, installed: null });
   const sharingOrgs = useMemo(() => sharingOrganizations(account), [account]);
-  const orgName = (id: string) => (account.organizations ?? []).find((org) => org.id === id)?.name ?? "your organization";
+  const orgName = (id: string) => {
+    const org = (account.organizations ?? []).find((item) => item.id === id);
+    return org ? organizationName(org) : "your organization";
+  };
 
   useEffect(() => {
     let live = true;

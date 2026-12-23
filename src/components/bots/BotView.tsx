@@ -34,6 +34,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import {
@@ -406,7 +407,7 @@ function BotHeader({
   const { status } = useAccount();
   const { canGoBack, canGoForward } = useNavigationHistory();
   const [tabHoverOpen, setTabHoverOpen] = useState(false);
-  const places = botPlaces(bot, status.state === "signed-in" ? (status.organizations ?? []) : []);
+  const places = botPlaces(bot, namedOrganizations(status));
   const isHome = !openSession || !!openSession.bot?.home;
   const sessionTitle = openSession ? botChatTitle(openSession, !!openSession.bot?.home) : "Home chat";
   const tabLabel = isHome ? "Home" : sessionTitle;

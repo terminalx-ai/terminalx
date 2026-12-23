@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { OnyxSelect } from "@/components/ui/select";
 import { CloudCreateWorkspace } from "./CloudCreateWorkspace";
 import { getAccount, refreshAccount, useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { api, errorMessage } from "@/lib/api";
 import { applyCloudSnapshot, defaultOrgId, refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { openCloudSession, openCloudWorkspaceChat } from "@/lib/cloudDashboard";
@@ -186,7 +187,7 @@ function NewCloudWorkspaceDialog({ requestedOrganizationId }: { requestedOrganiz
                 setActivation(null);
                 setChosenOrgId(next);
               }}
-              options={cloudOrganizations.map((org) => ({ value: org.id, label: org.name }))}
+              options={cloudOrganizations.map((org) => ({ value: org.id, label: organizationName(org) }))}
             />
           </div>
         )}

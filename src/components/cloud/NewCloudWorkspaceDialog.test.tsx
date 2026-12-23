@@ -302,6 +302,23 @@ describe("the new cloud workspace dialog", () => {
     expect(screen.queryByTestId("cloud-new-workspace-org-select")).toBeNull();
   });
 
+  it("tells organizations with the same name apart in the org picker", () => {
+    mocks.status = {
+      ...mocks.status,
+      identity: { name: "A", email: "a@example.com", organization: "Demo", organizationId: "org-a" },
+      multiOrg: true,
+      organizations: [
+        { id: "org-a", name: "Demo", slug: "demo", role: "owner", cloud: { enabled: true } },
+        { id: "org-b", name: "Demo", slug: "demo-2", role: "owner", cloud: { enabled: true } },
+        { id: "org-c", name: "Beta", slug: "beta", role: "owner", cloud: { enabled: true } },
+      ],
+    } as AccountStatus;
+    render(<NewCloudWorkspaceDialogHost />);
+    act(() => openNewCloudWorkspace());
+    fireEvent.click(screen.getByTestId("cloud-new-workspace-org-select"));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Demo · demo", "Demo · demo-2", "Beta"]);
+  });
+
   it("auto-selects a cloud-enabled org when the active org does not have cloud enabled", async () => {
     mocks.status = {
       state: "signed-in",

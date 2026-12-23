@@ -106,7 +106,7 @@ const sessions = await import("@/lib/sessions");
 const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");
 const { mergeTabEvents } = await import("@/lib/agentEvents");
 const { resetCloudSessions } = await import("@/lib/cloudSessions");
-const { resetCloudDashboard } = await import("@/lib/cloudDashboard");
+const { dashboardOrgs, resetCloudDashboard } = await import("@/lib/cloudDashboard");
 const { resetCollab } = await import("@/lib/cloudCollab");
 const { resetCloudWakes } = await import("@/lib/sessionBackend");
 
@@ -303,6 +303,16 @@ describe("listing", () => {
     await list(ORG, [item("ws-failed", ORG), item("ws-operation", ORG)]);
     expect((await read()).map((row) => row.attention)).toEqual([null, null]);
     expectNoWake();
+  });
+
+  it("names same-named organizations apart on the dashboard, and gives commands the plain name", async () => {
+    const status = mocks.status as AccountStatus;
+    mocks.status = { ...status, organizations: status.organizations!.map((org, index) => ({ ...org, name: "Demo", slug: index ? "demo-2" : "demo" })) } as AccountStatus;
+    resetCloudDashboard();
+    const { sessions: listed } = (await handleCloudControl("sessions.list")) as { sessions: { orgId: string; orgName: string }[] };
+    expect(listed.length).toBeGreaterThan(1);
+    expect(new Set(listed.map((entry) => entry.orgName))).toEqual(new Set(["Demo"]));
+    expect(dashboardOrgs(mocks.status)).toEqual([{ id: ORG, name: "Demo · demo" }, { id: OTHER, name: "Demo · demo-2" }]);
   });
 
   it("lists sessions across organizations, or one project's, without attaching to or waking anything", async () => {

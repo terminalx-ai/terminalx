@@ -23,7 +23,10 @@ const cloudMocks = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@/lib/api", () => ({ api: { localVm }, invoke, fs: {}, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
-vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: cloudMocks.account, ready: true, busy: false }) }));
+vi.mock("@/lib/account", () => ({
+  useAccount: () => ({ status: cloudMocks.account, ready: true, busy: false }),
+  getAccount: () => ({ status: cloudMocks.account, ready: true, busy: false }),
+}));
 vi.mock("@/lib/cloudCatalog", () => ({
   useCloudCatalog: () => cloudMocks.catalog,
   resumeCloudWorkspace: cloudMocks.resumeCloudWorkspace,
@@ -269,6 +272,34 @@ describe("the Computer tab", () => {
 
     unmount();
     expect(release).toHaveBeenCalled();
+  });
+
+  it("tells Cloud VMs of organizations with the same name apart", async () => {
+    localVm.status.mockResolvedValue(vm("not_created"));
+    cloudMocks.retainCloudConnection.mockReturnValue(new Promise(() => {}));
+    cloudMocks.account = {
+      state: "signed-in",
+      identity: { name: "Ada", email: "ada@example.com", organization: "Demo", organizationId: "org-1" },
+      expiresAt: null,
+      lastError: null,
+      organizations: [
+        { id: "org-1", name: "Demo", slug: "demo", cloud: { enabled: true } },
+        { id: "org-2", name: "Demo", slug: "demo-2", cloud: { enabled: true } },
+      ],
+    };
+    const item = (orgId: string, id: string) => ({ workspace: { id, orgId, name: "dev-vm", provider: "box", state: "suspended", authority: "manage", createdAt: 1, updatedAt: 2 }, latestOperation: null });
+    cloudMocks.catalog = {
+      owner: "ada@example.com",
+      revision: "r1",
+      loaded: true,
+      orgs: { "org-1": { orgId: "org-1", workspaces: [item("org-1", "ws-1")] }, "org-2": { orgId: "org-2", workspaces: [item("org-2", "ws-2")] } },
+      createMemory: {},
+      notices: [],
+    };
+    await show();
+    fireEvent.click(screen.getByRole("radio", { name: "Cloud VM" }));
+    fireEvent.click(await screen.findByRole("combobox", { name: "Cloud VM" }));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent).sort()).toEqual(["dev-vm · Demo · demo · Stopped", "dev-vm · Demo · demo-2 · Stopped"]);
   });
 
   it("offers a Try again button when initial status check fails (U-36)", async () => {

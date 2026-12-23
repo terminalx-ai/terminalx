@@ -23,6 +23,7 @@ vi.mock("@/lib/bots", () => ({
 
 vi.mock("@/lib/account", () => ({
   useAccount: () => mockUseAccount(),
+  getAccount: () => mockUseAccount(),
 }));
 
 vi.mock("@/lib/botChatApps", () => ({
@@ -158,6 +159,20 @@ describe("BotDetailSettings — Organizations & Connectors health/activity", () 
       worksIn: ["personal", "org-acme"],
       ifModified: "2026-12-22T08:00:00Z",
     });
+  });
+
+  it("tells organizations with the same name apart", () => {
+    const bot = makeBot({ worksIn: ["personal", "org-2"] });
+    mockGetBotStore.mockReturnValue({ bots: [bot] });
+    mockUseAccount.mockReturnValue({
+      status: { state: "signed-in", organizations: [{ id: "org-1", name: "Demo", slug: "demo" }, { id: "org-2", name: "Demo", slug: "demo-2" }] },
+    });
+    render(<BotDetailSettings bot={bot} onBack={vi.fn()} onOpenChat={vi.fn()} />);
+    expect(screen.getByTestId("bot-detail-organizations").textContent).toContain("Demo · demo-2");
+    fireEvent.click(screen.getByTestId("bot-detail-organizations"));
+    const rows = screen.getAllByTestId("bot-works-in-org");
+    expect(rows[0].textContent).toContain("Demo · demo");
+    expect(rows[1].textContent).toContain("cloud time billed to Demo · demo-2");
   });
 
   it("surfaces failing channel health and blocked mentions in Connectors, and allows adding a blocked mentioner", async () => {

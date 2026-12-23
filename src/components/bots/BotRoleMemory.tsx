@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { errorMessage, fs } from "@/lib/api";
 import { updateBot } from "@/lib/bots";
 import { botMemoryApi, byLabel, changeHeadline, changeSource, keepRoleDraft, placeLabel, placeName, placeNote, roleDraft, useBotRoleMemory } from "@/lib/botMemory";
@@ -20,7 +21,7 @@ import type { BotChange, BotDiffLine, BotMemoryPlace, BotRoleMemory as RoleMemor
 function useOrgNames(): ReadonlyMap<string, string> {
   const { status } = useAccount();
   const organizations = status.state === "signed-in" ? status.organizations : undefined;
-  return useMemo(() => new Map((organizations ?? []).map((org) => [org.id, org.name])), [organizations]);
+  return useMemo(() => new Map((organizations ?? []).map((org) => [org.id, organizationName(org)])), [organizations]);
 }
 import { BotAvatar } from "./BotAvatar";
 import { reportsToLabel } from "./botLabels";

@@ -18,6 +18,7 @@ import { localVmRequest } from "@/lib/localVm";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { isMac } from "@/lib/platform";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { reconnectCloudWorkspace, retainCloudConnection, subscribeCloudConnections, type CloudLease } from "@/lib/cloudConnections";
 import { useCloudDesktopAgent } from "@/lib/cloudBrowser";
@@ -369,7 +370,7 @@ function CloudVm({ active }: { active: boolean }) {
   const orgNames = useMemo(() => {
     const map = new Map<string, string>();
     if (account.state === "signed-in") {
-      for (const org of account.organizations ?? []) map.set(org.id, org.name);
+      for (const org of account.organizations ?? []) map.set(org.id, organizationName(org));
     }
     return map;
   }, [account]);

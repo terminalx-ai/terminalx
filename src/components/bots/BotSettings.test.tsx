@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   linear: vi.fn(),
   roster: vi.fn(),
   account: {
-    status: { state: "signed-in", identity: { name: "Paula Owner", email: "owner@example.com", organization: null }, expiresAt: null, lastError: null, organizations: [] as { id: string; name: string; role: string; isPersonal?: boolean }[] },
+    status: { state: "signed-in", identity: { name: "Paula Owner", email: "owner@example.com", organization: null }, expiresAt: null, lastError: null, organizations: [] as { id: string; name: string; role: string; slug?: string; isPersonal?: boolean }[] },
     ready: true,
     busy: false,
   },
@@ -39,7 +39,8 @@ vi.mock("@/lib/machines", async (importOriginal) => {
   return { ...real, machinesApi: { ...real.machinesApi, restartRuntimeForWindow: mocks.restart } };
 });
 vi.mock("@/lib/experimentalSettings", () => ({ useExperimentalSettings: () => mocks.switches, getExperimentalSettings: () => mocks.switches }));
-vi.mock("@/lib/account", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/account")>()), useAccount: () => mocks.account }));
+// Whole, not over the real module: that one loads the naming rule before this mock is in place.
+vi.mock("@/lib/account", () => ({ useAccount: () => mocks.account, getAccount: () => mocks.account, subscribeAccount: () => () => {}, refreshAccount: vi.fn(async () => undefined), refreshAccountRoles: vi.fn(async () => undefined), noteListedOrgRole: vi.fn() }));
 vi.mock("@/lib/organizationRoster", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/organizationRoster")>()), readOrganizationRoster: mocks.roster }));
 vi.mock("@/lib/dataPrivacy", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/dataPrivacy")>()), useDataPrivacy: () => ({ enabled: false, managed: false, ready: true }) }));
 vi.mock("@/lib/settingsLinks", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/settingsLinks")>()), openSettingRow: mocks.openRow }));
@@ -146,6 +147,16 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
 
     // No budget or cap anywhere.
     expect(page.queryByText(/budget|cap\b|limit/i)).toBeNull();
+  });
+
+  it("tells organisations with the same name apart, in the row and for a screen reader", async () => {
+    mocks.account.status.organizations = [{ id: "org-1", name: "Demo", slug: "demo", role: "member" }, { id: "org-2", name: "Demo", slug: "demo-2", role: "member" }];
+    const page = await open([bot("b1", "Sentry", { worksIn: ["personal", "org-2"] })], "b1");
+    const rows = page.getAllByTestId("bot-works-in-org");
+    expect(rows[0].textContent).toContain("Demo · demo");
+    expect(rows[1].textContent).toContain("cloud time billed to Demo · demo-2");
+    expect(page.getByRole("switch", { name: "Works in Demo · demo" })).toBeTruthy();
+    expect(page.getByRole("switch", { name: "Works in Demo · demo-2" })).toBeTruthy();
   });
 
   it("with one organisation: its row with what it uses, and its switch adds it to where the bot works", async () => {

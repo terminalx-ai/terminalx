@@ -10,6 +10,7 @@ import { cloudIdleOptions, type CloudIdleOptions } from "@/lib/cloudNewSession";
 import { cloudKeyOrgId, managesOrganization, mayStartCloudSessions } from "@/lib/multiOrg";
 import { idleSuspendSentence } from "@/lib/idleSuspend";
 import { formatMicros } from "@/lib/organizationCompute";
+import { organizationName } from "@/lib/organizationName";
 import { usePrefs } from "@/lib/prefs";
 import { useCloudPins } from "@/lib/cloudPins";
 import { useSessionStore } from "@/lib/sessions";
@@ -37,7 +38,7 @@ export function useCloudProjectChoices(): { orgId: string; orgName: string; proj
     const defaultOrg = defaultOrgId(status);
     const orgs = cloudOrganizations(status)
       .filter((org) => live.has(org.id))
-      .sort((a, b) => Number(b.id === defaultOrg) - Number(a.id === defaultOrg) || sectionName(a).localeCompare(sectionName(b)));
+      .sort((a, b) => Number(b.id === defaultOrg) - Number(a.id === defaultOrg) || organizationName(a).localeCompare(organizationName(b)));
     return orgs.map((org) => {
       const placed = placeCloudProjects(catalog.orgs[org.id] ?? { orgId: org.id, workspaces: [], repositories: null }, catalog.createMemory, {
         pinned: cloudPins[org.id],
@@ -45,13 +46,9 @@ export function useCloudProjectChoices(): { orgId: string; orgName: string; proj
         blank: prefs.cloudBlankProjects[org.id],
       });
       // Whether this account may start a session there: an owner or admin; null while its role is not known yet.
-      return { orgId: org.id, orgName: sectionName(org), projects: placed.projects, more: placed.more, mayStart: mayStartCloudSessions(status, org.id) };
+      return { orgId: org.id, orgName: organizationName(org), projects: placed.projects, more: placed.more, mayStart: mayStartCloudSessions(status, org.id) };
     });
   }, [catalog, cloudPins, prefs.cloudProjects, prefs.cloudBlankProjects, status]);
-}
-
-function sectionName(org: { isPersonal?: boolean; name: string }): string {
-  return org.isPersonal ? "Personal" : org.name;
 }
 
 /** The cloud project the new-session form is preset with, and its organization's name; null for a local draft. */
@@ -67,7 +64,7 @@ export function useCloudDraft(): { project: CloudProject | null; orgName: string
     const orgId = cloudKeyOrgId(key);
     if (!orgId) return null;
     const org = status.organizations?.find((item) => item.id === orgId);
-    const orgName = org ? (org.isPersonal ? "Personal" : org.name) : "Organization";
+    const orgName = org ? organizationName(org) : "Organization";
     const placed = placeCloudProjects(catalog.orgs[orgId] ?? { orgId, workspaces: [], repositories: null }, catalog.createMemory, {
       pinned: cloudPins[orgId],
       added: prefs.cloudProjects[orgId],

@@ -1492,12 +1492,14 @@ export function ListHeading({ label, note, actions, className }: { label: string
  * a cloud organization: 02.04), else as a faint sentence-case section heading. `note` follows the label ("this Mac",
  * "cloud · 2 running"); `actions` sit at the header's end, shown on hover or focus like a row's; `notes` are lines under
  * the header that stay while it is folded (an organization's loading or offline line); `title` is the header's tooltip;
+ * `labelEnd` is the end of `label` that tells it from another of the same name, kept in view when the label is cut;
  * `forceOpen` keeps it open whatever its fold. Without `heading` (and a mark) there is no header: the list's own
  * heading above names it.
  */
 export function ListSection({
   id,
   label,
+  labelEnd,
   children,
   actions,
   notes,
@@ -1512,6 +1514,7 @@ export function ListSection({
 }: {
   id: string;
   label: string;
+  labelEnd?: string | null;
   children: ReactNode;
   actions?: ReactNode;
   notes?: ReactNode;
@@ -1528,6 +1531,8 @@ export function ListSection({
   const descriptionId = useId();
   const [expanded, toggle] = useFold(`list:${id}`, true);
   const open = expanded || forceOpen || !heading;
+  const labelStart = labelEnd && label.endsWith(` · ${labelEnd}`) ? label.slice(0, -labelEnd.length - 3) : null;
+  const labelClass = mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground";
   return (
     <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-3.5 last:mb-0" {...rest}>
       {heading && (
@@ -1559,8 +1564,15 @@ export function ListSection({
               )}
             >
               {mark}
-              <span data-list-name className={cn("min-w-0 truncate", mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground")}>{label}</span>
-              {note && <span className={cn("min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint", yieldsToRowActions)}>{note}</span>}
+              {labelStart === null ? <span data-list-name className={cn("min-w-0 truncate", labelClass)}>{label}</span> : (
+                // Too narrow for it all: the start is cut first, down to a few letters, then the note. A long address is cut at its own start.
+                <span data-list-name className={cn("grid min-w-min shrink-[999] whitespace-pre", labelClass)} style={{ gridTemplateColumns: `minmax(${Math.min(labelStart.length, 4)}ch, max-content) max-content max-content` }}>
+                  <span className="truncate">{labelStart}</span>
+                  <span>{" · "}</span>
+                  <span className="max-w-[8ch] truncate [direction:rtl]"><bdi dir="ltr">{labelEnd}</bdi></span>
+                </span>
+              )}
+              {note && <span className={cn("min-w-0 max-w-[48%] truncate text-xs font-normal text-faint", labelStart === null && "shrink-0", yieldsToRowActions)}>{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}
