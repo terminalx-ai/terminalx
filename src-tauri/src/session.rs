@@ -8588,10 +8588,13 @@ impl SessionManager {
                     _ => None,
                 };
                 let had_child = rt.child.take().is_some();
+                rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.lent_grant_id = None;
                 rt.structured_callback_token = None;
                 rt.turn_local_owner_generation = None;
+                rt.portfolio_manager_prompts.clear();
                 self.clear_pending_asks(&mut rt, "Cancelled");
+                self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
                 if matches!(rt.engine, Engine::StructuredStdio(_)) {
                     rt.engine = Engine::None;
@@ -9914,6 +9917,46 @@ impl SessionManager {
             }
         }
         // Final Stop fence immediately before delivering the prompt pinned to `target_instance_id`.
+        let Some(pinned_instance_id) = target_instance_id else {
+            let message = "structured session is no longer running before queued dispatch".to_string();
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
+                return Ok(());
+            }
+            if rt.portfolio_manager_prompts.remove(&next.seq) {
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+            } else {
+                self.publish(
+                    &mut rt,
+                    Payload::TurnCompleted {
+                        status: TurnStatus::Error,
+                        final_text: Some(message.clone()),
+                        detail: None,
+                        duration_ms: None,
+                        usage: None,
+                        auth_failed: false,
+                        head: None,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Completed);
+            }
+            return Err(message);
+        };
         let is_portfolio_manager = {
             let mut rt = rt_arc.lock().unwrap();
             if rt.stopping
@@ -9938,7 +9981,7 @@ impl SessionManager {
         if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance_guarded(
             session_id,
             tab_id,
-            target_instance_id,
+            Some(pinned_instance_id),
             &next.message.text,
             &prompt_images,
             is_portfolio_manager,

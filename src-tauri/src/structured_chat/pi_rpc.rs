@@ -513,7 +513,7 @@ impl StructuredProvider for PiRpcDriver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .build_prompt_with_images(prompt, images);
-        self.child.stdin.write_json(&frame)?;
+        self.child.stdin.write_json_cancellable(&frame)?;
         Ok(())
     }
 

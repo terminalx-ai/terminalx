@@ -1404,7 +1404,7 @@ impl StructuredProvider for ClaudeStdioDriver {
             .unwrap_or_else(|e| e.into_inner())
             .begin_prompt();
         let frame = build_user_message_frame_with_images(prompt, images);
-        if let Err(err) = self.child.stdin.write_json(&frame) {
+        if let Err(err) = self.child.stdin.write_json_cancellable(&frame) {
             self.parser
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

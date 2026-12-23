@@ -2366,6 +2366,10 @@ impl PooledCodexDriver {
             self.lease.server.alive.load(Ordering::SeqCst),
             "Codex exited before receiving the prompt."
         );
+        anyhow::ensure!(
+            p.pending_prompt.is_none(),
+            "Codex thread is still initializing a previous prompt; retry once the turn starts."
+        );
         let owned_target =
             portfolio_manager_target.map(|(sid, tid)| (sid.to_string(), tid.to_string()));
         let prev_awaiting = p.awaiting_completion;

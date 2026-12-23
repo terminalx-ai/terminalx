@@ -217,20 +217,23 @@ impl AcpStdioDriver {
                         for frame in parsed.outbound_frames {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
-                                if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
-                                    if let Err(err) = stdin.write_json_guarded(&frame, Some((pm_session, pm_tab))) {
-                                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                                            proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                                        }
-                                        events.push(StructuredEvent::TurnCompleted {
-                                            turn_id: None,
-                                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                                            final_text: Some(err.to_string()),
-                                            usage: None,
-                                        });
+                                let write_res = if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
+                                    stdin.write_json_guarded(&frame, Some((pm_session, pm_tab)))
+                                } else {
+                                    stdin.write_json_cancellable(&frame)
+                                };
+                                if let Err(err) = write_res {
+                                    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                        proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                     }
-                                    continue;
+                                    events.push(StructuredEvent::TurnCompleted {
+                                        turn_id: None,
+                                        status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                        final_text: Some(err.to_string()),
+                                        usage: None,
+                                    });
                                 }
+                                continue;
                             }
                             let _ = stdin.write_json(&frame);
                         }
@@ -329,20 +332,23 @@ impl AcpStdioDriver {
                         for frame in parsed.outbound_frames {
                             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
                             if is_prompt {
-                                if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
-                                    if let Err(err) = stdin.write_json_guarded(&frame, Some((pm_session, pm_tab))) {
-                                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                                            proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                                        }
-                                        events.push(StructuredEvent::TurnCompleted {
-                                            turn_id: None,
-                                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                                            final_text: Some(err.to_string()),
-                                            usage: None,
-                                        });
+                                let write_res = if let Some((ref pm_session, ref pm_tab)) = parsed.portfolio_guard_target {
+                                    stdin.write_json_guarded(&frame, Some((pm_session, pm_tab)))
+                                } else {
+                                    stdin.write_json_cancellable(&frame)
+                                };
+                                if let Err(err) = write_res {
+                                    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                                        proto_reader.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                                     }
-                                    continue;
+                                    events.push(StructuredEvent::TurnCompleted {
+                                        turn_id: None,
+                                        status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                                        final_text: Some(err.to_string()),
+                                        usage: None,
+                                    });
                                 }
+                                continue;
                             }
                             let _ = stdin.write_json(&frame);
                         }
@@ -436,7 +442,20 @@ impl StructuredProvider for AcpStdioDriver {
             .unwrap_or_else(|e| e.into_inner())
             .build_prompt_output(prompt, images);
         for frame in out.outbound_frames {
-            self.child.stdin.write_json(&frame)?;
+            let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
+            if is_prompt {
+                if let Err(err) = self.child.stdin.write_json_cancellable(&frame) {
+                    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                        self.protocol
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .discard_in_flight_prompt(id);
+                    }
+                    return Err(err.into());
+                }
+            } else {
+                self.child.stdin.write_json(&frame)?;
+            }
         }
         self.dispatch_events_async(out.events);
         Ok(())
@@ -497,24 +516,25 @@ impl StructuredProvider for AcpStdioDriver {
         for frame in out.outbound_frames {
             let is_prompt = frame.get("method").and_then(Value::as_str) == Some("session/prompt");
             if is_prompt {
-                if let Some((ref pm_session, ref pm_tab)) = out.portfolio_guard_target {
-                    if let Err(err) = self
-                        .child
+                let write_res = if let Some((ref pm_session, ref pm_tab)) = out.portfolio_guard_target {
+                    self.child
                         .stdin
                         .write_json_guarded(&frame, Some((pm_session, pm_tab)))
-                    {
-                        if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                            self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
-                        }
-                        out.events.push(StructuredEvent::TurnCompleted {
-                            turn_id: None,
-                            status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
-                            final_text: Some(err.to_string()),
-                            usage: None,
-                        });
+                } else {
+                    self.child.stdin.write_json_cancellable(&frame)
+                };
+                if let Err(err) = write_res {
+                    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).discard_in_flight_prompt(id);
                     }
-                    continue;
+                    out.events.push(StructuredEvent::TurnCompleted {
+                        turn_id: None,
+                        status: crate::structured_chat::provider::StructuredTurnStatus::Interrupted,
+                        final_text: Some(err.to_string()),
+                        usage: None,
+                    });
                 }
+                continue;
             }
             self.child.stdin.write_json(&frame)?;
         }

@@ -1152,6 +1152,13 @@ impl TimeoutStdin {
         self.write_json_guarded(frame, None)
     }
 
+    /// Serialize `frame` and write it nonblockingly under the in-process
+    /// delivery fence, cancelling immediately if stdin is closed/retired or
+    /// times out so Stop fences ordinary prompts before publishing `Aborted`.
+    pub fn write_json_cancellable(&self, frame: &Value) -> std::io::Result<()> {
+        self.write_json_guarded_with_cancel(frame, None, Some(Arc::clone(&self.closed)))
+    }
+
     /// Serialize `frame` and write it on the stdin writer thread, optionally
     /// enforcing live Portfolio Manager verification under `lock_portfolio_delivery()`
     /// inside the writer thread itself (and cancelling if the caller times out).
