@@ -149,9 +149,14 @@ struct StructuredSessionEntry {
     /// Set to true when `stop_session` removes this entry so an in-flight
     /// Sidekick prepass cannot subsequently respawn the Lead driver.
     stopped: AtomicBool,
-    /// Active Sidekick prepass cancellation token for this session (signalled by
-    /// `cancel_turn` and `stop_session`).
-    active_sidekick_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Active Sidekick prepass cancellation tokens for this session (signalled by
+    /// `cancel_turn`, `cancel_pending_writes`, and `stop_session`). Stored as a
+    /// `Vec` so overlapping prepasses never overwrite each other.
+    active_sidekick_cancels: Mutex<Vec<Arc<AtomicBool>>>,
+    /// Active Sidekick prepass provider drivers for this session so
+    /// `cancel_entry_pending_writes` cancels every overlapping prepass before
+    /// acquiring the delivery-lock fence.
+    active_sidekick_drivers: Mutex<Vec<Arc<dyn StructuredProvider>>>,
     /// Immutable ephemeral lent grant identity `(provider, grant_id)` bound to this
     /// session entry at creation time. Transitions across grants (or between ordinary
     /// and lent sessions) always construct a fresh `StructuredSessionEntry`, guaranteeing
@@ -322,11 +327,11 @@ impl StructuredChatEngine {
                 .requests
                 .cancel_session(&key, "session_stopped", now_ms);
             self.sidekick.reset_session(&key);
-            if let Some(cancel_flag) = entry
-                .active_sidekick_cancel
+            for cancel_flag in entry
+                .active_sidekick_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
             {
                 cancel_flag.store(true, Ordering::SeqCst);
             }
@@ -348,6 +353,16 @@ impl StructuredChatEngine {
     /// startup or queued dispatch can never terminate a newer replacement session.
     pub fn stop_session_if_instance(&self, session_id: &str, tab_id: &str, instance_id: u64) {
         let key = tab_key(session_id, tab_id);
+        let matching = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|e| e.instance_id == instance_id)
+            .cloned();
+        if let Some(entry) = &matching {
+            Self::cancel_entry_pending_writes(entry);
+        }
         let removed_entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             if map.get(&key).is_some_and(|e| e.instance_id == instance_id) {
@@ -371,11 +386,11 @@ impl StructuredChatEngine {
                 .requests
                 .cancel_session(&key, "session_stopped", now_ms);
             self.sidekick.reset_session(&key);
-            if let Some(cancel_flag) = entry
-                .active_sidekick_cancel
+            for cancel_flag in entry
+                .active_sidekick_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
             {
                 cancel_flag.store(true, Ordering::SeqCst);
             }
@@ -436,6 +451,20 @@ impl StructuredChatEngine {
                 lg_map.remove(&key);
             }
         }
+        let matching = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|e| {
+                e.lent_grant
+                    .as_ref()
+                    .is_some_and(|(p, gid)| p == provider && gid == grant_id)
+            })
+            .cloned();
+        if let Some(entry) = &matching {
+            Self::cancel_entry_pending_writes(entry);
+        }
         let removed_entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let matches = map.get(&key).is_some_and(|e| {
@@ -455,11 +484,11 @@ impl StructuredChatEngine {
                 .requests
                 .cancel_session(&key, "lent_grant_retired", now_ms);
             self.sidekick.reset_session(&key);
-            if let Some(cancel_flag) = entry
-                .active_sidekick_cancel
+            for cancel_flag in entry
+                .active_sidekick_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
             {
                 cancel_flag.store(true, Ordering::SeqCst);
             }
@@ -474,6 +503,31 @@ impl StructuredChatEngine {
             }
             self.secret_handles.revoke_for_tab(session_id, tab_id);
         }
+    }
+
+    /// Cancel any in-flight guarded stdin writes for all live sessions bound to
+    /// `(provider, grant_id)` and wait on the delivery-lock fence without removing
+    /// the session entries yet. Called before `TabRuntime` teardown so no driver
+    /// can deliver during retirement and no queued dispatcher can observe a removed
+    /// driver before `TabRuntime` advances `stop_rev`.
+    pub fn cancel_pending_writes_for_lent_grant(&self, provider: &str, grant_id: &str) {
+        let entries: Vec<Arc<StructuredSessionEntry>> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions
+                .values()
+                .filter(|entry| {
+                    entry
+                        .lent_grant
+                        .as_ref()
+                        .is_some_and(|(p, gid)| p == provider && gid == grant_id)
+                })
+                .cloned()
+                .collect()
+        };
+        for entry in entries {
+            Self::cancel_entry_pending_writes(&entry);
+        }
+        drop(crate::store::workstreams::lock_in_proc_delivery());
     }
 
     /// Immediately stop and remove ONLY structured sessions still bound to
@@ -623,7 +677,7 @@ impl StructuredChatEngine {
         options: sidekick::SidekickExecutionOptions,
     ) -> anyhow::Result<sidekick::SidekickExecutionOutcome> {
         self.execute_sidekick_subtask_with_cancel(
-            session_id, tab_id, task_kind, prompt, cwd, settings, options, None,
+            session_id, tab_id, task_kind, prompt, cwd, settings, options, None, None,
         )
     }
 
@@ -638,6 +692,7 @@ impl StructuredChatEngine {
         settings: &sidekick::DualModelLoadoutSettings,
         options: sidekick::SidekickExecutionOptions,
         external_cancel: Option<Arc<AtomicBool>>,
+        owner_entry: Option<Arc<StructuredSessionEntry>>,
     ) -> anyhow::Result<sidekick::SidekickExecutionOutcome> {
         let workspace_str = cwd.to_string_lossy().to_string();
         let plan =
@@ -784,20 +839,54 @@ impl StructuredChatEngine {
             cvar.notify_all();
         };
 
+        let is_externally_cancelled = || {
+            self.shutting_down.load(Ordering::Acquire)
+                || external_cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                || owner_entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.stopped.load(Ordering::SeqCst))
+        };
+        if is_externally_cancelled() {
+            anyhow::bail!("sidekick prepass cancelled before spawn");
+        }
+
         let started_at = Instant::now();
         let driver = self.spawn_isolated_sidekick_driver(&sidekick_cfg, on_event, on_exit)?;
 
         struct SidekickDriverGuard {
             driver: Arc<dyn StructuredProvider>,
+            owner_entry: Option<Arc<StructuredSessionEntry>>,
         }
         impl Drop for SidekickDriverGuard {
             fn drop(&mut self) {
+                if let Some(entry) = &self.owner_entry {
+                    let mut list = entry
+                        .active_sidekick_drivers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    list.retain(|d| !Arc::ptr_eq(d, &self.driver));
+                }
                 let _ = self.driver.close_sync(Duration::from_millis(250));
             }
         }
         let driver_guard = SidekickDriverGuard {
             driver: Arc::clone(&driver),
+            owner_entry: owner_entry.clone(),
         };
+        if let Some(entry) = &owner_entry {
+            let mut list = entry
+                .active_sidekick_drivers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if is_externally_cancelled() {
+                anyhow::bail!("sidekick prepass cancelled before prompt delivery");
+            }
+            list.push(Arc::clone(&driver));
+        } else if is_externally_cancelled() {
+            anyhow::bail!("sidekick prepass cancelled before prompt delivery");
+        }
 
         let wire_prompt = if plan.system_framing.is_empty() {
             plan.prompt_envelope.clone()
@@ -1005,23 +1094,31 @@ impl StructuredChatEngine {
             .clone();
         let options = self.resolve_sidekick_execution_options();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        *entry
-            .active_sidekick_cancel
+        entry
+            .active_sidekick_cancels
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel_flag));
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&cancel_flag));
         struct ActiveSidekickCancelGuard<'g> {
             entry: &'g Arc<StructuredSessionEntry>,
+            flag: Arc<AtomicBool>,
         }
         impl Drop for ActiveSidekickCancelGuard<'_> {
             fn drop(&mut self) {
-                *self
-                    .entry
-                    .active_sidekick_cancel
+                self.entry
+                    .active_sidekick_cancels
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|f| !Arc::ptr_eq(f, &self.flag));
             }
         }
-        let _cancel_guard = ActiveSidekickCancelGuard { entry };
+        let _cancel_guard = ActiveSidekickCancelGuard {
+            entry,
+            flag: Arc::clone(&cancel_flag),
+        };
+        if entry.stopped.load(Ordering::SeqCst) {
+            anyhow::bail!("structured session stopped before sidekick prepass");
+        }
 
         match self.execute_sidekick_subtask_with_cancel(
             session_id,
@@ -1032,6 +1129,7 @@ impl StructuredChatEngine {
             &settings,
             options,
             Some(Arc::clone(&cancel_flag)),
+            Some(Arc::clone(entry)),
         ) {
             Ok(outcome) => {
                 if cancel_flag.load(Ordering::SeqCst) || entry.stopped.load(Ordering::SeqCst) {
@@ -1518,7 +1616,8 @@ impl StructuredChatEngine {
                 last_activity: Mutex::new(Instant::now()),
                 has_redaction_snapshot: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
-                active_sidekick_cancel: Mutex::new(None),
+                active_sidekick_cancels: Mutex::new(Vec::new()),
+                active_sidekick_drivers: Mutex::new(Vec::new()),
                 lent_grant: lent_binding.clone(),
                 instance_id,
                 adopted_by_foreground: AtomicBool::new(!prewarm_only),
@@ -1807,6 +1906,9 @@ impl StructuredChatEngine {
                 }
                 let cmd = prepared_cmd.expect("prepared Claude command");
                 let driver = ClaudeStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                if let Some(grant) = entry.lent_grant.clone() {
+                    driver.set_lent_grant(Some(grant));
+                }
                 Ok(Arc::new(driver))
             }
             ProviderKind::Codex => {
@@ -1820,16 +1922,25 @@ impl StructuredChatEngine {
                 } else {
                     PooledCodexDriver::open(Arc::clone(&self.codex_pool), config, dispatch_event)?
                 };
+                if let Some(grant) = entry.lent_grant.clone() {
+                    driver.set_lent_grant(Some(grant));
+                }
                 Ok(Arc::new(driver))
             }
             ProviderKind::Pi => {
                 let cmd = prepared_cmd.expect("prepared Pi command");
                 let driver = PiRpcDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                if let Some(grant) = entry.lent_grant.clone() {
+                    driver.set_lent_grant(Some(grant));
+                }
                 Ok(Arc::new(driver))
             }
             _ => {
                 let cmd = prepared_cmd.expect("prepared ACP command");
                 let driver = AcpStdioDriver::spawn_with_command(config, cmd, dispatch_event, on_exit)?;
+                if let Some(grant) = entry.lent_grant.clone() {
+                    driver.set_lent_grant(Some(grant));
+                }
                 Ok(Arc::new(driver))
             }
         }
@@ -2221,6 +2332,32 @@ impl StructuredChatEngine {
         prompt: &str,
         images: &[PromptImage],
     ) -> anyhow::Result<()> {
+        self.send_prompt_with_images_for_instance_guarded(
+            session_id,
+            tab_id,
+            expected_instance_id,
+            None,
+            prompt,
+            images,
+            false,
+        )
+    }
+
+    /// Send a prompt pinned to an optional entry `expected_instance_id` and
+    /// optional `expected_lent_grant_id` credential binding, optionally enforcing
+    /// atomic Portfolio Manager authorization right up to the driver's physical
+    /// wire write (and any deferred flush).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_prompt_with_images_for_instance_guarded(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        expected_instance_id: Option<u64>,
+        expected_lent_grant_id: Option<Option<&str>>,
+        prompt: &str,
+        images: &[PromptImage],
+        require_live_portfolio_manager: bool,
+    ) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
         // Fail closed before sending or respawning if this session was launched with
         // an ephemeral lent grant that has since been revoked, replaced, or expired.
@@ -2232,11 +2369,22 @@ impl StructuredChatEngine {
             .get(&key)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("structured session '{key}' is not started"))?;
+        if entry.stopped.load(Ordering::SeqCst) {
+            anyhow::bail!("structured session '{key}' was stopped");
+        }
         if expected_instance_id.is_some_and(|id| entry.instance_id != id) {
             anyhow::bail!("structured session '{key}' was replaced before delivery");
         }
+        if let Some(expected_gid) = expected_lent_grant_id {
+            let actual_gid = entry.lent_grant.as_ref().map(|(_, gid)| gid.as_str());
+            if actual_gid != expected_gid {
+                anyhow::bail!(
+                    "structured session '{key}' credential binding changed before delivery"
+                );
+            }
+        }
 
-        let effective_prompt = if images.is_empty() {
+        let effective_prompt = if images.is_empty() && !require_live_portfolio_manager {
             self.maybe_run_sidekick_prepass(session_id, tab_id, prompt, &entry)?
         } else {
             Cow::Borrowed(prompt)
@@ -2286,7 +2434,16 @@ impl StructuredChatEngine {
                 Arc::clone(guard.as_ref().unwrap())
             }
         };
-        driver.send_prompt_with_images(&effective_prompt, images)
+        if require_live_portfolio_manager {
+            driver.send_portfolio_manager_prompt_with_images(
+                session_id,
+                tab_id,
+                &effective_prompt,
+                images,
+            )
+        } else {
+            driver.send_prompt_with_images(&effective_prompt, images)
+        }
     }
 
     /// Answer a pending approval or question request.
@@ -2351,14 +2508,26 @@ impl StructuredChatEngine {
             None => return Ok(false),
         };
         let mut cancelled_sidekick = false;
-        if let Some(cancel_flag) = entry
-            .active_sidekick_cancel
+        for cancel_flag in entry
+            .active_sidekick_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .iter()
         {
             cancel_flag.store(true, Ordering::SeqCst);
             cancelled_sidekick = true;
+        }
+        let sidekicks: Vec<Arc<dyn StructuredProvider>> = entry
+            .active_sidekick_drivers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for sidekick in sidekicks {
+            sidekick.cancel_pending_writes();
+            cancelled_sidekick = true;
+        }
+        if cancelled_sidekick {
+            drop(crate::store::workstreams::lock_in_proc_delivery());
         }
         let driver = entry
             .driver
@@ -2557,8 +2726,62 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    fn cancel_entry_pending_writes(entry: &StructuredSessionEntry) {
+        entry.stopped.store(true, Ordering::SeqCst);
+        for cancel_flag in entry
+            .active_sidekick_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            cancel_flag.store(true, Ordering::SeqCst);
+        }
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned();
+        if let Some(driver) = driver {
+            driver.cancel_pending_writes();
+        }
+        let sidekicks: Vec<Arc<dyn StructuredProvider>> = entry
+            .active_sidekick_drivers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for sidekick in sidekicks {
+            sidekick.cancel_pending_writes();
+        }
+    }
+
+    /// Immediately signal any in-flight guarded stdin writes on `(session_id, tab_id)`
+    /// to cancel without blocking on protocol locks. Called by Stop before publishing
+    /// `TurnCompleted(Aborted)` so no stalled writer can deliver after Stop begins.
+    pub fn cancel_pending_writes(&self, session_id: &str, tab_id: &str) {
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(entry) = entry {
+            Self::cancel_entry_pending_writes(&entry);
+        }
+        // Unconditionally fence with any in-flight guarded writer in this
+        // process currently inside its nonblocking check-and-write critical
+        // section under `PORTFOLIO_DELIVERY_MUTEX` (acquired by both
+        // `lock_in_proc_delivery()` and `lock_portfolio_delivery()`), without
+        // waiting on any cross-process file lock: any writer already past its
+        // cancellation check completes before Stop publishes `Aborted`, and any
+        // writer acquiring the mutex afterward observes cancellation.
+        drop(crate::store::workstreams::lock_in_proc_delivery());
+    }
+
     /// Stop and remove a structured session cleanly.
     pub fn stop_session(&self, session_id: &str, tab_id: &str) -> anyhow::Result<()> {
+        self.cancel_pending_writes(session_id, tab_id);
         let key = tab_key(session_id, tab_id);
         self.lent_grants
             .lock()
@@ -2576,11 +2799,11 @@ impl StructuredChatEngine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         if let Some(entry) = entry {
-            if let Some(cancel_flag) = entry
-                .active_sidekick_cancel
+            for cancel_flag in entry
+                .active_sidekick_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .iter()
             {
                 cancel_flag.store(true, Ordering::SeqCst);
             }
@@ -2684,9 +2907,28 @@ impl StructuredChatEngine {
             .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
-    /// Check whether a structured session driver is currently alive.
+    /// Check whether a structured session driver is currently alive and not stopped.
     pub fn is_alive(&self, session_id: &str, tab_id: &str) -> bool {
-        self.driver(session_id, tab_id).is_some_and(|d| d.is_alive())
+        let key = tab_key(session_id, tab_id);
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let Some(entry) = entry else {
+            return false;
+        };
+        if entry.stopped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let alive = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|d| d.is_alive());
+        alive
     }
 
     /// The process a structured session runs in, while it is alive.
@@ -3276,7 +3518,8 @@ impl StructuredChatEngine {
                         last_activity: Mutex::new(Instant::now()),
                         has_redaction_snapshot: AtomicBool::new(false),
                         stopped: AtomicBool::new(false),
-                        active_sidekick_cancel: Mutex::new(None),
+                        active_sidekick_cancels: Mutex::new(Vec::new()),
+                        active_sidekick_drivers: Mutex::new(Vec::new()),
                         lent_grant: None,
                         instance_id,
                         adopted_by_foreground: AtomicBool::new(true),

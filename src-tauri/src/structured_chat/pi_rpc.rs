@@ -513,7 +513,25 @@ impl StructuredProvider for PiRpcDriver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .build_prompt_with_images(prompt, images);
-        self.child.stdin.write_json(&frame)?;
+        self.child.stdin.write_json_cancellable(&frame)?;
+        Ok(())
+    }
+
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
+        let frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .build_prompt_with_images(prompt, images);
+        self.child
+            .stdin
+            .write_json_guarded(&frame, Some((session_id, tab_id)))?;
         Ok(())
     }
 
@@ -523,6 +541,14 @@ impl StructuredProvider for PiRpcDriver {
         _resolution: &RuntimeRequestResolution,
     ) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    fn cancel_pending_writes(&self) {
+        self.child.stdin.close();
+    }
+
+    fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.child.stdin.set_lent_grant(grant);
     }
 
     fn cancel_turn(&self) -> anyhow::Result<bool> {

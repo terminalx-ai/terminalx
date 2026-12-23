@@ -20,9 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Condvar;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-#[cfg(unix)]
-use std::time::Instant;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -919,6 +917,21 @@ pub trait StructuredProvider: Send + Sync {
         self.send_prompt(prompt)
     }
 
+    /// Send a user prompt that requires live Portfolio Manager authorization
+    /// verified atomically under `lock_portfolio_delivery()` right up to the
+    /// physical wire write (including any deferred initialization/queue flush).
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> anyhow::Result<()> {
+        let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
+        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
+        self.send_prompt_with_images(prompt, images)
+    }
+
     /// Deliver an approval or question resolution over the live structured wire.
     fn respond_request(
         &self,
@@ -928,6 +941,14 @@ pub trait StructuredProvider: Send + Sync {
 
     /// Cancel the currently running turn cleanly without PTY keystroke stuffing.
     fn cancel_turn(&self) -> anyhow::Result<bool>;
+
+    /// Immediately signal any in-flight guarded stdin writes to cancel without
+    /// acquiring protocol locks, so Stop can fence writers before publishing Abort.
+    fn cancel_pending_writes(&self) {}
+
+    /// Attach or clear an ephemeral lent-grant binding `(provider, grant_id)` so
+    /// every physical stdin write attempt synchronously verifies grant liveness.
+    fn set_lent_grant(&self, _grant: Option<(String, String)>) {}
 
     /// Gracefully shut down or release the underlying structured process/lease.
     fn close(&self) -> anyhow::Result<()>;
@@ -1091,32 +1112,107 @@ pub fn write_ndjson_frame(out: &mut impl Write, frame: &Value) -> std::io::Resul
     out.flush()
 }
 
-type WriteRequest = (Vec<u8>, mpsc::Sender<std::io::Result<()>>);
+pub struct WriteRequest {
+    bytes: Vec<u8>,
+    reply: mpsc::Sender<std::io::Result<()>>,
+    /// When set, the stdin writer thread itself acquires `lock_portfolio_delivery()`
+    /// and verifies `verify_live_portfolio_manager_tab_locked` right before writing.
+    portfolio_manager_target: Option<(String, String)>,
+    /// Set by the caller on timeout so queued requests are dropped without writing.
+    cancelled: Arc<AtomicBool>,
+    /// Optional per-driver cancellation flag (e.g. a pooled Codex driver's close
+    /// signal, set BEFORE acquiring the driver's protocol mutex) checked on every
+    /// nonblocking write attempt alongside `cancelled` and child `retired`.
+    driver_cancelled: Option<Arc<AtomicBool>>,
+    /// Optional ephemeral lent grant `(provider, grant_id)` whose liveness must
+    /// be synchronously verified under the delivery fence before every write attempt.
+    lent_grant: Option<(String, String)>,
+}
 
 /// Stdin handle backed by a dedicated writer thread with a bounded write
 /// deadline so a wedged child pipe never deadlocks callers.
 #[derive(Clone)]
 pub struct TimeoutStdin {
     sender: Arc<Mutex<Option<mpsc::Sender<WriteRequest>>>>,
+    closed: Arc<AtomicBool>,
+    lent_grant: Arc<Mutex<Option<(String, String)>>>,
     timeout: Duration,
 }
 
 impl TimeoutStdin {
     pub fn new(sender: mpsc::Sender<WriteRequest>, timeout: Duration) -> Self {
+        Self::new_with_closed(sender, timeout, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn new_with_closed(
+        sender: mpsc::Sender<WriteRequest>,
+        timeout: Duration,
+        closed: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             sender: Arc::new(Mutex::new(Some(sender))),
+            closed,
+            lent_grant: Arc::new(Mutex::new(None)),
             timeout,
         }
     }
 
+    pub fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        *self.lent_grant.lock().unwrap_or_else(|e| e.into_inner()) = grant;
+    }
+
     pub fn write_json(&self, frame: &Value) -> std::io::Result<()> {
+        self.write_json_guarded(frame, None)
+    }
+
+    /// Serialize `frame` and write it nonblockingly under the in-process
+    /// delivery fence, cancelling immediately if stdin is closed/retired or
+    /// times out so Stop fences ordinary prompts before publishing `Aborted`.
+    pub fn write_json_cancellable(&self, frame: &Value) -> std::io::Result<()> {
+        self.write_json_guarded_with_cancel(frame, None, Some(Arc::clone(&self.closed)))
+    }
+
+    /// Serialize `frame` and write it on the stdin writer thread, optionally
+    /// enforcing live Portfolio Manager verification under `lock_portfolio_delivery()`
+    /// inside the writer thread itself (and cancelling if the caller times out).
+    pub fn write_json_guarded(
+        &self,
+        frame: &Value,
+        portfolio_manager_target: Option<(&str, &str)>,
+    ) -> std::io::Result<()> {
+        self.write_json_guarded_with_cancel(frame, portfolio_manager_target, None)
+    }
+
+    pub fn write_json_guarded_with_cancel(
+        &self,
+        frame: &Value,
+        portfolio_manager_target: Option<(&str, &str)>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
+    ) -> std::io::Result<()> {
         let mut bytes = serde_json::to_vec(frame)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         bytes.push(b'\n');
-        self.write_bytes(bytes)
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_target, driver_cancelled)
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) -> std::io::Result<()> {
+        self.write_bytes_guarded_with_cancel(bytes, None, None)
+    }
+
+    pub fn write_bytes_guarded(
+        &self,
+        bytes: Vec<u8>,
+        portfolio_manager_target: Option<(&str, &str)>,
+    ) -> std::io::Result<()> {
+        self.write_bytes_guarded_with_cancel(bytes, portfolio_manager_target, None)
+    }
+
+    pub fn write_bytes_guarded_with_cancel(
+        &self,
+        bytes: Vec<u8>,
+        portfolio_manager_target: Option<(&str, &str)>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
+    ) -> std::io::Result<()> {
         let tx = self
             .sender
             .lock()
@@ -1126,24 +1222,348 @@ impl TimeoutStdin {
                 std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
             })?;
         let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send((bytes, reply_tx)).map_err(|_| {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let lent_grant = self
+            .lent_grant
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        tx.send(WriteRequest {
+            bytes,
+            reply: reply_tx,
+            portfolio_manager_target: portfolio_manager_target
+                .map(|(sid, tid)| (sid.to_string(), tid.to_string())),
+            cancelled: Arc::clone(&cancelled),
+            driver_cancelled,
+            lent_grant,
+        })
+        .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Provider stdin closed")
         })?;
-        reply_rx.recv_timeout(self.timeout).map_err(|err| {
-            std::io::Error::new(
-                if err == mpsc::RecvTimeoutError::Timeout {
-                    std::io::ErrorKind::TimedOut
-                } else {
-                    std::io::ErrorKind::BrokenPipe
-                },
-                "Provider stdin write timed out or closed",
-            )
-        })?
+        match reply_rx.recv_timeout(self.timeout) {
+            Ok(res) => res,
+            Err(err) => {
+                cancelled.store(true, Ordering::Release);
+                Err(std::io::Error::new(
+                    if err == mpsc::RecvTimeoutError::Timeout {
+                        std::io::ErrorKind::TimedOut
+                    } else {
+                        std::io::ErrorKind::BrokenPipe
+                    },
+                    "Provider stdin write timed out or closed",
+                ))
+            }
+        }
     }
 
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
         self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
+}
+
+#[cfg(unix)]
+struct NonblockingGuard {
+    fd: std::os::unix::io::RawFd,
+}
+
+#[cfg(unix)]
+impl Drop for NonblockingGuard {
+    fn drop(&mut self) {
+        let _ = set_nonblocking(self.fd, false);
+    }
+}
+
+/// Write `bytes` to a Unix stdin pipe using nonblocking `write(2)` syscalls,
+/// acquiring `lock_portfolio_delivery()` + `verify_live_portfolio_manager_locked`
+/// ONLY around each individual nonblocking write attempt (never across sleeps
+/// or blocked pipe waits). Returns `(result, non_fatal_refusal)`.
+///
+/// - If cancelled or authorization is revoked before any byte is written
+///   (`offset == 0`), returns `non_fatal_refusal = true` so the pipe stays open.
+/// - If cancelled or authorization is revoked after a partial write (`offset > 0`),
+///   returns `non_fatal_refusal = false` so the writer thread breaks and closes
+///   stdin immediately, safely retiring the partial frame.
+#[cfg(any(unix, windows))]
+struct GuardedWriteOpts<'a> {
+    portfolio_manager_target: Option<(&'a str, &'a str)>,
+    lent_grant: Option<(&'a str, &'a str)>,
+    cancelled: &'a AtomicBool,
+    driver_cancelled: Option<&'a AtomicBool>,
+    retired: &'a AtomicBool,
+    timeout: Duration,
+}
+
+#[cfg(unix)]
+fn write_guarded_nonblocking(
+    file: &mut std::fs::File,
+    bytes: &[u8],
+    opts: &GuardedWriteOpts<'_>,
+) -> (std::io::Result<()>, bool) {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    if let Err(err) = set_nonblocking(fd, true) {
+        return (Err(err), true);
+    }
+    let _restore = NonblockingGuard { fd };
+    let deadline = Instant::now() + opts.timeout;
+    let mut offset = 0usize;
+    let is_cancelled = || {
+        opts.cancelled.load(Ordering::Acquire)
+            || opts.driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.retired.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+    };
+    let grant_revoked = || {
+        opts.lent_grant.is_some_and(|(provider, grant_id)| {
+            !crate::remote::auth_relay::is_lent_grant_active_fast(provider, grant_id)
+        })
+    };
+
+    while offset < bytes.len() {
+        if is_cancelled() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                )),
+                offset == 0,
+            );
+        }
+        if grant_revoked() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
+                )),
+                offset == 0,
+            );
+        }
+        let step = if let Some((session_id, tab_id)) = opts.portfolio_manager_target {
+            let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
+                    session_id, tab_id,
+                )?;
+                Ok(guard)
+            });
+            match pm {
+                Ok(_pm_guard) => {
+                    let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
+                    if grant_revoked() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Temporary lent credential has expired or been revoked",
+                        ))
+                    } else if is_cancelled() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out, cancelled, or retired before completion",
+                        ))
+                    } else {
+                        file.write(&bytes[offset..])
+                    }
+                }
+                Err(err) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    err.to_string(),
+                )),
+            }
+        } else {
+            let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
+            if grant_revoked() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
+                ))
+            } else if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                ))
+            } else {
+                file.write(&bytes[offset..])
+            }
+        };
+        match step {
+            Ok(0) => {
+                return (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "Provider stdin closed during guarded write",
+                    )),
+                    false,
+                );
+            }
+            Ok(n) => {
+                offset += n;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return (Err(err), offset == 0);
+            }
+            Err(err) => return (Err(err), false),
+        }
+    }
+    (Ok(()), false)
+}
+
+#[cfg(windows)]
+struct PipeWaitGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for PipeWaitGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_WAIT};
+        let mode = PIPE_WAIT;
+        // SAFETY: restores blocking wait mode on the live stdin pipe owned by the writer thread.
+        unsafe {
+            let _ = SetNamedPipeHandleState(self.handle, &mode, std::ptr::null(), std::ptr::null());
+        }
+    }
+}
+
+/// Windows counterpart to [`write_guarded_nonblocking`]: uses `PIPE_NOWAIT`
+/// via [`crate::harness::host::try_write_pipe_nowait`] with per-attempt
+/// Portfolio Manager verification, bounded deadline/cancellation checks, and
+/// safe partial-frame retirement (`non_fatal_refusal = offset == 0`).
+#[cfg(windows)]
+fn write_guarded_nonblocking_windows(
+    stdin: &std::process::ChildStdin,
+    bytes: &[u8],
+    opts: &GuardedWriteOpts<'_>,
+) -> (std::io::Result<()>, bool) {
+    use std::os::windows::io::AsRawHandle;
+
+    let _restore = PipeWaitGuard {
+        handle: stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+    };
+    let deadline = Instant::now() + opts.timeout;
+    let mut offset = 0usize;
+    let is_cancelled = || {
+        opts.cancelled.load(Ordering::Acquire)
+            || opts.driver_cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.retired.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+    };
+    let grant_revoked = || {
+        opts.lent_grant.is_some_and(|(provider, grant_id)| {
+            !crate::remote::auth_relay::is_lent_grant_active_fast(provider, grant_id)
+        })
+    };
+    let is_aborted = || grant_revoked() || is_cancelled();
+
+    while offset < bytes.len() {
+        if is_cancelled() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                )),
+                offset == 0,
+            );
+        }
+        if grant_revoked() {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
+                )),
+                offset == 0,
+            );
+        }
+        let step = if let Some((session_id, tab_id)) = opts.portfolio_manager_target {
+            let pm = crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(
+                    session_id, tab_id,
+                )?;
+                Ok(guard)
+            });
+            match pm {
+                Ok(_pm_guard) => {
+                    let _write_fence = crate::store::workstreams::lock_in_proc_delivery();
+                    if grant_revoked() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Temporary lent credential has expired or been revoked",
+                        ))
+                    } else if is_cancelled() {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write timed out, cancelled, or retired before completion",
+                        ))
+                    } else {
+                        crate::harness::host::try_write_pipe_nowait_cancellable(
+                            stdin,
+                            &bytes[offset..],
+                            is_aborted,
+                        )
+                    }
+                }
+                Err(err) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    err.to_string(),
+                )),
+            }
+        } else {
+            let _delivery_fence = crate::store::workstreams::lock_in_proc_delivery();
+            if grant_revoked() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Temporary lent credential has expired or been revoked",
+                ))
+            } else if is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write timed out, cancelled, or retired before completion",
+                ))
+            } else {
+                crate::harness::host::try_write_pipe_nowait_cancellable(
+                    stdin,
+                    &bytes[offset..],
+                    is_aborted,
+                )
+            }
+        };
+        match step {
+            Ok(0) => {
+                return (
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "Provider stdin closed during guarded write",
+                    )),
+                    false,
+                );
+            }
+            Ok(n) => {
+                offset += n;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return (Err(err), offset == 0);
+            }
+            Err(err) => return (Err(err), false),
+        }
+    }
+    (Ok(()), false)
 }
 
 /// Spawn a child process with retry on Unix `ETXTBSY`.
@@ -1980,20 +2400,59 @@ impl StdioChild {
         {
             let hold_stdin = Arc::clone(&hold);
             let stdin_slot = Arc::clone(&stdin_file);
+            let retired_for_writer = Arc::clone(&retired);
             thread::Builder::new()
                 .name(format!("tx-structured-stdin-{pid}"))
                 .spawn(move || {
-                    while let Ok((bytes, reply)) = write_rx.recv() {
+                    while let Ok(req) = write_rx.recv() {
                         let op = loop {
                             if let Some(op) = hold_stdin.try_enter() {
                                 break op;
                             }
                             hold_stdin.wait_thawed();
                         };
-                        let res = {
+                        let mut non_fatal_refusal = false;
+                        let res = if req.cancelled.load(Ordering::Acquire)
+                            || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                            || retired_for_writer.load(Ordering::Acquire)
+                        {
+                            non_fatal_refusal = true;
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "Provider stdin write cancelled or retired before delivery",
+                            ))
+                        } else {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => file.write_all(&bytes).and_then(|_| file.flush()),
+                                Some(file) => {
+                                    if req.portfolio_manager_target.is_some()
+                                        || req.driver_cancelled.is_some()
+                                        || req.lent_grant.is_some()
+                                    {
+                                        let pm_target = req
+                                            .portfolio_manager_target
+                                            .as_ref()
+                                            .map(|(s, t)| (s.as_str(), t.as_str()));
+                                        let lent_grant = req
+                                            .lent_grant
+                                            .as_ref()
+                                            .map(|(p, g)| (p.as_str(), g.as_str()));
+                                        let opts = GuardedWriteOpts {
+                                            portfolio_manager_target: pm_target,
+                                            lent_grant,
+                                            cancelled: &req.cancelled,
+                                            driver_cancelled: req.driver_cancelled.as_deref(),
+                                            retired: &retired_for_writer,
+                                            timeout: STDIN_WRITE_TIMEOUT,
+                                        };
+                                        let (res, non_fatal) =
+                                            write_guarded_nonblocking(file, &req.bytes, &opts);
+                                        non_fatal_refusal = non_fatal;
+                                        res
+                                    } else {
+                                        file.write_all(&req.bytes).and_then(|_| file.flush())
+                                    }
+                                }
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2001,8 +2460,8 @@ impl StdioChild {
                             }
                         };
                         drop(op);
-                        let failed = res.is_err();
-                        let _ = reply.send(res);
+                        let failed = res.is_err() && !non_fatal_refusal;
+                        let _ = req.reply.send(res);
                         if failed {
                             break;
                         }
@@ -2212,7 +2671,7 @@ impl StdioChild {
 
         Ok(Self {
             pid,
-            stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
+            stdin: TimeoutStdin::new_with_closed(write_tx, STDIN_WRITE_TIMEOUT, Arc::clone(&retired)),
             stderr_tail,
             child: child_arc,
             retired,
@@ -2256,7 +2715,7 @@ impl StdioChild {
             thread::Builder::new()
                 .name(format!("tx-structured-stdin-test-{pid}"))
                 .spawn(move || {
-                    while let Ok((bytes, reply)) = write_rx.recv() {
+                    while let Ok(req) = write_rx.recv() {
                         let op = loop {
                             if let Some(op) = hold_stdin.try_enter() {
                                 break op;
@@ -2266,7 +2725,7 @@ impl StdioChild {
                         let res = {
                             let mut guard = stdin_slot.lock().unwrap_or_else(|e| e.into_inner());
                             match guard.as_mut() {
-                                Some(file) => file.write_all(&bytes).and_then(|_| file.flush()),
+                                Some(file) => file.write_all(&req.bytes).and_then(|_| file.flush()),
                                 None => Err(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe,
                                     "Provider stdin closed",
@@ -2274,7 +2733,7 @@ impl StdioChild {
                             }
                         };
                         drop(op);
-                        let _ = reply.send(res);
+                        let _ = req.reply.send(res);
                     }
                     let _ = stdin_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                 })?;
@@ -2306,14 +2765,69 @@ impl StdioChild {
     {
         let child_arc = Arc::new(Mutex::new(ChildOwner::Spawned(child)));
         let mut cleanup_guard = InitCleanupGuard::new(pid, Arc::clone(&child_arc));
+        let retired = Arc::new(AtomicBool::new(false));
+        let retired_for_writer = Arc::clone(&retired);
         let (write_tx, write_rx) = mpsc::channel::<WriteRequest>();
         thread::Builder::new()
             .name(format!("tx-structured-stdin-{pid}"))
             .spawn(move || {
-                while let Ok((bytes, reply)) = write_rx.recv() {
-                    let res = raw_stdin.write_all(&bytes).and_then(|_| raw_stdin.flush());
-                    let failed = res.is_err();
-                    let _ = reply.send(res);
+                while let Ok(req) = write_rx.recv() {
+                    let mut non_fatal_refusal = false;
+                    let res = if req.cancelled.load(Ordering::Acquire)
+                        || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                        || retired_for_writer.load(Ordering::Acquire)
+                    {
+                        non_fatal_refusal = true;
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Provider stdin write cancelled or retired before delivery",
+                        ))
+                    } else {
+                        if req.portfolio_manager_target.is_some()
+                            || req.driver_cancelled.is_some()
+                            || req.lent_grant.is_some()
+                        {
+                            let pm_target = req
+                                .portfolio_manager_target
+                                .as_ref()
+                                .map(|(s, t)| (s.as_str(), t.as_str()));
+                            let lent_grant = req
+                                .lent_grant
+                                .as_ref()
+                                .map(|(p, g)| (p.as_str(), g.as_str()));
+                            #[cfg(windows)]
+                            {
+                                let opts = GuardedWriteOpts {
+                                    portfolio_manager_target: pm_target,
+                                    lent_grant,
+                                    cancelled: &req.cancelled,
+                                    driver_cancelled: req.driver_cancelled.as_deref(),
+                                    retired: &retired_for_writer,
+                                    timeout: STDIN_WRITE_TIMEOUT,
+                                };
+                                let (res, non_fatal) =
+                                    write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts);
+                                non_fatal_refusal = non_fatal;
+                                res
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                if pm_target.is_some() || lent_grant.is_some() {
+                                    non_fatal_refusal = true;
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::Unsupported,
+                                        "Nonblocking guarded stdin is not available on this platform",
+                                    ))
+                                } else {
+                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                                }
+                            }
+                        } else {
+                            raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                        }
+                    };
+                    let failed = res.is_err() && !non_fatal_refusal;
+                    let _ = req.reply.send(res);
                     if failed {
                         break;
                     }
@@ -2342,7 +2856,6 @@ impl StdioChild {
 
         let child_for_reader = Arc::clone(&child_arc);
         let tail_for_exit = Arc::clone(&stderr_tail);
-        let retired = Arc::new(AtomicBool::new(false));
         let retired_for_exit = Arc::clone(&retired);
         thread::Builder::new()
             .name(format!("tx-structured-stdout-{pid}"))
@@ -2386,7 +2899,7 @@ impl StdioChild {
 
         Ok(Self {
             pid,
-            stdin: TimeoutStdin::new(write_tx, STDIN_WRITE_TIMEOUT),
+            stdin: TimeoutStdin::new_with_closed(write_tx, STDIN_WRITE_TIMEOUT, Arc::clone(&retired)),
             stderr_tail,
             child: child_arc,
             retired,

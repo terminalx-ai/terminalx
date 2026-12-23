@@ -830,6 +830,8 @@ struct IndexFile {
     local_sections: Vec<local_sections::LocalSection>,
     #[serde(default)]
     local_sections_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_sections_history: Vec<local_sections::SectionUndoEntry>,
     /// Left out of the file until a workspace is arranged, so an index nobody
     /// reordered is written exactly as before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -968,6 +970,26 @@ fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
 fn with_locked_path<R>(f: impl FnOnce(&Path) -> Result<R>) -> Result<R> {
     let path = file_path()?;
     transaction::run(&path.with_extension("lock"), TRANSACTION_TIMEOUT, || f(&path))
+}
+
+/// Acquire the cross-process session/section index transaction lock without
+/// rewriting `index.json` or tripping the single-store `ACTIVE` guard, so
+/// cross-store role updates (`set_portfolio_manager`) serialize strictly with
+/// locked section/session authorization checks before taking their own store lock.
+pub(crate) fn with_transaction_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
+    let path = file_path()?;
+    let _lock = transaction::write_lock(&path.with_extension("lock"), TRANSACTION_TIMEOUT)?;
+    f()
+}
+
+/// Read the latest committed sessions and local sections directly from disk,
+/// bypassing `INDEX_CACHE`. Callers holding [`with_transaction_lock`] use this
+/// so authorization never observes a stale cached snapshot.
+pub(crate) fn load_sessions_and_sections_uncached(
+) -> Result<(Vec<SessionEntry>, Vec<local_sections::LocalSection>)> {
+    let path = file_path()?;
+    let file = load_file_uncached_at(&path)?;
+    Ok((file.sessions, file.local_sections))
 }
 
 #[cfg(test)]

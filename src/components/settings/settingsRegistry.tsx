@@ -861,6 +861,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.antigravityClaudeGptLimits" },
   }),
   defineSetting({
+    id: "experimental.portfolio", section: "experimental", title: "Portfolio & workstreams",
+    description: "Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Off by default.",
+    searchTerms: ["experimental", "portfolio", "workstreams", "quota", "pace", "milestones", "changelog", "control room"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.portfolio" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",
@@ -1264,6 +1270,18 @@ export const SETTINGS_ROWS = [
     description: "Install and inspect the built-in agent-browser and Chromium runtime.",
     searchTerms: ["general", "built-in", "browser"], scope: "user",
     storage: { kind: "file", location: "agent-browser runtime and browser installation" },
+  }),
+  defineSetting({
+    id: "general.portfolioQuotaReserve", section: "general", title: "Portfolio quota reserve",
+    description: "Percentage of each provider quota window kept in reserve at reset when calculating hourly pace budgets (0 to 50%, default 5%).",
+    searchTerms: ["general", "portfolio", "quota", "pace", "reserve", "budget", "burn", "percent"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portfolio.quotaReservePercent" },
+  }),
+  defineSetting({
+    id: "general.portfolioAgentSidebarControl", section: "general", title: "Agent sidebar control",
+    description: "Allow agents to organize scoped sidebar workstreams and sections (scoped by default, or off).",
+    searchTerms: ["general", "portfolio", "sidebar", "agent", "control", "workstreams", "sections", "scoped"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#portfolio.agentSidebarControl" },
   }),
   defineSetting({
     id: "general.startupDiagnostics", section: "general", title: "Local startup diagnostics",

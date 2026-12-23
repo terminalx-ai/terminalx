@@ -1404,7 +1404,33 @@ impl StructuredProvider for ClaudeStdioDriver {
             .unwrap_or_else(|e| e.into_inner())
             .begin_prompt();
         let frame = build_user_message_frame_with_images(prompt, images);
-        if let Err(err) = self.child.stdin.write_json(&frame) {
+        if let Err(err) = self.child.stdin.write_json_cancellable(&frame) {
+            self.parser
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .abandon_prompt();
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
+        self.parser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin_prompt();
+        let frame = build_user_message_frame_with_images(prompt, images);
+        if let Err(err) = self
+            .child
+            .stdin
+            .write_json_guarded(&frame, Some((session_id, tab_id)))
+        {
             self.parser
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1431,6 +1457,14 @@ impl StructuredProvider for ClaudeStdioDriver {
         let frame = build_control_response(request_id, &input, suggestions.as_ref(), resolution);
         self.child.stdin.write_json(&frame)?;
         Ok(())
+    }
+
+    fn cancel_pending_writes(&self) {
+        self.child.stdin.close();
+    }
+
+    fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.child.stdin.set_lent_grant(grant);
     }
 
     fn cancel_turn(&self) -> anyhow::Result<bool> {

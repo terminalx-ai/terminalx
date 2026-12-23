@@ -2734,13 +2734,166 @@ pub async fn local_sections() -> CmdResult<index::local_sections::SectionState> 
     tauri::async_runtime::spawn_blocking(|| index::local_sections::load().map_err(err)).await.map_err(err)?
 }
 
+fn require_portfolio_cmd_enabled() -> CmdResult<()> {
+    if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
+        return Err("Portfolio & workstreams is turned off in Settings → Experimental.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn edit_local_section(app: AppHandle, edit: index::local_sections::SectionEdit) -> CmdResult<index::local_sections::SectionState> {
+pub async fn edit_local_section(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    edit: index::local_sections::SectionEdit,
+) -> CmdResult<index::local_sections::SectionState> {
+    let is_main_window = window.label() == "main";
     tauri::async_runtime::spawn_blocking(move || {
-        let saved = index::local_sections::edit(edit).map_err(err)?;
+        let is_role_edit = matches!(
+            edit,
+            index::local_sections::SectionEdit::SetManagers { .. }
+                | index::local_sections::SectionEdit::AddManager { .. }
+                | index::local_sections::SectionEdit::RemoveManager { .. }
+                | index::local_sections::SectionEdit::Revert { .. }
+        );
+        let has_remote_session_ids = match &edit {
+            index::local_sections::SectionEdit::Create { session_ids, .. }
+            | index::local_sections::SectionEdit::Move { session_ids, .. } => {
+                session_ids.iter().any(|id| index::local_sections::is_remote_session_key(id))
+            }
+            _ => false,
+        };
+        let is_portfolio_edit = is_role_edit
+            || has_remote_session_ids
+            || matches!(
+                edit,
+                index::local_sections::SectionEdit::SetPriority { .. }
+                    | index::local_sections::SectionEdit::SetState { .. }
+                    | index::local_sections::SectionEdit::SetCompact { .. }
+                    | index::local_sections::SectionEdit::SetQuotaShare { .. }
+            );
+        let saved = index::local_sections::edit_checked(edit, || {
+            if is_role_edit && !is_main_window {
+                anyhow::bail!("Workstream manager assignments and global reverts may only be run from the main window.");
+            }
+            if is_portfolio_edit && !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok(())
+        })
+        .map_err(err)?;
         let _ = app.emit("local_sections_changed", &saved);
         Ok(saved)
     }).await.map_err(err)?
+}
+
+// ---------------------------------------------------------------- workstreams
+
+#[tauri::command]
+pub async fn workstreams_reports_get() -> CmdResult<store::workstreams::WorkstreamReportsState> {
+    tauri::async_runtime::spawn_blocking(|| {
+        require_portfolio_cmd_enabled()?;
+        let mut state = store::workstreams::load_reports().map_err(err)?;
+        if let Some(ref pm_id) = state.portfolio_manager_session_id {
+            if index::get(pm_id).is_ok_and(|entry| entry.archived) {
+                state.portfolio_manager_session_id = None;
+            }
+        }
+        Ok(state)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_report_publish(
+    app: AppHandle,
+    input: store::workstreams::PublishReportInput,
+) -> CmdResult<store::workstreams::WorkstreamReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store::workstreams::publish_report_authorized::<anyhow::Error, _>(input, |_| {
+            if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok((None, None))
+        })
+        .map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "report_published", "sectionId": saved.section_id }),
+        );
+        Ok(saved)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_changelog_list(
+    query: Option<store::workstreams::ChangelogQuery>,
+) -> CmdResult<store::workstreams::ChangelogPage> {
+    tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
+        store::workstreams::list_changelog(query.unwrap_or_default()).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_changelog_append(
+    app: AppHandle,
+    input: store::workstreams::AppendChangelogInput,
+) -> CmdResult<store::workstreams::ChangelogEntry> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = store::workstreams::append_changelog_authorized::<anyhow::Error, _>(input, |_| {
+            if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
+                anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+            }
+            Ok((None, None))
+        })
+        .map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "changelog_appended", "sectionId": entry.section_id }),
+        );
+        Ok(entry)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn workstreams_portfolio_manager_set(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    session_id: Option<String>,
+    only_if_no_live_manager: Option<bool>,
+) -> CmdResult<store::workstreams::WorkstreamReportsState> {
+    let is_main_window = window.label() == "main";
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store::workstreams::set_portfolio_manager_cas_authorized::<anyhow::Error, _>(
+            session_id,
+            only_if_no_live_manager.unwrap_or(false),
+            || {
+                if !is_main_window {
+                    anyhow::bail!("Portfolio Manager designation may only be changed from the main window.");
+                }
+                if !store::settings::portfolio_enabled_fresh().unwrap_or(false) {
+                    anyhow::bail!("Portfolio & workstreams is turned off in Settings → Experimental.");
+                }
+                Ok(())
+            },
+        )
+        .map_err(err)?;
+        let _ = app.emit(
+            "workstreams_changed",
+            &serde_json::json!({ "kind": "portfolio_manager_set" }),
+        );
+        Ok(saved)
+    })
+    .await
+    .map_err(err)?
 }
 
 // ---------------------------------------------------------------- automations
@@ -4103,13 +4256,19 @@ pub async fn send_message(
     pressed_at: Option<i64>,
     files: Option<Vec<crate::events::FileRef>>,
     prompt_request_id: Option<uuid::Uuid>,
+    require_live_portfolio_manager: Option<bool>,
 ) -> CmdResult<SendOutcome> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
         let files = files.unwrap_or_default();
+        if confirm_delivery.unwrap_or(false) && require_live_portfolio_manager.unwrap_or(false) {
+            return Err(err("Cannot combine confirmDelivery with requireLivePortfolioManager."));
+        }
         if confirm_delivery.unwrap_or(false) {
             if !files.is_empty() { return Err(err("A handoff cannot carry attached files.")); }
             m.send_confirmed(&session_id, &tab_id, text).map_err(err)
+        } else if require_live_portfolio_manager.unwrap_or(false) {
+            m.send_portfolio_manager(&session_id, &tab_id, text, images.unwrap_or_default(), pressed_at, files, prompt_request_id).map_err(err)
         } else {
             m.send_pressed(&session_id, &tab_id, text, images.unwrap_or_default(), pressed_at, files, prompt_request_id).map_err(err)
         }
@@ -4560,6 +4719,20 @@ pub async fn status_usage_snapshot(state: State<'_, AppState>) -> CmdResult<crat
 pub async fn status_usage_refresh(state: State<'_, AppState>, manual: Option<bool>) -> CmdResult<crate::status::usage::UsageSnapshot> {
     let manager = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || manager.refresh_usage(manual.unwrap_or(false)).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn quota_pace_get(
+    state: State<'_, AppState>,
+    range: Option<String>,
+) -> CmdResult<crate::status::usage::pace::QuotaPaceSnapshot> {
+    let manager = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        require_portfolio_cmd_enabled()?;
+        manager.quota_pace(range.as_deref()).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -8482,6 +8655,7 @@ pub async fn set_experimental_settings(
     computer_use_own_app: Option<bool>,
     worktree_from_remote_main: Option<bool>,
     antigravity_claude_gpt_limits: Option<bool>,
+    portfolio: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -8546,6 +8720,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = antigravity_claude_gpt_limits {
         settings.experimental.antigravity_claude_gpt_limits = on;
+    }
+    if let Some(on) = portfolio {
+        settings.experimental.portfolio = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

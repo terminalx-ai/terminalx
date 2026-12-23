@@ -524,6 +524,20 @@ pub(crate) struct ScreenPromptState {
     candidate: Option<tui::ScreenPrompt>,
 }
 
+/// Typed refusal for guarded Portfolio Manager sends (`runtime.session.sendPortfolioManager`)
+/// so `send_display_admitted` surfaces the exact refusal reason without writing
+/// a `Payload::Error` into an archived or replaced session's transcript.
+#[derive(Debug)]
+struct PortfolioRefusal(String);
+
+impl std::fmt::Display for PortfolioRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PortfolioRefusal {}
+
 /// Where a send came in, and whether that way in says a person sent it. Handed
 /// down with the send, so no other send can take it for its own.
 #[derive(Debug, Clone, Copy)]
@@ -535,13 +549,16 @@ struct CameFrom<'a> {
     resumes: Option<&'a str>,
     /// The Autopilot run whose own request it is, by its id. Never a person's.
     pipeline: Option<&'a str>,
+    /// Revalidate at runtime admission that Portfolio is enabled and the target
+    /// session is still the live, non-archived Portfolio Manager before admitting.
+    require_live_portfolio_manager: bool,
 }
 
 /// A phone's message and a shared session's guest's are a person's by where
 /// they come in. Every other way in has to say so.
 impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, require_live_portfolio_manager: false }
     }
 }
 
@@ -657,6 +674,9 @@ type DeliveryReceipt = std::sync::mpsc::Sender<std::result::Result<(), String>>;
 struct ComposerEcho {
     /// A v2 echo restored without its native permit must never be nudged.
     collaboration_required: bool,
+    /// A guarded Portfolio Manager prompt must be re-verified before nudging
+    /// and never downgraded into the ordinary held queue on route switches.
+    portfolio_manager_required: bool,
     text: String,
     image_count: usize,
     sent_at: Instant,
@@ -941,7 +961,7 @@ fn agent_name(harness: &str) -> &'static str {
 
 impl ComposerEcho {
     fn new(text: String, image_count: usize) -> Self {
-        Self { collaboration_required: false, text, image_count, sent_at: Instant::now(), receipt: None, typing: false, submitted: false, queued: false, command: false, seq: 0, overtaken: false, continuation: false }
+        Self { collaboration_required: false, portfolio_manager_required: false, text, image_count, sent_at: Instant::now(), receipt: None, typing: false, submitted: false, queued: false, command: false, seq: 0, overtaken: false, continuation: false }
     }
 
     fn echoed(&self) -> Echoed {
@@ -1684,6 +1704,15 @@ pub struct TabRuntime {
     /// keyed by composer prompt `seq` so `enter_again()` retries never submit Enter
     /// after mobile/non-local input modifies the composer or manual cancellation runs.
     auto_resume_prompts: HashMap<u64, (String, u64, u64)>,
+    /// Composer/queued prompt sequences that require live Portfolio Manager
+    /// verification before any physical write, Enter nudge, or queued replay.
+    portfolio_manager_prompts: HashSet<u64>,
+    /// Enqueue-time `lent_grant_id` bound to each queued `StructuredStdio` prompt
+    /// `seq` so prompts queued under one credential can never execute under another.
+    queued_lent_grants: HashMap<u64, Option<String>>,
+    /// True while publishing a guarded Portfolio Manager prompt so
+    /// `record_message_activity` never resurrects an archived session.
+    suppress_unarchive: bool,
     collaboration_settings: HashMap<String, CollaborationPermit>,
     /// A mode the provider reported that a shared session may not be in, not
     /// stored yet: whether the session is shared is asked under the sharing
@@ -2272,6 +2301,9 @@ struct PromptDelivery {
     collaboration: Option<CollaborationPermit>,
     mobile: Option<(crate::local_runtime::mobile::WritePermit, String, String, u64)>,
     ready: Option<Arc<tui::Ready>>,
+    /// CLI instance identity checked right before writing/submitting even when
+    /// `ready` is `None` (e.g. app-generated slash commands without readiness wait).
+    cli_ready: Option<Arc<tui::Ready>>,
     /// The composer's `user_message` this is the typing of. `None` for a
     /// command the app types for itself, which is nobody's message.
     seq: Option<u64>,
@@ -2290,6 +2322,12 @@ struct PromptDelivery {
     /// `(session_id, tab_id, dispatch_id, expected_non_local_rev, expected_tab_rev)`
     /// checked under `TabRuntime` lock before typing and right before submitting Enter.
     auto_resume: Option<(String, String, String, u64, u64)>,
+    /// Optional `(session_id, seq)` when this prompt requires live Portfolio
+    /// Manager authorization before any physical PTY write or Enter submit.
+    portfolio_manager: Option<(String, u64)>,
+    /// Optional `(harness, grant_id)` captured under `TabRuntime` at enqueue
+    /// time so a revoked PTY lent grant can never bypass final delivery checks.
+    lent_grant: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3881,7 +3919,7 @@ impl SessionManager {
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
-        let mut next_queued: Option<(PendingMessage, u64, u64)> = None;
+        let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
         let retire_signed_out = {
@@ -4239,7 +4277,7 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev)| {
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)| {
             self.dispatch_structured_queued(
                 rt_arc,
                 session_id,
@@ -4247,6 +4285,7 @@ impl SessionManager {
                 next,
                 expected_turn_gen,
                 expected_stop_rev,
+                expected_lent_grant_id,
             )
             .err()
         });
@@ -4409,6 +4448,7 @@ impl SessionManager {
                             // from a previously exited dead driver (preventing stale
                             // `structured_callback_token` from discarding replacement output).
                             rt.lent_grant_id = lent_grant_id;
+                            mgr.withdraw_mismatched_queued_grants(&mut rt);
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -4467,6 +4507,7 @@ impl SessionManager {
         wire_images: Vec<(String, String)>,
         receipt: Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>,
         auto_resume_dispatch_id: Option<&str>,
+        require_live_portfolio_manager: bool,
     ) -> Result<SendOutcome> {
         use crate::structured_chat::TabStructuredState;
 
@@ -4479,7 +4520,9 @@ impl SessionManager {
             .then(|| index::get(&session_id).ok().and_then(|entry| entry.tab(&tab_id).cloned())).flatten();
         let tab = moved.as_ref().unwrap_or(tab);
         let outdated = !Self::structured_work_open(&rt) && self.structured_chat.settings_outdated(&session_id, &tab_id);
+        let mut target_instance_id = self.structured_chat.current_instance_id(&session_id, &tab_id);
         let needs_start = outdated
+            || target_instance_id.is_none()
             || !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
         if needs_start {
@@ -4594,6 +4637,24 @@ impl SessionManager {
                 }
                 return Err(err);
             }
+            if require_live_portfolio_manager {
+                if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(&session_id, &tab_id) {
+                    if let Some(tx) = receipt {
+                        let _ = tx.send(Err(err.to_string()));
+                    }
+                    if rt.stop_rev == stop_rev_before {
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                    }
+                    drop(rt);
+                    if info.created_fresh {
+                        self.structured_chat
+                            .stop_session_if_instance(&session_id, &tab_id, info.instance_id);
+                    }
+                    return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
+                }
+            }
+            target_instance_id = Some(info.instance_id);
             let provider_session_id = info.provider_session_id.or_else(|| {
                 if let Engine::StructuredStdio(state) = &rt.engine {
                     state.provider_session_id.clone()
@@ -4615,6 +4676,7 @@ impl SessionManager {
                 }
             }
             rt.lent_grant_id = lent_grant_id;
+            self.withdraw_mismatched_queued_grants(&mut rt);
             rt.structured_callback_token = Some(cb_token);
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
@@ -4671,6 +4733,7 @@ impl SessionManager {
         }
 
         if !needs_start && rt.turn_open && !steering_mid_turn {
+            rt.suppress_unarchive = require_live_portfolio_manager;
             let user_ev = self.publish_prompt(
                 &mut rt,
                 Payload::UserMessage {
@@ -4685,6 +4748,12 @@ impl SessionManager {
                 },
                 prompt.request_id,
             );
+            rt.suppress_unarchive = false;
+            if require_live_portfolio_manager {
+                rt.portfolio_manager_prompts.insert(user_ev.seq);
+            }
+            let bound_grant = rt.lent_grant_id.clone();
+            rt.queued_lent_grants.insert(user_ev.seq, bound_grant);
             rt.queued.push(PendingMessage {
                 message: QueuedMessage {
                     id: uuid::Uuid::now_v7().to_string(),
@@ -4719,10 +4788,15 @@ impl SessionManager {
         let background_work = !rt.structured_bg_tasks.is_empty()
             || !rt.last_background_tasks.is_empty()
             || !rt.structured_active_subagents.is_empty();
+        if require_live_portfolio_manager {
+            crate::store::workstreams::verify_live_portfolio_manager_tab(&session_id, &tab_id)
+                .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
+        }
         // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
         // emitted during `publish_prompt` already carries `status = InProgress`
         // instead of overwriting the sidebar indicator back to stale Idle/Completed.
         self.set_status(&mut rt, TabStatus::InProgress);
+        rt.suppress_unarchive = require_live_portfolio_manager;
         let user_ev = self.publish_prompt(
             &mut rt,
             Payload::UserMessage {
@@ -4737,6 +4811,7 @@ impl SessionManager {
             },
             prompt.request_id,
         );
+        rt.suppress_unarchive = false;
         if !steering_mid_turn {
             rt.open_turn();
             // `open_turn` keeps these for a turn still open, as one is when its
@@ -4750,6 +4825,7 @@ impl SessionManager {
             }
             rt.turn_started_at = Some(ActiveInstant::now());
         }
+        let expected_lent_grant_id = rt.lent_grant_id.clone();
         drop(rt);
 
         if !needs_start && !steering_mid_turn {
@@ -4760,18 +4836,27 @@ impl SessionManager {
                 .set_permission_mode(&session_id, &tab_id, &mode);
         }
 
-        if let Err(err) = self.structured_chat.send_prompt_with_images(
+        if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance_guarded(
             &session_id,
             &tab_id,
+            target_instance_id,
+            Some(expected_lent_grant_id.as_deref()),
             &prompt.agent,
             &prompt_images,
+            require_live_portfolio_manager,
         ) {
             if let Some(tx) = receipt {
                 let _ = tx.send(Err(err.to_string()));
             }
             let mut rt = rt_arc.lock().unwrap();
-            rt.turn_open = false;
-            self.set_status(&mut rt, TabStatus::Idle);
+            if !steering_mid_turn {
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+            }
+            if require_live_portfolio_manager {
+                self.cancel_shared_prompt(&mut rt, user_ev.seq);
+                return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
+            }
             return Err(err);
         }
         self.observer.automation_running(&session_id, &tab_id);
@@ -4928,10 +5013,15 @@ impl SessionManager {
                 let weak_host = Arc::downgrade(&manager.host);
                 let weak_sink = Arc::downgrade(&manager.sink);
                 let weak_secrets = Arc::downgrade(&manager.secret_handles);
+                let weak_provider_states = Arc::downgrade(&manager.provider_states);
                 crate::remote::auth_relay::register_lent_grant_retire_hook(Arc::new(
                     move |provider: &str, grant_id: &str| {
+                        // First cancel and fence any in-flight writes on matching drivers
+                        // without removing them yet, then invalidate TabRuntimes (advancing
+                        // `stop_rev` and withdrawing queues), and finally stop/remove the
+                        // drivers so no queued dispatcher can relaunch before invalidation.
                         if let Some(sc) = weak_sc.upgrade() {
-                            sc.retire_lent_grant(provider, grant_id);
+                            sc.cancel_pending_writes_for_lent_grant(provider, grant_id);
                         }
                         if let Some(tabs) = weak_tabs.upgrade() {
                             let matched: Vec<Arc<Mutex<TabRuntime>>> = tabs
@@ -4946,16 +5036,61 @@ impl SessionManager {
                                     if rt.harness == provider
                                         && rt.lent_grant_id.as_deref() == Some(grant_id)
                                     {
+                                        rt.stop_rev = rt.stop_rev.wrapping_add(1);
                                         rt.lent_grant_id = None;
                                         rt.structured_callback_token = None;
                                         rt.turn_local_owner_generation = None;
-                                        let pane = match &rt.engine {
-                                            Engine::Cli(p) => Some(p.pane_id.clone()),
+                                        rt.portfolio_manager_prompts.clear();
+                                        rt.queued_lent_grants.clear();
+                                        let stopping_pane = match &rt.engine {
+                                            Engine::Cli(p) => weak_terms
+                                                .upgrade()
+                                                .and_then(|terms| terms.begin_stop(&p.pane_id)),
                                             _ => None,
                                         };
                                         let had_child = rt.child.take().is_some();
                                         let host_key = key_of(&rt.session_id, &rt.tab_id);
                                         let mut emitted: Vec<AgentEvent> = Vec::new();
+                                        // Withdraw all queued prompts so a replacement driver
+                                        // under new credentials can never dispatch prompts queued
+                                        // under the revoked lent grant.
+                                        let withdrawn = std::mem::take(&mut rt.queued);
+                                        if !withdrawn.is_empty() {
+                                            if let Some(states) = weak_provider_states.upgrade() {
+                                                let mut states =
+                                                    states.lock().unwrap_or_else(|e| e.into_inner());
+                                                if let Some(state) = states.get_mut(&host_key) {
+                                                    for pending in &withdrawn {
+                                                        state
+                                                            .queue
+                                                            .cancel(pending.seq, &pending.message.id);
+                                                    }
+                                                }
+                                            }
+                                            for pending in withdrawn {
+                                                rt.stdio_followups.authorities.remove(&pending.seq);
+                                                rt.seq += 1;
+                                                let ev = AgentEvent {
+                                                    id: uuid::Uuid::now_v7().to_string(),
+                                                    session_id: rt.session_id.clone(),
+                                                    tab_id: rt.tab_id.clone(),
+                                                    harness: rt.harness.clone(),
+                                                    seq: rt.seq,
+                                                    ts: index::now(),
+                                                    message_ts: None,
+                                                    prompt_request_id: None,
+                                                    subagent: None,
+                                                    payload: Payload::PromptWithdrawn {
+                                                        prompt_seq: pending.seq,
+                                                        unconfirmed: false,
+                                                    },
+                                                };
+                                                if let Ok(line) = serde_json::to_string(&ev) {
+                                                    let _ = store::append_line(&rt.log_path, &line);
+                                                }
+                                                emitted.push(ev);
+                                            }
+                                        }
                                         // Drain all pending asks & MCP questions so structured
                                         // questions never stay permanently stuck after retirement.
                                         let pending_ids: Vec<String> =
@@ -5025,7 +5160,10 @@ impl SessionManager {
                                             }
                                             emitted.push(ev);
                                         }
-                                        if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                                        if matches!(
+                                            rt.engine,
+                                            Engine::StructuredStdio(_) | Engine::Cli(_)
+                                        ) {
                                             rt.engine = Engine::None;
                                         }
                                         let status_change = if rt.status != TabStatus::Idle {
@@ -5034,12 +5172,12 @@ impl SessionManager {
                                         } else {
                                             None
                                         };
-                                        Some((pane, had_child, host_key, emitted, status_change))
+                                        Some((stopping_pane, had_child, host_key, emitted, status_change))
                                     } else {
                                         None
                                     }
                                 };
-                                if let Some((pane_opt, had_child, host_key, emitted, status_change)) =
+                                if let Some((stopping_pane, had_child, host_key, emitted, status_change)) =
                                     retire_target
                                 {
                                     if let Some(sink) = weak_sink.upgrade() {
@@ -5057,10 +5195,10 @@ impl SessionManager {
                                             );
                                         }
                                     }
-                                    if let Some(pane_id) = pane_opt {
-                                        if let Some(terms) = weak_terms.upgrade() {
-                                            terms.kill(&pane_id);
-                                        }
+                                    if let Some(stopping_pane) = stopping_pane {
+                                        std::thread::spawn(move || {
+                                            stopping_pane.wait(Duration::from_secs(2));
+                                        });
                                     }
                                     if had_child {
                                         if let Some(host) = weak_host.upgrade() {
@@ -5069,6 +5207,9 @@ impl SessionManager {
                                     }
                                 }
                             }
+                        }
+                        if let Some(sc) = weak_sc.upgrade() {
+                            sc.retire_lent_grant(provider, grant_id);
                         }
                     },
                 ));
@@ -5639,13 +5780,72 @@ impl SessionManager {
                 return Nudged::Written(false);
             }
         }
-        let written = if permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) {
-            self.terminals.pid(pane).context("terminal process missing")
-                .and_then(|pid| self.terminals.try_write_for_process(pane, pid, tui::SUBMIT))
-                .and_then(|written| { anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete"); Ok(()) })
+        let pm_guarded = rt.portfolio_manager_prompts.contains(&seq)
+            || matches!(&rt.engine, Engine::Cli(cli) if cli.echoed.iter().any(|echo| echo.seq == seq && echo.portfolio_manager_required));
+        let has_lent_grant = rt.lent_grant_id.is_some();
+        #[cfg(not(unix))]
+        if pm_guarded || has_lent_grant {
+            // Blocking Windows ConPTY writers cannot enforce atomic nonblocking
+            // Portfolio Manager or lent-grant delivery without risking stalling
+            // the global delivery fence; refuse retries cleanly.
+            return Nudged::Written(false);
+        }
+        let guarded = permit.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
+            || pm_guarded
+            || has_lent_grant;
+        let pid = if guarded { self.terminals.pid(pane) } else { None };
+        #[cfg(unix)]
+        let _pm_guard = if pm_guarded {
+            match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
+                Ok(guard)
+            }) {
+                Ok(guard) => Some(guard),
+                Err(_) => return Nudged::Written(false),
+            }
+        } else {
+            None
+        };
+        if let Some(ref gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active_fast(&rt.harness, gid) {
+                return Nudged::Written(false);
+            }
+        }
+        let write_result = if guarded {
+            let harness = rt.harness.as_str();
+            let lent_grant_id = rt.lent_grant_id.as_deref();
+            pid.context("terminal process missing")
+                .and_then(|pid| {
+                    self.terminals.try_write_for_process_fenced(pane, pid, tui::SUBMIT, || {
+                        #[cfg(unix)]
+                        let guard = if has_lent_grant {
+                            Some(crate::store::workstreams::lock_in_proc_delivery())
+                        } else {
+                            None
+                        };
+                        #[cfg(not(unix))]
+                        let guard: Option<()> = None;
+                        if let Some(gid) = lent_grant_id {
+                            anyhow::ensure!(
+                                crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                                "Temporary lent credential has expired or been revoked."
+                            );
+                        }
+                        Ok(guard)
+                    })
+                })
+                .and_then(|written| {
+                    anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete");
+                    Ok(())
+                })
         } else {
             self.terminals.write(pane, tui::SUBMIT)
-        }.map_err(|e| log::warn!("[{pane}] write the Enter again: {e:#}")).is_ok();
+        };
+        #[cfg(unix)]
+        drop(_pm_guard);
+        let written = write_result
+            .map_err(|e| log::warn!("[{pane}] write the Enter again: {e:#}"))
+            .is_ok();
         if let (true, Engine::Cli(p)) = (written, &mut rt.engine) {
             p.entered_at = Some(now);
         }
@@ -5973,7 +6173,7 @@ impl SessionManager {
             agent_worked_in_turn: false,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
-            collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), collaboration_settings: HashMap::new(),
+            collaboration_prompts: HashMap::new(), auto_resume_prompts: HashMap::new(), portfolio_manager_prompts: HashSet::new(), queued_lent_grants: HashMap::new(), suppress_unarchive: false, collaboration_settings: HashMap::new(),
             reported_mode_to_judge: None,
             restart_claim: None,
             route_switch_after_turn: false,
@@ -6231,7 +6431,7 @@ impl SessionManager {
                 // (#718), whoever sent it: the window, the CLI, a phone, a guest,
                 // an automation or a pipeline. Only a new one does: a message
                 // read again from a transcript does not move its time on.
-                Ok(Some(session)) if session.archived && ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) => {
+                Ok(Some(session)) if session.archived && !rt.suppress_unarchive && ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) => {
                     self.note_message_activity_recorded(rt, &ev);
                     self.sink.emit("session_updated", &crate::session_archive::bring_back(session));
                 }
@@ -7450,6 +7650,14 @@ impl SessionManager {
         self.status.usage.snapshot(&self.running_agents())
     }
 
+    pub fn quota_pace_snapshot(
+        &self,
+        range: crate::status::usage::pace::QuotaPaceRange,
+    ) -> crate::status::usage::pace::QuotaPaceSnapshot {
+        let usage = self.usage_snapshot();
+        crate::status::usage::pace::snapshot_from_live(&usage, range)
+    }
+
     /// Refresh in the session owner so account generations, provider backoff and
     /// live hook samples share the same store across desktop attachments.
     pub fn refresh_usage(&self, manual: bool) -> crate::status::usage::UsageSnapshot {
@@ -7464,6 +7672,7 @@ impl SessionManager {
         let _ = self.status.usage.refresh_antigravity(manual, cadence);
         let snapshot = self.usage_snapshot();
         self.sink.emit(crate::status::usage::EVENT, &snapshot);
+        self.emit_pace_if_updated();
         snapshot
     }
 
@@ -7471,11 +7680,29 @@ impl SessionManager {
         self.status.usage.reset_codex()?;
         let snapshot = self.usage_snapshot();
         self.sink.emit(crate::status::usage::EVENT, &snapshot);
+        self.emit_pace_if_updated();
         Ok(snapshot)
     }
 
     fn emit_usage(&self) {
         self.sink.emit(crate::status::usage::EVENT, &self.usage_snapshot());
+        self.emit_pace_if_updated();
+    }
+
+    fn emit_pace_if_updated(&self) {
+        if let Some(revision) = self.status.usage.take_pace_updated() {
+            self.sink.emit(
+                crate::status::usage::pace::EVENT,
+                &serde_json::json!({ "revision": revision }),
+            );
+        } else if crate::store::settings::load().experimental.portfolio {
+            // Always notify Portfolio subscribers on usage-state changes (account removal,
+            // stale transitions, reset rollovers) even when no new ring-buffer sample was written.
+            self.sink.emit(
+                crate::status::usage::pace::EVENT,
+                &serde_json::json!({ "reason": "usage_changed" }),
+            );
+        }
     }
 
     pub fn pending_permissions(&self) -> Vec<PendingPermission> {
@@ -7760,6 +7987,41 @@ impl SessionManager {
         })
     }
 
+    /// Guarded send for Portfolio Manager briefings and pacing instructions:
+    /// revalidates Portfolio enablement, active Portfolio Manager designation,
+    /// and non-archived live session state inside the per-tab admission lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_for_portfolio_manager(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        text: String,
+        images: Vec<ImageInput>,
+        pressed_at: Option<i64>,
+        files: Vec<FileRef>,
+        request_id: Option<uuid::Uuid>,
+        by_person: bool,
+    ) -> Result<SendOutcome> {
+        let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
+        crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
+            self.send_pressed_inner(
+                session_id,
+                tab_id,
+                text,
+                images,
+                pressed_at,
+                files,
+                request_id,
+                None,
+                CameFrom {
+                    by_person,
+                    require_live_portfolio_manager: true,
+                    ..crate::recovery_log::Origin::Programmatic.into()
+                },
+            )
+        })
+    }
+
     /// [`Self::send`] for another session's agent, through the CLI or MCP: it
     /// does not restart an interrupted conflict resolver either.
     pub(crate) fn send_from_agent(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
@@ -7838,6 +8100,13 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
+        if from.require_live_portfolio_manager {
+            if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id) {
+                drop(admission);
+                self.forget_baseline(session_id, tab_id);
+                return Err(err);
+            }
+        }
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             if from.resumes.is_some() {
@@ -8105,7 +8374,7 @@ impl SessionManager {
         // (#815), and a command it has no request for is the same (#1498):
         // the turn goes on, nothing is raised in the tab, and the sender is
         // told why in words of its own.
-        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>()) {
+        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>() || error.is::<PortfolioRefusal>()) {
             return outcome;
         }
         if let Err(error) = &outcome {
@@ -8355,7 +8624,7 @@ impl SessionManager {
     #[allow(clippy::too_many_arguments)]
     fn deliver_admitted(&self, _admission: &crate::issue_pipeline::admission::Admitted,
         session_id: &str, tab_id: &str, prompt: PromptText,
-        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, CameFrom { by_person, resumes: auto_resume_dispatch_id, .. }: CameFrom<'_>,
+        images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>, CameFrom { by_person, resumes: auto_resume_dispatch_id, require_live_portfolio_manager, .. }: CameFrom<'_>,
     ) -> Result<SendOutcome> {
         self.accepting_work()?;
         crate::issue_pipeline::admission::check(session_id, tab_id)?;
@@ -8363,6 +8632,10 @@ impl SessionManager {
         let mut entry = index::get(session_id)?;
         let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         let mut rt = rt_arc.lock().unwrap();
+        if require_live_portfolio_manager {
+            crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)
+                .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
+        }
         if let Some(permit) = &prompt.collaboration { Self::check_collaboration_permit(permit, &rt)?; }
         if prompt.collaboration.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
             && !matches!(tab.harness.as_str(), "claude" | "codex") {
@@ -8378,24 +8651,37 @@ impl SessionManager {
         if let Some(ref lent_gid) = rt.lent_grant_id {
             if !crate::remote::auth_relay::is_lent_grant_active(&tab.harness, lent_gid) {
                 let expired_gid = lent_gid.clone();
-                let pane_id = match &rt.engine {
-                    Engine::Cli(p) => Some(p.pane_id.clone()),
+                // Detach and signal the exact original PTY process group while still
+                // holding `TabRuntime` so a concurrent launch reusing the pane id
+                // can never be killed.
+                let stopping_pane = match &rt.engine {
+                    Engine::Cli(p) => self.terminals.begin_stop(&p.pane_id),
                     _ => None,
                 };
                 let had_child = rt.child.take().is_some();
+                rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.lent_grant_id = None;
                 rt.structured_callback_token = None;
                 rt.turn_local_owner_generation = None;
+                rt.portfolio_manager_prompts.clear();
+                rt.queued_lent_grants.clear();
+                // Cancel and fence any in-flight structured stdin writes BEFORE
+                // publishing Aborted or stopped status so an accepted prompt
+                // cannot still deliver after abort.
+                self.structured_chat.cancel_pending_writes(session_id, tab_id);
                 self.clear_pending_asks(&mut rt, "Cancelled");
+                self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
-                if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                if matches!(rt.engine, Engine::StructuredStdio(_) | Engine::Cli(_)) {
                     rt.engine = Engine::None;
                 }
                 self.set_stopped_status(&mut rt);
                 drop(rt);
                 self.structured_chat.retire_lent_grant(&tab.harness, &expired_gid);
-                if let Some(pid) = pane_id {
-                    self.terminals.kill(&pid);
+                if let Some(stopping_pane) = stopping_pane {
+                    std::thread::spawn(move || {
+                        stopping_pane.wait(Duration::from_secs(2));
+                    });
                 }
                 if had_child {
                     self.host.kill(&key_of(session_id, tab_id));
@@ -8421,6 +8707,9 @@ impl SessionManager {
         // Held as the host's; a prompt with an authority of its own is not
         // held under another, and is sent again once the move is done.
         if rt.switching_route() && matches!(rt.engine, Engine::Cli(_) | Engine::CodexStdio(_)) {
+            if require_live_portfolio_manager {
+                return Err(anyhow::Error::new(PortfolioRefusal("The agent is moving to another login. Send again in a moment.".into())));
+            }
             if prompt.collaboration.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || receipt.is_some() {
                 bail!("The agent is moving to another login. Send again in a moment.");
             }
@@ -8429,6 +8718,9 @@ impl SessionManager {
         // Admission orders app sends; the terminal can still start a turn
         // between change_held's idle check and this lock. Hold it here too.
         if let Some(send_now) = prompt.hold_if_busy.filter(|_| rt.turn_open_for_prompts()) {
+            if require_live_portfolio_manager {
+                return Err(anyhow::Error::new(PortfolioRefusal("The Portfolio Manager tab is busy; try again once the current turn finishes.".into())));
+            }
             return self.enqueue_held(session_id, tab_id, &rt_arc, rt, prompt.display, images, prompt.files, send_now, by_person);
         }
         // A turn may have begun in the terminal after the queue claimed an
@@ -8479,6 +8771,7 @@ impl SessionManager {
         {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
+        let stop_rev_before = rt.stop_rev;
         let maybe_codex_fallback = codex_stdio::selected(&tab)
             && tab.provider_session_id.is_none()
             && tab.fork_from.is_none()
@@ -8491,16 +8784,27 @@ impl SessionManager {
                 tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
             }
             rt = rt_arc.lock().unwrap();
+            if rt.stopping || rt.stop_rev != stop_rev_before {
+                let err = anyhow!("Turn was stopped while checking Codex availability.");
+                if let Some(tx) = receipt {
+                    let _ = tx.send(Err(err.to_string()));
+                }
+                return Err(err);
+            }
             if let Some(dispatch_id) = auto_resume_dispatch_id {
                 if rt.stopping || !self.auto_resume.confirm_dispatch_active(session_id, tab_id, dispatch_id) {
                     bail!("auto-resume dispatch was cancelled while checking fallback");
                 }
             }
+            if require_live_portfolio_manager {
+                crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)
+                    .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
+            }
         }
         let (refs, wire_images) = Self::archive_images(session_id, &images)?;
 
         if codex_stdio::selected(&tab) {
-            return self.send_codex_stdio(&mut rt, &rt_arc, &entry, prompt, refs, wire_images, receipt);
+            return self.send_codex_stdio(&mut rt, &rt_arc, &entry, prompt, refs, wire_images, receipt, require_live_portfolio_manager);
         }
 
         Self::maybe_upgrade_legacy_antigravity_tab(session_id, tab_id, &mut tab, &rt);
@@ -8516,6 +8820,7 @@ impl SessionManager {
                 wire_images,
                 receipt,
                 auto_resume_dispatch_id,
+                require_live_portfolio_manager,
             );
         }
 
@@ -8534,6 +8839,7 @@ impl SessionManager {
                 refs,
                 receipt,
                 auto_resume_dispatch_id,
+                require_live_portfolio_manager,
             );
         }
 
@@ -8543,6 +8849,7 @@ impl SessionManager {
                 text: prompt.agent.clone(),
                 images: wire_images,
             };
+            rt.suppress_unarchive = require_live_portfolio_manager;
             let ev = self.publish_prompt(
                 &mut rt,
                 Payload::UserMessage { author: prompt.author.clone(), bot: prompt.bot.clone(),
@@ -8555,6 +8862,10 @@ impl SessionManager {
                 },
                 prompt.request_id,
             );
+            rt.suppress_unarchive = false;
+            if require_live_portfolio_manager {
+                rt.portfolio_manager_prompts.insert(ev.seq);
+            }
             let privacy = crate::data_privacy::remote_ticket();
             let binding = self.provider_binding(&rt).context("provider association missing before queue")?;
             let sender = provider_authority::SenderAuthority::capture(prompt.collaboration.clone(), provider_authority::RequiredAction::Drive,
@@ -8586,6 +8897,16 @@ impl SessionManager {
             cwd: Some(tab_cwd.to_string()),
         };
         let (mut rt, observed) = self.observe_checkpoint_with_guard(&rt_arc, rt, &mut message, None);
+        let _pm_delivery_guard = if require_live_portfolio_manager {
+            let guard = crate::store::workstreams::lock_portfolio_delivery()
+                .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
+            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)
+                .map_err(|err| anyhow::Error::new(PortfolioRefusal(err.to_string())))?;
+            Some(guard)
+        } else {
+            None
+        };
+        rt.suppress_unarchive = require_live_portfolio_manager;
         let events = vec![self.publish_event_with_checkpoint(
             &mut rt,
             message,
@@ -8593,9 +8914,14 @@ impl SessionManager {
             prompt.request_id,
             observed,
         )];
+        rt.suppress_unarchive = false;
 
         let acp_delivery = acp::Delivery { seq: events[0].seq, privacy: crate::data_privacy::remote_ticket(),
-            mobile: prompt.mobile.clone(), shared: prompt.shared_connection.clone() };
+            mobile: prompt.mobile.clone(), shared: prompt.shared_connection.clone(),
+            portfolio_manager: require_live_portfolio_manager };
+        if require_live_portfolio_manager {
+            rt.portfolio_manager_prompts.insert(events[0].seq);
+        }
         let acp_waits = matches!(&rt.engine, Engine::Acp(_));
         let use_carried = (acp_waits || matches!(rt.engine, Engine::OpenCode(_)))
             && (self.carried_acp(&rt) || self.carried_opencode(&rt)
@@ -8628,7 +8954,7 @@ impl SessionManager {
                 } else {
                     o.start(prompt.agent.clone(), wire_images)
                 };
-                self.apply_actions_with_mobile(&mut rt, actions, prompt.mobile.as_ref());
+                self.apply_actions_with_delivery(&mut rt, actions, prompt.mobile.as_ref(), require_live_portfolio_manager);
             }
             Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Cli(_) | Engine::None => bail!("no engine"),
         }
@@ -8819,6 +9145,13 @@ impl SessionManager {
                     if !current(&rt) { return Ok(()); }
                     self.accepting_work()?;
                     crate::issue_pipeline::admission::check(&session, &tab)?;
+                    let _pm_guard = if write.delivery.portfolio_manager {
+                        let guard = crate::store::workstreams::lock_portfolio_delivery()?;
+                        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&session, &tab)?;
+                        Some(guard)
+                    } else {
+                        None
+                    };
                     match child.as_ref().context("ACP child is missing")?.try_write_stdin(&bytes[offset..]) {
                         Ok(0) => bail!("ACP input pipe closed"),
                         Ok(written) => {
@@ -8987,6 +9320,11 @@ impl SessionManager {
 
     fn apply_actions_with_mobile(&self, rt: &mut TabRuntime, actions: Vec<Action>,
         mobile: Option<&crate::local_runtime::mobile::WritePermit>) {
+        self.apply_actions_with_delivery(rt, actions, mobile, false);
+    }
+
+    fn apply_actions_with_delivery(&self, rt: &mut TabRuntime, actions: Vec<Action>,
+        mobile: Option<&crate::local_runtime::mobile::WritePermit>, portfolio_manager: bool) {
         for a in actions {
             if self.carried_opencode(rt) && matches!(&a, Action::Http { .. } | Action::Write(_) | Action::AcpPrompt(_) | Action::AcpMode { .. }) {
                 // Only the exact original ProviderAction may reach NativeHttp.
@@ -9045,6 +9383,7 @@ impl SessionManager {
                     let me = rt.me.clone();
                     let privacy = crate::data_privacy::remote_ticket();
                     let mobile = mobile.cloned();
+                    let pm_target = portfolio_manager.then(|| (rt.session_id.clone(), rt.tab_id.clone()));
                     let child = rt.child.clone();
                     std::thread::spawn(move || {
                         #[cfg(test)] {
@@ -9063,18 +9402,37 @@ impl SessionManager {
                             let actions = engine.withdraw_http(&tag, unconfirmed);
                             manager.apply_actions(&mut rt, actions);
                         };
-                        if admitted.is_err() || mobile.as_ref().is_some_and(|permit| !permit.valid()) {
+                        if admitted.is_err()
+                            || mobile.as_ref().is_some_and(|permit| !permit.valid())
+                            || pm_target.as_ref().is_some_and(|(sid, tid)| crate::store::workstreams::verify_live_portfolio_manager_tab(sid, tid).is_err())
+                        {
                             withdraw(false);
                             return;
                         }
                         if !current(&runtime.lock().unwrap()) { return; }
-                        let line = if let Some(permit) = &mobile {
+                        let line = if mobile.is_some() || pm_target.is_some() {
                             use opencode::{PhysicalOutcome, WriteAdmission};
                             match opencode::perform_mobile(&tag, &method, &url, body.as_ref(),
                                 || current(&runtime.lock().unwrap()), |write| {
-                                    let Ok(_mobile) = permit.enter() else { return WriteAdmission::Refused; };
+                                    let _mobile = match &mobile {
+                                        Some(permit) => match permit.enter() {
+                                            Ok(guard) => Some(guard),
+                                            Err(_) => return WriteAdmission::Refused,
+                                        },
+                                        None => None,
+                                    };
                                     let rt = runtime.lock().unwrap();
                                     if !current(&rt) { return WriteAdmission::Refused; }
+                                    let _pm = match pm_target.as_ref() {
+                                        Some((sid, tid)) => match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                                            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(sid, tid)?;
+                                            Ok(guard)
+                                        }) {
+                                            Ok(guard) => Some(guard),
+                                            Err(_) => return WriteAdmission::Refused,
+                                        },
+                                        None => None,
+                                    };
                                     let _ = write();
                                     WriteAdmission::Admitted
                                 }) {
@@ -9099,7 +9457,7 @@ impl SessionManager {
                         manager.stall_disproved(&mut rt);
                         // Session opening can schedule a fallback or the
                         // original prompt. Neither may shed its sender.
-                        manager.apply_actions_with_mobile(&mut rt, actions, mobile.as_ref());
+                        manager.apply_actions_with_delivery(&mut rt, actions, mobile.as_ref(), pm_target.is_some());
                         if let Some((request, allow)) = answer {
                             manager.permission_delivered(&mut rt, &request, allow);
                             let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
@@ -9393,11 +9751,48 @@ impl SessionManager {
     /// Withdraw every item remaining in `rt.queued` and clear associated
     /// provider queue / stdio authority tracking without running `drain_provider_queue`.
     fn withdraw_all_queued(&self, rt: &mut TabRuntime) {
+        rt.queued_lent_grants.clear();
         for pending in std::mem::take(&mut rt.queued) {
+            rt.portfolio_manager_prompts.remove(&pending.seq);
             self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
             rt.stdio_followups.authorities.remove(&pending.seq);
             self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
         }
+    }
+
+    /// Withdraw any queued prompts whose enqueue-time lent-grant binding no longer
+    /// matches `rt.lent_grant_id` or whose lent grant is no longer active.
+    fn withdraw_mismatched_queued_grants(&self, rt: &mut TabRuntime) {
+        let mut kept = Vec::with_capacity(rt.queued.len());
+        for pending in std::mem::take(&mut rt.queued) {
+            let bound = rt
+                .queued_lent_grants
+                .get(&pending.seq)
+                .cloned()
+                .unwrap_or_else(|| rt.lent_grant_id.clone());
+            let expired = bound
+                .as_deref()
+                .is_some_and(|gid| !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid));
+            if bound != rt.lent_grant_id || expired {
+                rt.queued_lent_grants.remove(&pending.seq);
+                rt.portfolio_manager_prompts.remove(&pending.seq);
+                self.with_provider_state(rt, |state| {
+                    state.queue.cancel(pending.seq, &pending.message.id);
+                });
+                rt.stdio_followups.authorities.remove(&pending.seq);
+                self.publish(
+                    rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: pending.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+            } else {
+                kept.push(pending);
+            }
+        }
+        rt.queued = kept;
     }
 
     /// Close an open turn directly with `TurnStatus::Aborted` without invoking
@@ -9426,11 +9821,28 @@ impl SessionManager {
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
-    fn claim_next_structured_queued(&self, rt: &mut TabRuntime) -> Option<(PendingMessage, u64, u64)> {
+    fn claim_next_structured_queued(
+        &self,
+        rt: &mut TabRuntime,
+    ) -> Option<(PendingMessage, u64, u64, Option<String>)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
+        self.withdraw_mismatched_queued_grants(rt);
+        if rt.queued.is_empty() {
+            return None;
+        }
+        if let Some(ref gid) = rt.lent_grant_id {
+            if !crate::remote::auth_relay::is_lent_grant_active(&rt.harness, gid) {
+                self.withdraw_all_queued(rt);
+                return None;
+            }
+        }
         let next = rt.queued.remove(0);
+        let expected_lent_grant_id = rt
+            .queued_lent_grants
+            .remove(&next.seq)
+            .unwrap_or_else(|| rt.lent_grant_id.clone());
         let provider_session_id = match &rt.engine {
             Engine::StructuredStdio(state) => state.provider_session_id.clone(),
             _ => None,
@@ -9451,14 +9863,16 @@ impl SessionManager {
         let expected_stop_rev = rt.stop_rev;
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some((next, expected_turn_gen, expected_stop_rev))
+        Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
     /// `Mutex<TabRuntime>`. Auto-starts the structured driver if the session
     /// entry is missing and the tab exists in `index`, while fencing against
-    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)` and pinning
-    /// both cleanup and final delivery to the exact engine `instance_id`.
+    /// concurrent Stop via `(expected_turn_gen, expected_stop_rev)`, credential
+    /// boundary changes via `expected_lent_grant_id`, and pinning both cleanup
+    /// and final delivery to the exact engine `instance_id`.
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_structured_queued(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,
@@ -9467,16 +9881,38 @@ impl SessionManager {
         next: PendingMessage,
         expected_turn_gen: u64,
         expected_stop_rev: u64,
+        expected_lent_grant_id: Option<String>,
     ) -> std::result::Result<(), String> {
-        // Fence against Stop that completed after `claim_next_structured_queued` released `rt`.
+        let lent_grant_expired = |harness: &str| {
+            expected_lent_grant_id
+                .as_deref()
+                .is_some_and(|gid| !crate::remote::auth_relay::is_lent_grant_active(harness, gid))
+        };
+        // Fence against Stop or lent-grant expiry/replacement after `claim_next_structured_queued`.
         {
-            let rt = rt_arc.lock().unwrap();
+            let mut rt = rt_arc.lock().unwrap();
             if rt.stopping
                 || rt.stop_rev != expected_stop_rev
                 || !rt.turn_open
                 || rt.turn_generation != expected_turn_gen
             {
                 return Ok(());
+            }
+            if rt.lent_grant_id != expected_lent_grant_id || lent_grant_expired(&rt.harness) {
+                let message = "Temporary lent credential expired or changed before queued prompt delivery.".to_string();
+                rt.portfolio_manager_prompts.remove(&next.seq);
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                self.withdraw_mismatched_queued_grants(&mut rt);
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(message);
             }
         }
         // The turn it waited for is over, and a change asked for meanwhile is
@@ -9524,13 +9960,42 @@ impl SessionManager {
                                 return Err(message);
                             }
                         };
-                    // Re-check before spawning so a Stop during launch prep never starts a driver.
+                    // Re-check before spawning so a Stop or lent-grant expiry/change
+                    // during launch prep never starts a replacement driver across
+                    // credential boundaries.
+                    if lent_grant_id != expected_lent_grant_id
+                        || lent_grant_expired(&tab.harness)
+                    {
+                        let message = "Temporary lent credential expired or changed before queued prompt launch.".to_string();
+                        let mut rt = rt_arc.lock().unwrap();
+                        if rt.stopping
+                            || rt.stop_rev != expected_stop_rev
+                            || !rt.turn_open
+                            || rt.turn_generation != expected_turn_gen
+                        {
+                            return Ok(());
+                        }
+                        rt.portfolio_manager_prompts.remove(&next.seq);
+                        self.publish(
+                            &mut rt,
+                            Payload::PromptWithdrawn {
+                                prompt_seq: next.seq,
+                                unconfirmed: false,
+                            },
+                            None,
+                        );
+                        self.withdraw_mismatched_queued_grants(&mut rt);
+                        rt.turn_open = false;
+                        self.set_status(&mut rt, TabStatus::Idle);
+                        return Err(message);
+                    }
                     {
                         let rt = rt_arc.lock().unwrap();
                         if rt.stopping
                             || rt.stop_rev != expected_stop_rev
                             || !rt.turn_open
                             || rt.turn_generation != expected_turn_gen
+                            || rt.lent_grant_id != expected_lent_grant_id
                         {
                             return Ok(());
                         }
@@ -9552,11 +10017,27 @@ impl SessionManager {
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
-                            if rt.stopping
+                            let superseded = rt.stopping
                                 || rt.stop_rev != expected_stop_rev
                                 || !rt.turn_open
-                                || rt.turn_generation != expected_turn_gen
-                            {
+                                || rt.turn_generation != expected_turn_gen;
+                            let grant_changed = rt.lent_grant_id != expected_lent_grant_id
+                                || lent_grant_expired(&rt.harness);
+                            if superseded || grant_changed {
+                                if !superseded {
+                                    rt.portfolio_manager_prompts.remove(&next.seq);
+                                    self.publish(
+                                        &mut rt,
+                                        Payload::PromptWithdrawn {
+                                            prompt_seq: next.seq,
+                                            unconfirmed: false,
+                                        },
+                                        None,
+                                    );
+                                    self.withdraw_mismatched_queued_grants(&mut rt);
+                                    rt.turn_open = false;
+                                    self.set_status(&mut rt, TabStatus::Idle);
+                                }
                                 // Only stop if THIS dispatcher created a brand-new instance
                                 // (never killing a replacement driver reused by `start_session`).
                                 drop(rt);
@@ -9567,7 +10048,13 @@ impl SessionManager {
                                         info.instance_id,
                                     );
                                 }
-                                return Ok(());
+                                if superseded {
+                                    return Ok(());
+                                }
+                                return Err(
+                                    "Temporary lent credential expired or changed before queued prompt delivery."
+                                        .to_string(),
+                                );
                             }
                             target_instance_id = Some(info.instance_id);
                             // Synchronize freshest persisted permission mode onto the newly
@@ -9585,6 +10072,7 @@ impl SessionManager {
                                 }
                             }
                             rt.lent_grant_id = lent_grant_id;
+                            self.withdraw_mismatched_queued_grants(&mut rt);
                             rt.structured_callback_token = Some(cb_token);
                             let provider_session_id = info.provider_session_id.or_else(|| {
                                 if let Engine::StructuredStdio(state) = &rt.engine {
@@ -9637,8 +10125,9 @@ impl SessionManager {
             }
         }
         // Final Stop fence immediately before delivering the prompt pinned to `target_instance_id`.
-        {
-            let rt = rt_arc.lock().unwrap();
+        let Some(pinned_instance_id) = target_instance_id else {
+            let message = "structured session is no longer running before queued dispatch".to_string();
+            let mut rt = rt_arc.lock().unwrap();
             if rt.stopping
                 || rt.stop_rev != expected_stop_rev
                 || !rt.turn_open
@@ -9646,7 +10135,63 @@ impl SessionManager {
             {
                 return Ok(());
             }
-        }
+            if rt.portfolio_manager_prompts.remove(&next.seq) {
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+            } else {
+                self.publish(
+                    &mut rt,
+                    Payload::TurnCompleted {
+                        status: TurnStatus::Error,
+                        final_text: Some(message.clone()),
+                        detail: None,
+                        duration_ms: None,
+                        usage: None,
+                        auth_failed: false,
+                        head: None,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Completed);
+            }
+            return Err(message);
+        };
+        let is_portfolio_manager = {
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.stopping
+                || rt.stop_rev != expected_stop_rev
+                || !rt.turn_open
+                || rt.turn_generation != expected_turn_gen
+            {
+                return Ok(());
+            }
+            if rt.lent_grant_id != expected_lent_grant_id || lent_grant_expired(&rt.harness) {
+                let message = "Temporary lent credential expired or changed before queued prompt delivery.".to_string();
+                rt.portfolio_manager_prompts.remove(&next.seq);
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: next.seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                self.withdraw_mismatched_queued_grants(&mut rt);
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(message);
+            }
+            rt.portfolio_manager_prompts.remove(&next.seq)
+        };
         let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
             .message
             .images
@@ -9657,12 +10202,14 @@ impl SessionManager {
                 path: None,
             })
             .collect();
-        if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance(
+        if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance_guarded(
             session_id,
             tab_id,
-            target_instance_id,
+            Some(pinned_instance_id),
+            Some(expected_lent_grant_id.as_deref()),
             &next.message.text,
             &prompt_images,
+            is_portfolio_manager,
         ) {
             let message = err.to_string();
             let mut rt = rt_arc.lock().unwrap();
@@ -9674,6 +10221,12 @@ impl SessionManager {
                 || rt.turn_generation != expected_turn_gen
             {
                 return Ok(());
+            }
+            if is_portfolio_manager {
+                self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: next.seq, unconfirmed: false }, None);
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(message);
             }
             self.publish(
                 &mut rt,
@@ -9747,7 +10300,7 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -9755,6 +10308,7 @@ impl SessionManager {
                                 next,
                                 expected_turn_gen,
                                 expected_stop_rev,
+                                expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
@@ -9785,7 +10339,7 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some((next, expected_turn_gen, expected_stop_rev)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -9793,6 +10347,7 @@ impl SessionManager {
                                 next,
                                 expected_turn_gen,
                                 expected_stop_rev,
+                                expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
                             }
@@ -10316,6 +10871,10 @@ impl SessionManager {
                 rt.stop_rev = rt.stop_rev.wrapping_add(1);
                 rt.stop_in_flight = true;
                 rt.stopping = true;
+                // Cancel any in-flight guarded structured stdin writes BEFORE
+                // publishing Aborted or updating tab status so a stalled writer
+                // cannot resume and deliver during Stop teardown.
+                self.structured_chat.cancel_pending_writes(session_id, tab_id);
                 self.clear_pending_asks(&mut rt, "Cancelled");
                 self.withdraw_all_queued(&mut rt);
                 self.abort_open_turn_directly(&mut rt);
@@ -11114,6 +11673,7 @@ impl SessionManager {
             return Ok(());
         }
         let mut restart = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             // Claude's own `/model` takes the change live, and its status
             // line says when it has. Asking for what is already running while
@@ -11122,7 +11682,7 @@ impl SessionManager {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
                 if after.requested_model.is_some() || before.requested_model.is_some() {
                     p.settings_asked_at = after.waiting().then(Instant::now);
-                    self.type_command(p, &rt_arc, format!("/model {model}"));
+                    self.type_command(p, &rt_arc, format!("/model {model}"), lent_grant);
                 }
             }
             // Codex's `/model` opens a picker rather than taking an argument,
@@ -11658,11 +12218,12 @@ impl SessionManager {
         }
         let mut restart = false;
         let mut update_structured_mode = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             Engine::Cli(p) if live_claude_plan => {
                 // Switch Claude to plan mode live via `/plan` without restarting (PRO-216).
                 // The next hook frame confirms `permission_mode: "plan"`.
-                self.type_command(p, &rt_arc, "/plan".into());
+                self.type_command(p, &rt_arc, "/plan".into(), lent_grant);
             }
             Engine::Cli(p) => {
                 if turn_open {
@@ -11744,6 +12305,7 @@ impl SessionManager {
         {
             let mut rt = rt_arc.lock().unwrap();
             let turn_open = rt.turn_open;
+            let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
             match &mut rt.engine {
                 Engine::Cli(p) if p.harness == CliKind::Claude && p.by_hand.is_none() => {
                     let arg = if canonical_str.chars().any(char::is_whitespace) {
@@ -11751,7 +12313,7 @@ impl SessionManager {
                     } else {
                         canonical_str.clone()
                     };
-                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"));
+                    self.type_command(p, &rt_arc, format!("/add-dir {arg}"), lent_grant);
                 }
                 Engine::Cli(p) if p.harness == CliKind::Codex && p.by_hand.is_none() => {
                     if turn_open {
@@ -11862,11 +12424,12 @@ impl SessionManager {
         }
         let running = matches!(rt.engine, Engine::Cli(_));
         let (before, after) = self.update_settings(&mut rt, |s| s.request_fast_mode(enabled, running))?;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         if let Engine::Cli(p) = &mut rt.engine {
             if p.harness == CliKind::Claude && (after.requested_fast_mode.is_some() || before.requested_fast_mode.is_some()) {
                 p.settings_asked_at = after.waiting().then(Instant::now);
                 let cmd = if enabled { "/fast on" } else { "/fast off" };
-                self.type_command(p, &rt_arc, cmd.into());
+                self.type_command(p, &rt_arc, cmd.into(), lent_grant);
             }
         }
         Ok(())
@@ -11964,12 +12527,13 @@ impl SessionManager {
         Self::remember_configuration(&mut rt, &after, "effort", policy.as_ref());
         let mut respawn = false;
         let mut restart = false;
+        let lent_grant = rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid));
         match &mut rt.engine {
             Engine::Cli(p) if p.harness == CliKind::Claude => {
                 if let Some(e) = effort.filter(|e| !e.is_empty()) {
                     if after.requested_effort.is_some() || before.requested_effort.is_some() {
                         p.settings_asked_at = after.waiting().then(Instant::now);
-                        self.type_command(p, &rt_arc, format!("/effort {e}"));
+                        self.type_command(p, &rt_arc, format!("/effort {e}"), lent_grant);
                     }
                 }
             }
@@ -14066,7 +14630,14 @@ impl SessionManager {
         images: Vec<ImageRef>,
         receipt: Option<DeliveryReceipt>,
         auto_resume_dispatch_id: Option<&str>,
+        require_live_portfolio_manager: bool,
     ) -> Result<SendOutcome> {
+        #[cfg(not(unix))]
+        if require_live_portfolio_manager {
+            return Err(anyhow::Error::new(PortfolioRefusal(
+                "Guarded Portfolio Manager delivery on Windows requires a structured or stdio agent tab (legacy PTY tabs use blocking ConPTY writes).".into(),
+            )));
+        }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
         self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
         let (pane, ready, stops) = match &rt.engine {
@@ -14086,8 +14657,11 @@ impl SessionManager {
         let paths: Vec<String> = images.iter().map(|i| i.url.clone()).collect();
         let agent = prompt.agent.clone();
         let tab_cwd = tab.effective_cwd(&entry.cwd);
-        let held_fallback = Some((prompt.display.clone(), images.clone(), prompt.files.clone()));
+        let held_fallback = (!require_live_portfolio_manager)
+            .then(|| (prompt.display.clone(), images.clone(), prompt.files.clone()));
+        rt.suppress_unarchive = require_live_portfolio_manager;
         let (mut rt, ev, queued) = self.record_composer_prompt_unlocked(rt_arc, rt, &prompt, images, tab_cwd, receipt.clone());
+        rt.suppress_unarchive = false;
         // Only a continuation waits on a receipt. It is the tab's whole
         // brief: a launch that finds the CLI never took it sends it again.
         if receipt.is_some() {
@@ -14102,15 +14676,25 @@ impl SessionManager {
             let pending: std::collections::HashSet<_> = cli.echoed.iter().map(|echo| echo.seq).collect();
             rt.collaboration_prompts.retain(|seq, _| pending.contains(seq));
             rt.auto_resume_prompts.retain(|seq, _| pending.contains(seq));
+            rt.portfolio_manager_prompts.retain(|seq| pending.contains(seq));
         }
         if let Some((_, _, ref did, expected_rev, expected_tab_rev)) = auto_resume_fence {
             rt.auto_resume_prompts
                 .insert(ev.seq, (did.clone(), expected_rev, expected_tab_rev));
         }
+        if require_live_portfolio_manager {
+            rt.portfolio_manager_prompts.insert(ev.seq);
+            if let Engine::Cli(cli) = &mut rt.engine {
+                if let Some(echo) = cli.echoed.iter_mut().find(|echo| echo.seq == ev.seq) {
+                    echo.portfolio_manager_required = true;
+                }
+            }
+        }
         if let Some(permit) = &prompt.collaboration { rt.collaboration_prompts.insert(ev.seq, permit.clone()); }
         self.type_prompt(rt_arc, &pane, agent, paths, PromptDelivery {
             collaboration: prompt.collaboration,
             ready: Some(ready),
+            cli_ready: None,
             seq: Some(ev.seq),
             queued,
             stops,
@@ -14119,6 +14703,8 @@ impl SessionManager {
             shared: prompt.shared_connection.map(|connection| (connection, entry.id.clone(), tab.id.clone(), ev.seq)),
             held_fallback,
             auto_resume: auto_resume_fence,
+            portfolio_manager: require_live_portfolio_manager.then(|| (entry.id.clone(), ev.seq)),
+            lent_grant: rt.lent_grant_id.clone().map(|gid| (rt.harness.clone(), gid)),
         });
         Ok(SendOutcome { queued, events: vec![ev], in_input: false })
     }
@@ -14211,7 +14797,7 @@ impl SessionManager {
     /// the CLI has not acknowledged it (`nudge_by`); the watcher tells the
     /// reader when it never does (`accept_by`).
     fn type_prompt(&self, rt_arc: &Arc<Mutex<TabRuntime>>, pane: &str, text: String, attachments: Vec<String>, delivery: PromptDelivery) {
-        let PromptDelivery { ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume } = delivery;
+        let PromptDelivery { ready, cli_ready, seq, queued, receipt, shared, mobile, stops, collaboration, held_fallback, auto_resume, portfolio_manager, lent_grant } = delivery;
         let sent_at = Instant::now();
         // A slash command opens a palette or runs in the CLI itself: it is
         // held to acknowledging nothing. A continuation is held to it like any
@@ -14340,7 +14926,7 @@ impl SessionManager {
                             // were written to the PTY, so do not also raise DeliveryUnconfirmed
                             // once the prompt is safely held in the queue.
                             let mut moved_to_held = false;
-                            if shared.is_none() && mobile.is_none() && !tui::is_slash_command(&text) {
+                            if shared.is_none() && mobile.is_none() && portfolio_manager.is_none() && !tui::is_slash_command(&text) {
                                 let (held_text, held_images, held_files) = held_fallback
                                     .unwrap_or_else(|| (text.clone(), Vec::new(), Vec::new()));
                                 let mut queue = rt.held_queue.clone();
@@ -14416,10 +15002,28 @@ impl SessionManager {
                     }
                 }
                 let _owner_attachment = owner_attachment.as_ref().map(|attachment| attachment.enter()).transpose()?;
+                let pm_tab_id = portfolio_manager.as_ref().map(|_| rt_arc.lock().unwrap().tab_id.clone());
+                let pm_target = portfolio_manager
+                    .as_ref()
+                    .zip(pm_tab_id.as_deref())
+                    .map(|((session_id, _), tab_id)| (session_id.as_str(), tab_id));
+                let lent_grant_ref = lent_grant
+                    .as_ref()
+                    .map(|(harness, gid)| (harness.as_str(), gid.as_str()));
+                if let Some((session_id, tab_id)) = pm_target {
+                    crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)?;
+                }
+                if let Some((harness, gid)) = lent_grant_ref {
+                    anyhow::ensure!(
+                        crate::remote::auth_relay::is_lent_grant_active(harness, gid),
+                        "Temporary lent credential has expired or been revoked."
+                    );
+                }
+                let instance_ready = ready.as_ref().or(cli_ready.as_ref());
                 admitted_to_writer = true;
                 still_there()?;
                 for path in &attachments {
-                    manager.write_collaboration_prompt(&rt_arc, collaboration.as_ref(), ready.as_ref(), &pane, &tui::attachment_bytes(path))?;
+                    manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, instance_ready, &pane, &tui::attachment_bytes(path))?;
                 }
                 let unread = || terminals.unread_input(&pane);
                 if !attachments.is_empty() {
@@ -14428,7 +15032,7 @@ impl SessionManager {
                 }
                 let body = tui::body_bytes(&text);
                 still_there()?;
-                manager.write_collaboration_prompt(&rt_arc, collaboration.as_ref(), ready.as_ref(), &pane, &body)?;
+                manager.write_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, instance_ready, &pane, &body)?;
                 stage("body_written", serde_json::json!({ "bytes": body.len(), "attachments": attachments.len(), "input": input }));
                 let (read, read_after) = tui::await_read(unread, tui::PASTE_READ_TIMEOUT);
                 if read == tui::PasteRead::Unread {
@@ -14444,7 +15048,7 @@ impl SessionManager {
                 }
                 std::thread::sleep(tui::submit_delay(body.len()).saturating_sub(read_after.elapsed()));
                 still_there()?;
-                if !manager.submit_collaboration_prompt(&rt_arc, collaboration.as_ref(), &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || ready.as_ref().is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
+                if !manager.submit_guarded_prompt(&rt_arc, collaboration.as_ref(), pm_target, lent_grant_ref, &pane, (seq, receipt.as_ref().map(|(seq, _)| *seq)), watched, |rt| stopped(rt) || instance_ready.is_some_and(|ready| !matches!(&rt.engine, Engine::Cli(cli) if Arc::ptr_eq(ready, &cli.ready))))? {
                     return Ok(false);
                 }
                 stage("submit_written", serde_json::json!({ "paste": read.as_str(), "drawn": drawn }));
@@ -14464,9 +15068,10 @@ impl SessionManager {
                     manager.command_not_typed(&mut rt, &text);
                     return;
                 }
-                if !admitted_to_writer && (privacy.is_some() || shared.is_some() || mobile.is_some()) {
+                if !admitted_to_writer && (privacy.is_some() || shared.is_some() || mobile.is_some() || portfolio_manager.is_some()) {
                     if let Some((_, _, _, seq)) = &shared { manager.cancel_shared_prompt(&mut rt, *seq); }
                     if let Some((_, _, _, seq)) = &mobile { manager.cancel_shared_prompt(&mut rt, *seq); }
+                    if let Some((_, seq)) = &portfolio_manager { manager.cancel_shared_prompt(&mut rt, *seq); }
                     if let (Some(_), Some(seq)) = (&privacy, seq) { manager.cancel_shared_prompt(&mut rt, seq); }
                     if let (Some(_), Some(seq)) = (&collaboration, seq) { manager.cancel_shared_prompt(&mut rt, seq); }
                     manager.refuse_continuation(&mut rt, receipt);
@@ -14505,12 +15110,12 @@ impl SessionManager {
     /// and its Enter is not written (#746). Asked under the same lock as an
     /// interrupt's, so a stop is either before the Enter or its Escape after.
     /// `false` when the Enter was held back.
-    fn submit_composer_prompt(rt_arc: &Arc<Mutex<TabRuntime>>, seq: Option<u64>, receipt_seq: Option<u64>, watched: bool, stopped: impl FnOnce(&TabRuntime) -> bool, write: impl FnOnce() -> Result<()>) -> Result<bool> {
+    fn submit_composer_prompt(rt_arc: &Arc<Mutex<TabRuntime>>, seq: Option<u64>, receipt_seq: Option<u64>, watched: bool, stopped: impl FnOnce(&TabRuntime) -> bool, write: impl FnOnce(&TabRuntime) -> Result<()>) -> Result<bool> {
         let mut rt = rt_arc.lock().unwrap();
         if stopped(&rt) {
             return Ok(false);
         }
-        write()?;
+        write(&rt)?;
         if let Engine::Cli(p) = &mut rt.engine {
             for seq in receipt_seq.into_iter().chain(seq) {
                 if let Some(echo) = p.echoed.iter_mut().find(|echo| echo.seq == seq) {
@@ -14535,6 +15140,7 @@ impl SessionManager {
     }
 
     fn cancel_shared_prompt(&self, rt: &mut TabRuntime, seq: u64) {
+        rt.portfolio_manager_prompts.remove(&seq);
         let owns_pending = if let Engine::Cli(cli) = &mut rt.engine {
             cli.echoed.retain(|echo| echo.seq != seq);
             cli.held.retain(|&held_seq| held_seq != seq);
@@ -14959,11 +15565,12 @@ impl SessionManager {
     /// is the app's keystroke, not the reader's prompt, so its record is
     /// expected here and dropped when it lands rather than drawn as a
     /// message nobody sent.
-    fn type_command(&self, p: &mut CliTab, rt_arc: &Arc<Mutex<TabRuntime>>, command: String) {
+    fn type_command(&self, p: &mut CliTab, rt_arc: &Arc<Mutex<TabRuntime>>, command: String, lent_grant: Option<(String, String)>) {
         p.echoed.push_back(ComposerEcho { command: true, ..ComposerEcho::new(command.clone(), 0) });
         let collaboration = collaboration_v2::current();
         let ready = collaboration.as_ref().map(|_| p.ready.clone());
-        self.type_prompt(rt_arc, &p.pane_id, command, Vec::new(), PromptDelivery { collaboration, ready, stops: p.input.stops, ..Default::default() });
+        let cli_ready = Some(p.ready.clone());
+        self.type_prompt(rt_arc, &p.pane_id, command, Vec::new(), PromptDelivery { collaboration, ready, cli_ready, stops: p.input.stops, lent_grant, ..Default::default() });
     }
 
     // ---- inbound from the CLI's hooks
@@ -15650,8 +16257,13 @@ impl SessionManager {
     /// collaborator's, a continuation's) is not sent again under the host's:
     /// it is withdrawn, its sender told, and the chat offers to send it again.
     fn hold_prompt_off_route(&self, rt: &mut TabRuntime, text: String) -> bool {
+        let stripped = crate::attachments::split_block(&text).0;
         let echo = match &mut rt.engine {
-            Engine::Cli(p) => p.echoed.iter().position(|echo| echo.matches(&text)).and_then(|at| p.echoed.remove(at)),
+            Engine::Cli(p) => p
+                .echoed
+                .iter()
+                .position(|echo| echo.matches(&text) || echo.matches(&stripped))
+                .and_then(|at| p.echoed.remove(at)),
             _ => None,
         };
         let item = match echo {
@@ -15661,7 +16273,12 @@ impl SessionManager {
                     forget_taken(p);
                 }
                 match self.held_item_of_message(rt, echo.seq) {
-                    Some(item) if echo.receipt.is_none() && !echo.continuation && !echo.collaboration_required => item,
+                    Some(item)
+                        if echo.receipt.is_none()
+                            && !echo.continuation
+                            && !echo.collaboration_required
+                            && !echo.portfolio_manager_required
+                            && !rt.portfolio_manager_prompts.contains(&echo.seq) => item,
                     _ => {
                         self.prompt_withdrawn(rt, echo.seq, echo.receipt.take());
                         return false;
@@ -15669,6 +16286,10 @@ impl SessionManager {
                 }
             }
             None if text.trim().is_empty() => return false,
+            None if matches!(&rt.engine, Engine::Cli(p) if p.echoed.iter().any(|e| e.portfolio_manager_required || rt.portfolio_manager_prompts.contains(&e.seq))) =>
+            {
+                return false;
+            }
             None => held::Item { id: uuid::Uuid::now_v7().to_string(), text, images: Vec::new(), files: Vec::new(), replaces: None, by_person: false },
         };
         match self.hold_item(rt, item) {
@@ -16625,6 +17246,7 @@ impl SessionManager {
         }
         while !matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
             let pending = rt.queued.remove(0);
+            let pm_guarded = rt.portfolio_manager_prompts.remove(&pending.seq);
             let Some(binding) = self.provider_binding(rt) else {
                 self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
                 self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
@@ -16646,6 +17268,9 @@ impl SessionManager {
                 let manager = self.clone();
                 let runtime = rt.me.clone();
                 self.with_provider_state(rt, |state| state.queue.reinsert(pending.seq, pending.message.id.clone(), operation));
+                if pm_guarded {
+                    rt.portfolio_manager_prompts.insert(pending.seq);
+                }
                 rt.queued.insert(0, pending);
                 std::thread::spawn(move || {
                     // Wait with no runtime/session/sender guards. This is only a
@@ -16662,6 +17287,21 @@ impl SessionManager {
                 self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
                 continue;
             }
+            let _pm_guard = if pm_guarded {
+                match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
+                    Ok(guard)
+                }) {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        operation.withdraw();
+                        self.publish(rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let sender = operation.sender();
             let Ok(_privacy) = crate::data_privacy::delivery_scope(sender.privacy.as_ref()) else {
                 operation.withdraw();
@@ -16670,7 +17310,8 @@ impl SessionManager {
             };
             let q = pending.message;
             let delivery = Some(acp::Delivery { seq: pending.seq, privacy: sender.privacy.clone(),
-                mobile: sender.mobile.clone(), shared: sender.local_share.clone() });
+                mobile: sender.mobile.clone(), shared: sender.local_share.clone(),
+                portfolio_manager: pm_guarded });
             let actions = match &mut rt.engine {
                 Engine::Acp(a) => match delivery {
                     Some(delivery) => a.prompt_with_delivery(q.text.clone(), q.images.clone(), Some(delivery)),
@@ -16687,7 +17328,7 @@ impl SessionManager {
             // ACP may retain this local follow-up until its handshake
             // completes. It owns the next turn even before it has writes.
             let sent = !actions.is_empty() || matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session());
-            self.apply_actions(rt, actions);
+            self.apply_actions_with_delivery(rt, actions, sender.mobile.as_ref(), pm_guarded);
             if sent {
                 rt.open_turn();
                 rt.turn_started_at = Some(ActiveInstant::now());
@@ -17587,7 +18228,14 @@ impl SessionManager {
     /// The legacy writer retries a full PTY as before. V2 retries also
     /// recheck original authority and tab state before each physical Enter,
     /// releasing both locks while waiting for capacity.
+    #[cfg(all(test, unix))]
     fn submit_collaboration_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, pane: &str,
+        sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
+        self.submit_guarded_prompt(runtime, permit, None, None, pane, sequences, watched, stopped)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, expected_lent_grant: Option<(&str, &str)>, pane: &str,
         sequences: (Option<u64>, Option<u64>), watched: bool, stopped: impl Fn(&TabRuntime) -> bool) -> Result<bool> {
         let (seq, receipt_seq) = sequences;
         let started = Instant::now();
@@ -17595,13 +18243,49 @@ impl SessionManager {
         loop {
             let result = {
                 let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-                let guarded = permit.is_some_and(|permit| permit.collaboration.runtime_policy.is_v2());
                 Self::submit_composer_prompt(runtime, seq, receipt_seq, watched,
                     |rt| stopped(rt) || permit.is_some_and(|permit| Self::check_collaboration_permit(permit, rt).is_err()),
-                    || {
+                    |rt| {
+                        let effective_grant = expected_lent_grant
+                            .or_else(|| rt.lent_grant_id.as_deref().map(|gid| (rt.harness.as_str(), gid)));
+                        let has_lent_grant = effective_grant.is_some();
+                        let guarded = permit.is_some_and(|permit| permit.collaboration.runtime_policy.is_v2())
+                            || portfolio_manager.is_some()
+                            || has_lent_grant;
+                        #[cfg(not(unix))]
+                        if portfolio_manager.is_some() || has_lent_grant {
+                            bail!("Guarded Portfolio Manager or lent-grant delivery requires nonblocking PTY support.");
+                        }
+                        #[cfg(unix)]
+                        let _pm = portfolio_manager
+                            .map(|(session_id, tab_id)| {
+                                let guard = crate::store::workstreams::lock_portfolio_delivery()?;
+                                crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
+                                Ok::<_, anyhow::Error>(guard)
+                            })
+                            .transpose()?;
                         if !guarded { return self.terminals.write(pane, tui::SUBMIT); }
                         let pid = pid.context("terminal process missing")?;
-                        anyhow::ensure!(self.terminals.try_write_for_process(pane, pid, tui::SUBMIT)? == tui::SUBMIT.len(), "terminal submit incomplete");
+                        let rt_lent_grant_id = rt.lent_grant_id.as_deref();
+                        let written = self.terminals.try_write_for_process_fenced(pane, pid, tui::SUBMIT, || {
+                            #[cfg(unix)]
+                            let guard = if has_lent_grant {
+                                Some(crate::store::workstreams::lock_in_proc_delivery())
+                            } else {
+                                None
+                            };
+                            #[cfg(not(unix))]
+                            let guard: Option<()> = None;
+                            if let Some((harness, gid)) = effective_grant {
+                                anyhow::ensure!(
+                                    rt_lent_grant_id == Some(gid)
+                                        && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                                    "Temporary lent credential has expired or been revoked."
+                                );
+                            }
+                            Ok(guard)
+                        })?;
+                        anyhow::ensure!(written == tui::SUBMIT.len(), "terminal submit incomplete");
                         Ok(())
                     })
             };
@@ -17619,13 +18303,27 @@ impl SessionManager {
         }
     }
 
-    fn write_collaboration_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn write_guarded_prompt(&self, runtime: &Arc<Mutex<TabRuntime>>, permit: Option<&CollaborationPermit>, portfolio_manager: Option<(&str, &str)>, expected_lent_grant: Option<(&str, &str)>, ready: Option<&Arc<tui::Ready>>, pane: &str, bytes: &[u8]) -> Result<()> {
         // Preserve the legacy retrying writer (including flush and its stall
-        // budget). Only v2 needs to release the tab lock between attempts.
+        // budget). Collaboration v2 and guarded Portfolio Manager writes use
+        // nonblocking writes under leaf locks and release them on WouldBlock.
         {
             let _policy = permit.map(|permit| permit.collaboration.enter_admission());
-            if permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2()) {
-                return self.terminals.write(pane, bytes);
+            let (has_lent_grant, instance_valid, legacy_pid) = {
+                let rt = runtime.lock().unwrap();
+                let has_grant = expected_lent_grant.is_some() || rt.lent_grant_id.is_some();
+                let valid = matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready)));
+                let pid = if valid { self.terminals.pid(pane) } else { None };
+                (has_grant, valid, pid)
+            };
+            if portfolio_manager.is_none()
+                && !has_lent_grant
+                && permit.is_none_or(|permit| !permit.collaboration.runtime_policy.is_v2())
+            {
+                anyhow::ensure!(instance_valid, "Terminal instance changed before input");
+                let pid = legacy_pid.context("terminal process missing")?;
+                return self.terminals.write_for_process(pane, pid, bytes);
             }
         }
         let pid = self.terminals.pid(pane).context("terminal process missing")?;
@@ -17638,7 +18336,40 @@ impl SessionManager {
                 let rt = runtime.lock().unwrap();
                 if let Some(permit) = permit { Self::check_collaboration_permit(permit, &rt)?; }
                 anyhow::ensure!(matches!(&rt.engine, Engine::Cli(cli) if cli.pane_id == pane && ready.is_none_or(|ready| Arc::ptr_eq(ready, &cli.ready))), "Terminal instance changed before input");
-                self.terminals.try_write_for_process(pane, pid, &bytes[offset..])
+                let effective_grant = expected_lent_grant
+                    .or_else(|| rt.lent_grant_id.as_deref().map(|gid| (rt.harness.as_str(), gid)));
+                let has_lent_grant = effective_grant.is_some();
+                #[cfg(not(unix))]
+                if portfolio_manager.is_some() || has_lent_grant {
+                    bail!("Guarded Portfolio Manager or lent-grant delivery requires nonblocking PTY support.");
+                }
+                #[cfg(unix)]
+                let _pm = portfolio_manager
+                    .map(|(session_id, tab_id)| {
+                        let guard = crate::store::workstreams::lock_portfolio_delivery()?;
+                        crate::store::workstreams::verify_live_portfolio_manager_tab_locked(session_id, tab_id)?;
+                        Ok::<_, anyhow::Error>(guard)
+                    })
+                    .transpose()?;
+                let rt_lent_grant_id = rt.lent_grant_id.as_deref();
+                self.terminals.try_write_for_process_fenced(pane, pid, &bytes[offset..], || {
+                    #[cfg(unix)]
+                    let guard = if has_lent_grant {
+                        Some(crate::store::workstreams::lock_in_proc_delivery())
+                    } else {
+                        None
+                    };
+                    #[cfg(not(unix))]
+                    let guard: Option<()> = None;
+                    if let Some((harness, gid)) = effective_grant {
+                        anyhow::ensure!(
+                            rt_lent_grant_id == Some(gid)
+                                && crate::remote::auth_relay::is_lent_grant_active_fast(harness, gid),
+                            "Temporary lent credential has expired or been revoked."
+                        );
+                    }
+                    Ok(guard)
+                })
             };
             match attempted {
                 Ok(_) if offset == bytes.len() => return Ok(()), // guarded flush
@@ -17962,8 +18693,21 @@ impl SessionManager {
                         let binding = self.provider_binding(rt).context("ACP association missing")?;
                         anyhow::ensure!(binding.matches_child(exact_child) && self.acp_request_current(rt, original), "ACP exact request or child retired");
                         let witness = Self::collaboration_witness(rt);
+                        let pm_guarded = prompt.as_ref().is_some_and(|w| w.delivery.portfolio_manager)
+                            || matches!(original.correlation(), Correlation::Prompt { seq, .. } if rt.portfolio_manager_prompts.contains(seq));
                         let (attempt, syscall) = stream.try_chunk(&binding, original.correlation(), witness.as_ref(), |_| Ok(()),
-                            || exact_child.try_write_stdin(&bytes[..bytes.len().min(4096)]))?;
+                            || {
+                                let _pm_guard = if pm_guarded {
+                                    let guard = crate::store::workstreams::lock_portfolio_delivery()
+                                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string()))?;
+                                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)
+                                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string()))?;
+                                    Some(guard)
+                                } else {
+                                    None
+                                };
+                                exact_child.try_write_stdin(&bytes[..bytes.len().min(4096)])
+                            })?;
                         chunk = match syscall {
                             Some(Ok(n)) => { offset += n; acp::Chunk::Written(n) },
                             Some(Err(error)) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
@@ -18160,6 +18904,7 @@ impl SessionManager {
             if matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session())
                 || self.opencode_opening(&rt) { return; }
             let pending = rt.queued.remove(0);
+            let pm_guarded = rt.portfolio_manager_prompts.remove(&pending.seq);
             let original = self.with_provider_state(&rt, |state| state.queue.remove(pending.seq, &pending.message.id));
             // Restore cannot recover a required original sender. Refuse before
             // starting a process, without synthesizing a Permit from JSON/TLS.
@@ -18172,6 +18917,9 @@ impl SessionManager {
                 Some(permit) => match permit.collaboration.try_enter_admission() {
                     Some(guard) => Some(guard), None => {
                         if let Some(original) = original { self.with_provider_state(&rt, |state| state.queue.reinsert(pending.seq, pending.message.id.clone(), original)); }
+                        if pm_guarded {
+                            rt.portfolio_manager_prompts.insert(pending.seq);
+                        }
                         rt.queued.insert(0, pending);
                         drop(rt);
                         std::thread::sleep(Duration::from_millis(5));
@@ -18181,7 +18929,8 @@ impl SessionManager {
             };
             let witness = Self::collaboration_witness(&rt);
             if original.as_ref().is_some_and(|context| context.sender().check(RequiredAction::Drive, witness.as_ref()).is_err())
-                || pending.privacy.as_ref().is_some_and(|ticket| !ticket.valid()) {
+                || pending.privacy.as_ref().is_some_and(|ticket| !ticket.valid())
+                || (pm_guarded && crate::store::workstreams::verify_live_portfolio_manager_tab(&rt.session_id, &rt.tab_id).is_err()) {
                 if let Some(original) = original { original.withdraw(); }
                 self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
                 continue;
@@ -18208,8 +18957,27 @@ impl SessionManager {
                 Some(original) => match original.bind_queued(binding.clone()) { Ok(original) => original, Err(_) => continue },
                 None => self.with_provider_state(&rt, |state| state.queue.take(pending.seq, &pending.message.id, pending.privacy.clone(), binding)),
             };
+            let _pm_guard = if pm_guarded {
+                match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                    crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
+                    Ok(guard)
+                }) {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        original.withdraw();
+                        self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let sender = original.sender();
-            let delivery = acp::Delivery { seq: pending.seq, privacy: sender.privacy.clone(), mobile: sender.mobile.clone(), shared: sender.local_share.clone() };
+            let delivery = acp::Delivery { seq: pending.seq, privacy: sender.privacy.clone(), mobile: sender.mobile.clone(), shared: sender.local_share.clone(), portfolio_manager: pm_guarded };
+            if pm_guarded {
+                // Keep sequence tracked through asynchronous carried physical writes.
+                rt.portfolio_manager_prompts.insert(pending.seq);
+            }
             let result = if matches!(rt.engine, Engine::OpenCode(_)) {
                 self.send_opencode_carried(&mut rt, pending.message.text, pending.message.images, pending.seq, original.clone())
             } else {
@@ -18347,7 +19115,7 @@ while True:
         fn send(&self, seq: u64, text: String, permit: Option<Permit>) -> OperationContext {
             let context = self.operation(seq, permit);
             let mut rt = self.rt.lock().unwrap();
-            self.manager.send_acp_carried(&mut rt, text, vec![], acp::Delivery { seq, privacy: None, mobile: None, shared: None }, context.clone()).unwrap();
+            self.manager.send_acp_carried(&mut rt, text, vec![], acp::Delivery { seq, privacy: None, mobile: None, shared: None, portfolio_manager: false }, context.clone()).unwrap();
             rt.open_turn();
             context
         }
@@ -18689,7 +19457,7 @@ while True:
             Correlation::Prompt { seq:99,request:"private-local".into() });
         {
             let mut rt = rig.rt.lock().unwrap();
-            rig.manager.send_acp_carried(&mut rt, "must not write".into(), vec![], acp::Delivery { seq:99,privacy:None,mobile:None,shared:None }, context).unwrap();
+            rig.manager.send_acp_carried(&mut rt, "must not write".into(), vec![], acp::Delivery { seq:99,privacy:None,mobile:None,shared:None,portfolio_manager:false }, context).unwrap();
         }
         until(|| rig.rt.lock().unwrap().child.is_none());
         assert!(rig.requests().is_empty());
@@ -18898,11 +19666,33 @@ impl SessionManager {
                 anyhow::ensure!(original.operation_id() == context.operation_id() && binding.matches_child(child)
                     && self.opencode_request_current(rt, original, generation, &record.tag), "OpenCode exact child/generation/request retired");
                 let witness = Self::collaboration_witness(rt);
-                let (attempt, called) = reservation.try_chunk(&binding, original.correlation(), witness.as_ref(), |_| Ok(()), syscall)?;
-                result = match (attempt, called) {
-                    (Attempt::Applied, Some(_)) => WriteAdmission::Admitted,
-                    (Attempt::Deferred, None) => WriteAdmission::Deferred,
-                    _ => WriteAdmission::Refused,
+                let pm_guarded = matches!(original.correlation(), provider_authority::Correlation::Prompt { seq, .. } if rt.portfolio_manager_prompts.contains(seq));
+                let mut pm_refused = false;
+                let (attempt, called) = reservation.try_chunk(&binding, original.correlation(), witness.as_ref(), |_| Ok(()), || {
+                    let _pm_guard = if pm_guarded {
+                        match crate::store::workstreams::lock_portfolio_delivery().and_then(|guard| {
+                            crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&rt.session_id, &rt.tab_id)?;
+                            Ok(guard)
+                        }) {
+                            Ok(guard) => Some(guard),
+                            Err(err) => {
+                                pm_refused = true;
+                                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string()));
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    syscall()
+                })?;
+                result = if pm_refused {
+                    WriteAdmission::Refused
+                } else {
+                    match (attempt, called) {
+                        (Attempt::Applied, Some(_)) => WriteAdmission::Admitted,
+                        (Attempt::Deferred, None) => WriteAdmission::Deferred,
+                        _ => WriteAdmission::Refused,
+                    }
                 };
                 Ok(attempt)
             });

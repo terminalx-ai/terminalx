@@ -861,7 +861,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         .collect();
     for mut builtin in crate::mcp_server::tool_definitions() {
         let name = builtin["name"].as_str().unwrap_or_default().to_string();
-        // Omit tab-internal UI cards / swarm board tools that require an active tab context.
+        // Omit tab-internal UI cards, swarm board tools, and experimental Portfolio tools.
         if matches!(
             name.as_str(),
             "update_progress"
@@ -871,7 +871,8 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                 | "post_message"
                 | "read_board"
                 | "swarm_wait"
-        ) {
+        ) || crate::mcp_server::PORTFOLIO_TOOL_NAMES.contains(&name.as_str())
+        {
             continue;
         }
         if already.contains(&name) {
@@ -2201,7 +2202,7 @@ mod tests {
         let read_req = r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"terminalx://sessions/abc123/transcript"}}"#;
 
         // Tab-scoped mode rejects resources/list (backward compat).
-        let tab_err = handle_message_with_mode(&exec, list_req, McpExposureMode::TabScoped { session_tools: false }).unwrap();
+        let tab_err = handle_message_with_mode(&exec, list_req, McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(false) }).unwrap();
         assert_eq!(tab_err["error"]["code"], -32601);
 
         // Full mode serves resources, templates, and dynamic reads (blocking remote machines by default).

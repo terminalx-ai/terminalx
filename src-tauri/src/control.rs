@@ -21,6 +21,8 @@ use crate::store::projects::{self, Project};
 pub(crate) mod review;
 #[path = "mcp_control.rs"]
 pub(crate) mod mcp_control;
+#[path = "workstreams_control.rs"]
+pub(crate) mod workstreams_control;
 
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
@@ -1021,6 +1023,7 @@ impl ControlService {
                 let resolved = crate::store::configuration::view(project.as_ref().map(|p| p.path.as_str())).map_err(ControlError::internal)?;
                 serde_json::to_value(resolved).map_err(ControlError::internal)
             }
+            "quota.pace" => crate::quota_pace_control::handle(&self.manager, params),
             "projects.list" => {
                 let (projects, last_selected) = projects::list().map_err(ControlError::internal)?;
                 Ok(json!({"projects": projects, "lastSelected": last_selected}))
@@ -1063,6 +1066,13 @@ impl ControlService {
                 Ok(json!({ "project": project, "archivedSessions": open }))
             }
             "sessions.list" => self.sessions_list(params),
+            "sections.list" => crate::sections_control::list(),
+            "sections.manage" => crate::sections_control::manage(
+                self.sink.as_ref(),
+                params,
+                sender.agent(),
+                crate::hooks::caller_capability().as_ref(),
+            ),
             "sessions.show" => {
                 let selector = required_string(&params, "session")?;
                 let mut session = resolve_session(&selector)?;
@@ -1101,21 +1111,31 @@ impl ControlService {
             }
             "sessions.pin" | "sessions.unpin" => {
                 let session = resolve_session(&required_string(&params, "session")?)?;
-                let pinned = command == "sessions.pin";
-                if session.pinned != pinned {
-                    let patch = crate::session_ops::SessionPatch { pinned: Some(pinned), ..Default::default() };
-                    let updated = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
-                    self.sink.emit("session_updated", &updated);
-                }
+                let pinned = if command == "sessions.unpin" {
+                    false
+                } else {
+                    params.get("pinned").and_then(Value::as_bool).unwrap_or(true)
+                };
+                crate::sections_control::set_session_pinned(
+                    self.sink.as_ref(),
+                    sender.agent(),
+                    crate::hooks::caller_capability().as_ref(),
+                    &session.id,
+                    pinned,
+                )?;
                 Ok(json!({"sessionId": session.id, "pinned": pinned}))
             }
             "sessions.status" => {
                 let status = serde_json::from_value::<index::ManualStatus>(params.get("status").cloned().unwrap_or(Value::Null))
                     .map_err(|_| ControlError::invalid("Status must be backlog, in_progress, in_review, done or canceled."))?;
                 let session = resolve_session(&required_string(&params, "session")?)?;
-                let patch = crate::session_ops::SessionPatch { manual_status: Some(status), ..Default::default() };
-                let session = crate::session_ops::update_session_meta(&session.id, &patch).map_err(ControlError::internal)?;
-                self.sink.emit("session_updated", &session);
+                let session = crate::sections_control::set_session_manual_status(
+                    self.sink.as_ref(),
+                    sender.agent(),
+                    crate::hooks::caller_capability().as_ref(),
+                    &session.id,
+                    status,
+                )?;
                 Ok(json!({"sessionId": session.id, "session": session}))
             }
             // The app's own archive (#718): the windows hear of it at once.
@@ -1172,6 +1192,11 @@ impl ControlService {
             }
             "worktrees.delete" => self.worktree_delete(params, sender),
             "review.comment" | "review.comments" => self.review_comments(command, params),
+            "workstreams.report.get"
+            | "workstreams.report.publish"
+            | "workstreams.changelog.list"
+            | "workstreams.changelog.append"
+            | "workstreams.portfolioManager.set" => self.workstreams(command, params, sender),
             cmd if cmd.starts_with("mcp.") => self.mcp_tool(cmd, params, request_id),
             "issues.list" => self.issues_list(params),
             // Non-deletion operations use the owner's credentials without a
@@ -4345,7 +4370,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
         return match method {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
             "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou")),
-            "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage"
+            "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
             | "activity" | "events" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.
             _ => false,
@@ -4545,12 +4570,14 @@ struct Caller {
 const READ_ONLY_COMMANDS: &[&str] = &[
     "status",
     "config.show",
+    "quota.pace",
     "projects.list",
     "sessions.list",
     "sessions.show",
     "sessions.usage",
     "sessions.report",
     "sessions.children",
+    "sections.list",
     "tabs.list",
     "read",
     "wait",
@@ -4597,6 +4624,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "machine.worktrees.list",
     "vm.inventory",
     "vm.status",
+    "workstreams.report.get",
+    "workstreams.changelog.list",
 ];
 
 /// Whether `command` is one of the verified read-only commands: for a tool
@@ -4636,9 +4665,20 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
 
 /// The commands behind the MCP session tools (`mcp_server::SESSION_TOOLS`):
 /// only a tab in auto or bypass-permissions mode runs them.
-const SESSION_TOOL_COMMANDS: &[&str] = &["sessions.create", "send", "sessions.rename", "sessions.archive"];
+const SESSION_TOOL_COMMANDS: &[&str] = &[
+    "sessions.create",
+    "send",
+    "sessions.rename",
+    "sessions.archive",
+    "workstreams.report.publish",
+    "workstreams.changelog.append",
+    "sections.manage",
+    "sessions.status",
+    "sessions.pin",
+    "sessions.unpin",
+];
 
-fn permission_mode_rank(mode: &str) -> u8 {
+pub(crate) fn permission_mode_rank(mode: &str) -> u8 {
     match mode {
         "plan" => 0,
         "manual" => 1,
@@ -5187,6 +5227,10 @@ impl Caller {
                     | "sessions.archive"
                     | "sessions.unarchive"
                     | "sessions.create"
+                    | "sessions.pin"
+                    | "sessions.unpin"
+                    | "sessions.status"
+                    | "sections.manage"
                     | "runs.create"
                     | "runs.start"
                     | "runs.stop"
@@ -5203,6 +5247,9 @@ impl Caller {
                     | "pipelines.autoMerge"
                     | "pipelines.resolveConflicts"
                     | "pipelines.act"
+                    | "workstreams.report.publish"
+                    | "workstreams.changelog.append"
+                    | "workstreams.portfolioManager.set"
                     | "automations.create"
                     | "automations.update"
                     | "automations.setEnabled"
@@ -5224,8 +5271,11 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
-        // Check gone/unplaced peer early when Bot containment is active (or caller carries a scoped token).
-        if crate::bots::containment_active() || self.cap.is_some() {
+        let portfolio_mutation = is_portfolio_mutation(command);
+        // Check gone/unplaced peer early when Bot containment is active, caller
+        // carries a scoped token, or the command mutates Portfolio state (so
+        // unreadable/gone peers never fall through to human Portfolio authorization).
+        if crate::bots::containment_active() || self.cap.is_some() || portfolio_mutation {
             if self.gone {
                 return Err(gone());
             }
@@ -5354,6 +5404,13 @@ impl Caller {
                 }
                 Ok(())
             }
+            "workstreams.report.publish" | "workstreams.changelog.append" => {
+                self.refuse_while_paused("update workstream reports or changelog")?;
+                if self.access != crate::bots::BotAccess::Full {
+                    return Err(self.forbidden("update workstream reports or changelog without full access"));
+                }
+                Ok(())
+            }
             "permissions.deny" => Ok(()),
             "permissions.allow" => Err(self.forbidden("approve permissions: only a person's answer counts")),
             "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
@@ -5373,6 +5430,26 @@ impl Caller {
     /// their own (not the recognised desktop window, e.g. a detached helper
     /// process left behind with `setsid`, S-16).
     fn gate_unplaced(&self, command: &str, params: &Value) -> Result<(), ControlError> {
+        let portfolio_mutation = is_portfolio_mutation(command);
+        let new_portfolio_mutation = is_new_portfolio_mutation(command);
+        // Never grant the human authorization path for Portfolio mutations to an
+        // unplaced detached process without a verified controlling terminal or
+        // scoped tab capability. On Windows (where `own_terminal` is unavailable),
+        // enforce fail-closed on new Portfolio mutations while preserving existing
+        // human CLI `sessions.pin`/`unpin`/`status` behavior.
+        #[cfg(unix)]
+        let unverified_detached = portfolio_mutation && self.unplaced_without_terminal();
+        #[cfg(not(unix))]
+        let unverified_detached =
+            new_portfolio_mutation && self.placed.is_none() && self.cap.is_none() && self.peer.is_some();
+        let _ = new_portfolio_mutation;
+        if unverified_detached {
+            return Err(ControlError::new(
+                "person_required",
+                format!("`{command}` came from an unplaced process without a verified terminal or tab capability, so it is refused."),
+                Some("Run it in a terminal of your own, in TerminalX, or via a tab's scoped capability.".into()),
+            ));
+        }
         if !crate::bots::containment_active() || !self.unplaced_without_terminal() {
             return Ok(());
         }
@@ -5385,7 +5462,8 @@ impl Caller {
         }
         // Privileged surfaces are denied by default for unplaced non-window,
         // non-terminal callers whenever Bots is enabled.
-        let privileged_surface = command == "local_vm.request"
+        let privileged_surface = portfolio_mutation
+            || command == "local_vm.request"
             || (crate::local_runtime::window::supported(command) && !crate::local_runtime::window::read_only(command))
             || matches!(
                 command,
@@ -5393,6 +5471,9 @@ impl Caller {
                     | "permissions.deny"
                     | "projects.add"
                     | "projects.remove"
+                    | "sessions.pin"
+                    | "sessions.unpin"
+                    | "sessions.status"
                     | "sessions.stop"
                     | "sessions.archive"
                     | "sessions.unarchive"
@@ -5469,6 +5550,21 @@ fn gone() -> ControlError {
 const OUTWARD_SAFE_ACTIONS: &[&str] = &["stop", "refresh"];
 
 /// [`person_terminal`] for a caller: a test stands in for a person at a terminal, which CI has none of.
+fn is_new_portfolio_mutation(command: &str) -> bool {
+    matches!(
+        command,
+        "sections.manage"
+            | "workstreams.report.publish"
+            | "workstreams.changelog.append"
+            | "workstreams.portfolioManager.set"
+    )
+}
+
+fn is_portfolio_mutation(command: &str) -> bool {
+    is_new_portfolio_mutation(command)
+        || matches!(command, "sessions.pin" | "sessions.unpin" | "sessions.status")
+}
+
 #[cfg(unix)]
 fn own_terminal(pid: i32) -> bool {
     #[cfg(test)]

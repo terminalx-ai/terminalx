@@ -3194,6 +3194,9 @@ export const agent = {
   /** `files`: attachments already stored with `attachments.store` for this session (PRO-290). */
   send: (sessionId: string, tabId: string, text: string, images?: ImageInput[], confirmDelivery = false, pressedAt?: number, files?: FileRef[], promptRequestId?: string) =>
     invoke<SendOutcome>("send_message", { sessionId, tabId, text, images: images ?? null, confirmDelivery, ...(pressedAt === undefined ? {} : { pressedAt }), ...(files?.length ? { files } : {}), ...(promptRequestId === undefined ? {} : { promptRequestId }) }),
+  /** Send a briefing or pacing prompt only if the target is still the live, non-archived Portfolio Manager and Portfolio is enabled. */
+  sendToPortfolioManager: (sessionId: string, tabId: string, text: string) =>
+    invoke<SendOutcome>("send_message", { sessionId, tabId, text, images: null, confirmDelivery: false, requireLivePortfolioManager: true }),
   /** The chat drew the message `seq` it sent: its timings join the runtime's in the tab's diagnostics (#727). */
   reportTerminalView: (sessionId: string, tabId: string, report: { transitionId: string; sequence: number; elapsedMs: number; surface: "window"; stage: "requested" | "waiting_for_turn" | "starting_terminal" | "attaching" | "opened" | "cancelled" | "failed"; errorCategory: "handoff" | "start" | "attach" | null }) =>
     invoke<void>("report_terminal_view", { sessionId, tabId, report }),
@@ -4518,6 +4521,8 @@ export interface ExperimentalSettings {
   worktreeFromRemoteMain?: boolean;
   /** Show Claude and GPT usage limits reported by Antigravity. Default OFF. */
   antigravityClaudeGptLimits?: boolean;
+  /** Enable the Portfolio Control Room, compact workstream sidebar, structured workstream reports, and live quota pace engine. Default OFF. */
+  portfolio?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4582,6 +4587,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
   setAntigravityClaudeGptLimits: (antigravityClaudeGptLimits: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { antigravityClaudeGptLimits }),
+  setPortfolio: (portfolio: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { portfolio }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

@@ -71,6 +71,11 @@ pub fn set_archived(sink: &dyn EventSink, ids: &[String], archived: bool, by: By
 
 /// [`set_archived`] without telling anybody: what changed is the second half.
 fn apply(ids: &[String], archived: bool, by: By) -> Result<(Vec<SessionEntry>, HashSet<String>)> {
+    let _delivery = if archived {
+        Some(crate::store::workstreams::lock_portfolio_delivery()?)
+    } else {
+        None
+    };
     let now = index::now();
     let mut seen = HashSet::new();
     let ids: Vec<&String> = ids.iter().filter(|id| seen.insert(id.as_str())).collect();
@@ -292,6 +297,7 @@ pub fn sweep(sink: &dyn EventSink, sweep: &Sweep) -> Result<Vec<SessionEntry>> {
         return Ok(Vec::new());
     }
     let now = index::now();
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery()?;
     let mut archived = index::update(|sessions| {
         let mut out = Vec::new();
         for session in sessions.iter_mut().filter(|session| due.contains(&session.id)) {

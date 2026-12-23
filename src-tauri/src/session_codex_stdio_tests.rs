@@ -87,7 +87,7 @@ fn empty_write_retries_revalidate_mobile_and_shared_authority() {
             rt.child = Some(child.clone());
             drop(rt);
 
-            let mut authority = Authority { collaboration: None, session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile: None, shared: None, privacy: None };
+            let mut authority = Authority { collaboration: None, session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile: None, shared: None, privacy: None, portfolio_manager: false };
             let lifetime = crate::local_runtime::Lifetime::new(Duration::from_secs(60));
             let revoking = manager.clone();
             if mobile {
@@ -2463,7 +2463,7 @@ fn phase2_collaboration_v2_native_writer_rechecks_original_policy_and_mode_after
         }]})).unwrap() };
         policy.install_v2(snapshot("1", "everyone")).unwrap();
         let permit = Permit::new(policy.clone(), "guest", policy.runtime_policy.stamp_for_peer("guest", &peer), Action::Drive).for_peer(&peer);
-        let authority = Authority { collaboration: Some(permit), session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile: None, shared: None, privacy: None };
+        let authority = Authority { collaboration: Some(permit), session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile: None, shared: None, privacy: None, portfolio_manager: false };
         let runtime = rt_arc.clone();
         AFTER_EMPTY_WRITE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
             match change {
@@ -2594,7 +2594,7 @@ fn phase2_collaboration_v2_native_provider_reports_reach_actual_writer_only_with
         let policy=Arc::new(Collaboration::new()); let dir=tempfile::tempdir().unwrap();policy.runtime_policy.bind(dir.path(),1).unwrap();
         let snapshot: Snapshot=serde_json::from_value(json!({"v":2,"revision":"1","members":[{"userId":"guest","role":"driver","canApprove":false,"writeSource":"everyone"}]})).unwrap();policy.install_v2(snapshot).unwrap();
         let permit=Permit::new(policy.clone(),"guest",policy.runtime_policy.stamp("guest"),Action::Drive);
-        let authority=Authority { collaboration:Some(permit),session:"stdio-owner".into(),tab:"tab".into(),seq:Some(seq),mobile:None,shared:None,privacy:None };
+        let authority=Authority { collaboration:Some(permit),session:"stdio-owner".into(),tab:"tab".into(),seq:Some(seq),mobile:None,shared:None,privacy:None,portfolio_manager:false };
         WRITTEN.with(|written| written.set(0)); manager.write_codex_frame(&Arc::downgrade(&rt_arc),&launch,frame,Some(authority),None,None).unwrap();
         assert_eq!(WRITTEN.with(|written| written.get())>0,allowed,"raw report {report}");manager.stop("stdio-owner","tab").unwrap();
     }
@@ -2639,7 +2639,7 @@ fn phase2_collaboration_v2_native_partial_capacity_wait_rechecks_and_retires_onl
         let permit = Permit::new(policy.clone(), "guest", policy.runtime_policy.stamp_for_peer("guest", &peer), Action::Drive).for_peer(&peer);
         let phone = (change == "mobile").then(|| crate::local_runtime::mobile::ApprovalPhone::register(&manager));
         let mobile = phone.as_ref().map(|phone| phone.permit(&manager, "stdio-owner", "tab"));
-        let authority = Authority { collaboration: Some(permit), session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile, shared: None, privacy: None };
+        let authority = Authority { collaboration: Some(permit), session: "stdio-owner".into(), tab: "tab".into(), seq: Some(seq), mobile, shared: None, privacy: None, portfolio_manager: false };
         let attached_peer = peer.clone();
         let (writer, runtime, work) = (manager.clone(), rt_arc.clone(), root.clone());
         let observed = Arc::new(std::sync::atomic::AtomicBool::new(false)); let saw_wait = observed.clone();

@@ -49,7 +49,7 @@ import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { UpdateNotice } from "./UpdateNotice";
 import { checkForUpdate, startUpdateChecks } from "@/lib/updates";
-import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
+import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openPortfolio, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
 import { subscribeAgentEvents } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
@@ -138,6 +138,7 @@ const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow
 const IssuesView = lazy(() => import("@/components/issues/IssuesView").then((module) => ({ default: module.IssuesView })));
 const ProjectOverview = lazy(() => import("@/components/project/ProjectOverview").then((module) => ({ default: module.ProjectOverview })));
 const AgentDashboard = lazy(() => import("@/components/dashboard/AgentDashboard").then((module) => ({ default: module.AgentDashboard })));
+const PortfolioView = lazy(() => import("@/components/portfolio/PortfolioView"));
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
 const AutomationsView = lazy(() => import("@/components/automations/AutomationsView").then((module) => ({ default: module.AutomationsView })));
 const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
@@ -375,6 +376,7 @@ export function AppShell() {
   }, [canLeave]);
   const showIssues = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openIssues(); }, [canLeave]);
   const showAgents = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openAgents(); }, [canLeave]);
+  const showPortfolio = useCallback(() => { if (!canLeave()) return; setSettingsOpen(false); openPortfolio(); }, [canLeave]);
   // Stats & usage is a page of Settings (PRO-463): the status bar's usage menu, a session's cost, the shortcut and ⌘K open it there.
   const showStats = useCallback(() => openSettings("stats"), [openSettings]);
   useEffect(() => onStatsSettingsRequest(showStats), [showStats]);
@@ -455,6 +457,23 @@ export function AppShell() {
     return () => setGlobalNewBotModalHost(false);
   }, []);
   const botsOn = experimentalSwitches?.bots === true;
+  const portfolioOn = experimentalSwitches?.portfolio === true;
+  useEffect(() => {
+    if (!portfolioOn) return;
+    const onOpenPortfolioWorkstream = (event: Event) => {
+      const detail = (event as CustomEvent<{ sectionId?: string | null }>).detail;
+      if (!canLeave()) return;
+      setSettingsOpen(false);
+      openPortfolio(detail?.sectionId ?? null);
+    };
+    window.addEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
+    return () => window.removeEventListener("terminalx:open-portfolio-workstream", onOpenPortfolioWorkstream);
+  }, [canLeave, portfolioOn]);
+  useEffect(() => {
+    if (experimentalSwitches && !portfolioOn && store.view === "portfolio") {
+      openAgents();
+    }
+  }, [experimentalSwitches, portfolioOn, store.view]);
   const botView = botViewFor(botsOn, bots, selected, store);
   useStayOnBot(botsOn, bots, botView);
   useEffect(() => {
@@ -619,6 +638,7 @@ export function AppShell() {
                   onNewSession={newSession}
                   onOpenIssues={showIssues}
                   onOpenAgents={showAgents}
+                  onOpenPortfolio={showPortfolio}
                   onOpenAutomations={showAutomations}
                   onOpenSkills={showSkills}
                   onSearch={openPalette}
@@ -852,6 +872,7 @@ function UnselectedWorkspace({
   const view = underDialog ?? store.view;
   const editors = useEditors();
   const botsOn = useExperimentalSettings()?.bots === true;
+  const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const [useWorktree, setUseWorktree] = useState(prefs.useWorktree);
   const [issueProjectPath, setIssueProjectPath] = useState<string | null>(null);
 
@@ -911,7 +932,7 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
+              : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
                 ? ""
                 : startScreen || view === "welcome"
                   ? ""
@@ -942,6 +963,12 @@ function UnselectedWorkspace({
               <Suspense fallback={viewFallback}>
                 <AgentDashboard />
               </Suspense>
+            ) : view === "portfolio" ? (
+              portfolioOn ? (
+                <Suspense fallback={viewFallback}>
+                  <PortfolioView />
+                </Suspense>
+              ) : null
             ) : view === "bots" ? (
               // Nothing until the switch is read on: off, AppShell sends the view back to the welcome screen.
               botsOn ? <Suspense fallback={viewFallback}><BotsView /></Suspense> : null

@@ -18,6 +18,7 @@ pub mod review_comments;
 pub mod quick;
 pub mod settings;
 pub mod snippets;
+pub mod workstreams;
 pub mod environment;
 pub mod configuration;
 mod config_files;

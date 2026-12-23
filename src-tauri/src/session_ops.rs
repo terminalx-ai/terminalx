@@ -1621,6 +1621,7 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
     // conversation to other tabs. Failed persistence must leave its evidence intact.
     for session in doomed { crate::checkpoints::prune(session).map_err(err)?; }
     let ids: std::collections::HashSet<&str> = doomed.iter().map(|s| s.id.as_str()).collect();
+    let _delivery = crate::store::workstreams::lock_portfolio_delivery().map_err(err)?;
     index::update(|sessions| {
         sessions.retain(|s| !ids.contains(s.id.as_str()));
         Ok(())
@@ -1809,6 +1810,11 @@ fn automatic_title(title: &str, first_prompt: &str) -> bool {
 
 /// Apply a [`SessionPatch`] and return the updated entry.
 pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Result<SessionEntry> {
+    let _delivery = if patch.archived == Some(true) {
+        Some(crate::store::workstreams::lock_portfolio_delivery().map_err(err)?)
+    } else {
+        None
+    };
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
             s.title = title.clone();

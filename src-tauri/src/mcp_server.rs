@@ -31,7 +31,7 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
 ];
 
 /// Canonical names of the built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 35] = [
+pub const TOOL_NAMES: [&str; 39] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -43,6 +43,7 @@ pub const TOOL_NAMES: [&str; 35] = [
     "sessions_show",
     "worktrees_list",
     "issues_list",
+    "quota_pace_get",
     "automations_list",
     "automations_create",
     "manage_swarm",
@@ -67,6 +68,9 @@ pub const TOOL_NAMES: [&str; 35] = [
     "memory_search",
     "memory_write",
     "memory_delete",
+    "workstream_report_get",
+    "workstream_changelog_list",
+    "sections_list",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -74,12 +78,16 @@ pub const TOOL_NAMES: [&str; 35] = [
 /// under its own name, so the app holds it to the rules it holds
 /// `terminalx projects list` and the rest to when a tab's agent runs them.
 /// An argument that is not listed is dropped, not forwarded.
-const LISTING_TOOLS: [(&str, &str, &[&str]); 6] = [
+const LISTING_TOOLS: [(&str, &str, &[&str]); 10] = [
     ("projects_list", "projects.list", &[]),
     ("sessions_list", "sessions.list", &["project", "archived", "quick"]),
     ("sessions_show", "sessions.show", &["session"]),
     ("worktrees_list", "worktrees.list", &["project"]),
     ("issues_list", "issues.list", &["project", "provider", "assignedToMe", "team", "search"]),
+    ("quota_pace_get", "quota.pace", &["range"]),
+    ("workstream_report_get", "workstreams.report.get", &["sectionId"]),
+    ("workstream_changelog_list", "workstreams.changelog.list", &["sectionId", "kind", "limit", "before"]),
+    ("sections_list", "sections.list", &[]),
     ("automations_list", "automations.list", &["project", "includeDuties"]),
 ];
 
@@ -109,7 +117,7 @@ const AUTOMATION_CREATE_ARGS: &[&str] = &[
     "eventTrigger",
 ];
 
-/// Tools that start, prompt, rename or archive sessions. They are offered only
+/// Tools that start, prompt, rename, organize or archive sessions. They are offered only
 /// while Settings › Experimental › "Let agents start and prompt sessions" is
 /// on (`agent_session_tools_mcp`). Like the listing tools, each is one control
 /// command sent under its own name with only the arguments named here, so the
@@ -118,11 +126,16 @@ const AUTOMATION_CREATE_ARGS: &[&str] = &[
 /// runs none of them, and a run's worker cannot start or archive sessions.
 /// Left out on purpose: the permission mode, the account and the folder of a
 /// new session, who started it, and the issue pipeline's merge switches.
-const SESSION_TOOLS: [(&str, &str, &[&str]); 4] = [
+const SESSION_TOOLS: [(&str, &str, &[&str]); 9] = [
     ("sessions_create", "sessions.create", &["project", "quick", "agent", "prompt", "title", "useWorktree", "model", "effort", "issue", "provider"]),
     ("send_prompt", "send", &["target", "text"]),
     ("sessions_rename", "sessions.rename", &["session", "title"]),
     ("sessions_archive", "sessions.archive", &["sessions"]),
+    ("workstream_report_publish", "workstreams.report.publish", &["sectionId", "goal", "finishLine", "cadenceNote", "milestones"]),
+    ("workstream_changelog_append", "workstreams.changelog.append", &["sectionId", "kind", "summary", "detail"]),
+    ("sections_manage", "sections.manage", &["action", "id", "name", "emoji", "sessionIds", "sectionId", "by", "priority", "basis", "managerSessionIds", "state", "compactSidebar", "quotaShareTarget", "editId"]),
+    ("sessions_status", "sessions.status", &["session", "status"]),
+    ("sessions_pin", "sessions.pin", &["session", "pinned"]),
 ];
 
 /// What the server reads from the tab's environment: which session and tab
@@ -138,11 +151,33 @@ pub const TAB_ENV_VARS: [&str; 5] = [
 ];
 
 /// Number of session tools added when the setting is on.
-pub const SESSION_TOOL_COUNT: u32 = 4;
+pub const SESSION_TOOL_COUNT: u32 = 9;
 
-/// The tools `tools/list` offers with the session tools on or off.
+/// The tools `tools/list` offers with explicit `session_tools` and
+/// `portfolio_tools` (`experimental.portfolio`) feature flags.
+pub fn tool_count_with_flags(session_tools: bool, portfolio_tools: bool) -> u32 {
+    let base = TOOL_NAMES
+        .iter()
+        .filter(|name| portfolio_tools || !is_portfolio_tool(name))
+        .count();
+    let session = if session_tools {
+        SESSION_TOOLS
+            .iter()
+            .filter(|(name, _, _)| portfolio_tools || !is_portfolio_tool(name))
+            .count()
+    } else {
+        0
+    };
+    (base + session) as u32
+}
+
+/// The tools `tools/list` offers with the session tools on or off, respecting
+/// the current `experimental.portfolio` setting.
 pub fn tool_count(session_tools: bool) -> u32 {
-    TOOL_COUNT + if session_tools { SESSION_TOOL_COUNT } else { 0 }
+    tool_count_with_flags(
+        session_tools,
+        crate::store::settings::load_arc().experimental.portfolio,
+    )
 }
 
 /// Whether the session tools are offered: the setting is on, and the server
@@ -238,12 +273,45 @@ pub fn write_claude_mcp_config(exe: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Portfolio/workstream/quota/sidebar MCP tools gated behind `experimental.portfolio` (default OFF).
+pub const PORTFOLIO_TOOL_NAMES: [&str; 9] = [
+    "quota_pace_get",
+    "workstream_report_get",
+    "workstream_changelog_list",
+    "sections_list",
+    "workstream_report_publish",
+    "workstream_changelog_append",
+    "sections_manage",
+    "sessions_status",
+    "sessions_pin",
+];
+
+fn is_portfolio_tool(name: &str) -> bool {
+    PORTFOLIO_TOOL_NAMES.contains(&name)
+}
+
 /// Tool descriptors `tools/list` returns: the built-in tools, then the session
-/// tools when they are on.
+/// tools when they are on, respecting the current `experimental.portfolio` setting.
 pub fn offered_tools(session_tools: bool) -> Vec<Value> {
+    offered_tools_with_flags(
+        session_tools,
+        crate::store::settings::load_arc().experimental.portfolio,
+    )
+}
+
+/// Tool descriptors `tools/list` returns with explicit `session_tools` and
+/// `portfolio_tools` (`experimental.portfolio`) feature flags.
+pub fn offered_tools_with_flags(session_tools: bool, portfolio_tools: bool) -> Vec<Value> {
     let mut tools = tool_definitions();
     if session_tools {
         tools.extend(session_tool_definitions());
+    }
+    if !portfolio_tools {
+        tools.retain(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !is_portfolio_tool(name))
+        });
     }
     tools
 }
@@ -306,6 +374,112 @@ pub fn session_tool_definitions() -> Vec<Value> {
                 "required": ["sessions"],
                 "properties": {
                     "sessions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The sessions' ids, or the start of each." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_report_publish",
+            "description": "Publish or update a structured workstream report (goal, finish line, cadence note, and milestones). Requires Workstream Manager scope for that section or Portfolio Manager scope. Automatically records report_updated and milestone_done changelog entries.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["sectionId", "goal", "finishLine"],
+                "properties": {
+                    "sectionId": { "type": "string", "minLength": 1, "description": "The local section id of the workstream." },
+                    "goal": { "type": "string", "minLength": 1, "description": "Concise goal statement for the workstream." },
+                    "finishLine": { "type": "string", "minLength": 1, "description": "Concrete definition of done / finish line." },
+                    "cadenceNote": { "type": "string", "description": "Optional note on review cadence or staffing." },
+                    "milestones": {
+                        "type": "array",
+                        "description": "Structured milestones for the workstream.",
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "status"],
+                            "properties": {
+                                "id": { "type": "string", "description": "Optional stable milestone id; auto-generated when omitted." },
+                                "title": { "type": "string", "minLength": 1 },
+                                "status": { "type": "string", "enum": ["not_started", "in_progress", "done", "blocked"] },
+                                "estHoursLeft": { "type": "number", "minimum": 0 },
+                                "basis": { "type": "string", "description": "Evidence, PR, commit, or estimate basis." },
+                                "updatedAt": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_changelog_append",
+            "description": "Append a structured decision, priority change, quota rebalance, milestone, or audit entry to the workstream changelog. Requires Workstream Manager scope for the named section or Portfolio Manager scope.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind", "summary"],
+                "properties": {
+                    "sectionId": { "type": "string", "description": "Optional workstream section id (required for non-Portfolio-Manager callers)." },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["priority_change", "quota_rebalance", "milestone_done", "report_updated", "sidebar_edit", "decision"],
+                        "description": "Changelog event category."
+                    },
+                    "summary": { "type": "string", "minLength": 1, "description": "Short single-line headline for the changelog entry." },
+                    "detail": { "type": "string", "description": "Optional detailed explanation or context." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sections_manage",
+            "description": "Manage unified sidebar workstream sections (`create`, `rename`, `emoji`, `reorder`, `set_priority`, `set_managers`, `set_state`, `set_compact`, `move_sessions`, `delete`, `revert`). Role-scoped: workstream managers may curate their own section; Portfolio Manager has global scope. Every edit is undoable.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "rename", "emoji", "reorder", "set_priority", "set_managers", "set_state", "set_compact", "set_quota_share", "move_sessions", "delete", "revert"],
+                        "description": "Sidebar section action."
+                    },
+                    "id": { "type": "string", "description": "Section id for rename, emoji, reorder, set_priority, set_managers, set_state, set_compact, or delete." },
+                    "name": { "type": "string", "description": "Section name for create or rename." },
+                    "emoji": { "type": ["string", "null"], "description": "Optional emoji mark for create or emoji (null clears)." },
+                    "sessionIds": { "type": "array", "items": { "type": "string" }, "description": "Session ids for create or move_sessions." },
+                    "sectionId": { "type": ["string", "null"], "description": "Target section id for move_sessions (null ungroups back to project)." },
+                    "by": { "type": "integer", "enum": [-1, 1], "description": "Direction (-1 up, 1 down) for reorder." },
+                    "priority": { "type": ["integer", "null"], "minimum": 1, "description": "Standing priority rank (1 = highest, null clears) for set_priority." },
+                    "basis": { "type": ["string", "null"], "description": "Short rationale for set_priority." },
+                    "managerSessionIds": { "type": "array", "items": { "type": "string" }, "description": "Manager session ids for set_managers." },
+                    "state": { "type": "string", "enum": ["active", "paused", "completed", "queued"], "description": "Workstream state for set_state." },
+                    "compactSidebar": { "type": "boolean", "description": "Fold idle/done worker rows in sidebar for set_compact." },
+                    "quotaShareTarget": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Target quota share (0.0 to 1.0, or null to clear) for set_quota_share." },
+                    "editId": { "type": "string", "description": "Prior sidebar edit id for revert." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_status",
+            "description": "Set a session's manual workflow status (`backlog`, `in_progress`, `in_review`, `done`, or `canceled`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session", "status"],
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, or the start of it." },
+                    "status": { "type": "string", "enum": ["backlog", "in_progress", "in_review", "done", "canceled"], "description": "Workflow status to set." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sessions_pin",
+            "description": "Pin or unpin a TerminalX session in the sidebar.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session"],
+                "properties": {
+                    "session": { "type": "string", "description": "The session's id, or the start of it." },
+                    "pinned": { "type": "boolean", "description": "True to pin (default), false to unpin." }
                 },
                 "additionalProperties": false
             }
@@ -636,6 +810,22 @@ pub fn tool_definitions() -> Vec<Value> {
                     "search": {
                         "type": "string",
                         "description": "Only the issues that match this text."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "quota_pace_get",
+            "description": "Return the 7-day reset-aware quota pace report across providers/accounts and 100%-reconciled hourly per-workstream burn attribution. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "enum": ["6h", "24h", "7d"],
+                        "description": "Lookback range for burn pace and sparkline buckets (defaults to 6h)."
                     }
                 },
                 "additionalProperties": false
@@ -1188,6 +1378,57 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "workstream_report_get",
+            "description": "Read a single workstream report by sectionId, or all workstream reports and the designated Portfolio Manager session id when sectionId is omitted. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sectionId": {
+                        "type": "string",
+                        "description": "Optional workstream section id. Omit to read all workstream reports."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "workstream_changelog_list",
+            "description": "List structured workstream changelog entries in reverse chronological order, optionally filtered by sectionId, kind, limit, and before cursor. Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sectionId": {
+                        "type": "string",
+                        "description": "Optional workstream section id filter."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["priority_change", "quota_rebalance", "milestone_done", "report_updated", "sidebar_edit", "decision"],
+                        "description": "Optional changelog entry kind filter."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5000,
+                        "description": "Maximum number of entries to return (default 100)."
+                    },
+                    "before": {
+                        "type": "string",
+                        "description": "Optional cursor (entry id or RFC3339 timestamp) to paginate older entries."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sections_list",
+            "description": "List local sidebar sections and workstream metadata (priority, state, managers, compact mode, member sessions). Read-only.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
     ]
 }
 
@@ -1253,11 +1494,17 @@ impl ToolError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpExposureMode {
     /// Default in-tab agent server (`raccoon mcp`): strictly scoped to the
-    /// calling tab's workspace and permission mode.
-    TabScoped { session_tools: bool },
+    /// calling tab's workspace, permission mode, and experimental feature flags.
+    /// When `portfolio_tools` is `None`, reads `settings.experimental.portfolio`
+    /// live on each request so disabling Portfolio revokes tools immediately.
+    TabScoped { session_tools: bool, portfolio_tools: Option<bool> },
     /// Full TerminalX parity server for external agents (`terminalx mcp --full`
     /// or `terminalx mcp http`), governed by [`crate::mcp_policy::ExternalMcpPolicy`].
     Full(crate::mcp_policy::ExternalMcpPolicy),
+}
+
+fn effective_portfolio_tools(explicit: Option<bool>) -> bool {
+    explicit.unwrap_or_else(|| crate::store::settings::load().experimental.portfolio)
 }
 
 /// Execution backend for MCP `tools/call`. Production uses [`ControlExecutor`];
@@ -1403,7 +1650,7 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 /// Process a single JSON-RPC 2.0 message line in tab-scoped mode. Returns
 /// `None` for notifications (messages without an `id` field).
 pub fn handle_message(executor: &dyn ToolExecutor, line: &str, session_tools: bool) -> Option<Value> {
-    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools })
+    handle_message_with_mode(executor, line, McpExposureMode::TabScoped { session_tools, portfolio_tools: None })
 }
 
 /// Process a single JSON-RPC 2.0 message line with the chosen [`McpExposureMode`].
@@ -1477,7 +1724,9 @@ pub fn handle_json_value_with_mode(
         "ping" => jsonrpc_result(id, json!({})),
         "tools/list" => {
             let tools = match mode {
-                McpExposureMode::TabScoped { session_tools } => offered_tools(session_tools),
+                McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
+                    offered_tools_with_flags(session_tools, effective_portfolio_tools(portfolio_tools))
+                }
                 McpExposureMode::Full(policy) => crate::mcp_full::full_tool_definitions_for_policy(policy),
             };
             jsonrpc_result(id, json!({ "tools": tools }))
@@ -1508,7 +1757,15 @@ pub fn handle_json_value_with_mode(
                 return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name"));
             };
             match mode {
-                McpExposureMode::TabScoped { session_tools } => {
+                McpExposureMode::TabScoped { session_tools, portfolio_tools } => {
+                    let portfolio_on = effective_portfolio_tools(portfolio_tools);
+                    if is_portfolio_tool(name) && !portfolio_on {
+                        return Some(jsonrpc_error(
+                            id,
+                            -32602,
+                            format!("Tool {name} is not enabled in this tab: turn on Settings › Experimental › Portfolio & workstreams first."),
+                        ));
+                    }
                     if is_session_tool(name) && !session_tools {
                         return Some(jsonrpc_error(
                             id,
@@ -1577,7 +1834,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         reader,
         writer,
         executor,
-        McpExposureMode::TabScoped { session_tools },
+        McpExposureMode::TabScoped { session_tools, portfolio_tools: None },
     )
 }
 
@@ -1852,14 +2109,22 @@ pub fn run_mcp_cli() -> Option<i32> {
         }
         McpCliCommand::TabScopedStdio => {
             let executor = ControlExecutor::from_env();
-            // Read once: a tab's tools are settled when the tab starts its server.
+            // Session tools are settled at server startup; Portfolio tools read
+            // `experimental.portfolio` live (`None`) so turning Portfolio off
+            // revokes them immediately even for running tabs.
+            let experimental = crate::store::settings::load().experimental;
             let session_tools = session_tools_offered(
-                crate::store::settings::load().experimental.agent_session_tools_mcp,
+                experimental.agent_session_tools_mcp,
                 control_token.as_deref(),
             );
             let stdin = io::stdin();
             let stdout = io::stdout();
-            match serve_stdio(stdin.lock(), stdout.lock(), &executor, session_tools) {
+            match serve_stdio_with_mode(
+                stdin.lock(),
+                stdout.lock(),
+                &executor,
+                McpExposureMode::TabScoped { session_tools, portfolio_tools: None },
+            ) {
                 Ok(()) => Some(0),
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Some(0),
                 Err(err) => {
@@ -2004,37 +2269,46 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "sessions_show", "arguments": {"session": "0198"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "worktrees_list", "arguments": {}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "issues_list", "arguments": {"project": "terminalx", "provider": "linear"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "automations_list", "arguments": {"project": "terminalx"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "automations_create", "arguments": {"name": "PR Review", "project": "terminalx", "agent": "claude", "prompt": "Review PR"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
-            json!({"jsonrpc": "2.0", "id": 38, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "quota_pace_get", "arguments": {"range": "24h"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "automations_list", "arguments": {"project": "terminalx"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "automations_create", "arguments": {"name": "PR Review", "project": "terminalx", "agent": "claude", "prompt": "Review PR"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "manage_swarm", "arguments": {"action": "status"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"topic": "architecture"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "auth"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 38, "method": "tools/call", "params": {"name": "memory_write", "arguments": {"title": "Auth", "content": "Use JWT"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 39, "method": "tools/call", "params": {"name": "memory_delete", "arguments": {"id": "mem-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 40, "method": "tools/call", "params": {"name": "workstream_report_get", "arguments": {"sectionId": "sec-1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {"name": "workstream_changelog_list", "arguments": {"sectionId": "sec-1", "limit": 20}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "sections_list", "arguments": {}}}).to_string(),
         ]
         .join("\n")
             + "\n";
 
         let exec = RecordingExecutor::new();
         let mut out = Vec::new();
-        serve_stdio(Cursor::new(input.as_bytes()), &mut out, &exec, false).unwrap();
+        serve_stdio_with_mode(
+            Cursor::new(input.as_bytes()),
+            &mut out,
+            &exec,
+            McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(true) },
+        ).unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
@@ -2130,6 +2404,10 @@ mod tests {
             sent("issues_list", json!({"project": "api", "provider": "linear", "assignedToMe": true, "team": "T1", "search": "crash"})),
             ("issues.list".to_string(), json!({"project": "api", "provider": "linear", "assignedToMe": true, "team": "T1", "search": "crash"})),
         );
+        assert_eq!(
+            sent("quota_pace_get", json!({"range": "24h", "extra": "dropped"})),
+            ("quota.pace".to_string(), json!({"range": "24h"})),
+        );
         // What the command takes but the tool does not offer is dropped: every
         // paired machine's sessions, another worktree's, and a claimed caller.
         assert_eq!(
@@ -2138,6 +2416,7 @@ mod tests {
         );
         // Arguments that are not an object are no arguments.
         assert_eq!(sent("projects_list", json!("everything")), ("projects.list".to_string(), json!({})));
+        assert_eq!(sent("sections_list", json!({"extra": 1})), ("sections.list".to_string(), json!({})));
         assert_eq!(
             sent("automations_list", json!({"project": "api", "includeDuties": true, "extra": 1})),
             ("automations.list".to_string(), json!({"project": "api", "includeDuties": true})),
@@ -2197,25 +2476,66 @@ mod tests {
 
     #[test]
     fn the_session_tools_are_offered_and_run_only_when_turned_on() {
+        let _home = crate::store::temp_home();
         let exec = RecordingExecutor::new();
         let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let names = |on: bool| -> Vec<String> {
-            handle_message(&exec, list, on).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        // With experimental.portfolio off by default, public compatibility helpers
+        // (`tool_count`, `offered_tools`, `handle_message`) exclude Portfolio tools.
+        let default_names = |on: bool| -> Vec<String> {
+            handle_message(&exec, list, on).unwrap()["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_string())
+                .collect()
         };
-        // Off: the built-in tools and nothing else.
+        assert_eq!(default_names(false).len() as u32, tool_count(false));
+        assert_eq!(default_names(true).len() as u32, tool_count(true));
+        assert_eq!(offered_tools(false).len() as u32, tool_count(false));
+        assert_eq!(offered_tools(true).len() as u32, tool_count(true));
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(!default_names(false).iter().any(|n| n == tool), "{tool} should stay hidden while portfolio is off");
+            assert!(!default_names(true).iter().any(|n| n == tool), "{tool} should stay hidden while portfolio is off");
+        }
+
+        let names = |on: bool| -> Vec<String> {
+            handle_message_with_mode(
+                &exec,
+                list,
+                McpExposureMode::TabScoped { session_tools: on, portfolio_tools: Some(true) },
+            ).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+        };
+        // Off: the built-in tools and nothing else (with Portfolio explicitly enabled).
         assert_eq!(names(false), TOOL_NAMES.to_vec());
-        assert_eq!(names(false).len() as u32, tool_count(false));
-        assert_eq!(tool_count(false), TOOL_COUNT);
-        // On: the same built-in tools, then the four session tools.
+        assert_eq!(names(false).len() as u32, tool_count_with_flags(false, true));
+        assert_eq!(tool_count_with_flags(false, true), TOOL_COUNT);
+        // On: the same built-in tools, then all session tools.
         let on = names(true);
-        assert_eq!(on.len() as u32, tool_count(true));
-        assert_eq!(tool_count(true), TOOL_COUNT + SESSION_TOOL_COUNT);
+        assert_eq!(on.len() as u32, tool_count_with_flags(true, true));
+        assert_eq!(tool_count_with_flags(true, true), TOOL_COUNT + SESSION_TOOL_COUNT);
         assert_eq!(&on[..TOOL_COUNT as usize], &TOOL_NAMES[..]);
-        assert_eq!(&on[TOOL_COUNT as usize..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+        assert_eq!(
+            &on[TOOL_COUNT as usize..],
+            &[
+                "sessions_create",
+                "send_prompt",
+                "sessions_rename",
+                "sessions_archive",
+                "workstream_report_publish",
+                "workstream_changelog_append",
+                "sections_manage",
+                "sessions_status",
+                "sessions_pin",
+            ]
+        );
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {
-            let refused = handle_message(&exec, &call(tool, json!({})), false).unwrap();
+            let refused = handle_message_with_mode(
+                &exec,
+                &call(tool, json!({})),
+                McpExposureMode::TabScoped { session_tools: false, portfolio_tools: Some(true) },
+            ).unwrap();
             assert_eq!(refused["error"]["code"], -32602, "{tool}");
             assert!(refused["error"]["message"].as_str().unwrap().contains("Let agents start and prompt sessions"), "{tool}");
         }
@@ -2223,7 +2543,11 @@ mod tests {
 
         // On, each reaches the app.
         for (tool, _, _) in SESSION_TOOLS {
-            let ran = handle_message(&exec, &call(tool, json!({})), true).unwrap();
+            let ran = handle_message_with_mode(
+                &exec,
+                &call(tool, json!({})),
+                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(true) },
+            ).unwrap();
             assert_eq!(ran["result"]["isError"], false, "{tool}");
         }
         assert_eq!(exec.calls.lock().unwrap().len(), SESSION_TOOLS.len());
@@ -2265,6 +2589,63 @@ mod tests {
         assert_eq!(sent("send_prompt", json!({"target": "s2", "text": "go on", "tab": "t9"})), ("send".to_string(), json!({"target": "s2", "text": "go on"})));
         assert_eq!(sent("sessions_rename", json!({"session": "s2", "title": "New"})), ("sessions.rename".to_string(), json!({"session": "s2", "title": "New"})));
         assert_eq!(sent("sessions_archive", json!({"sessions": ["s2", "s3"]})), ("sessions.archive".to_string(), json!({"sessions": ["s2", "s3"]})));
+        assert_eq!(
+            sent(
+                "workstream_report_publish",
+                json!({
+                    "sectionId": "sec-1",
+                    "goal": "Ship v3",
+                    "finishLine": "Green",
+                    "cadenceNote": "Daily",
+                    "milestones": [{"title": "M1", "status": "done"}],
+                    "updatedBySessionId": "spoof"
+                })
+            ),
+            (
+                "workstreams.report.publish".to_string(),
+                json!({
+                    "sectionId": "sec-1",
+                    "goal": "Ship v3",
+                    "finishLine": "Green",
+                    "cadenceNote": "Daily",
+                    "milestones": [{"title": "M1", "status": "done"}]
+                })
+            )
+        );
+        assert_eq!(
+            sent(
+                "workstream_changelog_append",
+                json!({
+                    "sectionId": "sec-1",
+                    "kind": "decision",
+                    "summary": "Prioritize v3",
+                    "detail": "More context",
+                    "actorSessionId": "spoof",
+                    "revertEditId": "spoof"
+                })
+            ),
+            (
+                "workstreams.changelog.append".to_string(),
+                json!({
+                    "sectionId": "sec-1",
+                    "kind": "decision",
+                    "summary": "Prioritize v3",
+                    "detail": "More context"
+                })
+            )
+        );
+        assert_eq!(
+            sent("sections_manage", json!({"action": "set_priority", "id": "sec-1", "priority": 2, "basis": "P2", "rogue": true})),
+            ("sections.manage".to_string(), json!({"action": "set_priority", "id": "sec-1", "priority": 2, "basis": "P2"})),
+        );
+        assert_eq!(
+            sent("sessions_status", json!({"session": "s2", "status": "in_review"})),
+            ("sessions.status".to_string(), json!({"session": "s2", "status": "in_review"})),
+        );
+        assert_eq!(
+            sent("sessions_pin", json!({"session": "s2", "pinned": false})),
+            ("sessions.pin".to_string(), json!({"session": "s2", "pinned": false})),
+        );
     }
 
     /// Only the tab's own scoped token holds a request to the tab's permission
@@ -2477,5 +2858,50 @@ mod tests {
         assert!(props.get("machine_target").is_some());
         assert!(props.get("machineTarget").is_some());
         assert_eq!(props["project"]["type"], "string");
+    }
+
+    #[test]
+    fn portfolio_tools_stay_hidden_and_refused_until_experimental_portfolio_is_on() {
+        let exec = RecordingExecutor::new();
+        let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+
+        let off_names: Vec<String> = handle_message_with_mode(
+            &exec,
+            &list_req,
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(false) },
+        )
+        .unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(!off_names.iter().any(|n| n == tool), "hidden while off: {tool}");
+            let call_req = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": {}}}).to_string();
+            let err = handle_message_with_mode(
+                &exec,
+                &call_req,
+                McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(false) },
+            )
+            .unwrap();
+            assert_eq!(err["error"]["code"], -32602, "refused while off: {tool}");
+        }
+        assert!(exec.calls.lock().unwrap().is_empty());
+
+        let on_names: Vec<String> = handle_message_with_mode(
+            &exec,
+            &list_req,
+            McpExposureMode::TabScoped { session_tools: true, portfolio_tools: Some(true) },
+        )
+        .unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for tool in PORTFOLIO_TOOL_NAMES {
+            assert!(on_names.iter().any(|n| n == tool), "offered when on: {tool}");
+        }
     }
 }

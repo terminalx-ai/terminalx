@@ -247,7 +247,29 @@ impl SessionManager {
         let echo = ComposerEcho { queued, seq: sent.seq, ..ComposerEcho::new(crate::attachments::split_block(&sent.text).0, sent.images.len()) };
         self.await_composer_echo(rt, echo, &sent.text);
         let attachments = sent.images.iter().map(|image| image.url.clone()).collect();
-        self.type_prompt(rt_arc, &pane, sent.text, attachments, PromptDelivery { ready: Some(ready), seq: Some(sent.seq), queued, stops, ..Default::default() });
+        let portfolio_manager = rt
+            .portfolio_manager_prompts
+            .contains(&sent.seq)
+            .then(|| (rt.session_id.clone(), sent.seq));
+        let lent_grant = rt
+            .lent_grant_id
+            .clone()
+            .map(|gid| (rt.harness.clone(), gid));
+        self.type_prompt(
+            rt_arc,
+            &pane,
+            sent.text,
+            attachments,
+            PromptDelivery {
+                ready: Some(ready),
+                seq: Some(sent.seq),
+                queued,
+                stops,
+                portfolio_manager,
+                lent_grant,
+                ..Default::default()
+            },
+        );
     }
 
     /// "Resend last prompt": the last prompt the tab's agent never answered,

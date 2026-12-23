@@ -199,10 +199,12 @@ impl Accounts {
     }
 
     /// Put one request's answer in its account's place, and only there.
-    pub(super) fn finish(&mut self, job: &Job, answer: Result<Vec<UsageWindow>>, completed_at: i64) {
+    /// Returns `(account_id, account_label, windows)` when usage updated so the
+    /// caller can feed the 7-day quota pace ring buffer outside the store lock.
+    pub(super) fn finish(&mut self, job: &Job, answer: Result<Vec<UsageWindow>>, completed_at: i64) -> Option<(String, String, Vec<UsageWindow>)> {
         let Some(state) = self.state.get_mut(&(job.agent, job.id.clone())) else {
             // Removed while the request was out.
-            return;
+            return None;
         };
         state.poll.in_flight = false;
         match answer {
@@ -223,6 +225,12 @@ impl Accounts {
                 state.poll.local_failure = false;
                 state.poll.failures = 0;
                 state.poll.error = None;
+                let windows: Vec<UsageWindow> = state.windows.values().cloned().collect();
+                let label = self.listed.get(job.agent)
+                    .and_then(|list| list.iter().find(|item| item.id == job.id))
+                    .map(|item| item.label.clone())
+                    .unwrap_or_default();
+                Some((job.id.clone(), label, windows))
             }
             Err(error) => {
                 let poll = &mut state.poll;
@@ -234,6 +242,7 @@ impl Accounts {
                 poll.local_failure = error.is::<CredentialError>();
                 poll.error = Some(format!("{error:#}"));
                 log::warn!("{} usage of account {} failed: {error:#}; retry in {} s", job.agent, job.id, backoff / 1000);
+                None
             }
         }
     }

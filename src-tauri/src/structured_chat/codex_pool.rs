@@ -601,6 +601,9 @@ impl<S> CodexServerPool<S> {
 pub struct CodexParseOutput {
     pub events: Vec<StructuredEvent>,
     pub outbound_frames: Vec<Value>,
+    /// When a deferred Portfolio Manager prompt is flushed in `outbound_frames`,
+    /// the `(session_id, tab_id)` that must still be authorized before writing to the wire.
+    pub portfolio_guard_target: Option<(String, String)>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -625,6 +628,8 @@ pub struct CodexProtocolSnapshot {
     pub pending_thread_req_id: Option<u64>,
     pub pending_turn_req_ids: Vec<u64>,
     pub pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    #[serde(default)]
+    pub pending_prompt_portfolio_manager: Option<(String, String)>,
     pub awaiting_completion: bool,
     messages: Vec<(String, CodexMessage)>,
     pub pending_requests: HashMap<String, (Value, String, Value)>,
@@ -670,6 +675,7 @@ pub struct CodexProtocol {
     pending_thread_req_id: Option<u64>,
     pending_turn_req_ids: std::collections::HashSet<u64>,
     pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    pending_prompt_portfolio_manager: Option<(String, String)>,
     /// Includes a first prompt waiting for thread/start. An idle prewarm
     /// or an already completed turn must never fail when its server exits.
     awaiting_completion: bool,
@@ -705,6 +711,7 @@ impl CodexProtocol {
             pending_thread_req_id: None,
             pending_turn_req_ids: std::collections::HashSet::new(),
             pending_prompt: None,
+            pending_prompt_portfolio_manager: None,
             awaiting_completion: false,
             messages: indexmap::IndexMap::new(),
             pending_requests: HashMap::new(),
@@ -743,6 +750,7 @@ impl CodexProtocol {
             pending_thread_req_id: self.pending_thread_req_id,
             pending_turn_req_ids: self.pending_turn_req_ids.iter().copied().collect(),
             pending_prompt: self.pending_prompt.clone(),
+            pending_prompt_portfolio_manager: self.pending_prompt_portfolio_manager.clone(),
             awaiting_completion: self.awaiting_completion,
             messages: self
                 .messages
@@ -772,6 +780,7 @@ impl CodexProtocol {
             pending_thread_req_id: snap.pending_thread_req_id,
             pending_turn_req_ids: snap.pending_turn_req_ids.into_iter().collect(),
             pending_prompt: snap.pending_prompt,
+            pending_prompt_portfolio_manager: snap.pending_prompt_portfolio_manager,
             awaiting_completion: snap.awaiting_completion,
             messages: snap.messages.into_iter().collect(),
             pending_requests: snap.pending_requests,
@@ -1052,6 +1061,7 @@ impl CodexProtocol {
                 // failed with it.
                 self.pending_thread_req_id = None;
                 self.pending_prompt = None;
+                self.pending_prompt_portfolio_manager = None;
             }
             if looks_like_auth_error(&msg) {
                 out.events.push(StructuredEvent::AuthRequired {
@@ -1089,7 +1099,9 @@ impl CodexProtocol {
                             model,
                         });
                         if let Some((prompt, images)) = self.pending_prompt.take() {
+                            let guard_target = self.pending_prompt_portfolio_manager.take();
                             if let Some(frame) = self.build_turn_start_with_images(&prompt, &images) {
+                                out.portfolio_guard_target = guard_target;
                                 out.outbound_frames.push(frame);
                             }
                         }
@@ -1531,7 +1543,7 @@ fn parse_codex_usage(usage: &Value) -> Option<StructuredUsage> {
 
 struct ServerInitState {
     initialized: bool,
-    queued: Vec<Value>,
+    queued: Vec<(Value, Option<Arc<AtomicBool>>)>,
 }
 
 /// None signals unexpected EOF after the last stdout frame was dispatched.
@@ -1618,8 +1630,22 @@ impl SharedCodexServer {
                         };
                         if let Some(queued) = flushed {
                             let _ = stdin.write_json(&json!({ "method": "initialized" }));
-                            for frame in queued {
-                                let _ = stdin.write_json(&frame);
+                            for (frame, cancel_flag) in queued {
+                                if cancel_flag
+                                    .as_deref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                {
+                                    continue;
+                                }
+                                if cancel_flag.is_some() {
+                                    let _ = stdin.write_json_guarded_with_cancel(
+                                        &frame,
+                                        None,
+                                        cancel_flag,
+                                    );
+                                } else {
+                                    let _ = stdin.write_json(&frame);
+                                }
                             }
                         }
                     }
@@ -1702,7 +1728,7 @@ impl SharedCodexServer {
         let alive = Arc::new(AtomicBool::new(true));
         let init_state = Arc::new(Mutex::new(ServerInitState {
             initialized: snapshot.initialized,
-            queued: snapshot.queued,
+            queued: snapshot.queued.into_iter().map(|f| (f, None)).collect(),
         }));
         let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
         let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
@@ -1737,8 +1763,22 @@ impl SharedCodexServer {
                         };
                         if let Some(queued) = flushed {
                             let _ = stdin.write_json(&json!({ "method": "initialized" }));
-                            for frame in queued {
-                                let _ = stdin.write_json(&frame);
+                            for (frame, cancel_flag) in queued {
+                                if cancel_flag
+                                    .as_deref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                {
+                                    continue;
+                                }
+                                if cancel_flag.is_some() {
+                                    let _ = stdin.write_json_guarded_with_cancel(
+                                        &frame,
+                                        None,
+                                        cancel_flag,
+                                    );
+                                } else {
+                                    let _ = stdin.write_json(&frame);
+                                }
                             }
                         }
                     }
@@ -1803,7 +1843,16 @@ impl SharedCodexServer {
         let snapshot = CodexServerSnapshot {
             pool_key,
             initialized: st.initialized,
-            queued: st.queued.clone(),
+            queued: st
+                .queued
+                .iter()
+                .filter(|(_, flag)| {
+                    !flag
+                        .as_deref()
+                        .is_some_and(|f| f.load(Ordering::Acquire))
+                })
+                .map(|(frame, _)| frame.clone())
+                .collect(),
             next_rpc_id: self.rpc_ids.load(Ordering::Relaxed),
         };
         Ok((pipes, snapshot))
@@ -1835,17 +1884,47 @@ impl SharedCodexServer {
         Ok(())
     }
 
+    pub fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.child.stdin.set_lent_grant(grant);
+    }
+
+    pub fn send_guarded(
+        &self,
+        frame: &Value,
+        portfolio_manager_target: Option<(&str, &str)>,
+        driver_cancelled: Option<Arc<AtomicBool>>,
+    ) -> anyhow::Result<()> {
+        self.child.stdin.write_json_guarded_with_cancel(
+            frame,
+            portfolio_manager_target,
+            driver_cancelled,
+        )?;
+        Ok(())
+    }
+
     /// Send `frame` immediately if the server has finished `initialize`, or
     /// enqueue it to be flushed as soon as `initialize` completes.
     pub fn send_after_init(&self, frame: Value) -> anyhow::Result<()> {
+        self.send_after_init_cancellable(frame, None)
+    }
+
+    pub fn send_after_init_cancellable(
+        &self,
+        frame: Value,
+        driver_cancelled: Option<Arc<AtomicBool>>,
+    ) -> anyhow::Result<()> {
         {
             let mut st = self.init_state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.initialized {
-                st.queued.push(frame);
+                st.queued.push((frame, driver_cancelled));
                 return Ok(());
             }
         }
-        self.send(&frame)
+        if driver_cancelled.is_some() {
+            self.send_guarded(&frame, None, driver_cancelled)
+        } else {
+            self.send(&frame)
+        }
     }
 
     fn subscribe(&self, cb: RpcListener) -> u64 {
@@ -1884,6 +1963,9 @@ pub struct PooledCodexDriver {
     listener_id: u64,
     protocol: Arc<Mutex<CodexProtocol>>,
     closed: Arc<AtomicBool>,
+    /// Set BEFORE acquiring `protocol` in `close_internal()` so any in-flight
+    /// guarded `TimeoutStdin` write held under `protocol` cancels immediately.
+    cancel_writes: Arc<AtomicBool>,
     /// Dedicated unpooled server (used when isolated secrets or lent grants are
     /// injected so credentials never leak across tabs sharing the warm pool).
     dedicated: bool,
@@ -1950,8 +2032,10 @@ impl PooledCodexDriver {
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
         let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let cancel_writes = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let cancel_for_cb = Arc::clone(&cancel_writes);
         let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
@@ -1995,8 +2079,35 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let parsed = p.receive(frame, now_ms);
+                let mut parsed = p.receive(frame, now_ms);
                 for out_frame in parsed.outbound_frames {
+                    let is_prompt_frame = matches!(
+                        out_frame.get("method").and_then(Value::as_str),
+                        Some("turn/start" | "turn/steer")
+                    );
+                    if is_prompt_frame {
+                        let pm_target = parsed
+                            .portfolio_guard_target
+                            .as_ref()
+                            .map(|(s, t)| (s.as_str(), t.as_str()));
+                        if let Err(err) = server_for_cb.send_guarded(
+                            &out_frame,
+                            pm_target,
+                            Some(Arc::clone(&cancel_for_cb)),
+                        ) {
+                            if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
+                                p.pending_turn_req_ids.remove(&req_id);
+                            }
+                            p.awaiting_completion = false;
+                            parsed.events.push(StructuredEvent::TurnCompleted {
+                                turn_id: None,
+                                status: StructuredTurnStatus::Interrupted,
+                                final_text: Some(err.to_string()),
+                                usage: None,
+                            });
+                        }
+                        continue;
+                    }
                     let _ = server_for_cb.send(&out_frame);
                 }
                 parsed.events
@@ -2018,6 +2129,7 @@ impl PooledCodexDriver {
             listener_id,
             protocol,
             closed,
+            cancel_writes,
             dedicated,
         })
     }
@@ -2038,8 +2150,10 @@ impl PooledCodexDriver {
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
         let listener_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let cancel_writes = Arc::new(AtomicBool::new(false));
         let proto_for_cb = Arc::clone(&protocol);
         let closed_for_cb = Arc::clone(&closed);
+        let cancel_for_cb = Arc::clone(&cancel_writes);
         let slot_for_cb = Arc::clone(&listener_slot);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
@@ -2079,8 +2193,35 @@ impl PooledCodexDriver {
                     }
                     return;
                 }
-                let parsed = p.receive(frame, now_ms);
+                let mut parsed = p.receive(frame, now_ms);
                 for out_frame in parsed.outbound_frames {
+                    let is_prompt_frame = matches!(
+                        out_frame.get("method").and_then(Value::as_str),
+                        Some("turn/start" | "turn/steer")
+                    );
+                    if is_prompt_frame {
+                        let pm_target = parsed
+                            .portfolio_guard_target
+                            .as_ref()
+                            .map(|(s, t)| (s.as_str(), t.as_str()));
+                        if let Err(err) = server_for_cb.send_guarded(
+                            &out_frame,
+                            pm_target,
+                            Some(Arc::clone(&cancel_for_cb)),
+                        ) {
+                            if let Some(req_id) = out_frame.get("id").and_then(Value::as_u64) {
+                                p.pending_turn_req_ids.remove(&req_id);
+                            }
+                            p.awaiting_completion = false;
+                            parsed.events.push(StructuredEvent::TurnCompleted {
+                                turn_id: None,
+                                status: StructuredTurnStatus::Interrupted,
+                                final_text: Some(err.to_string()),
+                                usage: None,
+                            });
+                        }
+                        continue;
+                    }
                     let _ = server_for_cb.send(&out_frame);
                 }
                 parsed.events
@@ -2097,6 +2238,7 @@ impl PooledCodexDriver {
             listener_id,
             protocol,
             closed,
+            cancel_writes,
             dedicated: false,
         }
     }
@@ -2167,12 +2309,17 @@ impl PooledCodexDriver {
     }
 
     fn close_internal(&self, sync_grace: Option<Duration>) -> anyhow::Result<()> {
+        // Signal any in-flight guarded `TimeoutStdin` write BEFORE waiting on
+        // `self.protocol`, so a stalled write cancels immediately while keeping
+        // `self.closed` + `p.interrupt_on_turn_start` atomic under `protocol`.
+        self.cancel_writes.store(true, Ordering::SeqCst);
         let (interrupt_frame, keep_listener_for_early_interrupt) = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
             if self.closed.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
             p.pending_prompt = None;
+            p.pending_prompt_portfolio_manager = None;
             let interrupt = p.build_turn_interrupt();
             let keep_listener = interrupt.is_none()
                 && !self.dedicated
@@ -2202,6 +2349,75 @@ impl PooledCodexDriver {
         }
         Ok(())
     }
+
+    fn send_prompt_inner(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+        portfolio_manager_target: Option<(&str, &str)>,
+    ) -> anyhow::Result<()> {
+        if let Some((session_id, tab_id)) = portfolio_manager_target {
+            crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)?;
+        }
+        let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
+        // Pair admission with close() and exit under the protocol lock so a
+        // Stop racing with an automatic continuation can never transmit after close.
+        anyhow::ensure!(
+            !self.closed.load(Ordering::SeqCst),
+            "Codex session was closed before receiving the prompt."
+        );
+        anyhow::ensure!(
+            self.lease.server.alive.load(Ordering::SeqCst),
+            "Codex exited before receiving the prompt."
+        );
+        anyhow::ensure!(
+            p.pending_prompt.is_none(),
+            "Codex thread is still initializing a previous prompt; retry once the turn starts."
+        );
+        let owned_target =
+            portfolio_manager_target.map(|(sid, tid)| (sid.to_string(), tid.to_string()));
+        let prev_awaiting = p.awaiting_completion;
+        p.awaiting_completion = true;
+        let (frame, is_direct_prompt) = if p.pending_thread_req_id.is_some() {
+            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
+            p.pending_prompt_portfolio_manager = owned_target;
+            return Ok(());
+        } else if p.thread_id.is_some() && p.initialized {
+            let f = if p.active_turn_id.is_some() {
+                p.build_turn_steer_with_images(prompt, images)
+                    .ok_or_else(|| anyhow::anyhow!("Codex active turn id unavailable"))?
+            } else {
+                p.build_turn_start_with_images(prompt, images)
+                    .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
+            };
+            (f, true)
+        } else if p.initialized {
+            let f = p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())));
+            p.pending_prompt_portfolio_manager = owned_target;
+            (f, false)
+        } else {
+            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
+            p.pending_prompt_portfolio_manager = owned_target;
+            return Ok(());
+        };
+        if is_direct_prompt {
+            if let Err(err) = self.lease.server.send_guarded(
+                &frame,
+                portfolio_manager_target,
+                Some(Arc::clone(&self.cancel_writes)),
+            ) {
+                if let Some(req_id) = frame.get("id").and_then(Value::as_u64) {
+                    p.pending_turn_req_ids.remove(&req_id);
+                }
+                p.awaiting_completion = prev_awaiting || p.active_turn_id.is_some();
+                return Err(err);
+            }
+            return Ok(());
+        }
+        self.lease
+            .server
+            .send_after_init_cancellable(frame, Some(Arc::clone(&self.cancel_writes)))
+    }
 }
 
 impl StructuredProvider for PooledCodexDriver {
@@ -2222,36 +2438,17 @@ impl StructuredProvider for PooledCodexDriver {
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
-        let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-        // Pair admission with close() and exit under the protocol lock so a
-        // Stop racing with an automatic continuation can never transmit after close.
-        anyhow::ensure!(
-            !self.closed.load(Ordering::SeqCst),
-            "Codex session was closed before receiving the prompt."
-        );
-        anyhow::ensure!(
-            self.lease.server.alive.load(Ordering::SeqCst),
-            "Codex exited before receiving the prompt."
-        );
-        p.awaiting_completion = true;
-        let frame = if p.pending_thread_req_id.is_some() {
-            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
-            return Ok(());
-        } else if p.thread_id.is_some() && p.initialized {
-            if p.active_turn_id.is_some() {
-                p.build_turn_steer_with_images(prompt, images)
-                    .ok_or_else(|| anyhow::anyhow!("Codex active turn id unavailable"))?
-            } else {
-                p.build_turn_start_with_images(prompt, images)
-                    .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
-            }
-        } else if p.initialized {
-            p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())))
-        } else {
-            p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
-            return Ok(());
-        };
-        self.lease.server.send_after_init(frame)
+        self.send_prompt_inner(prompt, images, None)
+    }
+
+    fn send_portfolio_manager_prompt_with_images(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
+        self.send_prompt_inner(prompt, images, Some((session_id, tab_id)))
     }
 
     fn respond_request(
@@ -2281,6 +2478,14 @@ impl StructuredProvider for PooledCodexDriver {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    fn cancel_pending_writes(&self) {
+        self.cancel_writes.store(true, Ordering::SeqCst);
+    }
+
+    fn set_lent_grant(&self, grant: Option<(String, String)>) {
+        self.lease.server.set_lent_grant(grant);
     }
 
     fn close(&self) -> anyhow::Result<()> {

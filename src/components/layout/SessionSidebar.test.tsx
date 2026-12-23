@@ -622,7 +622,7 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("conversation-list")).getByRole("button", { name: /Start a chat/ })).toBeTruthy();
   });
 
-  it("keeps compact top destinations (New session, Overview, Cloud VMs, Automations, Plugins), titlebar Home/Search icons, and the icon-only footer row", async () => {
+  it("keeps compact top destinations (New session, Overview, Cloud VMs, Automations, Plugins) with experimental Portfolio off by default, titlebar Home/Search icons, and the icon-only footer row", async () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });

@@ -828,6 +828,7 @@ fn event_cost(event: &UsageEvent) -> Option<f64> {
 /// cache reads and writes are their own counts.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PricedRequest {
+    pub timestamp_ms: i64,
     pub model: Option<String>,
     pub input: u64,
     pub output: u64,
@@ -840,6 +841,7 @@ fn priced(events: Vec<UsageEvent>) -> Vec<PricedRequest> {
     events
         .into_iter()
         .map(|event| PricedRequest {
+            timestamp_ms: event.timestamp_ms,
             cost_usd: event_cost(&event),
             model: event.model,
             input: event.new_input_tokens,

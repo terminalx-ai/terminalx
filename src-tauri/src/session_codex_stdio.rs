@@ -399,7 +399,8 @@ impl SessionManager {
     /// turn, or why it never did. Nothing is replayed into a later turn.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn send_codex_stdio(&self, rt: &mut TabRuntime, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry,
-        prompt: PromptText, images: Vec<ImageRef>, wire_images: Vec<(String, String)>, receipt: Option<DeliveryReceipt>) -> Result<SendOutcome> {
+        prompt: PromptText, images: Vec<ImageRef>, wire_images: Vec<(String, String)>, receipt: Option<DeliveryReceipt>,
+        require_live_portfolio_manager: bool) -> Result<SendOutcome> {
         let tab = entry.tab(&rt.tab_id).context("tab not found")?;
         // A phone's prompt names who it is from ahead of the request itself;
         // the request alone says whether it is a command.
@@ -418,14 +419,17 @@ impl SessionManager {
                 "Codex's connection ended. Stop the session before sending again; this message was not queued.");
             if rt.queued.len() >= 32 { return Err(QueueFull.into()); }
             let tab_cwd = tab.effective_cwd(&entry.cwd).to_string();
+            rt.suppress_unarchive = require_live_portfolio_manager;
             let event = self.publish_prompt(rt, Payload::UserMessage {
                 author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline: None, queued: true, cwd: Some(tab_cwd),
             }, prompt.request_id);
+            rt.suppress_unarchive = false;
             let privacy = crate::data_privacy::remote_ticket();
-            if privacy.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || prompt.collaboration.is_some() {
+            if privacy.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || prompt.collaboration.is_some() || require_live_portfolio_manager {
                 rt.stdio_followups.authorities.insert(event.seq, Authority {
                     session: rt.session_id.clone(), tab: rt.tab_id.clone(), seq: Some(event.seq),
                     collaboration: prompt.collaboration, mobile: prompt.mobile, shared: prompt.shared_connection, privacy: privacy.clone(),
+                    portfolio_manager: require_live_portfolio_manager,
                 });
             }
             rt.queued.push(PendingMessage {
@@ -448,20 +452,24 @@ impl SessionManager {
         let events = if manual { Vec::new() } else {
             let tab_cwd = tab.effective_cwd(&entry.cwd);
             let baseline = rt.baseline_for(tab_cwd);
-            vec![self.publish_prompt(rt, Payload::UserMessage {
+            rt.suppress_unarchive = require_live_portfolio_manager;
+            let ev = self.publish_prompt(rt, Payload::UserMessage {
                 author: prompt.author, bot: prompt.bot, text: prompt.display, images, files: prompt.files, baseline, queued: true, cwd: Some(tab_cwd.to_string()),
-            }, prompt.request_id)]
+            }, prompt.request_id);
+            rt.suppress_unarchive = false;
+            vec![ev]
         };
         // Even a send just after completion is pending until Codex's RPC
         // response or turn/started acknowledges it. The send outcome below
         // describes immediate submission, not provider delivery.
         rt.stdio_followups.active = events.first().map(|event| (event.seq, false));
         // Every prompt replaces what the last one left: a desktop prompt is
-        // held to nothing, a phone's or a share's to its permits.
+        // held to nothing, a phone's, share's, or guarded Portfolio Manager's to its permits.
         let privacy = crate::data_privacy::remote_ticket();
-        rt.stdio_authority = (privacy.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || prompt.collaboration.is_some()).then(|| Authority {
+        rt.stdio_authority = (privacy.is_some() || prompt.mobile.is_some() || prompt.shared_connection.is_some() || prompt.collaboration.is_some() || require_live_portfolio_manager).then(|| Authority {
             session: rt.session_id.clone(), tab: rt.tab_id.clone(),
             seq: events.first().map(|event| event.seq), collaboration: prompt.collaboration, mobile: prompt.mobile, shared: prompt.shared_connection, privacy,
+            portfolio_manager: require_live_portfolio_manager,
         });
         // As for the PTY engine: the brief this tab was opened with, which
         // "Resend last prompt" prefers while Codex has not answered it. Only
@@ -898,9 +906,9 @@ impl SessionManager {
             {
                 let _policy = collaboration.as_ref().map(|permit| permit.collaboration.enter_admission());
                 let _admission = crate::issue_pipeline::admission::lock();
-                // A partial mobile frame still needs its original grant.
+                // A partial mobile or Portfolio Manager frame still needs its original grant.
                 // Collaboration is independently checked on every attempt.
-                let sender = sender.as_ref().filter(|sender| offset == 0 || sender.mobile.is_some());
+                let sender = sender.as_ref().filter(|sender| offset == 0 || sender.mobile.is_some() || sender.portfolio_manager);
                 let mut sharing = sender.is_some().then(|| self.sharing.lock().unwrap());
                 let mut owner_attachment = None;
                 let admitted = privacy.as_ref().map_err(|error| anyhow::anyhow!("{error}")).and_then(|_| match sender {
@@ -948,6 +956,47 @@ impl SessionManager {
                     anyhow::ensure!(Arc::ptr_eq(original, child), "Codex child changed during a partial frame; input will not be replayed");
                 }
                 anyhow::ensure!(self.host.get(&rt.key()).is_some_and(|live| Arc::ptr_eq(&live, child)), "Codex child has been replaced or exited");
+                let _pm_delivery_guard = if let Some(sender) = sender.filter(|sender| sender.portfolio_manager) {
+                    let guard = crate::store::workstreams::lock_portfolio_delivery()?;
+                    if let Err(error) = crate::store::workstreams::verify_live_portfolio_manager_tab_locked(&sender.session, &sender.tab) {
+                        drop(guard);
+                        if offset > 0 {
+                            return Err(error).context("Portfolio Manager authority changed during a partial frame");
+                        }
+                        if let Engine::CodexStdio(engine) = &mut rt.engine {
+                            engine.withdraw(&frame);
+                        }
+                        log::warn!("[{}] withdrew a Codex frame before delivery: {error:#}", rt.key());
+                        if frame.delivers_prompt() {
+                            self.withdraw_codex_prompt(&mut rt, sender.seq)?;
+                        }
+                        return Ok(());
+                    }
+                    Some(guard)
+                } else {
+                    None
+                };
+                let _grant_delivery_guard = if rt.lent_grant_id.is_some() {
+                    Some(crate::store::workstreams::lock_in_proc_delivery())
+                } else {
+                    None
+                };
+                if let Some(ref gid) = rt.lent_grant_id {
+                    if !crate::remote::auth_relay::is_lent_grant_active_fast(&rt.harness, gid) {
+                        drop(_grant_delivery_guard);
+                        drop(_pm_delivery_guard);
+                        if offset > 0 {
+                            bail!("Temporary lent credential expired or was revoked during a partial Codex frame");
+                        }
+                        if let Engine::CodexStdio(engine) = &mut rt.engine {
+                            engine.withdraw(&frame);
+                        }
+                        if frame.delivers_prompt() {
+                            self.withdraw_codex_prompt(&mut rt, sender.and_then(|s| s.seq))?;
+                        }
+                        return Ok(());
+                    }
+                }
                 // A nonblocking syscall is the only physical write under the
                 // authority locks. Reader/Stop can run between attempts, even
                 // when the child never reads or produces a full stdout pipe.
@@ -956,6 +1005,10 @@ impl SessionManager {
                 let written = tests::try_write_stdin(child, &bytes[offset..]);
                 #[cfg(not(test))]
                 let written = child.try_write_stdin(&bytes[offset..]);
+                // Release delivery fences immediately after the nonblocking syscall,
+                // before `permission_delivered()` / `index::update_tab()` or logging.
+                drop(_grant_delivery_guard);
+                drop(_pm_delivery_guard);
                 match written {
                     Ok(0) => bail!("Codex input pipe closed; delivery is uncertain and will not be replayed"),
                     Ok(written) => {
@@ -1038,6 +1091,7 @@ impl SessionManager {
                         approval.map(|permit| Authority {
                             session: rt.session_id.clone(), tab: rt.tab_id.clone(), seq: None,
                             privacy: None, collaboration: None, mobile: Some(permit.clone()), shared: None,
+                            portfolio_manager: false,
                         })
                     } else {
                         None
@@ -1428,6 +1482,7 @@ pub(super) struct Authority {
     collaboration: Option<CollaborationPermit>,
     mobile: Option<crate::local_runtime::mobile::WritePermit>,
     shared: Option<crate::local_sharing::WritePermit>,
+    portfolio_manager: bool,
 }
 
 /// What `type_prompt` asks of a share and of a phone before it types, with

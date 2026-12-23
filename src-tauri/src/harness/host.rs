@@ -111,33 +111,9 @@ impl LiveChild {
     /// returns at once; none of it fitting is `WouldBlock`, as on Unix.
     #[cfg(windows)]
     pub(crate) fn try_write_stdin(&self, bytes: &[u8]) -> std::io::Result<usize> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
         let guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         let stdin = guard.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "child stdin closed"))?;
-        let handle = stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
-        if bytes.is_empty() {
-            return Ok(0);
-        }
-        let mode = PIPE_NOWAIT;
-        // SAFETY: a live pipe handle this child owns; only the wait mode is changed.
-        if unsafe { SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // A no-wait pipe takes a write whole or not at all, and holds about
-        // 64 KiB: at most that is offered, then halves of it until a piece
-        // fits, so a long frame goes in as it would through a Unix pipe.
-        let mut size = bytes.len().min(STDIN_CHUNK);
-        loop {
-            let written = write_now(handle, &bytes[..size])?;
-            if written > 0 {
-                return Ok(written);
-            }
-            if size == 1 {
-                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "child input pipe is full"));
-            }
-            size /= 2;
-        }
+        try_write_pipe_nowait(stdin, bytes)
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -148,6 +124,49 @@ impl LiveChild {
     pub fn close_stdin(&self) {
         let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         guard.take();
+    }
+}
+
+/// Nonblocking write to a Windows child stdin pipe using `PIPE_NOWAIT`,
+/// halving chunk sizes up to `STDIN_CHUNK` and returning `WouldBlock` when full.
+#[cfg(windows)]
+pub(crate) fn try_write_pipe_nowait(stdin: &std::process::ChildStdin, bytes: &[u8]) -> std::io::Result<usize> {
+    try_write_pipe_nowait_cancellable(stdin, bytes, || false)
+}
+
+#[cfg(windows)]
+pub(crate) fn try_write_pipe_nowait_cancellable(
+    stdin: &std::process::ChildStdin,
+    bytes: &[u8],
+    is_cancelled: impl Fn() -> bool,
+) -> std::io::Result<usize> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
+    let handle = stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let mode = PIPE_NOWAIT;
+    // SAFETY: a live pipe handle the caller owns; only the wait mode is changed.
+    if unsafe { SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut size = bytes.len().min(STDIN_CHUNK);
+    loop {
+        if is_cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "child input pipe write cancelled",
+            ));
+        }
+        let written = write_now(handle, &bytes[..size])?;
+        if written > 0 {
+            return Ok(written);
+        }
+        if size == 1 {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "child input pipe is full"));
+        }
+        size /= 2;
     }
 }
 

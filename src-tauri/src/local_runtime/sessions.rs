@@ -240,6 +240,18 @@ impl Sessions {
         crate::status::usage::UsageSnapshot::from_runtime(self.quick("runtime.session.usage", json!({}))?)
     }
 
+    pub fn quota_pace(&self, range: Option<&str>) -> Result<crate::status::usage::pace::QuotaPaceSnapshot> {
+        let parsed = crate::status::usage::pace::QuotaPaceRange::parse(range)?;
+        match self.quick("runtime.session.quotaPace", json!({ "range": range })) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) if unsupported(&error) => {
+                let usage = self.usage_snapshot().unwrap_or_default();
+                Ok(crate::status::usage::pace::snapshot_from_live(&usage, parsed))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The account a new session of `harness` in `project` starts on when
     /// automatic switching moves it off `account` (#981). `None` with the
     /// setting off, the account not full, or a runtime from before it.
@@ -495,6 +507,17 @@ impl Sessions {
         if !files.is_empty() { params["files"] = json!(files); }
         if let Some(id) = prompt_request_id { params["promptRequestId"] = json!(id); }
         self.tab("send", session, tab, params)
+    }
+
+    /// Guarded send for Portfolio Manager briefings/pacing: uses a dedicated
+    /// `runtime.session.sendPortfolioManager` RPC so pre-Phase 6 runtimes fail
+    /// closed instead of silently ignoring a flag and accepting delivery.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_portfolio_manager(&self, session: &str, tab: &str, text: String, images: Vec<ImageInput>, pressed_at: Option<i64>, files: Vec<crate::events::FileRef>, prompt_request_id: Option<uuid::Uuid>) -> Result<SendOutcome> {
+        let mut params = json!({"text":text,"images":images,"pressedAt":pressed_at});
+        if !files.is_empty() { params["files"] = json!(files); }
+        if let Some(id) = prompt_request_id { params["promptRequestId"] = json!(id); }
+        self.tab("sendPortfolioManager", session, tab, params)
     }
 
     /// The window drew a sent message (`SessionManager::note_shown`).
