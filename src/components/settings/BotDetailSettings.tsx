@@ -41,6 +41,7 @@ import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { useAutomationStore } from "@/lib/automations";
 import { useBotChannels } from "@/lib/botChannels";
@@ -497,7 +498,8 @@ export function BotDetailSettings({
     const places = bot.worksIn ?? ["personal"];
     const names = places.map((place) => {
       if (place === "personal") return "Personal";
-      return knownOrgs?.find((org) => org.id === place)?.name ?? place;
+      const org = knownOrgs?.find((item) => item.id === place);
+      return org ? organizationName(org) : place;
     });
     if (names.length <= 2) return names.join(", ");
     return `${names[0]}, +${names.length - 1} more`;
@@ -1685,7 +1687,7 @@ export function BotDetailSettings({
                   <Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
                     <p className="flex items-center gap-2 text-sm font-medium text-foreground">
-                      <span className="truncate" title={org.name}>{org.name}</span>
+                      <span className="truncate" title={organizationName(org)}>{organizationName(org)}</span>
                       <span className={cn("inline-flex shrink-0 items-center gap-1 text-2xs font-normal", active ? "text-add" : "text-faint")}>
                         <span aria-hidden className={cn("size-1.5 rounded-full", active ? "bg-add" : "bg-muted-foreground/40")} />
                         {active ? "On" : "Off"}
@@ -1693,13 +1695,13 @@ export function BotDetailSettings({
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {active
-                        ? `Its agent logins and connections · cloud time billed to ${org.name}`
+                        ? `Its agent logins and connections · cloud time billed to ${organizationName(org)}`
                         : `You are a member. Turn on to let ${bot.name} take work there`}
                     </p>
                   </div>
                 </div>
                 <Switch
-                  aria-label={`Works in ${org.name}`}
+                  aria-label={`Works in ${organizationName(org)}`}
                   checked={active}
                   disabled={busy === "worksIn" || isLast(org.id)}
                   onCheckedChange={(next) => togglePlace(org.id, next)}

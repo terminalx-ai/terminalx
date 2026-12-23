@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
@@ -46,7 +47,10 @@ export function McpPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<McpDialogRequest | null>(null);
   const [busy, setBusy] = useState(false);
-  const orgName = useCallback((id: string) => (account.organizations ?? []).find((org) => org.id === id)?.name ?? "your organization", [account.organizations]);
+  const orgName = useCallback((id: string) => {
+    const org = (account.organizations ?? []).find((item) => item.id === id);
+    return org ? organizationName(org) : "your organization";
+  }, [account.organizations]);
   const manages = useCallback((id: string) => (account.organizations ?? []).some((org) => org.id === id && (org.role === "owner" || org.role === "admin")), [account.organizations]);
   const sharing = sharingOrganizations(account);
 

@@ -42,6 +42,7 @@ import {
   useCloudSidebarSections,
 } from "@/lib/cloudSidebarSections";
 import { mayStartCloudSessions } from "@/lib/multiOrg";
+import { organizationAddress } from "@/lib/organizationName";
 import { organizationName, organizationRunningCount, setOrganizationHidden, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { setPrefs, usePrefs, type CloudSidebarSection } from "@/lib/prefs";
@@ -409,10 +410,11 @@ function OrganizationSection({
     <ListSection
       id={`org:${org.id}`}
       label={name}
+      labelEnd={organizationAddress(org)}
       mark={<OrgMark name={name} avatarUrl={org.avatarUrl} />}
       note={note}
       description={usage?.card.replace(/\n/g, " · ")}
-      title={temporary ? "Shown while selected; your sidebar preference is unchanged" : org.isPersonal ? `${org.name} (personal)` : org.name}
+      title={temporary ? "Shown while selected; your sidebar preference is unchanged" : org.isPersonal ? `${org.name} (personal)` : name}
       forceOpen={temporary}
       actions={actions}
       notes={notes}

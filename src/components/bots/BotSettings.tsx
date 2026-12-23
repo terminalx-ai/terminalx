@@ -10,6 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus, type OrganizationSummary } from "@/lib/api";
 import { useBotChannels } from "@/lib/botChannels";
 import { getBotStore, updateBot, useBotStore } from "@/lib/bots";
@@ -378,11 +379,11 @@ function WorksIn({ bot, busy, onChange }: { bot: Bot; busy: boolean; onChange: (
         <ListRow
           key={org.id}
           icon={Building2}
-          name={<span title={org.name}>{org.name}</span>}
+          name={<span title={organizationName(org)}>{organizationName(org)}</span>}
           state={on(org.id) ? "On" : "Off"}
           on={on(org.id)}
-          detail={on(org.id) ? `Its agent logins and connections · cloud time billed to ${org.name}` : `You are a member. Turn on to let ${bot.name} take work there`}
-          action={placeSwitch(org.id, `Works in ${org.name}`)}
+          detail={on(org.id) ? `Its agent logins and connections · cloud time billed to ${organizationName(org)}` : `You are a member. Turn on to let ${bot.name} take work there`}
+          action={placeSwitch(org.id, `Works in ${organizationName(org)}`)}
           testId="bot-works-in-org"
         />
       ))}
@@ -706,7 +707,7 @@ function OrganizationPeople({ org, listed, onAdd }: { org: OrganizationSummary; 
   return (
     <>
       <DropdownMenuSeparator />
-      <DropdownMenuLabel>People in {org.name}</DropdownMenuLabel>
+      <DropdownMenuLabel>People in {organizationName(org)}</DropdownMenuLabel>
       {privacy.enabled ? (
         <p className="px-2 py-1.5 text-xs text-faint">Data privacy mode is on: members are not read.</p>
       ) : error ? (

@@ -3,6 +3,7 @@ import { CircleStop, Github, Handshake, Inbox, ListChecks, MessageSquare, Messag
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/lib/account";
+import { namedOrganizations } from "@/lib/organizationName";
 import { botsApi, errorMessage } from "@/lib/api";
 import { resumeBot } from "@/lib/bots";
 import { clockTime, heldEntryStatus, heldEntryText, heldLine, heldNote, keptCount, numberWord, pausedBySentence, skippedCount, usePauseHeld, usePauseHeldError, wasLine } from "@/lib/botPause";
@@ -86,10 +87,7 @@ export function BotsPaused({
   const needsError = useNeedsYouError();
   const spent = useSpentToday(bots);
   const { status: accountStatus } = useAccount();
-  const orgs = useMemo(
-    () => (accountStatus.state === "signed-in" ? (accountStatus.organizations ?? []) : []),
-    [accountStatus],
-  );
+  const orgs = useMemo(() => namedOrganizations(accountStatus), [accountStatus]);
   const team = useRef<HTMLDivElement>(null);
   const [, tick] = useState(0);
   // "18 minutes ago" moves on while the page is open.

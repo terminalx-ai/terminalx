@@ -134,6 +134,15 @@ describe("cloud organizations in the sidebar", () => {
     expect(mocks.workspaceConnection).not.toHaveBeenCalled();
   });
 
+  it("gives a section's heading and its tooltip the same name when organizations share one", () => {
+    mocks.status = { ...mocks.status, organizations: mocks.status.organizations!.map((org) => ({ ...org, name: "Demo", slug: org.id === ORG ? "demo" : "demo-2" })) } as AccountStatus;
+    mount();
+    for (const [id, name] of [[ORG, "Demo · demo"], [OTHER, "Demo · demo-2"]]) {
+      expect(within(orgSection(id)).getByRole("button", { name })).toBeTruthy();
+      expect(within(orgSection(id)).getByTitle(name)).toBeTruthy();
+    }
+  });
+
   it("keeps cloud status groups and actions isolated from local custom ordering", async () => {
     prefs.setPrefs({ sidebarLayout: "status", sidebarSort: "custom" });
     await act(async () => {

@@ -344,12 +344,18 @@ function projectsList(params: Params) {
   return { projects };
 }
 
+/** An organization's plain name, as a command's `org` takes it: the app's lists add an address to a name two share. */
+function plainOrgName(session: CloudDashboardSession): string {
+  const org = getAccount().status.organizations?.find((item) => item.id === session.orgId);
+  return !org || org.isPersonal ? session.orgName : org.name;
+}
+
 function sessionView(session: CloudDashboardSession) {
   return {
     key: session.key,
     title: session.title,
     orgId: session.orgId,
-    orgName: session.orgName,
+    orgName: plainOrgName(session),
     projectKey: session.projectKey,
     projectName: session.projectName,
     workspaceKey: cloudWorkspaceKey(session.orgId, session.workspaceId),

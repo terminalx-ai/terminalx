@@ -42,6 +42,7 @@ import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
+import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
 import { useBotChannels } from "@/lib/botChannels";
@@ -823,7 +824,7 @@ function ChatsTab({
   );
 
   const { status } = useAccount();
-  const places = botPlaces(bot, status.state === "signed-in" ? (status.organizations ?? []) : []);
+  const places = botPlaces(bot, namedOrganizations(status));
   const placeOf = (chat: SessionEntry) => {
     if (places.length < 2) return undefined;
     const key = chatPlace(chat, bot);

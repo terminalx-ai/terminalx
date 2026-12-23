@@ -387,6 +387,30 @@ describe("CloudVmsView", () => {
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
   });
 
+  it("tells organizations with the same name apart in the scope list and on a shared card", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Demo", organizationId: "org-1" },
+      organizations: [
+        { id: "org-1", name: "Demo", slug: "demo", role: "owner", cloud: { enabled: true, flags: {} } },
+        { id: "org-2", name: "Demo", slug: "demo-2", role: "member", cloud: { enabled: true, flags: {} } },
+        { id: "org-3", name: "Labs", slug: "labs", role: "member", cloud: { enabled: true, flags: {} } },
+      ],
+    } as AccountStatus;
+    const shared = makeWorkspace({ id: "ws-2", orgId: "org-2", name: "shared-staging", state: "ready", accessMode: "organization", createdBy: "user-teammate", ownerName: "Sam", sharedWith: 2, you: { role: "driver", canApprove: true } });
+    mocks.catalog.orgs = {
+      "org-2": { orgId: "org-2", workspaces: [shared], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+    };
+
+    renderView();
+
+    expect(screen.getByTestId("cloud-vm-card").textContent).toContain("Shared · Demo · demo-2");
+    fireEvent.click(screen.getByTestId("cloud-vms-org-scope"));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["All organizations", "Demo · demo", "Demo · demo-2", "Labs"]);
+    fireEvent.click(screen.getByRole("option", { name: "Demo · demo" }));
+    expect(screen.getByText("No Cloud VMs in Demo · demo")).toBeTruthy();
+  });
+
   it("shows search input when more than 3 VMs exist and filters by name or branch", () => {
     mocks.accountStatus = {
       state: "signed-in",

@@ -29,6 +29,7 @@ import { CloudShareDialog } from "@/components/cloud/CloudShareDialog";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { useAccount } from "@/lib/account";
+import { organizationName } from "@/lib/organizationName";
 import type { CloudWorkspaceListItem, OrganizationSummary } from "@/lib/api";
 import { openCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import {
@@ -283,7 +284,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
       const repo = primaryRepositoryLabel(item, catalog.createMemory) ?? "";
       const branch = item.workspace.launch?.workBranch ?? "";
       const owner = workspaceOwner(item.workspace) ?? "";
-      const orgName = orgById.get(item.workspace.orgId)?.name ?? "";
+      const org = orgById.get(item.workspace.orgId);
+      const orgName = org ? organizationName(org) : "";
       const provider = cloudProviderLabel(item.workspace.provider);
       return [item.workspace.name, workspaceLabel(item.workspace), repo, branch, owner, orgName, provider]
         .some((value) => value.toLowerCase().includes(trimmed));
@@ -405,7 +407,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                 className="h-7 max-w-44 bg-card px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
                 options={[
                   { value: "all", label: "All organizations" },
-                  ...organizations.map((org) => ({ value: org.id, label: org.name })),
+                  ...organizations.map((org) => ({ value: org.id, label: organizationName(org) })),
                 ]}
               />
             )}
@@ -470,7 +472,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
             />
           ) : scopedVms.length === 0 ? (
             <ZeroVmsEmptyState
-              orgName={selectedOrg?.name ?? null}
+              orgName={selectedOrg ? organizationName(selectedOrg) : null}
               computeReady={computeReady}
               refreshing={refreshing}
               onPrimary={handlePrimaryNewVm}
@@ -600,7 +602,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                   {filteredVms.map((item) => {
                     const key = `${item.workspace.orgId}:${item.workspace.id}`;
                     const wsSessions = sessionsByWorkspace.get(key) ?? [];
-                    const orgName = orgById.get(item.workspace.orgId)?.name ?? null;
+                    const org = orgById.get(item.workspace.orgId);
+                    const orgName = org ? organizationName(org) : null;
                     const repo = primaryRepositoryLabel(item, catalog.createMemory);
                     return (
                       <CloudVmCard

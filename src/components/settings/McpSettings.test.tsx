@@ -5,14 +5,16 @@ import type { AccountStatus } from "@/lib/api";
 import type { McpImportScan, McpListing, McpServerRow } from "@/lib/mcpServers";
 import { McpPage } from "./McpSettings";
 
-const { invoke, calls } = vi.hoisted(() => ({ invoke: vi.fn(), calls: [] as [string, unknown][] }));
+const { invoke, calls, twin } = vi.hoisted(() => ({ invoke: vi.fn(), calls: [] as [string, unknown][], twin: { on: false } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 function account() {
   return {
     status: {
       state: "signed-in",
-      organizations: [{ id: "org-p", name: "Procyon Labs", role: "owner" }],
-      phase2Readiness: { "org-p": ["organization.mcp-servers.v1"] },
+      organizations: twin.on
+        ? [{ id: "org-p", name: "Procyon Labs", slug: "procyon", role: "owner" }, { id: "org-q", name: "Procyon Labs", slug: "procyon-2", role: "owner" }]
+        : [{ id: "org-p", name: "Procyon Labs", role: "owner" }],
+      phase2Readiness: { "org-p": ["organization.mcp-servers.v1"], ...(twin.on && { "org-q": ["organization.mcp-servers.v1"] }) },
     } as unknown as AccountStatus,
   };
 }
@@ -49,6 +51,7 @@ let scan: McpImportScan;
 beforeEach(() => {
   listing = { servers: INSTALLED, callbackUrl: "http://127.0.0.1:47219/mcp/oauth/callback", problems: [] };
   scan = EMPTY_SCAN;
+  twin.on = false;
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     calls.push([command, args]);
     switch (command) {
@@ -159,6 +162,21 @@ describe("the Add MCP server form (designs 10.11, 10.12)", () => {
     fireEvent.keyDown(within(dialog).getByLabelText("Token"), { key: "Enter", metaKey: true });
     await waitFor(() => expect(saved()).toHaveLength(1));
     expect(saved()[0]).toMatchObject({ name: "github", auth: "bearer", organization: "org-p", secret: { token: "ghp_secret" } });
+  });
+
+  it("tells organizations with the same name apart when sharing", async () => {
+    twin.on = true;
+    render(<McpPage />);
+    await screen.findByText("linear");
+    fireEvent.click(screen.getByRole("tab", { name: "Recommended" }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "GitHub" })).getByRole("button", { name: "Add" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Procyon Labs · procyon-2" }));
+    expect(within(dialog).getByRole("radio", { name: "Procyon Labs · procyon" }).getAttribute("title")).toBe("Installed for everyone in Procyon Labs · procyon");
+    fireEvent.change(within(dialog).getByLabelText("Token"), { target: { value: "ghp_secret" } });
+    fireEvent.keyDown(within(dialog).getByLabelText("Token"), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(saved()).toHaveLength(1));
+    expect(saved()[0]).toMatchObject({ organization: "org-q" });
   });
 
   it("reads Custom headers one per line and refuses a malformed one", async () => {

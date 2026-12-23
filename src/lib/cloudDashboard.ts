@@ -10,6 +10,7 @@ import { cloudConnectionInfo, subscribeCloudConnections } from "@/lib/cloudConne
 import { isArchived } from "@/lib/cloudLifecycle";
 import { deriveCloudActivity } from "@/lib/cloudRowState";
 import { buildCloudSessions, liveCloudSessionList, subscribeCloudSessionLists } from "@/lib/cloudSessions";
+import { organizationName } from "@/lib/organizationName";
 import { selectCloudSession, selectCloudWorkspace } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 import { cloudProjectKey, cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
@@ -238,7 +239,7 @@ export function dashboardOrgs(status: AccountStatus): { id: string; name: string
   const live = new Set(liveCloudOrgIds(status));
   return cloudOrganizations(status)
     .filter((org) => live.has(org.id))
-    .map((org) => ({ id: org.id, name: org.isPersonal ? "Personal" : org.name }));
+    .map((org) => ({ id: org.id, name: organizationName(org) }));
 }
 
 let snapshot: CloudDashboardSession[] = [];

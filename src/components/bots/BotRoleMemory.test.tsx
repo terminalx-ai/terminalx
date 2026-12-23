@@ -18,7 +18,21 @@ const mocks = vi.hoisted(() => ({
   api: { list: vi.fn(), update: vi.fn(), roleWrite: vi.fn(), pause: vi.fn(), resume: vi.fn() },
   openPath: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  /** The signed-in account's organisations; null leaves the account as the app starts, signed out. */
+  organizations: null as { id: string; name: string; slug: string; role: string }[] | null,
 }));
+
+// Whole, not over the real module: that one loads the naming rule before this mock is in place.
+vi.mock("@/lib/account", () => {
+  const signedOut = { status: { state: "signed-out", identity: null, expiresAt: null, lastError: null }, ready: true, busy: false };
+  let signedIn: { of: unknown; account: unknown } | null = null;
+  const account = () => {
+    if (!mocks.organizations) return signedOut;
+    if (signedIn?.of !== mocks.organizations) signedIn = { of: mocks.organizations, account: { ...signedOut, status: { ...signedOut.status, state: "signed-in", organizations: mocks.organizations } } };
+    return signedIn!.account;
+  };
+  return { useAccount: account, getAccount: account, subscribeAccount: () => () => {}, refreshAccount: vi.fn(async () => undefined), refreshAccountRoles: vi.fn(async () => undefined), noteListedOrgRole: vi.fn() };
+});
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -399,6 +413,21 @@ describe("Role and memory (PRO-470)", () => {
     expect(placeLabel("org_1", "Atlas", names)).toBe("Stays in Kestrel Studio");
     expect(placeLabel("org_2", "Atlas", names)).toBe("Stays in org_2");
     expect(placeLabel("personal", "Atlas")).toBe("Stays in Personal");
+  });
+
+  it("tells the notes of organisations with the same name apart", async () => {
+    mocks.organizations = [{ id: "org-1", name: "Demo", slug: "demo", role: "member" }, { id: "org-2", name: "Demo", slug: "demo-2", role: "member" }];
+    try {
+      const atWork = bot("atlas-id", "Atlas", { worksIn: ["org-1", "org-2"] });
+      const shown = view();
+      shown.memory = { ...shown.memory, workingPlace: "org-1", places: [place("bot", []), place("org-1", []), place("org-2", [], { read: false, readLines: 0 })] };
+      serve(shown);
+      show([atWork], atWork);
+      expect((await screen.findByTestId("bot-memory-read")).textContent).toContain("in Demo · demo");
+      expect(screen.getAllByRole("radio", { name: /Stays in/ }).map((radio) => /Stays in Demo · demo(-2)?/.exec(radio.textContent ?? "")?.[0])).toEqual(["Stays in Demo · demo", "Stays in Demo · demo-2"]);
+    } finally {
+      mocks.organizations = null;
+    }
   });
 
   it("names an organisation's notes and personal ones that are not read there", async () => {
