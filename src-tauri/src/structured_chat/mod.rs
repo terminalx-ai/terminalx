@@ -348,6 +348,16 @@ impl StructuredChatEngine {
     /// startup or queued dispatch can never terminate a newer replacement session.
     pub fn stop_session_if_instance(&self, session_id: &str, tab_id: &str, instance_id: u64) {
         let key = tab_key(session_id, tab_id);
+        let matching = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|e| e.instance_id == instance_id)
+            .cloned();
+        if let Some(entry) = &matching {
+            Self::cancel_entry_pending_writes(entry);
+        }
         let removed_entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             if map.get(&key).is_some_and(|e| e.instance_id == instance_id) {
@@ -435,6 +445,20 @@ impl StructuredChatEngine {
             {
                 lg_map.remove(&key);
             }
+        }
+        let matching = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|e| {
+                e.lent_grant
+                    .as_ref()
+                    .is_some_and(|(p, gid)| p == provider && gid == grant_id)
+            })
+            .cloned();
+        if let Some(entry) = &matching {
+            Self::cancel_entry_pending_writes(entry);
         }
         let removed_entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -2583,6 +2607,19 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    fn cancel_entry_pending_writes(entry: &StructuredSessionEntry) {
+        entry.stopped.store(true, Ordering::SeqCst);
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned();
+        if let Some(driver) = driver {
+            driver.cancel_pending_writes();
+        }
+    }
+
     /// Immediately signal any in-flight guarded stdin writes on `(session_id, tab_id)`
     /// to cancel without blocking on protocol locks. Called by Stop before publishing
     /// `TurnCompleted(Aborted)` so no stalled writer can deliver after Stop begins.
@@ -2595,23 +2632,15 @@ impl StructuredChatEngine {
             .get(&key)
             .cloned();
         if let Some(entry) = entry {
-            entry.stopped.store(true, Ordering::SeqCst);
-            let driver = entry
-                .driver
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .cloned();
-            if let Some(driver) = driver {
-                driver.cancel_pending_writes();
-            }
-            // Fence with any in-flight guarded writer currently inside its
-            // nonblocking check-and-write critical section under
-            // `lock_portfolio_delivery()`: any writer that already passed its
-            // cancellation check completes before Stop publishes `Aborted`, and
-            // any writer acquiring the lock afterward observes cancellation.
-            let _ = crate::store::workstreams::lock_portfolio_delivery();
+            Self::cancel_entry_pending_writes(&entry);
         }
+        // Unconditionally fence with any in-flight guarded writer currently
+        // inside its nonblocking check-and-write critical section under
+        // `lock_portfolio_delivery()` (even if a concurrent grant retirement
+        // already removed the entry from `self.sessions`): any writer already
+        // past its cancellation check completes before Stop publishes `Aborted`,
+        // and any writer acquiring the lock afterward observes cancellation.
+        let _ = crate::store::workstreams::lock_portfolio_delivery();
     }
 
     /// Stop and remove a structured session cleanly.

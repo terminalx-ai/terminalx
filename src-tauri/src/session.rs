@@ -4509,6 +4509,7 @@ impl SessionManager {
             .then(|| index::get(&session_id).ok().and_then(|entry| entry.tab(&tab_id).cloned())).flatten();
         let tab = moved.as_ref().unwrap_or(tab);
         let outdated = !Self::structured_work_open(&rt) && self.structured_chat.settings_outdated(&session_id, &tab_id);
+        let mut target_instance_id = self.structured_chat.current_instance_id(&session_id, &tab_id);
         let needs_start = outdated
             || !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
@@ -4641,6 +4642,7 @@ impl SessionManager {
                     return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
                 }
             }
+            target_instance_id = Some(info.instance_id);
             let provider_session_id = info.provider_session_id.or_else(|| {
                 if let Engine::StructuredStdio(state) = &rt.engine {
                     state.provider_session_id.clone()
@@ -4821,7 +4823,7 @@ impl SessionManager {
         if let Err(err) = self.structured_chat.send_prompt_with_images_for_instance_guarded(
             &session_id,
             &tab_id,
-            None,
+            target_instance_id,
             &prompt.agent,
             &prompt_images,
             require_live_portfolio_manager,
