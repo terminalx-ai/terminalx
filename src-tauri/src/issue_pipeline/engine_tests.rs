@@ -125,6 +125,12 @@ struct World {
     validation_pending: bool,
     /// Whether the base branch requires a check, reported or not. `None`: GitHub does not say.
     base_requires_checks: Option<bool>,
+    /// The Apps that check nothing here. `None`: GitHub does not say.
+    quiet_apps: Option<crate::github::QuietApps>,
+    /// How often that was asked.
+    quiet_apps_asked: usize,
+    /// What happens on GitHub while it is.
+    during_quiet_apps: Option<fn(&mut PrSnapshot)>,
     during_local: Option<LocalHook>,
     resolution_error: Option<String>,
     /// Merges TerminalX aborted: `(head, merge_head)`.
@@ -238,6 +244,9 @@ impl FakeHost {
             startup_blocker: None,
             validation_pending: false,
             base_requires_checks: None,
+            quiet_apps: None,
+            quiet_apps_asked: 0,
+            during_quiet_apps: None,
             during_local: None,
             resolution_error: None,
             aborts: Vec::new(),
@@ -667,6 +676,14 @@ impl Host for FakeHost {
         self.world().base_requires_checks.ok_or_else(|| anyhow::anyhow!("HTTP 502"))
     }
 
+    fn quiet_apps(&self, pr_url: &str, base: &str) -> Result<crate::github::QuietApps> {
+        assert!(pr_url.ends_with("/pull/7") && base == "main", "{pr_url} into {base}");
+        let mut world = self.world();
+        world.quiet_apps_asked += 1;
+        if let Some(meanwhile) = world.during_quiet_apps.take() { meanwhile(world.pr.as_mut().unwrap()); }
+        world.quiet_apps.clone().ok_or_else(|| anyhow::anyhow!("HTTP 502"))
+    }
+
     fn edit_pull_request_body(&self, _cwd: &Path, _number: u64, body: &str) -> Result<()> {
         let mut world = self.world();
         if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
@@ -837,6 +854,13 @@ impl Run {
     fn poll(&self) -> Pipeline {
         // Past the pause between looks at a parked pipeline.
         self.host.world().now += TimeDelta::minutes(6);
+        poll(&self.host);
+        self.pipeline()
+    }
+
+    /// A look at it, `minutes` after the last thing that happened.
+    fn look_after(&self, minutes: i64) -> Pipeline {
+        self.host.world().now += TimeDelta::minutes(minutes);
         poll(&self.host);
         self.pipeline()
     }
@@ -3240,6 +3264,169 @@ fn a_real_check_failure_is_not_erased_by_incident_recovery() {
     assert_eq!(failed.failed_local_checks, [C1]);
     assert_eq!(run.host.world().local_runs.len(), 1);
     assert!(run.merges().is_empty());
+}
+
+/// A suite of `app` that nothing was put in, as GitHub reports it.
+fn announced(app: &str, at: Option<DateTime<Utc>>) -> PrCheck {
+    PrCheck { silent: Some(app.into()), announced_at: at.map(|at| at.to_rfc3339()), ..check(&format!("{app} (check_suites #10)"), "queued") }
+}
+
+fn quiet(never: &[&str], on_branch_only: &[&str]) -> Option<crate::github::QuietApps> {
+    let set = |apps: &[&str]| apps.iter().map(|app| app.to_string()).collect();
+    Some(crate::github::QuietApps { never: set(never), on_branch_only: set(on_branch_only) })
+}
+
+/// Reviewed clean, with these suites on the head beside a CI that passed.
+fn reviewed_beside(suites: Vec<PrCheck>, apps: Option<crate::github::QuietApps>, change: impl FnOnce(&mut World)) -> (Run, Pipeline) {
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    {
+        let mut world = run.host.world();
+        world.quiet_apps = apps;
+        world.pr.as_mut().unwrap().validation = Some([vec![check("CI", "success")], suites].concat());
+        change(&mut world);
+    }
+    let end = run.reviewer(&reviewed(C1, "merge", "[]"));
+    (run, end)
+}
+
+fn left_out(pipeline: &Pipeline) -> Vec<&str> {
+    pipeline.events.iter().filter(|event| event.message.starts_with("Not waited for")).map(|event| event.message.as_str()).collect()
+}
+
+/// GitHub opens a suite for every App that may write checks. One that never
+/// does anything here held every merge for an hour, and then asked a person.
+#[test]
+fn an_app_that_checks_nothing_here_holds_up_no_merge_on_a_computer() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight", "another"], &[]), |_| {});
+    assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (State::Merged, 1, 1), "{:?}", end.note);
+    assert_eq!(left_out(&end), ["Not waited for: code-insight. It has not checked anything here lately."]);
+}
+
+/// Also beside one that never does; and so is what was not read.
+#[test]
+fn an_app_that_checked_something_here_lately_is_waited_for() {
+    for (suites, apps) in [
+        (vec![announced("other-ci", None)], quiet(&[], &[])),
+        (vec![announced("other-ci", None), announced("code-insight", None)], quiet(&["code-insight"], &[])),
+        (vec![announced("code-insight", None)], None),
+    ] {
+        let (run, end) = reviewed_beside(suites, apps.clone(), |_| {});
+        assert_eq!(end.state, State::Waiting, "{apps:?} {:?}", end.note);
+        assert_eq!((run.look_after(5).state, run.merges().len(), run.host.world().quiet_apps_asked), (State::Waiting, 0, 1), "asked once for a head, not at every look");
+    }
+}
+
+#[test]
+fn beside_a_check_that_is_running_or_red_no_app_is_asked_about() {
+    for (state, expected) in [("in_progress", State::Waiting), ("failure", State::NeedsYou)] {
+        let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| world.pr.as_mut().unwrap().checks = vec![check("build", state)]);
+        assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (expected, 0, 0), "{state}: {:?}", end.note);
+    }
+}
+
+/// Reviewed clean, beside a suite that `branch-ci` began so many minutes before the first look.
+fn beside_a_ci_of_the_branch(minutes_ago: Option<i64>) -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), quiet(&[], &["branch-ci"]), |world| {
+        // The review that follows takes four minutes.
+        let began = minutes_ago.map(|ago| world.now + TimeDelta::minutes(4 - ago));
+        world.pr.as_mut().unwrap().validation.as_mut().unwrap().push(announced("branch-ci", began));
+    })
+}
+
+/// It may check the branch alone, or begin on certain changes only. Counted
+/// from when GitHub opened the suite; without that, from the first look.
+#[test]
+fn an_app_that_checked_the_branch_and_no_pull_request_is_waited_for_ten_minutes() {
+    {
+        let (_run, end) = beside_a_ci_of_the_branch(Some(11));
+        assert_eq!((end.state, left_out(&end)), (State::Merged, vec!["Not waited for: branch-ci. It has checked none of the last pull requests here."]));
+    }
+    for (ago, wait) in [(Some(4), 5), (None, 9)] {
+        let (run, end) = beside_a_ci_of_the_branch(ago);
+        assert_eq!(end.state, State::Waiting, "{ago:?}");
+        assert_eq!(run.look_after(wait).state, State::Waiting, "{ago:?}");
+        assert_eq!((run.look_after(2).state, run.host.world().quiet_apps_asked), (State::Merged, 1), "{ago:?}");
+    }
+}
+
+#[test]
+fn a_check_that_begins_in_the_ninth_minute_and_fails_stops_the_merge() {
+    let (run, end) = beside_a_ci_of_the_branch(Some(0));
+    assert_eq!((end.state, run.look_after(8).state), (State::Waiting, State::Waiting));
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("ios", "failure")];
+    assert_eq!((run.look_after(4).state, run.merges().len()), (State::NeedsYou, 0));
+}
+
+#[test]
+fn a_check_that_begins_while_the_apps_are_asked_about_is_seen_before_the_merge() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| {
+        world.during_quiet_apps = Some(|pr| pr.checks = vec![check("scan", "failure")]);
+    });
+    assert_eq!((end.state, run.merges().len(), left_out(&end).len()), (State::NeedsYou, 0, 0), "{:?}", end.note);
+}
+
+#[test]
+fn which_apps_check_nothing_is_asked_again_when_it_was_not_read() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], None, |_| {});
+    assert_eq!(end.state, State::Waiting);
+    run.host.world().quiet_apps = quiet(&["code-insight"], &[]);
+    assert_eq!((run.look_after(5).state, run.host.world().quiet_apps_asked), (State::Waiting, 1), "GitHub gave no answer five minutes ago");
+    assert_eq!((run.look_after(6).state, run.host.world().quiet_apps_asked), (State::Merged, 2));
+}
+
+/// Reviewed clean, and the merge loses the race with another one, in the words
+/// `gh` passes on.
+fn lost_the_race() -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), None, |world| world.merge_answer = base_modified())
+}
+
+fn base_modified() -> Option<PinnedMerge> {
+    Some(PinnedMerge::Refused("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)".into()))
+}
+
+/// Two tickets done at the same moment: GitHub refuses the second merge, and
+/// says to try it again.
+#[test]
+fn a_merge_that_lost_the_race_with_another_is_tried_again() {
+    let (run, end) = lost_the_race();
+    assert_eq!((end.state, run.merges().len()), (State::Waiting, 1), "{:?}", end.note);
+    assert!(end.note.unwrap().contains("tried again"));
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::Merged, 2));
+}
+
+#[test]
+fn before_a_merge_is_tried_again_every_rule_is_held_against_the_pull_request_as_it_is() {
+    let (run, _) = lost_the_race();
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "failure")];
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::NeedsYou, 1));
+}
+
+/// Refused at every look: a person is asked, with GitHub's words.
+#[test]
+fn a_merge_that_goes_on_losing_the_race_is_a_persons_after_ten_minutes() {
+    let (run, _) = lost_the_race();
+    for minute in 1..=9 {
+        run.host.world().merge_answer = base_modified();
+        assert_eq!(run.look_after(1).state, State::Waiting, "after {minute} minutes");
+    }
+    run.host.world().merge_answer = base_modified();
+    let p = run.look_after(1);
+    assert!(p.state == State::NeedsYou && matches!(&p.reason, Some(StopReason::MergeRefused { message }) if message.contains("Base branch was modified")), "{:?}", p.reason);
+}
+
+#[test]
+fn only_githubs_own_words_for_a_lost_race_have_a_merge_tried_again() {
+    for (words, again) in [
+        ("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)", true),
+        ("Base branch was modified. Review and try the merge again.", true),
+        ("GraphQL: Pull request is not mergeable: Base branch was modified by a rule. (mergePullRequest)", false),
+        ("Merge commits are not allowed on this repository.", false),
+    ] {
+        let (run, end) = reviewed_beside(Vec::new(), None, |world| world.merge_answer = Some(PinnedMerge::Refused(words.into())));
+        assert_eq!(end.state, if again { State::Waiting } else { State::NeedsYou }, "{words}");
+        assert_eq!(run.look_after(1).state, if again { State::Merged } else { State::NeedsYou }, "{words}");
+    }
 }
 
 /// "Use local checks instead of optional hosted checks", from what `gh` says

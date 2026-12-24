@@ -734,6 +734,11 @@ impl Host for LocalHost {
         crate::github::base_requires_checks_in(&repository, &pr.base)
     }
 
+    fn quiet_apps(&self, pr_url: &str, base: &str) -> Result<crate::github::QuietApps> {
+        let (repository, _) = crate::github::pr_url_parts(pr_url).with_context(|| format!("{pr_url} is not a pull request on GitHub"))?;
+        crate::github::quiet_apps_in(&repository, base)
+    }
+
     fn edit_pull_request_body(&self, cwd: &Path, number: u64, body: &str) -> Result<()> {
         crate::github::edit_pr_body(cwd, number, body)
     }

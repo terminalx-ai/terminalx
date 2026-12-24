@@ -41,8 +41,8 @@ impl Github for PausedGithub {
         }
         Ok(snapshot)
     }
-    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
-        ReadersGh.apps_that_never_check(repository, branch)
+    fn quiet_apps(&self, repository: &str, branch: &str) -> Result<QuietApps> {
+        ReadersGh.quiet_apps(repository, branch)
     }
     fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
         ReadersGh.base_requires_checks(repository, branch)
