@@ -1292,6 +1292,15 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
       expect(byId("run-row-r1")).not.toBeNull();
       expect(container.textContent).not.toContain("The network was lost.");
+      // Nor does a slow one put an older state back.
+      let late: (runs: CloudOrgScheduleRun[]) => void = () => {};
+      cloudApi.listOrgScheduleRuns.mockImplementationOnce(() => new Promise<CloudOrgScheduleRun[]>((resolve) => { late = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1", { state: "completed", phase: "merged" })]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")!.textContent).toContain("Merged"));
+      await act(async () => { late([ticketRunOf("r1")]); });
+      expect(byId("run-row-r1")!.textContent).toContain("Merged");
     } finally { vi.useRealTimers(); }
   });
 

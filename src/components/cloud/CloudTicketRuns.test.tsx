@@ -344,6 +344,19 @@ describe("the tickets", () => {
     expect(document.body.textContent).not.toContain("could not be reached");
   });
 
+  it("does not let a slow look put an older state back", async () => {
+    await showTickets();
+    let late: (answer: unknown) => void = () => {};
+    mocks.detail.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    const old = { schedule: listed, runs };
+    runs = [run("r1", { state: "completed", phase: "merged" })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(await screen.findByText("Merged")).toBeTruthy();
+    await act(async () => { late(old); });
+    expect(screen.getByText("Merged")).toBeTruthy();
+  });
+
   it("reads the tickets again while some are at work, and rests once it is paused and all are over", async () => {
     listed = ticketAutomation({ state: "paused", pausedReason: "by-user", tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } });
     await showTickets();

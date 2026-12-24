@@ -615,11 +615,14 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
   }, [schedule.id, orgId, capture]);
 
   const live = detail?.runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); }) ?? false;
+  // Two looks may cross, a slow one and the next: only the newest counts, so nobody sees a ticket go back a step.
+  const looks = useRef(0);
   const readAgain = useCallback(async () => {
     const current = capture();
+    const look = ++looks.current;
     try {
       const answer = await api.cloudAutomation(schedule.id, orgId);
-      if (current()) setDetail(answer);
+      if (current() && look === looks.current) setDetail(answer);
     } catch {
       /* what was read last stays; the next look tries again */
     }

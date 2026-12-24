@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -160,6 +160,7 @@ export function AutomationDetailView({
   const [runs, setRuns] = useState<UnifiedAutomationRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState<string | null>(null);
+  const runLooks = useRef(0);
   const [actionNotice, setActionNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -203,17 +204,20 @@ export function AutomationDetailView({
 
   const loadRuns = useCallback(
     // `quiet`: nobody asked for this look, so what was read last stays on screen until there is something newer.
+    // Two looks may cross; only the newest counts, so a stopped ticket does not come back for a while.
     async (target: UnifiedAutomation, quiet = false) => {
+      const look = ++runLooks.current;
       if (!quiet) {
         setRunsLoading(true);
         setRunsError(null);
       }
       try {
         const loaded = await state.loadRunHistory(target, 50);
+        if (look !== runLooks.current) return;
         setRuns(loaded);
         setRunsError(null);
       } catch (cause: unknown) {
-        if (!quiet) setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
+        if (!quiet && look === runLooks.current) setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
       } finally {
         if (!quiet) setRunsLoading(false);
       }

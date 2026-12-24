@@ -287,8 +287,12 @@ describe("what is said", () => {
   it("lets changed tests through only after a clear yes, says what that means, and loosens nothing else", () => {
     for (const unset of [undefined, null, "true", 1]) expect(autopilotShown({ ...DEFAULT_AUTOPILOT, mergeChangedTests: unset as never }).mergeChangedTests).toBe(false);
     const [off, on] = [alwaysAPerson(false), alwaysAPerson(true)];
-    expect(on.filter((line) => !off.includes(line))).toEqual(["Fewer tests than before, a test that is skipped, a test file that is deleted or renamed, and test setup."]);
-    expect(on).toHaveLength(off.length);
+    expect(on.filter((line) => !off.includes(line))).toEqual([
+      "Fewer tests than before, a test that is skipped, a test file that is deleted or renamed, and test setup.",
+      "Something taken out of an existing test with nothing in its place.",
+      "A change to tests in a language TerminalX cannot count.",
+    ]);
+    expect(off.filter((line) => !on.includes(line))).toEqual(["Any change to an existing test, a skipped test, and test setup. New tests may be added."]);
     const { body } = verifiedMergeConfirm({ acceptLocalChecks: false, mergeChangedTests: true });
     expect(body).toMatch(/You also let it merge tickets that change existing tests\. An agent could change a test until it passes/);
     expect(body).not.toContain("So does every ticket that changes or skips an existing test");
