@@ -221,6 +221,14 @@ export function outsideMergeText(value: unknown): string {
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
+/** Beside "Merge when verified": the rule people meet most often, so it is said where that is chosen. */
+export const EXISTING_TEST_RULE = "A ticket that changes an existing test waits for you; one that only adds tests does not.";
+
+/** Whether an automation's tickets are merged without a person, by the settings as the server sent them. */
+export function mergesWhenVerified(autopilot: unknown): boolean {
+  return isObject(autopilot) && autopilot.merge === "verified";
+}
+
 /** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */
 export function repositoryRefusal(code: string, names?: string): string | null {
   if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this workspace"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;

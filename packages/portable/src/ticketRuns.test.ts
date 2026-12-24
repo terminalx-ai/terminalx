@@ -4,6 +4,7 @@ import {
   canStartTicketNow,
   canStopTicket,
   deleteTicketsWarning,
+  mergesWhenVerified,
   moneyText,
   outsideMerge,
   outsideMergeText,
@@ -166,6 +167,11 @@ describe("something nobody decided", () => {
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
   });
+});
+
+it("knows an automation that merges without a person, and takes nothing else for one", () => {
+  expect(mergesWhenVerified({ merge: "verified" })).toBe(true);
+  for (const other of [{ merge: "person" }, { merge: "queue" }, {}, null, undefined, "verified"]) expect(mergesWhenVerified(other)).toBe(false);
 });
 
 describe("what a ticket's VM does not get", () => {

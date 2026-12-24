@@ -559,6 +559,7 @@ describe("setting one up", () => {
     edit(configuration({ autopilot }));
     expect((await screen.findByTestId("branch-protection-note")).textContent).toContain("only GitHub can prevent it");
     expect(screen.getByTestId("ticket-verified-rules").textContent).toContain("Workflows that run on pull requests should have a read-only token");
+    expect(screen.getByText("It merges once verified. A ticket that changes an existing test waits for you; one that only adds tests does not.")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "I merge" }));
     expect(screen.getByTestId("branch-protection-note")).toBeTruthy();
     // Said of the saved repository, so not of another one.
