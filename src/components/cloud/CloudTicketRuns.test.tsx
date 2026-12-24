@@ -73,9 +73,9 @@ const run = (id: string, fields: Partial<CloudScheduleRun> = {}): CloudScheduleR
 
 let listed: CloudAutomationDto;
 let runs: CloudScheduleRun[];
-const openDialog = () => render(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
-const showTickets = async () => {
-  openDialog();
+const openDialog = (onClose: () => void = () => undefined) => render(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={onClose} />);
+const showTickets = async (onClose?: () => void) => {
+  openDialog(onClose);
   fireEvent.click(await screen.findByRole("button", { name: "Show tickets" }));
   return screen.findByRole("list", { name: "Tickets" });
 };
@@ -176,6 +176,23 @@ describe("an automation that tickets start", () => {
 });
 
 describe("the tickets", () => {
+  it("makes way for the workspace it opens, but not for the price of a form half filled in", async () => {
+    runs = [run("asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" })];
+    const onClose = vi.fn();
+    await showTickets(onClose);
+    fireEvent.click(screen.getByRole("button", { name: /Open and answer/ }));
+    // It opens behind this dialog: left open, nothing seems to have happened.
+    expect(mocks.openRun).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+
+    onClose.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Half filled in" } });
+    fireEvent.click(screen.getByRole("button", { name: /Open and answer/ }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId("cloud-schedules-discard-confirm")).getByRole("button", { name: "Discard & close" })).toBeTruthy();
+  });
+
   it("shows each with its phase, why it waits, its pull request, awake time and cost; what needs a person first, what is over last", async () => {
     runs = [
       run("over", { state: "completed", phase: "merged", issue: { number: 7, title: "Old one", url: "https://github.com/acme/app/issues/7" } }),
@@ -191,8 +208,8 @@ describe("the tickets", () => {
     expect(asks.textContent).toContain("Needs youVM asleep#12 Fix the build");
     expect(asks.textContent).toContain("Which port should it use?");
     expect(asks.textContent).toContain("Awake 45 min · €0.09");
-    // The next step for each phase, and that a look costs machine time where the VM sleeps.
-    expect(asks.textContent).toContain("Opening it wakes the VM, machine time counts again.");
+    // The next step for each phase. A sleeping VM is not woken by a look: the workspace opens stopped.
+    expect(asks.textContent).toContain("After opening, Start workspace wakes the VM; machine time counts again.");
     expect(list.textContent).not.toContain("Workspace ID");
     fireEvent.click(within(asks).getByRole("button", { name: /Open and answer/ }));
     expect(mocks.openRun).toHaveBeenCalledOnce();
