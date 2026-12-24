@@ -44,6 +44,9 @@ describe("running limit (saas PRO-76)", () => {
   it("says how many run of how many in the organization's chip", () => {
     expect(workspaceUsage("org-a", catalog({ used: 2, limit: 2, running: { used: 2, limit: 2 }, total: { used: 7, limit: 20 } }))).toEqual({
       used: 2,
+      // The list has two that run (one needing attention holds its slot too) and one still starting.
+      running: 2,
+      starting: 1,
       limit: 2,
       atLimit: true,
       label: "2 of 2 running",
@@ -82,10 +85,12 @@ describe("running limit (saas PRO-76)", () => {
       for (const quota of [unlimited, nulls]) {
         expect(workspaceUsage("org-a", catalog(quota))).toEqual({
           used: 3,
+          running: 2,
+          starting: 1,
           limit: null,
           atLimit: false,
           label: "3 running",
-          card: "3 cloud workspaces running\n60 workspaces in all, stopped ones included",
+          card: "3 cloud workspaces running, 1 of them still starting\n60 workspaces in all, stopped ones included",
         });
       }
     });
@@ -95,13 +100,13 @@ describe("running limit (saas PRO-76)", () => {
       expect(workspaceUsage("org-a", catalog({ used: 100, limit: 100, running: { used: 100, limit: 100 }, total: { used: 500 } }))).toMatchObject({
         atLimit: true,
         label: "100 of 100 running",
-        card: "100 of 100 cloud workspaces running. Stop one to start another.\n500 workspaces in all, stopped ones included",
+        card: "100 of 100 cloud workspaces running, 1 of them still starting. Stop one to start another.\n500 workspaces in all, stopped ones included",
       });
       // The other way about.
       expect(workspaceUsage("org-a", catalog({ used: 3, running: { used: 3 }, total: { used: 60, limit: 500 } }))).toMatchObject({
         atLimit: false,
         label: "3 running",
-        card: "3 cloud workspaces running\n60 of 500 workspaces in all, stopped ones included",
+        card: "3 cloud workspaces running, 1 of them still starting\n60 of 500 workspaces in all, stopped ones included",
       });
     });
   });

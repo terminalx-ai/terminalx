@@ -242,7 +242,10 @@ function OrganizationSection({
       data-testid="cloud-org-quota"
       data-at-limit={usage.atLimit || undefined}
     >
-      cloud · {usage.used} running
+      {/* The mark stands for "starting", as on the rows below: the words do not fit beside the row's buttons. */}
+      {usage.starting > 0
+        ? <>{usage.running} running · <ProcessingMark tone="info" decorative className="inline-flex size-3 align-[-2px]" /> {usage.starting}<span className="sr-only"> starting</span></>
+        : `cloud · ${usage.running} running`}
     </span>
   ) : cloudEnabled ? "cloud" : (
     <span data-testid="organization-no-cloud" title="Cloud workspaces are not enabled for this organization.">Cloud off</span>

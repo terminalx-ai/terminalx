@@ -390,6 +390,36 @@ describe("CloudVmsView", () => {
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
   });
 
+  it("counts a waking VM as starting in the strip and the filters alike, and says how long it has been", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as unknown as AccountStatus;
+    const resuming = (id: string, state: "suspended" | "ready") => ({
+      ...makeWorkspace({ id, name: id, state, launch: null as never }),
+      latestOperation: { id: `op-${id}`, workspaceId: id, type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: Date.now() - 252_000 } as never,
+    });
+    mocks.catalog.orgs = {
+      "org-1": { orgId: "org-1", workspaces: [makeWorkspace({ id: "ws-up" }), resuming("ws-waking", "suspended"), resuming("ws-almost", "ready"), makeWorkspace({ id: "ws-off", state: "suspended", launch: null as never })],
+        repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+    };
+    renderView();
+    const strip = screen.getByTestId("cloud-vms-status-strip").textContent;
+    expect(strip).toContain("1 running");
+    expect(strip).toContain("2 starting");
+    expect(screen.getByTestId("cloud-vms-filter-running").textContent).toBe("Running1");
+    expect(screen.getByTestId("cloud-vms-filter-starting").textContent).toBe("Starting2");
+    const shown = () => screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace")).sort();
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-running"));
+    expect(shown()).toEqual(["ws-up"]);
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-starting"));
+    expect(shown()).toEqual(["ws-almost", "ws-waking"]);
+    const pill = screen.getAllByTestId("cloud-vm-status-pill")[0];
+    expect(pill.textContent).toMatch(/^Resuming · 4m 1[23]s$/);
+    expect(pill.title).toBe("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
+  });
+
   it("tells organizations with the same name apart in the scope list and on a shared card", () => {
     mocks.accountStatus = {
       state: "signed-in",
