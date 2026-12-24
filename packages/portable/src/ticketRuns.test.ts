@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import {
+  awakeText,
+  canStartTicketNow,
+  canStopTicket,
+  moneyText,
+  plainWords,
+  ticketCapReached,
+  ticketCounts,
+  ticketCountsText,
+  ticketPhase,
+  ticketRun,
+  ticketSpend,
+  ticketSpendText,
+  ticketWhy,
+  waitingFirst,
+} from "./ticketRuns";
+
+const run = (fields: Record<string, unknown> = {}) =>
+  ticketRun({ state: "working", issue: { number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" }, phase: "working", ...fields })!;
+
+describe("a run that a ticket started", () => {
+  it("is told apart from every other run, also those of an older server", () => {
+    expect(ticketRun({ state: "completed" })).toBeNull();
+    expect(ticketRun({ state: "working", issue: null, phase: null } as never)).toBeNull();
+    expect(run().ticket).toEqual({ number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" });
+    // A phase alone is a ticket run whose ticket was not named.
+    expect(ticketRun({ state: "working", phase: "queued" } as never)).toMatchObject({ ticket: null, phase: "queued" });
+  });
+
+  it("names every phase of the contract, and only two of them ask for a person", () => {
+    const labels = ["queued", "starting", "working", "waiting-checks", "asleep", "needs-you", "ready", "merging", "merged", "ended"].map((phase) => [ticketPhase(phase).label, ticketPhase(phase).tone]);
+    expect(labels).toEqual([
+      ["Queued", "neutral"], ["Starting", "working"], ["Working", "working"], ["Waiting for checks", "neutral"], ["Asleep", "neutral"],
+      ["Needs you", "waiting"], ["Ready to merge", "waiting"], ["Merging", "working"], ["Merged", "success"], ["Ended", "neutral"],
+    ]);
+  });
+
+  it("shows a value of a newer server as its own words, in a neutral tone", () => {
+    expect(ticketPhase("rehearsing-merge")).toEqual({ label: "Rehearsing merge", tone: "neutral" });
+    // Not a value: a name every object carries.
+    expect(ticketPhase("constructor")).toEqual({ label: "Constructor", tone: "neutral" });
+    expect(ticketWhy(run({ phase: "queued", waitReason: "moonPhase" }))).toBe("Waiting: moon phase.");
+    expect(ticketWhy(run({ phase: "queued", waitReason: "toString" }))).toBe("Waiting: to string.");
+    expect(ticketWhy(run({ needs: "astrologer" }))).toBeNull();
+    expect(plainWords("cancel_requested")).toBe("Cancel requested");
+  });
+
+  it("does not break on fields of another shape", () => {
+    const odd = run({ issue: { number: "12", title: 4, url: "javascript:alert(1)" }, pr: { number: -1 }, awakeSeconds: "long", costMicros: Number.NaN, note: { text: "x" }, waitReason: 3 });
+    expect(odd).toMatchObject({ ticket: null, pr: null, awakeSeconds: null, costMicros: null, note: null, waitReason: null });
+    expect(run({ issue: { number: 1, title: "x", url: "javascript:alert(1)" } }).ticket?.url).toBeNull();
+    expect(run({ pr: { number: 2, url: "http://github.com/acme/app/pull/2" } }).pr).toEqual({ number: 2, url: null });
+  });
+});
+
+describe("why a run waits", () => {
+  it("says it for every reason of the contract", () => {
+    const why = (waitReason: string) => ticketWhy(run({ phase: "queued", waitReason }));
+    expect(why("parallel")).toContain("free place");
+    expect(why("running-limit")).toContain("organization has as many workspaces running");
+    expect(why("daily-cap")).toContain("number of tickets for 24 hours");
+    expect(why("provisioning-paused")).toContain("paused for the organization");
+    expect(why("paused")).toBe("The automation is paused.");
+    expect(why("ticket-held")).toBe("Somebody else is working on this ticket.");
+  });
+
+  it("names the cap that is reached, which the server says in the note", () => {
+    expect(ticketWhy(run({ phase: "queued", waitReason: "spend-cap", note: "The organization's monthly cap." }))).toBe("Waiting. The organization's monthly cap.");
+    expect(ticketWhy(run({ phase: "queued", waitReason: "spend-cap" }))).toBe("Waiting: a spending cap leaves no room for another VM.");
+  });
+
+  it("reads a sleeping run as normal and without computer time", () => {
+    expect(ticketWhy(run({ phase: "asleep" }))).toBe("Its VM is asleep, no machine time is counted.");
+    expect(ticketWhy(run({ phase: "asleep", needs: "checks" }))).toBe("Waiting for GitHub's checks. It goes on by itself when they finish. Its VM is asleep, no machine time is counted.");
+    expect(ticketWhy(run({ phase: "asleep", needs: "person", note: "Which port?" }))).toBe("Which port? Its VM is asleep, no machine time is counted.");
+    expect(ticketPhase("asleep").tone).toBe("neutral");
+  });
+
+  it("says that the VM of a run that needs a person sleeps, and says it of no other", () => {
+    const asks = run({ phase: "needs-you", needs: "person", note: "Which port?", awake: false });
+    expect(asks.vmAsleep).toBe(true);
+    expect(ticketPhase(asks.phase).label).toBe("Needs you");
+    expect(ticketWhy(asks)).toBe("Which port?");
+    for (const fields of [{ awake: true }, {}, { awake: "no" }]) expect(run({ phase: "needs-you", ...fields }).vmAsleep).toBe(false);
+    // Said by the phase already, or never started, or over.
+    for (const fields of [{ phase: "asleep" }, { phase: "queued" }, { phase: "ended" }, { phase: "ready", state: "completed" }]) expect(run({ awake: false, ...fields }).vmAsleep).toBe(false);
+  });
+
+  it("passes on what it asks for, and says nothing about a run at work", () => {
+    expect(ticketWhy(run({ phase: "needs-you", needs: "person", note: "Which port?" }))).toBe("Which port?");
+    expect(ticketWhy(run({ phase: "needs-you", needs: "person" }))).toBe("It waits for your answer.");
+    expect(ticketWhy(run({ phase: "ready" }))).toBe("Reviewed. The merge is yours.");
+    expect(ticketWhy(run())).toBeNull();
+  });
+});
+
+it("puts what waits for a person first and what is over last, and keeps the order otherwise", () => {
+  const runs = [
+    { state: "completed", phase: "merged" }, { state: "working", phase: "working" }, { state: "working", phase: "asleep", needs: "person" },
+    { state: "queued", phase: "queued" }, { state: "working", phase: "needs-you" }, { state: "completed" },
+  ];
+  expect(waitingFirst(runs, ticketRun).map((each) => runs.indexOf(each))).toEqual([2, 4, 1, 3, 0, 5]);
+});
+
+describe("what can be done with a run", () => {
+  it("stops one that is not over, also in a phase this build does not know", () => {
+    for (const phase of ["queued", "asleep", "needs-you", "ready", "rehearsing"]) expect(canStopTicket(run({ phase }))).toBe(true);
+    for (const phase of ["merged", "ended"]) expect(canStopTicket(run({ phase }))).toBe(false);
+    for (const state of ["completed", "failed", "canceled", "expired"]) expect(canStopTicket(run({ state, phase: "rehearsing" }))).toBe(false);
+  });
+
+  it("starts one now only when it waits for a free place: nothing else can be skipped", () => {
+    expect(canStartTicketNow(run({ phase: "queued", waitReason: "parallel" }))).toBe(true);
+    for (const waitReason of ["running-limit", "daily-cap", "spend-cap", "provisioning-paused", "paused", "moon-phase", undefined]) {
+      expect(canStartTicketNow(run({ phase: "queued", waitReason }))).toBe(false);
+    }
+    expect(canStartTicketNow(run({ phase: "ended", waitReason: "parallel" }))).toBe(false);
+  });
+});
+
+describe("time, money and counts", () => {
+  it("writes awake time", () => {
+    expect([0, 20, 60, 2700, 3600, 12_000].map(awakeText)).toEqual(["0 min", "under 1 min", "1 min", "45 min", "1 h", "3 h 20 min"]);
+  });
+
+  it("writes money in the currency the server sends", () => {
+    expect(moneyText(1_250_000, "USD")).toBe("$1.25");
+    expect(moneyText(1_250_000, "EUR")).toBe("€1.25");
+    expect(moneyText(1_500, "USD")).toBe("$0.0015");
+    expect(moneyText(0, "USD")).toBe("$0.00");
+    expect(moneyText(1_250_000, "not a currency")).toBe("1.25 not a currency");
+  });
+
+  it("counts tickets with those that need a person first", () => {
+    expect(ticketCounts(undefined)).toBeNull();
+    expect(ticketCountsText(ticketCounts({ working: 2, asleep: 3, needsYou: 1, queued: 4 })!)).toBe("1 needs you · 2 working · 3 asleep · 4 queued");
+    expect(ticketCountsText(ticketCounts({ needsYou: 2, working: "many" })!)).toBe("2 need you");
+    expect(ticketCountsText(ticketCounts({})!)).toBe("No tickets at work");
+  });
+
+  it("shows the spend against the automation's own cap", () => {
+    expect(ticketSpend(undefined)).toBeNull();
+    expect(ticketSpend({ last24hMicros: 1 })).toBeNull();
+    const spend = ticketSpend({ currency: "EUR", last24hMicros: 1_250_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 })!;
+    expect(ticketSpendText(spend)).toBe("€1.25 of €5.00 in the last 24 hours");
+    expect(ticketCapReached(spend)).toBe(false);
+    expect(ticketCapReached({ ...spend, last24hMicros: 5_000_000 })).toBe(true);
+    const open = ticketSpend({ currency: "EUR", last24hMicros: 1_250_000, dailyCapMicros: null })!;
+    expect(ticketSpendText(open)).toBe("€1.25 in the last 24 hours");
+    expect(ticketCapReached(open)).toBe(false);
+    // Two currencies added up are neither dollars nor euros.
+    const mixed = ticketSpend({ currency: "EUR", mixedCurrency: true, last24hMicros: 1_250_000, dailyCapMicros: 5_000_000 })!;
+    expect(ticketSpendText(mixed)).toBe("1.25 of 5.00 in the last 24 hours, in USD and EUR, added up");
+  });
+});
