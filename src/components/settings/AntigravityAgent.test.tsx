@@ -2,9 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInfo } from "@/types/session";
 
-const { invokeMock, refreshModelsMock } = vi.hoisted(() => ({
+const { invokeMock, refreshModelsMock, openCloudSignInMock, cloudCatalogState } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   refreshModelsMock: vi.fn().mockResolvedValue(undefined),
+  openCloudSignInMock: vi.fn(),
+  cloudCatalogState: {
+    orgs: {} as Record<string, { workspaces: Array<{ workspace: { id: string; orgId: string; name: string; state: string; authority?: string } }> }>,
+  },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -17,6 +21,14 @@ vi.mock("@/lib/models", () => ({
 
 vi.mock("@/lib/externalUrl", () => ({
   openExternalWebUrl: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/components/cloud/CloudAntigravitySignInDialog", () => ({
+  openCloudAntigravitySignInDialog: openCloudSignInMock,
+}));
+
+vi.mock("@/lib/cloudCatalog", () => ({
+  useCloudCatalog: () => cloudCatalogState,
 }));
 
 vi.mock("./AgentExecutable", () => ({
@@ -55,6 +67,8 @@ const HARNESS: HarnessInfo = {
 beforeEach(() => {
   invokeMock.mockReset();
   refreshModelsMock.mockClear();
+  openCloudSignInMock.mockReset();
+  cloudCatalogState.orgs = {};
   invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case "antigravity_auth_config":
@@ -103,7 +117,7 @@ describe("AntigravityAgent settings panel", () => {
     render(
       <AntigravityAgent
         harness={HARNESS}
-        readiness={{ state: "ready", checkedAt: "2026-12-04T12:00:00Z", version: "1.5.22" }}
+        readiness={{ state: "signed_out", checkedAt: "2026-12-04T12:00:00Z", version: "1.5.22" }}
         checking={false}
         recheck={() => {}}
       />,
@@ -211,5 +225,50 @@ describe("AntigravityAgent settings panel", () => {
       expect(usageCalls[1][1]).toEqual({ accountKey: "local", forceRefresh: true });
     });
     resetExperimentalSettingsForTests();
+  });
+
+  it("E1: shows signed-in status, Sign out, and secondary Sign in again when readiness is ready after restart", async () => {
+    const recheck = vi.fn();
+    render(
+      <AntigravityAgent
+        harness={HARNESS}
+        readiness={{ state: "ready", checkedAt: "2026-12-04T12:00:00Z", version: "1.5.22" }}
+        checking={false}
+        recheck={recheck}
+      />,
+    );
+
+    await screen.findByText(/Installed · 1\.5\.22/);
+    expect(screen.getByText(/Signed in with Google account/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Sign out$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Sign in again$/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Sign in on antigravity\.google$/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Sign out$/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("antigravity_sign_out", { accountKey: "local" });
+      expect(recheck).toHaveBeenCalled();
+    });
+  });
+
+  it("E2: notes that local Settings signs in on this computer only and links to cloud VM sign-in", async () => {
+    cloudCatalogState.orgs = {
+      "org-1": {
+        workspaces: [{ workspace: { id: "ws-1", orgId: "org-1", name: "Cloud Dev Box", state: "ready", authority: "manage" } }],
+      },
+    };
+    render(
+      <AntigravityAgent
+        harness={HARNESS}
+        readiness={{ state: "ready", checkedAt: "2026-12-04T12:00:00Z", version: "1.5.22" }}
+        checking={false}
+        recheck={() => {}}
+      />,
+    );
+
+    await screen.findByText(/Installed · 1\.5\.22/);
+    expect(screen.getByText(/Signs in on this computer\. Cloud workspaces sign in separately\./i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Sign in on Cloud Dev Box/i }));
+    expect(openCloudSignInMock).toHaveBeenCalledWith({ orgId: "org-1", workspaceId: "ws-1", name: "Cloud Dev Box" });
   });
 });

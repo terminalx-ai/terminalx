@@ -306,4 +306,39 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     expect(screen.getByTestId("model-picker-fast-mode")).toBeTruthy();
     expect(screen.queryByTestId("fast-mode-divider")).toBeNull();
   });
+
+  it("shows Sign in required with a sign-in link when browsing a signed-out cloud agent (A4)", () => {
+    const onSignIn = vi.fn();
+    const onClose = vi.fn();
+    renderMenu({
+      context: "running",
+      onClose,
+      agents: [
+        { id: "claude", name: "Claude Code", state: "ready" as const },
+        { id: "antigravity", name: "Antigravity", state: "ready" as const, signInRequired: true, onSignIn },
+      ],
+    });
+
+    fireEvent.click(screen.getByTestId("model-picker-agent-antigravity"));
+    const banner = screen.getByTestId("model-picker-signin-required");
+    expect(banner.textContent).toContain("Sign in required");
+    fireEvent.click(within(banner).getByRole("button", { name: /sign in/i }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("shows Connecting to the workspace with Retry when remote agent discovery is pending or failed (A9)", () => {
+    const onRetryWorkspace = vi.fn();
+    renderMenu({
+      context: "running",
+      workspaceConnecting: true,
+      workspaceError: "temporarily unavailable",
+      onRetryWorkspace,
+    });
+
+    const notice = screen.getByTestId("model-picker-workspace-status");
+    expect(notice.textContent).toContain("Connecting to the workspace…");
+    fireEvent.click(within(notice).getByRole("button", { name: /retry/i }));
+    expect(onRetryWorkspace).toHaveBeenCalledOnce();
+  });
 });

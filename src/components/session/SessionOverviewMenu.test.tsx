@@ -746,4 +746,49 @@ describe("SessionOverviewMenu data extractors", () => {
     colRectSpy.mockRestore();
     triggerRectSpy.mockRestore();
   });
+
+  it("B3: reads cloud subagents from the VM via swarm.getSnapshot when open and connected with swarm/1", async () => {
+    const listSwarmsMock = vi.fn(async () => [
+      { swarmId: "swarm-cloud-1", title: "Cloud Swarm", goal: "Fix VM tests", sessionId: "s-cloud-1" },
+    ]);
+    const getSwarmSnapshotMock = vi.fn(async () => ({
+      swarmId: "swarm-cloud-1",
+      title: "Cloud Swarm",
+      goal: "Fix VM tests",
+      coordinator: { name: "coordinator", state: "working" },
+      workers: [
+        { id: "w-1", name: "worker-alpha", state: "working", model: "claude", role: "worker" },
+        { id: "w-2", name: "worker-beta", state: "waiting", model: "claude", role: "worker" },
+      ],
+      messages: [],
+    }));
+    const cloudClient = {
+      connection: { state: "connected" },
+      hasCapability: (cap: string) => cap === "swarm/1",
+      listSwarms: listSwarmsMock,
+      getSwarmSnapshot: getSwarmSnapshotMock,
+    } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient;
+
+    render(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "cloud:org-1:ws-1:s-cloud-1" })}
+          logSessionId="s-cloud-1"
+          isGit={false}
+          local={false}
+          cloud
+          cloudClient={cloudClient}
+        />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
+    await waitFor(() => {
+      expect(listSwarmsMock).toHaveBeenCalledWith({ sessionId: "s-cloud-1" });
+      expect(getSwarmSnapshotMock).toHaveBeenCalledWith("swarm-cloud-1");
+    });
+    const menu = await screen.findByTestId("session-overview-menu");
+    expect(await within(menu).findByText("Swarm Worker (worker-alpha)")).toBeTruthy();
+    expect(within(menu).getByText("Swarm Worker (worker-beta)")).toBeTruthy();
+  });
 });

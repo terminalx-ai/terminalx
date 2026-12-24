@@ -26,14 +26,40 @@ vi.mock("@/lib/organizationRoster", async (original) => ({
   readOrganizationRoster: vi.fn(async () => undefined),
   useOrganizationRoster: (_org: string, enabled: boolean) => ({ roster: enabled ? { members: owners.members } : null, error: owners.error }),
 }));
-const checkpointRows = vi.hoisted(() => ({ value: [] as CloudSessionRow[] }));
+const checkpointRows = vi.hoisted(() => ({ value: [] as CloudSessionRow[], manage: false }));
+const cloudActions = vi.hoisted(() => ({
+  stopCloudAgent: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})),
+  forkAgentTab: vi.fn(async () => ({ sessionId: "s-forked", tabId: "t-forked", note: null, tab: null })),
+  connected: false,
+  canFork: false,
+}));
 const presence = vi.hoisted(() => ({ ready: false, workspaces: [] as import("@/lib/api").PresenceReadResponse["workspaces"] }));
 vi.mock("@/lib/cloudPresence", () => ({
   useCloudPresence: () => ({ state: "live", activeMembers: [], workspaces: presence.workspaces }),
 }));
+vi.mock("@/lib/cloudAgents", async (original) => ({
+  ...await original<typeof import("@/lib/cloudAgents")>(),
+  stopCloudAgent: (...args: unknown[]) => cloudActions.stopCloudAgent(...args),
+}));
+vi.mock("@/lib/cloudConnections", async (original) => ({
+  ...await original<typeof import("@/lib/cloudConnections")>(),
+  useCloudConnection: () => ({
+    state: cloudActions.connected ? "connected" : "idle",
+    authority: cloudActions.connected ? "manage" : null,
+  }),
+  connectedCloudClient: () =>
+    cloudActions.connected
+      ? ({
+          connection: { state: "connected", authority: "manage" },
+          hasCapability: (cap: string) => cap === "checkpoints/1" && cloudActions.canFork,
+          forkAgentTab: cloudActions.forkAgentTab,
+          listAgentTabs: async () => [{ tabId: "t-1", sessionId: "s-1", lastSeq: 12 }],
+        } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient)
+      : null,
+}));
 
 vi.mock("@/lib/account", () => ({ useAccount: () => ({ status: presence.ready ? { state: "signed-in", phase2Readiness: { "workspace-org": ["team.presence.v1"] } } : { state: "signed-out" } }), getAccount: () => ({ status: { state: "signed-out" } }), subscribeAccount: () => () => undefined }));
-vi.mock("@/lib/cloudSessions", async (original) => ({ ...await original<typeof import("@/lib/cloudSessions")>(), useCloudAgentRan: () => false, useCloudWorkspaceSessions: (node: { item: CloudWorkspaceListItem }) => ({ sessions: node.item.workspace.id === "one" ? checkpointRows.value : [], capabilities: null, manage: false, known: false }) }));
+vi.mock("@/lib/cloudSessions", async (original) => ({ ...await original<typeof import("@/lib/cloudSessions")>(), useCloudAgentRan: () => false, useCloudWorkspaceSessions: (node: { item: CloudWorkspaceListItem }) => ({ sessions: node.item.workspace.id === "one" ? checkpointRows.value : [], capabilities: checkpointRows.manage ? ["session/2"] : null, manage: checkpointRows.manage, known: false }) }));
 vi.mock("@/lib/cloudDashboard", async (original) => ({ ...await original<typeof import("@/lib/cloudDashboard")>(), useCloudDashboard: () => [] }));
 vi.mock("@/lib/sidebarFilter", () => ({ useSidebarFilter: () => ({ active: false }) }));
 vi.mock("@/components/issues/IssuePipelineSettingsDialog", () => ({ CloudIssuePipelineSettingsDialog: () => null }));
@@ -42,7 +68,7 @@ function project(grouped: boolean): CloudProject {
   const item = { workspace: { id: "one", orgId: "workspace-org", name: "One", state: "ready", provider: "box", authority: "participate", launch: { state: "failed", phase: "failed", category: "agent-sign-in-required", timings: { failedAt: 10 } } }, latestOperation: null } as unknown as CloudWorkspaceListItem;
   return { key: "cloud:workspace-org:github.com/acme/api", orgId: "workspace-org", identity: "github.com/acme/api", fullName: "acme/api", selected: true, pinned: false, blank: false, workspaces: [{ key: "cloud:workspace-org:one", item, placedBy: "server" }, ...(grouped ? [{ key: "cloud:workspace-org:two" as const, item: { workspace: { ...item.workspace, id: "two", name: "Two", launch: null }, latestOperation: null }, placedBy: "server" as const }] : [])] };
 }
-afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
+afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; checkpointRows.manage = false; cloudActions.connected = false; cloudActions.canFork = false; cloudActions.stopCloudAgent.mockClear(); cloudActions.forkAgentTab.mockClear(); presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
 describe("attention under the workspace's sidebar row", () => {
   it.each([false, true])("shows a visible reason and separate accessible button (grouped=%s)", (grouped) => {
     render(<CloudProjectGroup project={project(grouped)} onLifecycle={() => undefined} />);
@@ -362,5 +388,59 @@ describe("row tone marks", () => {
       expect(container.querySelector("[class*='animate-pulse']"), tone).toBeNull();
       unmount();
     }
+  });
+});
+
+describe("B1 & B2: Fork and Stop in cloud session ⋮ menu", () => {
+  it("offers Fork and Stop in the session ⋮ menu and invokes session.fork / stopCloudAgent", async () => {
+    checkpointRows.manage = true;
+    cloudActions.connected = true;
+    cloudActions.canFork = true;
+    const base = loadedSidebarSessions()[0]!;
+    checkpointRows.value = [
+      {
+        ...base,
+        orgId: "workspace-org",
+        workspaceId: "one",
+        sessionId: "s-1",
+        key: "cloud:workspace-org:one:s-1",
+        title: "Working cloud chat",
+        activeTab: "t-1",
+        tabs: [
+          { tabId: "t-1", harness: "claude", title: null, status: "in_progress", unread: false, pendingApprovals: 0, live: true },
+        ],
+      },
+    ];
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+    const menuTrigger = screen.getByRole("button", { name: "Session menu for Working cloud chat" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+
+    const forkItem = await screen.findByRole("menuitem", { name: /^Fork$/i });
+    const stopItem = await screen.findByRole("menuitem", { name: /^Stop$/i });
+    expect(forkItem).toBeTruthy();
+    expect(stopItem).toBeTruthy();
+
+    fireEvent.click(stopItem);
+    await act(async () => { await Promise.resolve(); });
+    expect(cloudActions.stopCloudAgent).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-1",
+      expect.anything(),
+    );
+
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Fork$/i }));
+    await act(async () => { await Promise.resolve(); });
+    expect(cloudActions.forkAgentTab).toHaveBeenCalledWith({
+      sessionId: "s-1",
+      tabId: "t-1",
+      endSeq: 12,
+      into: "session",
+    });
   });
 });

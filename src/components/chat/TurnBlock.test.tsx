@@ -17,7 +17,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
-import { QueuedCard, SendingMessage, TurnBlock, countConsecutiveInvalidRequestFailures, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
+import { QueuedCard, SendingMessage, TurnBlock, countConsecutiveInvalidRequestFailures, effectiveTurnDurationMs, hasMarkdownTable, isDuplicateSwitchTurn, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
 import { SearchDisclosures } from "./disclosures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
@@ -2292,5 +2292,135 @@ describe("a turn stamped by a computer whose clock runs ahead", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("cross-agent switch markers, remote Antigravity sign-in errors, and back-to-agent action (A5, A6, A11)", () => {
+  it("detects and suppresses duplicate ProviderSwitchMarker on consecutive Retry turns (A6)", () => {
+    const handoffText = withUserMessage(
+      continuationPrompt({
+        sessionId: "s-1",
+        tabId: "tab-1",
+        title: "Fix bug",
+        cwd: "/repo",
+        provider: "claude",
+        providerSessionId: "orig",
+        sourceActive: false,
+        transcriptPath: null,
+        fullUnavailableReason: null,
+        lastPrompt: "hi",
+        lastUpdate: "done",
+        partialCapture: "User: hi",
+      }, "focused"),
+      "continue please",
+    );
+    const t1 = { ...turn([]), key: "t1", prompt: { text: handoffText, seq: 1 }, agent: "antigravity" } as unknown as Turn;
+    const t2 = { ...turn([]), key: "t2", prompt: { text: handoffText, seq: 2 }, agent: "antigravity" } as unknown as Turn;
+
+    expect(isDuplicateSwitchTurn([t1, t2], 0)).toBe(false);
+    expect(isDuplicateSwitchTurn([t1, t2], 1)).toBe(true);
+
+    const { rerender } = render(
+      <TurnBlock turn={t1} sessionId="cloud:org-1:ws-1:s-1" stream={[]} working={false} agent={{ id: "antigravity", name: "Antigravity" }} />,
+    );
+    expect(screen.getByTestId("provider-switch-marker").textContent).toContain("Switched from Claude to Antigravity");
+
+    rerender(
+      <TurnBlock
+        turn={t2}
+        sessionId="cloud:org-1:ws-1:s-1"
+        stream={[]}
+        working={false}
+        agent={{ id: "antigravity", name: "Antigravity" }}
+        suppressSwitchMarker
+      />,
+    );
+    expect(screen.queryByTestId("provider-switch-marker")).toBeNull();
+    expect(screen.getByText("continue please")).toBeDefined();
+  });
+
+  it("shows friendly message and folded Details disclosure on remote Antigravity headless auth failure (A5)", () => {
+    const failedTurn = {
+      ...turn([]),
+      key: "t-auth",
+      completed: { status: "error", ts: "2026-10-03T00:00:01Z" },
+      finalText: "No browser is available to complete login. Run `agy acp --login` in an interactive terminal.",
+    } as unknown as Turn;
+
+    render(
+      <TurnBlock
+        turn={failedTurn}
+        sessionId="cloud:org-1:ws-1:s-1"
+        stream={[]}
+        working={false}
+        agent={{ id: "antigravity", name: "Antigravity" }}
+        signIn={{ harness: "antigravity", onSignInAndRetry: vi.fn() }}
+      />,
+    );
+
+    const card = screen.getByTestId("turn-failure");
+    expect(card.textContent).toContain("Antigravity isn't signed in on this workspace");
+    const details = screen.getByTestId("turn-failure-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("agy acp --login");
+    expect(screen.getByTestId("turn-failure-sign-in")).toBeDefined();
+  });
+
+  it("shows friendly A5 message, folded Details, and invokes onSignInAndRetry for a raw cloud sessionId when remote=true", () => {
+    const onSignInAndRetry = vi.fn();
+    const failedTurn = {
+      ...turn([]),
+      key: "t-auth-raw-id",
+      completed: { status: "error", ts: "2026-10-03T00:00:01Z" },
+      finalText: "No browser is available to complete login. Run `agy acp --login` in an interactive terminal.",
+    } as unknown as Turn;
+
+    render(
+      <TurnBlock
+        turn={failedTurn}
+        sessionId="s1"
+        remote
+        stream={[]}
+        working={false}
+        agent={{ id: "antigravity", name: "Antigravity" }}
+        signIn={{ harness: "antigravity", onSignInAndRetry }}
+      />,
+    );
+
+    const card = screen.getByTestId("turn-failure");
+    expect(card.textContent).toContain("Antigravity isn't signed in on this workspace");
+    const details = screen.getByTestId("turn-failure-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("agy acp --login");
+    const signInBtn = screen.getByTestId("turn-failure-sign-in");
+    expect(signInBtn.textContent).toBe("Sign in & retry");
+    fireEvent.click(signInBtn);
+    expect(onSignInAndRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders Back to <Original Agent> button on failure card after a failed switch (A11)", () => {
+    const onBack = vi.fn();
+    const failedTurn = {
+      ...turn([]),
+      key: "t-fail",
+      completed: { status: "error", ts: "2026-10-03T00:00:01Z" },
+      finalText: "Agent failed to start",
+    } as unknown as Turn;
+
+    render(
+      <TurnBlock
+        turn={failedTurn}
+        sessionId="cloud:org-1:ws-1:s-1"
+        stream={[]}
+        working={false}
+        agent={{ id: "antigravity", name: "Antigravity" }}
+        backToOriginalAgent={{ label: "Claude Code", onBack }}
+      />,
+    );
+
+    const backBtn = screen.getByTestId("turn-failure-back-to-agent");
+    expect(backBtn.textContent).toContain("Back to Claude Code");
+    fireEvent.click(backBtn);
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

@@ -10,7 +10,7 @@ import { COMPACTING_LINE, latestSwarmLink, streamedSwarmId, stepsForLiveTurn, ty
 import { extractTurnSteps } from "./RunningStepsBox";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { sanitizeRemoteTurn } from "./remoteTurn";
-import { countConsecutiveInvalidRequestFailures, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
+import { countConsecutiveInvalidRequestFailures, isDuplicateSwitchTurn, SendingMessage, TurnBlock, type EditMessageRequest, type FailureSignIn } from "./TurnBlock";
 import type { AutoResumeControls } from "@/lib/sessionAutoResume";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 export type { EditMessageRequest };
@@ -159,6 +159,7 @@ export const Chat = memo(function Chat({
   onContinueInNewChat,
   signIn,
   autoResume,
+  backToOriginalAgent,
   onRetry,
   onCompact,
   unavailable,
@@ -258,6 +259,8 @@ export const Chat = memo(function Chat({
   signIn?: FailureSignIn;
   /** Active usage-limit auto-resume state and controls for the latest failed turn. */
   autoResume?: AutoResumeControls | null;
+  /** After a failed cross-agent switch, offer returning to the original agent's tab (A11). */
+  backToOriginalAgent?: { label: string; onBack: () => void };
   /**
    * Send a failed turn's prompt again, as a new message. Not tied to `live`: a turn that failed with no recovery
    * standing leaves the tab idle, and sending wakes the agent as the composer would.
@@ -991,6 +994,9 @@ export const Chat = memo(function Chat({
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 signIn={isLast && !sending ? signIn : undefined}
                 autoResume={isLast && !sending ? autoResume : undefined}
+                suppressSwitchMarker={isDuplicateSwitchTurn(turns, start + i)}
+                backToOriginalAgent={isLast && !sending ? backToOriginalAgent : undefined}
+                remote={remote}
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}

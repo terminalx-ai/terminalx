@@ -30,6 +30,7 @@ import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffAc
 import { applyLiveTab, closeCloudAgentTab, syncLiveTabs } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { CloudOutbox, SignInNotice, commandError as cloudCommandError, useCloudSignInAction } from "@/components/cloud/CloudAgents";
+import { openCloudAntigravitySignInDialog } from "@/components/cloud/CloudAntigravitySignInDialog";
 import { CloudPendingMessages, usePendingCloudMessages } from "@/components/cloud/CloudPendingMessages";
 import { cloudAgentLabel } from "@/lib/cloudRowState";
 import { CloudAgentTerminal } from "@/components/cloud/CloudAgentTerminal";
@@ -99,13 +100,13 @@ import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { ContinueOnDeviceDialog } from "./ContinueOnDeviceDialog";
 import { useFencedTab, type HandoffSource } from "@/lib/crossDeviceHandoff";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
-import { connectedCloudClient } from "@/lib/cloudConnections";
+import { connectedCloudClient, retainCloudConnection, waitCloudConnected } from "@/lib/cloudConnections";
 import { getMachineConnections } from "@/lib/machineConnections";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
 import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
-import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
+import { fallbackCloudHarnesses, useCloudAntigravityStatus, usePickerModels, useRuntimeModelsState } from "@/lib/cloudModels";
 import { TAB_STATUS_LABEL, type PastConversation, type SessionEntry, type TabEntry } from "@/types/session";
 import { interruptUnanswered } from "@/types/events";
 import { LocalVmTasks } from "@/components/localVm/LocalVmTasks";
@@ -371,14 +372,17 @@ export function TabView({
   const counterpart = local && mayHandOff ? otherAgent(tab.harness, harnesses) : undefined;
   // A remote session hands off on its runtime (#1327), to an agent installed there: the other one, named
   // even when the handoff is off so the composer can say why, and offered once the runtime lists it.
-  const runtimeModels = useRuntimeModels(local ? null : backend.modelClient);
+  const cloudParsed = local ? null : parseCloudWorkspaceKey(backend.key);
+  const cloudWorkspaceIdKey = cloudParsed ? cloudWorkspaceKey(cloudParsed.orgId, cloudParsed.workspaceId) : null;
+  const runtimeModelsState = useRuntimeModelsState(local ? null : backend.modelClient, cloudWorkspaceIdKey);
+  const runtimeModels = runtimeModelsState.reading ?? runtimeModelsState.remembered;
   const runtimeAgents = runtimeModels?.agents ?? null;
+  const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
+  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => candidate.harness), [session.tabs]);
   const unifiedModels = useMemo(() => {
     const availableHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
-      : runtimeAgents !== null
-        ? runtimeAgents.map((agent) => agent.id)
-        : undefined;
+      : fallbackCloudHarnesses(runtimeAgents, sessionHarnesses);
     const sourceModels = local
       ? [...models, ...allLocalModels]
       : (runtimeModels?.models ?? models);
@@ -388,7 +392,7 @@ export function TabView({
       currentModel: tab.model,
       currentModelLabel: tab.model ? modelLabel(tab.harness, tab.model) : null,
     });
-  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, tab.harness, tab.model]);
+  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, sessionHarnesses, tab.harness, tab.model]);
   const remoteOther = !local && !readOnly ? otherAgent(tab.harness, harnesses.map((harness) => ({ ...harness, available: true }))) : undefined;
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
@@ -661,10 +665,10 @@ export function TabView({
    * on its own and the history waits for the next message; a message of only an image or a file carries it.
    */
   const carryHandoff = useCallback((text: string, attached: boolean): { text: string; carried: boolean } => {
-    const waiting = local ? pendingHandoff(tab.id) : undefined;
+    const waiting = pendingHandoff(tab.id);
     if (!waiting || /^\s*[/!]/.test(text) || (!text.trim() && !attached)) return { text, carried: false };
     return { text: withUserMessage(waiting, text.trim() ? text : ATTACHMENT_ONLY_MESSAGE), carried: true };
-  }, [local, tab.id]);
+  }, [tab.id]);
   const send = useCallback(
     async (text: string, images: ImageInput[], alternate = false, files?: FileInput[]) => {
       // A viewer, or someone else holds this tab's lease (PRO-30): nothing is queued.
@@ -705,7 +709,13 @@ export function TabView({
           ? await backend.steer(tab.id, text).then(() => ({ events: [], queued: true }))
           : held
           ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" })
-          : await (files?.length ? backend.send(tab.id, text, images, { pressedAt, files }) : local ? backend.send(tab.id, text, images, { pressedAt }) : backend.send(tab.id, text, images));
+          : await (files?.length
+            ? backend.send(tab.id, text, images, { pressedAt, files, ...(carriesHandoff ? { handoff: true } : {}) })
+            : local
+              ? backend.send(tab.id, text, images, { pressedAt })
+              : carriesHandoff
+                ? backend.send(tab.id, text, images, { handoff: true })
+                : backend.send(tab.id, text, images));
         const answeredAt = Date.now();
         if (carriesHandoff) releaseHandoff(tab.id);
         for (const ev of out.events) applyEvent(ev);
@@ -807,38 +817,47 @@ export function TabView({
     [backend, local, tab.id, tab.harness, tab.transport, send, setError, carryHandoff],
   );
 
-  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
-    const client = backend.modelClient;
-    const canAdd =
-      !!client &&
-      client.connection.state === "connected" &&
-      client.hasCapability("session/2") &&
-      (!shared?.you || shared.you.listed === false || shared.you.role === "manager");
-    if (!canAdd) return false;
-    const nativeCodex = (await experimental.nativeCodexFor(params.agent)) || undefined;
-    const added = await client.addSessionTab(backend.logSessionId, {
-      agent: params.agent,
-      model: params.model || undefined,
-      effort: params.effort ?? undefined,
-      mode: params.mode || undefined,
-      nativeCodex,
-    });
-    const cloudParsed = parseCloudWorkspaceKey(backend.key);
-    const machineParsed = cloudParsed ? null : parseMachineKey(backend.key);
-    const scope = cloudParsed
-      ? { organizationId: cloudParsed.orgId, workspaceId: cloudParsed.workspaceId }
-      : machineParsed
-        ? machineAgentScope(machineParsed.machineId)
-        : null;
-    if (scope) {
-      if (added.tab) applyLiveTab(scope, added.tab);
-      else void syncLiveTabs(scope, client).catch(() => undefined);
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<string | null> => {
+    const parsedCloud = parseCloudWorkspaceKey(backend.key);
+    let client = backend.modelClient;
+    let wakeLease: Awaited<ReturnType<typeof retainCloudConnection>> | null = null;
+    try {
+      if ((!client || client.connection.state !== "connected") && parsedCloud) {
+        wakeLease = await retainCloudConnection({ orgId: parsedCloud.orgId, workspaceId: parsedCloud.workspaceId }, "wake");
+        client = await waitCloudConnected(wakeLease, 30_000);
+      }
+      const canAdd =
+        !!client &&
+        client.connection.state === "connected" &&
+        client.hasCapability("session/2") &&
+        (!shared?.you || shared.you.listed === false || shared.you.role === "manager");
+      if (!client || !canAdd) return null;
+      const nativeCodex = (await experimental.nativeCodexFor(params.agent)) || undefined;
+      const added = await client.addSessionTab(backend.logSessionId, {
+        agent: params.agent,
+        model: params.model || undefined,
+        effort: params.effort ?? undefined,
+        mode: params.mode || undefined,
+        nativeCodex,
+      });
+      const machineParsed = parsedCloud ? null : parseMachineKey(backend.key);
+      const scope = parsedCloud
+        ? { organizationId: parsedCloud.orgId, workspaceId: parsedCloud.workspaceId }
+        : machineParsed
+          ? machineAgentScope(machineParsed.machineId)
+          : null;
+      if (scope) {
+        if (added.tab) applyLiveTab(scope, added.tab);
+        else void syncLiveTabs(scope, client).catch(() => undefined);
+      }
+      if (params.replaceTabId && added.tabId) moveComposer(added.tabId);
+      selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
+      // An empty tab switched to another agent is replaced, not left behind (P6).
+      if (scope && params.replaceTabId) await closeCloudAgentTab(scope, params.replaceTabId, client).catch(() => undefined);
+      return added.tabId;
+    } finally {
+      wakeLease?.release();
     }
-    if (params.replaceTabId && added.tabId) moveComposer(added.tabId);
-    selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
-    // An empty tab switched to another agent is replaced, not left behind (P6).
-    if (scope && params.replaceTabId) await closeCloudAgentTab(scope, params.replaceTabId, client).catch(() => undefined);
-    return true;
   }, [backend.key, backend.logSessionId, backend.modelClient, moveComposer, shared?.you]);
 
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
@@ -856,12 +875,12 @@ export function TabView({
         return true;
       }
       try {
-        return await openRemoteAgentTab({
+        return Boolean(await openRemoteAgentTab({
           agent: tab.harness,
           model: tab.model,
           effort: tab.effort ?? null,
           mode,
-        });
+        }));
       } catch (e) {
         setError(commandError(e));
         return true;
@@ -1185,6 +1204,8 @@ export function TabView({
     fast: boolean;
   } | null>(null);
   const [crossAgentBusy, setCrossAgentBusy] = useState(false);
+  const [crossAgentWaking, setCrossAgentWaking] = useState(false);
+  const [crossAgentBusyAction, setCrossAgentBusyAction] = useState<"continue" | "new-tab" | null>(null);
   const [crossAgentError, setCrossAgentError] = useState<string | null>(null);
   const crossAgentRequestIdRef = useRef<string | null>(null);
   const crossAgentLaunchedRef = useRef<Launched | undefined>(undefined);
@@ -1229,10 +1250,26 @@ export function TabView({
         return null;
       }
       if (handoff) {
-        const ctx = await handoff.context(tab.id);
-        // Full wherever the history can be read in full; a session's history is read in full either way.
-        const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
-        const prompt = continuationPrompt(ctx, effectiveMode);
+        // A2: Defer cloud handoff via holdHandoff + carryHandoff (matching local) so history goes with the user's next message.
+        let prompt = handoffTurnPrompt ? undefined : pendingHandoff(tab.id);
+        if (!prompt) {
+          const ctx = await handoff.context(tab.id);
+          // Full wherever the history can be read in full; a session's history is read in full either way.
+          const effectiveMode: ContextMode = ctx.transcriptPath || ctx.conversation?.trim() ? "full" : "focused";
+          prompt = continuationPrompt(ctx, effectiveMode);
+        }
+        const addedTabId = await openRemoteAgentTab({
+          agent: target.provider,
+          model: target.model || undefined,
+          effort: target.effort,
+          mode,
+        });
+        if (addedTabId) {
+          crossAgentRequestIdRef.current = null;
+          holdHandoff(addedTabId, prompt);
+          moveComposer(addedTabId);
+          return null;
+        }
         if (!crossAgentRequestIdRef.current) {
           crossAgentRequestIdRef.current = `handoff-${crypto.randomUUID()}`;
         }
@@ -1253,7 +1290,7 @@ export function TabView({
     } catch (e) {
       return errorMessage(e);
     }
-  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
+  }, [backend, handoff, handoffTurnPrompt, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, setError, tab.id, tab.permissionMode]);
 
   /** The switch dialog's Continue: shown only when a switch could not start, so this is its retry. */
   const continueCrossAgentDirect = useCallback(async () => {
@@ -1261,22 +1298,26 @@ export function TabView({
     if (!target || crossAgentBusyRef.current) return;
     crossAgentBusyRef.current = true;
     setCrossAgentBusy(true);
+    setCrossAgentBusyAction("continue");
+    setCrossAgentWaking(!local && (!backend.modelClient || backend.modelClient.connection.state !== "connected"));
     setCrossAgentError(null);
     const failed = await runCrossAgentSwitch(target);
     crossAgentBusyRef.current = false;
     setCrossAgentBusy(false);
+    setCrossAgentWaking(false);
+    setCrossAgentBusyAction(null);
     if (failed) setCrossAgentError(failed);
     else setPendingCrossAgentSwitch(null);
-  }, [pendingCrossAgentSwitch, runCrossAgentSwitch]);
+  }, [backend.modelClient, local, pendingCrossAgentSwitch, runCrossAgentSwitch]);
 
   const openCrossAgentTab = useCallback(
     async (
       target: { provider: string; model: string; effort: string | null; fast: boolean },
       replaceEmptyTab: boolean,
-    ) => {
+    ): Promise<string | null> => {
       const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
       // A tab with no turns can still hold the history of an earlier switch, waiting for the first message.
-      const carryHistory = local && replaceEmptyTab ? pendingHandoff(tab.id) : undefined;
+      const carryHistory = replaceEmptyTab ? pendingHandoff(tab.id) : undefined;
       try {
         if (local) {
           rememberLocalLaunch(target.provider, { model: target.model, effort: target.effort });
@@ -1290,8 +1331,9 @@ export function TabView({
             moveComposer(created.id);
             void removeTab(session.id, tab.id).catch(() => {});
           }
+          return null;
         } else {
-          const opened = await openRemoteAgentTab({
+          const openedId = await openRemoteAgentTab({
             agent: target.provider,
             model: target.model,
             effort: target.effort,
@@ -1299,15 +1341,21 @@ export function TabView({
             // A remote tab with no conversation yet is replaced too, not left behind empty.
             ...(replaceEmptyTab ? { replaceTabId: tab.id } : {}),
           });
-          if (!opened) {
-            setError(`Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`);
+          if (!openedId) {
+            const msg = `Cannot switch to ${providerDisplayName(target.provider)} in this remote workspace.`;
+            setError(msg);
+            return msg;
           }
+          if (carryHistory) holdHandoff(openedId, carryHistory);
+          return null;
         }
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        const msg = local ? safeError(e) : commandError(e);
+        setError(msg);
+        return msg;
       }
     },
-    [backend, local, openRemoteAgentTab, rememberLocalLaunch, session.id, tab.id, tab.permissionMode],
+    [backend, local, moveComposer, openRemoteAgentTab, rememberLocalLaunch, session.id, tab.id, tab.permissionMode],
   );
 
   // A favourite or shortcut that cannot apply says why, rather than doing nothing.
@@ -1994,6 +2042,43 @@ export function TabView({
       }
     : null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
+  const cloudWorkspaceName = cloudParsed
+    ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud workspace")
+    : "Cloud workspace";
+  const canManageCloudWorkspace = Boolean(
+    !local &&
+    cloudParsed &&
+    backend.caps.write &&
+    !backend.readOnlyReason &&
+    (!shared?.you || shared.you.listed === false || shared.you.role === "manager"),
+  );
+  const cloudAntigravitySignIn =
+    !local && cloudParsed && tab.harness === "antigravity"
+      ? canManageCloudWorkspace
+        ? {
+            label: "Sign in & retry",
+            harness: "antigravity",
+            onSignInAndRetry: () => {
+              openCloudAntigravitySignInDialog({
+                orgId: cloudParsed.orgId,
+                workspaceId: cloudParsed.workspaceId,
+                name: cloudWorkspaceName,
+                onSignedIn: () => {
+                  antigravityStatus.refresh();
+                  void backend.stop(tab.id).catch(() => undefined).finally(() => {
+                    const failedSeq = lastTurn?.prompt?.seq;
+                    if (failedSeq != null && backend.resendMessage) void sendAgain(failedSeq);
+                    else void retry(undefined, "chat");
+                  });
+                },
+              });
+            },
+          }
+        : {
+            harness: "antigravity",
+            note: "Ask an admin to sign in to Antigravity",
+          }
+      : undefined;
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -2010,7 +2095,23 @@ export function TabView({
           machineId: remoteMachineId,
           disabledReason: !backend.caps.write ? (backend.readOnlyReason ?? "Read-only session") : undefined,
         }
-      : cloudSignIn;
+      : (cloudAntigravitySignIn ?? cloudSignIn);
+  const handoffOriginMeta = useMemo(() => {
+    const prompt = handoffTurnPrompt ?? waitingHandoff;
+    return prompt ? parseContinuationPrompt(prompt) : null;
+  }, [handoffTurnPrompt, waitingHandoff]);
+  const backToOriginalAgent = useMemo(() => {
+    if (!handoffOriginMeta?.originalProvider) return undefined;
+    const origProvider = handoffOriginMeta.originalProvider.trim().toLowerCase();
+    const origTab =
+      (handoffOriginMeta.tabId ? session.tabs.find((c) => c.id === handoffOriginMeta.tabId && c.id !== tab.id) : undefined) ??
+      session.tabs.find((c) => c.id !== tab.id && c.harness.trim().toLowerCase() === origProvider);
+    if (!origTab) return undefined;
+    return {
+      label: providerDisplayName(origProvider),
+      onBack: () => selectSessionTab(backend.key, { kind: "agent", id: origTab.id }),
+    };
+  }, [handoffOriginMeta, session.tabs, tab.id, backend.key]);
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
@@ -2459,6 +2560,7 @@ export function TabView({
       onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) ? continueElsewhere : undefined}
       signIn={failureSignIn}
       autoResume={autoResumeControl}
+      backToOriginalAgent={backToOriginalAgent}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? () => void send("/compact", []) : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
       heldReplacedSeqs={heldReplacedSeqs}
@@ -2627,6 +2729,20 @@ export function TabView({
             compacting: transcript.compacting,
             modelsAreLocal: local,
             modelClient: backend.modelClient,
+            workspaceConnecting: !local && runtimeModelsState.loading,
+            workspaceError: !local ? runtimeModelsState.error : null,
+            onRetryWorkspaceModels: !local ? runtimeModelsState.retry : undefined,
+            antigravitySignInRequired: Boolean(!local && antigravityStatus.checked && antigravityStatus.installed && !antigravityStatus.signedIn),
+            onAntigravitySignIn:
+              cloudParsed && canManageCloudWorkspace
+                ? () =>
+                    openCloudAntigravitySignInDialog({
+                      orgId: cloudParsed.orgId,
+                      workspaceId: cloudParsed.workspaceId,
+                      name: cloudWorkspaceName,
+                      onSignedIn: () => antigravityStatus.refresh(),
+                    })
+                : undefined,
             contextUsed: transcript.contextUsed ?? tab.contextUsed ?? undefined,
             contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
@@ -2872,35 +2988,70 @@ export function TabView({
         }}
       />
     )}
-    {pendingCrossAgentSwitch && (
-      <CrossAgentSwitchDialog
-        open
-        fromAgent={agentLabel}
-        toAgent={harnesses.find((h) => h.id.toLowerCase() === pendingCrossAgentSwitch.provider)?.name ?? agentName(pendingCrossAgentSwitch.provider)}
-        fromProvider={tab.harness}
-        toProvider={pendingCrossAgentSwitch.provider}
-        toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
-        canContinue={local ? mayHandOff : !!handoff}
-        busy={crossAgentBusy}
-        error={crossAgentError}
-        onContinue={() => void continueCrossAgentDirect()}
-        onNewTab={() => {
-          const target = pendingCrossAgentSwitch;
-          crossAgentLaunchedRef.current = undefined;
-          crossAgentRequestIdRef.current = null;
-          setPendingCrossAgentSwitch(null);
-          setCrossAgentError(null);
-          void openCrossAgentTab(target, false);
-        }}
-        onCancel={() => {
-          if (crossAgentBusy) return;
-          crossAgentLaunchedRef.current = undefined;
-          crossAgentRequestIdRef.current = null;
-          setPendingCrossAgentSwitch(null);
-          setCrossAgentError(null);
-        }}
-      />
-    )}
+    {pendingCrossAgentSwitch && (() => {
+      const existingTargetTab = session.tabs.find(
+        (candidate) => candidate.id !== tab.id && candidate.harness.trim().toLowerCase() === pendingCrossAgentSwitch.provider,
+      );
+      return (
+        <CrossAgentSwitchDialog
+          open
+          fromAgent={agentLabel}
+          toAgent={harnesses.find((h) => h.id.toLowerCase() === pendingCrossAgentSwitch.provider)?.name ?? agentName(pendingCrossAgentSwitch.provider)}
+          fromProvider={tab.harness}
+          toProvider={pendingCrossAgentSwitch.provider}
+          toModel={pendingCrossAgentSwitch.model ? modelLabel(pendingCrossAgentSwitch.provider, pendingCrossAgentSwitch.model) : null}
+          canContinue={local ? mayHandOff : !!handoff}
+          handoffOffReason={local ? null : (backend.handoffOffReason ?? null)}
+          handoffOffMessage={local ? null : (backend.handoffOffMessage ?? null)}
+          busy={crossAgentBusy}
+          waking={crossAgentWaking}
+          busyAction={crossAgentBusyAction}
+          error={crossAgentError}
+          onBackToExistingTab={
+            existingTargetTab
+              ? () => {
+                  crossAgentLaunchedRef.current = undefined;
+                  crossAgentRequestIdRef.current = null;
+                  setPendingCrossAgentSwitch(null);
+                  setCrossAgentError(null);
+                  selectSessionTab(backend.key, { kind: "agent", id: existingTargetTab.id });
+                }
+              : undefined
+          }
+          onContinue={() => void continueCrossAgentDirect()}
+          onNewTab={() => {
+            if (crossAgentBusyRef.current) return;
+            const target = pendingCrossAgentSwitch;
+            crossAgentBusyRef.current = true;
+            setCrossAgentBusy(true);
+            setCrossAgentBusyAction("new-tab");
+            setCrossAgentWaking(!local && (!backend.modelClient || backend.modelClient.connection.state !== "connected"));
+            setCrossAgentError(null);
+            void openCrossAgentTab(target, false).then((err) => {
+              crossAgentBusyRef.current = false;
+              setCrossAgentBusy(false);
+              setCrossAgentWaking(false);
+              setCrossAgentBusyAction(null);
+              if (err) {
+                setCrossAgentError(err);
+              } else {
+                crossAgentLaunchedRef.current = undefined;
+                crossAgentRequestIdRef.current = null;
+                setPendingCrossAgentSwitch(null);
+                setCrossAgentError(null);
+              }
+            });
+          }}
+          onCancel={() => {
+            if (crossAgentBusy) return;
+            crossAgentLaunchedRef.current = undefined;
+            crossAgentRequestIdRef.current = null;
+            setPendingCrossAgentSwitch(null);
+            setCrossAgentError(null);
+          }}
+        />
+      );
+    })()}
     {remoteHandoff && (
       <RemoteHandoffDialog
         key={`${tab.id}:${remoteHandoff.agent}:${remoteHandoff.purpose.kind}`}

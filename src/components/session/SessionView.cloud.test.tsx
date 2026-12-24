@@ -1286,10 +1286,10 @@ describe("the session header's location and connection chips", () => {
     expect(await screen.findByText("earlier question")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "wake up and fix it" } });
     fireEvent.click(within(composer()).getByRole("button", { name: "Send" }));
-    const card = await screen.findByTestId("queued-message");
+    const card = await screen.findByTestId("sending-message");
     expect(card.textContent).toContain("wake up and fix it");
-    expect(card.textContent).toContain("Queued");
-    const line = () => within(screen.getByTestId("queued-message")).getByTestId("queued-status").textContent;
+    expect(card.textContent).not.toContain("Queued");
+    const line = () => within(screen.getByTestId("sending-message")).getByTestId("queued-status").textContent;
     await waitFor(() => expect(line()).toBe("Resuming the workspace…"));
     // Never also a row above the transcript.
     expect(screen.queryByTestId("cloud-agent-outbox")).toBeNull();
@@ -1298,9 +1298,9 @@ describe("the session header's location and connection chips", () => {
     runtime.tabs = [tabInfo()];
     await act(async () => runtime.connect("manage"));
     expect(line()).toBe("Delivering to the agent…");
-    // The agent takes it: the card goes and the message is drawn once, by the conversation.
+    // The agent takes it: the pending bubble goes and the message is drawn once, by the conversation.
     await act(async () => runtime.stream(ev({ type: "user_message", text: "wake up and fix it", queued: false })));
-    await waitFor(() => expect(screen.queryByTestId("queued-message")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("sending-message")).toBeNull());
     expect(screen.getAllByText("wake up and fix it")).toHaveLength(1);
   });
 
@@ -1318,7 +1318,7 @@ describe("the session header's location and connection chips", () => {
     render(wrap(<CloudHarness />));
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.emit({ state: "suspended" }));
-    const card = await screen.findByTestId("queued-message");
+    const card = await screen.findByTestId("sending-message");
     expect(card.textContent).toContain("run the tests");
     await waitFor(() => expect(reads).toBeGreaterThan(0));
 
@@ -1331,16 +1331,16 @@ describe("the session header's location and connection chips", () => {
       }),
     );
     expect(await screen.findByText("all green")).toBeTruthy();
-    // The older prompt is history, not this message arriving: the card stays.
-    expect(screen.getByTestId("queued-message").textContent).toContain("run the tests");
+    // The older prompt is history, not this message arriving: the pending bubble stays.
+    expect(screen.getByTestId("sending-message").textContent).toContain("run the tests");
 
-    // Genuine delivery once the workspace is back: the card goes, and the new prompt is drawn once more than before.
+    // Genuine delivery once the workspace is back: the pending bubble goes, and the new prompt is drawn once more than before.
     runtime.tabs = [tabInfo({ lastSeq })];
     runtime.events = older;
     await act(async () => runtime.connect("manage"));
-    expect(screen.getByTestId("queued-message").textContent).toContain("run the tests");
+    expect(screen.getByTestId("sending-message").textContent).toContain("run the tests");
     await act(async () => runtime.stream(ev({ type: "user_message", text: "run the tests", queued: false })));
-    await waitFor(() => expect(screen.queryByTestId("queued-message")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("sending-message")).toBeNull());
     expect(screen.getAllByText("run the tests")).toHaveLength(2);
   });
 
@@ -1671,7 +1671,7 @@ describe("the session header's location and connection chips", () => {
     expect(activate).not.toHaveBeenCalledWith("wake");
     // Even before the transport has opened again, the list's state is what the session shows.
     expect(chip().textContent).toBe("Stopped");
-    const status = within(screen.getByTestId("queued-message")).getByTestId("queued-status");
+    const status = within(screen.getByTestId("sending-message")).getByTestId("queued-status");
     expect(status.textContent).not.toMatch(/Won't be delivered/);
     expect(screen.queryByTestId("queued-remove")).toBeNull();
     await act(async () => runtime.emit({ state: "suspended" }));
@@ -2960,5 +2960,26 @@ describe("a session of a workspace that was deleted", () => {
     });
     await screen.findByTestId("cloud-workspace-deleted");
     expectDeletedPane();
+  });
+
+  it("A10: renders the header chat switcher for a cloud session with multiple chats and switches between them", async () => {
+    await openConnected();
+    runtime.tabs = [
+      tabInfo({ tabId: "t-1", harness: "claude", title: "Claude chat" }),
+      tabInfo({ tabId: "t-2", harness: "antigravity", title: "Antigravity chat" }),
+    ];
+    await act(async () => runtime.notify("session.tabs", { tabs: runtime.tabs }));
+
+    const trigger = await screen.findByTestId("chat-tab-menu-trigger");
+    expect(trigger.textContent).toContain("1/2");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    const antigravityOption = await screen.findByRole("menuitem", { name: /Antigravity chat/i });
+    fireEvent.click(antigravityOption);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-tab-menu-trigger").textContent).toContain("2/2");
+    });
   });
 });
