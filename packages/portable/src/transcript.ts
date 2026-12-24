@@ -134,6 +134,12 @@ export interface Turn {
   live: boolean;
 }
 
+/** Whether a restart of the cloud workspace's runtime cut this turn off, and nothing has been said in it since. */
+export function cutOffByRestart(turn: Turn | null | undefined): boolean {
+  const last = turn?.work.at(-1);
+  return !turn?.completed && last?.kind === "status" && last.text.startsWith(RUNTIME_RESTARTED_NOTICE);
+}
+
 const STEP_TOOL_NAMES = new Set(["update_steps", "TodoWrite", "update_plan", "plan"]);
 const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
 

@@ -79,7 +79,10 @@ fn forwarding(root: &Path, fixture: &FetchFixture, managed: bool) {
     policy(false, managed);
     let endpoint = hooks::prepare_control().unwrap();
     let owner = service(root, &endpoint);
-    let (_, mut bridge) = hooks::serve(endpoint.clone(), |_| hooks::HookReply::default(), move |request| owner.handle(request)).unwrap();
+    // `sessions status` is for a person at a terminal (or a tab), and CI has none: this test's calls are that person's.
+    let (_, mut bridge) = hooks::serve(endpoint.clone(), |_| hooks::HookReply::default(), move |request| {
+        if request.command == "sessions.status" { crate::control::at_a_terminal(|| owner.handle(request)) } else { owner.handle(request) }
+    }).unwrap();
     let mut client = Client::connect(root).unwrap();
     let connected = control(&endpoint, &endpoint.token, "status", json!({}));
     assert!(connected.ok);

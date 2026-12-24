@@ -1458,6 +1458,12 @@ done
         .unwrap();
 
         assert_eq!(driver.pid(), standby_pid);
+        // The line that names the session follows the one that ends the handshake,
+        // so it may be read only after the claim.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while driver.provider_session_id().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(15));
+        }
         assert_eq!(driver.provider_session_id().as_deref(), Some("cl-prewarm-1"));
 
         driver.send_prompt("hello").unwrap();

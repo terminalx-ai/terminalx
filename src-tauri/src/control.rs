@@ -4448,6 +4448,15 @@ thread_local! {
     static TEST_OWN_TERMINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// `run`, with every sender it judges taken for a person at a terminal of their own.
+#[cfg(all(test, unix))]
+pub(crate) fn at_a_terminal<T>(run: impl FnOnce() -> T) -> T {
+    TEST_OWN_TERMINAL.with(|own| own.set(true));
+    let result = run();
+    TEST_OWN_TERMINAL.with(|own| own.set(false));
+    result
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's desktop launch that could not pin the window's key.

@@ -524,6 +524,7 @@ mod tests {
             body: Some("  Users get logged out.  ".into()),
             team: None,
             priority_name: None,
+            author_login: None,
         };
         assert_eq!(issue_prompt(&issue), "Work on Linear issue ENG-42: Fix login timeout\n\nUsers get logged out.\n\nIssue link: https://linear.app/acme/issue/ENG-42\nWhen done, summarise what changed.");
         let bare = crate::issues::Issue { provider: "github".into(), identifier: "#7".into(), body: None, url: "u".into(), ..issue };

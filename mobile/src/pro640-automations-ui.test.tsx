@@ -1043,6 +1043,26 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
   });
 
+  it("says which tickets start by themselves and that Autopilot is set on the computer", async () => {
+    mocks.app.api = makeHostApiMocks({});
+    mocks.params = { source: "local" };
+    await render(<AutomationEditScreen />);
+    const note = (id: string) => container.querySelector(`[data-testid='${id}']`)?.textContent ?? null;
+    const choose = (trigger: string) => act(async () => {
+      (container.querySelector(`[data-testid='edit-trigger-${trigger}']`) as HTMLButtonElement).click();
+    });
+    await waitFor(() => expect(container.querySelector("[data-testid='edit-trigger-githubIssue']")).not.toBeNull());
+    expect(note("edit-approval-note")).toBeNull();
+    await choose("githubIssue");
+    expect(note("edit-approval-note")).toContain("Each issue waits for your approval");
+    expect(note("edit-autopilot-note")).toContain("no pull request is opened");
+    await choose("jiraIssue");
+    expect(note("edit-approval-note")).toContain("Each issue waits for your approval");
+    expect(note("edit-autopilot-note")).toBeNull();
+    await choose("githubPr");
+    expect(note("edit-approval-note")).toContain("Each pull request waits");
+  });
+
   it("filters automations by search query, status pill, and trigger pill with clear-filters recovery", async () => {
     mocks.app.api = makeHostApiMocks({
       automations: [

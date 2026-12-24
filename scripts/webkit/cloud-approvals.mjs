@@ -3,7 +3,8 @@
 // while it works. Whatever it reports, the session must show what the agent asks:
 //
 // - a permission request shows its card with Allow and Deny, and each sends its own decision;
-// - with a runtime that reports the agent as running, a turn that works can be stopped from the composer.
+// - with a runtime that reports the agent as running, a turn that works can be stopped from the composer;
+// - an answer a restart cut off can be carried on with one press, right above the composer.
 //
 //   pnpm build && node scripts/webkit/cloud-approvals.mjs
 import { mkdir } from "node:fs/promises";
@@ -36,6 +37,32 @@ async function session(tabProcess, colorScheme) {
   await page.getByText("chunk 6 of 6").first().waitFor();
   await page.evaluate(() => window.__PW_RUNTIME__.prompt("run the check"));
   return page;
+}
+
+for (const [colorScheme, width] of [["light", 1280], ["dark", 760]]) {
+  const page = await session("exited", colorScheme);
+  await page.setViewportSize({ width, height: 760 });
+  await page.evaluate(() => { window.__PW_RUNTIME__.chunk("1 - apple 2 - pear 3 - pl"); window.__PW_RUNTIME__.restart(); });
+  const notice = page.getByTestId("turn-cut-off");
+  const button = notice.getByRole("button", { name: "Continue" });
+  const shown = await shows(button) && await plainToSee(notice);
+  const fits = shown && await notice.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const composer = document.querySelector("textarea, [contenteditable=true]").getBoundingClientRect();
+    return element.scrollWidth <= element.clientWidth + 1 && box.right <= innerWidth && box.bottom <= composer.top + 1;
+  });
+  if (screenshots) await page.screenshot({ path: `${screenshots}/cloud-cut-off-${colorScheme}.png` });
+  if (shown) await button.click();
+  const sent = shown && await page.waitForFunction(() => window.__PW_RUNTIME__.commands.length > 0, null, { timeout: 4_000 }).then(() => true, () => false);
+  const commands = await page.evaluate(() => window.__PW_RUNTIME__.commands);
+  await page.evaluate(() => window.__PW_RUNTIME__.prompt("continue"));
+  const gone = await notice.waitFor({ state: "detached", timeout: 4_000 }).then(() => true, () => false);
+  failed += report(`cut off by a restart, ${colorScheme}, ${width}px`, {
+    "Continue shows above the composer, inside the window": shown && fits,
+    "one press sends the agent on, once": sent && commands.length === 1 && commands[0].payload.text === "continue",
+    "it goes once the agent works again": gone,
+  }, commands);
+  await page.close();
 }
 
 for (const tabProcess of ["exited", "running"]) {

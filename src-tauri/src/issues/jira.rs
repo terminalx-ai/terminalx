@@ -718,6 +718,7 @@ pub fn parse_jira_issue(bean: &Value, site: &str) -> Option<Issue> {
         body: None,
         team,
         priority_name: fields["priority"]["name"].as_str().filter(|name| !name.is_empty()).map(String::from),
+        author_login: None,
     })
 }
 

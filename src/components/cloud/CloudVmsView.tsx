@@ -31,6 +31,7 @@ import { CloudShareDialog } from "@/components/cloud/CloudShareDialog";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { WorkspaceLifecycleDialog, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { useAccount } from "@/lib/account";
+import { useHeldOrder } from "@/lib/heldOrder";
 import { organizationName } from "@/lib/organizationName";
 import type { CloudWorkspaceListItem, OrganizationSummary } from "@/lib/api";
 import { openCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
@@ -129,6 +130,9 @@ function latestActiveSession(sessions: readonly CloudDashboardSession[]): CloudD
   });
   return sorted[0] ?? null;
 }
+
+/** One VM among every organization's. */
+const vmKey = (item: CloudWorkspaceListItem) => `${item.workspace.orgId}:${item.workspace.id}`;
 
 /** The chat that waits for this person's answer, else the one used last. */
 function chatToOpen(sessions: readonly CloudDashboardSession[]): CloudDashboardSession | null {
@@ -295,6 +299,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
         .some((value) => value.toLowerCase().includes(trimmed));
     });
   }, [scopedVms, filter, query, catalog.viewerUserId, catalog.createMemory, orgById]);
+  // A VM that starts or stops sorts elsewhere: never while someone is about to press a card's button.
+  const { ordered: shownVms, list: vmList } = useHeldOrder(filteredVms, vmKey);
 
   // Ensure provider descriptors are learned for all visible VMs so labels resolve cleanly.
   useEffect(() => {
@@ -603,9 +609,10 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                   aria-label="Cloud VMs"
                   className="flex min-w-0 flex-col gap-2"
                   data-testid="cloud-vms-list"
+                  {...vmList}
                 >
-                  {filteredVms.map((item) => {
-                    const key = `${item.workspace.orgId}:${item.workspace.id}`;
+                  {shownVms.map((item) => {
+                    const key = vmKey(item);
                     const wsSessions = sessionsByWorkspace.get(key) ?? [];
                     const org = orgById.get(item.workspace.orgId);
                     const orgName = org ? organizationName(org) : null;

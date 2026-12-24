@@ -264,6 +264,11 @@
       push({ type: "permission_requested", requestId, toolUseId: `tool-${seq}`, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] });
       setStatus("waiting");
     },
+    /** The runtime restarts under the running turn: it says so in the chat, and reports the tab as waiting. */
+    restart() {
+      push({ type: "status", text: "The workspace runtime restarted and the agent process running this turn ended. Its saved conversation resumes when you send the next message." });
+      setStatus("waiting");
+    },
     /** Someone else opens a terminal: in this session (`pty/2`), or one that belongs to no session. */
     openTerminal(inSession = true) {
       const created = { ...terminal(inSession ? SESSION : null), control: "other", controllerId: "u-other" };

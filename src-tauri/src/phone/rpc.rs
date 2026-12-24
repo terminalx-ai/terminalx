@@ -9025,6 +9025,24 @@ mod tests {
         })).unwrap();
         assert_eq!(toggled["automation"]["enabled"], true);
 
+        // The phone's form has no Autopilot switches: a save without them leaves the saved ones on.
+        crate::store::automations::update(&auto_id, |value| {
+            value.pipeline = Some(crate::issue_pipeline::LaunchOptions { auto_merge: true, resolve_conflicts: true, ..Default::default() });
+            Ok(())
+        }).unwrap();
+        let mut edit = json!({
+            "name": "Nightly audit, renamed", "enabled": true, "projectId": proj_id, "harness": "claude", "prompt": "Check for regressions.",
+            "workspace": "newWorktree",
+            "schedule": { "kind": "preset", "preset": "daily", "hour": 2, "minute": 30, "timezone": "UTC", "dtstart": now_iso }
+        });
+        let renamed = dispatch_req(&host, &conn_d, &driver, "automations.update", json!({ "id": auto_id, "input": edit })).unwrap();
+        assert_eq!(renamed["automation"]["name"], "Nightly audit, renamed");
+        assert_eq!(renamed["automation"]["pipeline"]["autoMerge"], true);
+        assert_eq!(renamed["automation"]["pipeline"]["resolveConflicts"], true);
+        edit["pipeline"] = Value::Null;
+        let cleared = dispatch_req(&host, &conn_d, &driver, "automations.update", json!({ "id": auto_id, "input": edit })).unwrap();
+        assert!(cleared["automation"].get("pipeline").is_none_or(Value::is_null), "said outright, off is off");
+
         let deleted = dispatch_req(&host, &conn_d, &driver, "automations.delete", json!({ "id": auto_id })).unwrap();
         assert_eq!(deleted["deleted"], true);
 

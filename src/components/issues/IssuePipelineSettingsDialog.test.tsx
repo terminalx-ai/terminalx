@@ -282,6 +282,15 @@ it.each([["chose nothing", undefined], ["was sent without that setting", default
   await waitFor(() => expect(saved()).toEqual({ ...defaults, mergeMethod: "squash" }));
 });
 
+it("folds the rest under More options, and says there what is not as a new project has it", () => {
+  const summary = () => screen.getByTestId("autopilot-more-options").querySelector("summary")!.textContent;
+  const view = render(<IssuePipelineSettingsDialog project={project(defaults)} open onOpenChange={() => {}} />);
+  expect(screen.getByTestId("autopilot-more-options").hasAttribute("open")).toBe(false);
+  expect(summary()).toContain("Merge method, rounds, limits");
+  view.rerender(<IssuePipelineSettingsDialog open onOpenChange={() => {}} project={project({ ...defaults, mergeMethod: "squash", maxRounds: 1, maxResolutions: 5, fixChecks: { enabled: true, maxRounds: 2, rerunFirst: false }, ignoredChecks: ["windows"], protected: { ...defaults.protected, paths: ["billing/", "*.plist"] } })} />);
+  expect(summary()).toContain("Squash · 1 review round · 2 CI fixes · no re-run first · 5 conflict attempts · 1 ignored check · 2 protected paths");
+});
+
 describe("Trial", () => {
   const trial: IssuePipelineSettings = { ...defaults, autoMerge: false, trial: true };
   const option = (group: string, name: string) => within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }) as HTMLButtonElement;
@@ -331,6 +340,28 @@ describe("Trial", () => {
     await act(async () => finish());
     expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo");
     expect(updateProject).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[undefined, undefined], ["all", true]] as const)("goes to Auto in one step: left by its own command first, then saved, with the sessions Trial kept (%s)", async (trialSessions, autoMerge) => {
+    const left = { ...defaults, autoMerge: false, trialSessions };
+    leaveProjectTrial.mockResolvedValue(project(left));
+    render(<IssuePipelineSettingsDialog project={project({ ...trial, trialSessions })} open onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Auto" }));
+    await waitFor(() => expect(saved()).toEqual({ ...left, autoMerge }));
+    expect(saved()?.trial).toBeUndefined();
+    expect(leaveProjectTrial).toHaveBeenCalledExactlyOnceWith("/repo");
+    expect(updateProject).toHaveBeenCalledTimes(1);
+    expect(leaveProjectTrial.mock.invocationCallOrder[0]).toBeLessThan(updateProject.mock.invocationCallOrder[0]);
+  });
+
+  it("does not turn Auto on when Trial could not be left, nor where a person does the merge", async () => {
+    leaveProjectTrial.mockRejectedValueOnce("projects.json is read-only");
+    const view = render(<IssuePipelineSettingsDialog project={project(trial)} open onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Auto" }));
+    expect(await screen.findByText("projects.json is read-only")).toBeTruthy();
+    expect(updateProject).not.toHaveBeenCalled();
+    view.rerender(<IssuePipelineSettingsDialog project={project({ ...trial, requirePerson: true })} open onOpenChange={() => {}} />);
+    expect((screen.getByRole("button", { name: "Switch to Auto" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("is not left when the change before it could not be saved, and says when leaving failed", async () => {

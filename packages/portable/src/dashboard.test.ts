@@ -71,6 +71,24 @@ it("shares archive, automation, owner, agent, project and search filters across 
   expect(filterSessions([session], { ...options, query: "nothing" })).toEqual([]);
 });
 
+it("keeps an automation's session in sight while automations are hidden, if it needs the reader or its Autopilot run goes on", () => {
+  const automation: DashboardSession = { id: "run", title: "#12 Add due dates", projectPath: "/api", cwd: "/api", modified: "2026-12-24", archived: false, tabs: [{ harness: "claude", status: "completed" }], automation: { id: "worker" } };
+  const run = (group: "needs" | "working" | null) => ({ ...automation, pipeline: { group } as DashboardSession["pipeline"] });
+  const shown = (session: DashboardSession, automations?: "hide" | "show" | "only") => filterSessions([session], { query: "", projectName: () => "Api", filters: { ...NO_FILTERS, automations } }).length === 1;
+  // A finished chore, a merged run and a chore at work stay hidden.
+  expect(shown(automation)).toBe(false);
+  expect(shown(run(null))).toBe(false);
+  expect(shown({ ...automation, tabs: [{ harness: "claude", status: "in_progress" }] })).toBe(false);
+  // Ready to merge or stopped for a person, a question from the agent, and a ticket on its way.
+  expect(shown(run("needs"))).toBe(true);
+  expect(shown({ ...automation, tabs: [{ harness: "claude", status: "waiting" }] })).toBe(true);
+  expect(shown(run("working"))).toBe(true);
+  expect(shown(run("needs"), "hide")).toBe(true);
+  // An archived one is the archive filter's to show, and "Only automations" still means only those.
+  expect(filterSessions([{ ...run("needs"), archived: true }], { query: "", projectName: () => "Api", filters: { ...NO_FILTERS, archived: "show" } })).toEqual([]);
+  expect(shown({ ...run("needs"), automation: null }, "only")).toBe(false);
+});
+
 describe("the Where column (PRO-346)", () => {
   it("is offered after Project only when asked, leaving the usual columns as they were", () => {
     expect(tableColumns(true)).toBe(TABLE_COLUMNS);

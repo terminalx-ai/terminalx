@@ -398,6 +398,52 @@ describe("automation permission mode", () => {
     expect(permissions().textContent).toBe("Bypass permissions");
   });
 
+  const autopilot = () => ["Resolve conflicts automatically", "Merge when green"].map((name) => screen.getByRole("switch", { name }).getAttribute("aria-checked"));
+  const offNote = () => screen.queryByRole("note", { name: "Autopilot is off" });
+
+  it("starts a ticket automation with the project's Autopilot switches, and a scheduled one without", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    expect(autopilot()).toEqual(["false", "false"]);
+    expect(offNote()).toBeNull();
+    expect(screen.getByText(/no pull request, no review/)).toBeTruthy();
+
+    openMoreOptions();
+    fireEvent.click(within(screen.getByTestId("automation-starter-templates")).getByRole("button", { name: /Issue worker/ }));
+    expect(autopilot()).toEqual(["true", "true"]);
+    expect(offNote()).toBeNull();
+    expect(screen.getByText(/Sent when Autopilot has merged the pull request/)).toBeTruthy();
+    expect(screen.getByText(/Every matching issue starts without asking/)).toBeTruthy();
+
+    // Off by choice, it says what is missing and when the ticket hears of it.
+    for (const name of ["Merge when green", "Resolve conflicts automatically"]) fireEvent.click(screen.getByRole("switch", { name }));
+    expect(offNote()!.textContent).toContain("no pull request, review or merge");
+    expect(screen.getByText(/Sent when the agent's first turn ends/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "Merge when green" }));
+    expect(offNote()).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), { target: { value: "acme/widgets" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ pipeline: { autoMerge: true, resolveConflicts: false } })));
+  });
+
+  it("shows a ticket automation saved without the switches as off, and leaves it off when something else is edited", async () => {
+    automationStore.automations[0] = {
+      ...automationStore.automations[0],
+      issueTrigger: { provider: "github", repo: "acme/widgets", query: "label:raccoon state:open", pollIntervalMinutes: 5, maxRunsPerTick: 3, runOnExisting: false, report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } } },
+    };
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByTestId("automation-editor-canvas");
+    expect(autopilot()).toEqual(["false", "false"]);
+    expect(offNote()).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Tickets" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({ name: "Tickets", pipeline: { autoMerge: false, resolveConflicts: false } })));
+  });
+
   it("preserves an explicitly configured non-bypass mode through edit, disable, re-enable and Run now", async () => {
     automationStore.automations[0] = { ...automationStore.automations[0], mode: "manual" };
     const { rerender } = render(<AutomationsView />);

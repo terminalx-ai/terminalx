@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ChevronDown, ChevronRight } from "@/icons";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
@@ -94,6 +95,23 @@ function Section({ title, description, children }: { title: string; description?
   );
 }
 
+/** What the folded options hold that is not as a new project has it, so nothing set there goes unseen; else what they are. */
+function moreSummary(settings: IssuePipelineSettings): string {
+  const fixing = fixChecksOf(settings);
+  const count = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : null);
+  const set = [
+    settings.mergeMethod !== "merge" ? (settings.mergeMethod === "squash" ? "Squash" : "Rebase") : null,
+    settings.maxRounds !== 3 ? count(settings.maxRounds, "review round", "review rounds") : null,
+    settings.reviewerModel || settings.reviewerEffort ? "own reviewer" : null,
+    fixing.maxRounds !== 3 ? count(fixing.maxRounds, "CI fix", "CI fixes") : null,
+    fixing.rerunFirst ? null : "no re-run first",
+    (settings.maxResolutions ?? 3) !== 3 ? count(settings.maxResolutions ?? 3, "conflict attempt", "conflict attempts") : null,
+    count(settings.ignoredChecks.length, "ignored check", "ignored checks"),
+    count(settings.protected.paths.length, "protected path", "protected paths"),
+  ].filter(Boolean);
+  return set.join(" · ") || "Merge method, rounds, limits, ignored checks, protected paths";
+}
+
 /** One pattern or name per line; commas work too, since a check name has none. */
 function lines(text: string, alsoCommas: boolean): string[] {
   return text
@@ -174,15 +192,19 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   const fixChecks = fixChecksOf(settings);
   const pipelines = useIssuePipelines();
   const [leaving, setLeaving] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
-  const leaveTrial = async () => {
+  const leaveTrial = async (toAuto = false) => {
     setLeaving(true);
     try {
       // A change still being saved could put the project back in Trial after it left, and the click that leaves a text
       // box saves it first. One that could not be saved is said, and the project stays as it is.
       while (saves.current.size) if (!(await Promise.all(saves.current)).every(Boolean)) return;
       setError(null);
-      await leaveProjectTrial(project.path);
+      const left = pipelineSettings(await leaveProjectTrial(project.path));
+      // Built on what the project holds after it left: the settings shown here are still Trial's.
+      // Trial kept which sessions Auto starts on; "Off" there is no Auto at all, so that one starts at the default.
+      if (toAuto) await updateProject(project.path, { issuePipeline: { ...left, ...pipelineModePatch(left, "auto"), ...(trialSessionsOf(left) === "all" ? { autoMerge: true } : {}) } });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -245,9 +267,12 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 <div data-testid="project-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
                   <div className="min-w-0">
                     <div className="text-xs font-medium">This project is in Trial</div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Leave Trial first to choose Auto. Runs already in Trial stay in it until you leave it on each.</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Switch to Auto to let new runs merge by themselves. Runs already in Trial stay in it until you leave it on each.</p>
                   </div>
-                  <Button size="sm" variant="outline" className="shrink-0" disabled={leaving} onClick={() => void leaveTrial()}>Leave Trial</Button>
+                  <div className="flex shrink-0 flex-col items-stretch gap-1.5">
+                    <Button size="sm" variant="secondary" disabled={off || settings.requirePerson || leaving} onClick={() => void leaveTrial(true)}>Switch to Auto</Button>
+                    <Button size="sm" variant="outline" disabled={leaving} onClick={() => void leaveTrial()}>Leave Trial</Button>
+                  </div>
                 </div>
               </div>
             )}
@@ -265,6 +290,53 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               description="For a repository that deploys from its default branch. Overrides the mode above."
               control={<Switch aria-label="A person does the merge" disabled={off} checked={settings.requirePerson} onCheckedChange={(requirePerson) => save({ requirePerson })} />}
             />
+          </Section>
+
+          <Section title="Before the merge">
+          <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
+            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
+          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
+            control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
+          </Section>
+
+          <Section title="Always left for a person" description="A pull request that touches any of these is reviewed and checked, then waits at Ready to merge.">
+            <div className="flex flex-col">
+              {(
+                [
+                  ["migrations", "Database migrations", "Migration directories, .sql files, schema files."],
+                  ["deploy", "Deploy configuration", "CI workflows, Dockerfiles, infrastructure and hosting config."],
+                  ["security", "What the security pass flags", "Any finding the reviewer raises in its security pass, whatever its severity."],
+                ] as const
+              ).map(([key, label, description]) => (
+                <SettingRow
+                  key={key}
+                  disabled={off}
+                  label={label}
+                  description={description}
+                  control={<Switch aria-label={label} disabled={off} checked={settings.protected[key]} onCheckedChange={(value) => save({ protected: { ...settings.protected, [key]: value } })} />}
+                />
+              ))}
+            </div>
+          </Section>
+
+          <Section title="Fixing by itself">
+            {canFixChecks(project.issuePipeline) && <>
+              <SettingRow disabled={off} label="Fix failed checks" description="Sends a failed check to the author session, up to the number set under More options. Every fix is reviewed again before a merge. Each uses the author's and the reviewer's agent. For new sessions: one already running keeps its own switch."
+                control={<Switch aria-label="Fix failed checks" disabled={off} checked={fixChecks.enabled} onCheckedChange={(enabled) => void save({ fixChecks: { ...fixChecks, enabled } })} />} />
+            </>}
+            <SettingRow disabled={off} label="Resolve conflicts automatically" description="Waits for idle conversations, merges the base, runs checks and reviews the new head. Which new sessions start with it on."
+              control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
+          </Section>
+
+          <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="autopilot-more-options" className="mt-5 rounded-xl border border-hairline px-3.5 py-2.5">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
+              <span className="inline-flex shrink-0 items-center gap-1.5">
+                {moreOpen ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
+                More options
+              </span>
+              <span className="truncate font-normal">{moreSummary(settings)}</span>
+            </summary>
+            <div className="flex flex-col">
           <SettingRow
             disabled={off}
             label="Merge method"
@@ -283,9 +355,6 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               />
             }
           />
-          </Section>
-
-          <Section title="Fixing and reviewing">
           <SettingRow
             disabled={off}
             label="Review rounds"
@@ -310,24 +379,13 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             />
           )}
             {canFixChecks(project.issuePipeline) && <>
-              <SettingRow disabled={off} label="Fix failed checks" description="Sends a failed check to the author session, up to the number of fixes below. Every fix is reviewed again before a merge. Each uses the author's and the reviewer's agent. For new sessions: one already running keeps its own switch."
-                control={<Switch aria-label="Fix failed checks" disabled={off} checked={fixChecks.enabled} onCheckedChange={(enabled) => void save({ fixChecks: { ...fixChecks, enabled } })} />} />
               <SettingRow disabled={off || !fixChecks.enabled} label="CI fix rounds" description="Per pull request. Then the run stops and asks you."
                 control={<Segmented aria-label="CI fix rounds" disabled={off || !fixChecks.enabled} value={String(fixChecks.maxRounds)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ fixChecks: { ...fixChecks, maxRounds: Number(value) } })} />} />
               <SettingRow disabled={off || !fixChecks.enabled} label="Run a failed check again first" description="Once per commit, on GitHub Actions. If it then passes, no fix is made."
                 control={<Switch aria-label="Run a failed check again first" disabled={off || !fixChecks.enabled} checked={fixChecks.rerunFirst} onCheckedChange={(rerunFirst) => void save({ fixChecks: { ...fixChecks, rerunFirst } })} />} />
             </>}
-            <SettingRow disabled={off} label="Resolve conflicts automatically" description="Waits for idle conversations, merges the base, runs checks and reviews the new head. Which new sessions start with it on."
-              control={<SwitchDefaultControl aria-label="Resolve conflicts automatically" disabled={off} choice={settings.resolveConflicts} onChange={(resolveConflicts) => void save({ resolveConflicts })} />} />
             <SettingRow disabled={off} label="Conflict resolution limit" description="Attempts per pull request, then the run stops and asks you."
               control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => void save({ maxResolutions: Number(value) })} />} />
-          </Section>
-
-          <Section title="Before the merge">
-          <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
-            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
-          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
-            control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
           <label className="flex flex-col gap-1 py-2 text-xs">
             <span className="text-xs font-medium">Checks that never hold a merge</span>
             <span className="leading-relaxed text-muted-foreground">
@@ -345,28 +403,9 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
               className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
             />
           </label>
-          </Section>
-
-          <Section title="Always left for a person" description="A pull request that touches any of these is reviewed and checked, then waits at Ready to merge.">
-            <div className="flex flex-col">
-              {(
-                [
-                  ["migrations", "Database migrations", "Migration directories, .sql files, schema files."],
-                  ["deploy", "Deploy configuration", "CI workflows, Dockerfiles, infrastructure and hosting config."],
-                  ["security", "What the security pass flags", "Any finding the reviewer raises in its security pass, whatever its severity."],
-                ] as const
-              ).map(([key, label, description]) => (
-                <SettingRow
-                  key={key}
-                  disabled={off}
-                  label={label}
-                  description={description}
-                  control={<Switch aria-label={label} size="sm" disabled={off} checked={settings.protected[key]} onCheckedChange={(value) => save({ protected: { ...settings.protected, [key]: value } })} />}
-                />
-              ))}
-            </div>
-            <label className="mt-1 flex flex-col gap-1 text-xs">
-              <span className="text-muted-foreground">Paths of your own, one per line, written as in a .gitignore</span>
+            <label className="flex flex-col gap-1 py-2 text-xs">
+              <span className="text-xs font-medium">Paths always left for a person</span>
+              <span className="leading-relaxed text-muted-foreground">One per line, written as in a .gitignore. Added to the kinds of change above.</span>
               <textarea
                 aria-label="Protected paths"
                 rows={3}
@@ -379,7 +418,8 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 className="resize-y rounded-md bg-well px-2 py-1.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
               />
             </label>
-          </Section>
+            </div>
+          </details>
 
           <p className="mt-4 text-xs text-muted-foreground">
             GitHub and Linear issue updates run without additional approval. Only deleting an issue requires explicit human approval.
