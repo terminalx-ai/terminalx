@@ -2524,8 +2524,12 @@ pub struct CloudTicketAutomation {
     pub tickets: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<Value>,
-    /// Only said of one automation, never in the list.
+    /// With the pause reason `merged-outside`: the ref and commit that nobody decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_detail: Option<Value>,
+    /// Only said of one automation, never in the list. `null` is an answer of its
+    /// own, "could not be read", and has to reach the window as one.
+    #[serde(default, deserialize_with = "present_automation_field", skip_serializing_if = "Option::is_none")]
     pub default_branch_protected: Option<Value>,
 }
 
@@ -12020,7 +12024,9 @@ mod tests {
         let mut view = ticket_view();
         view["autopilot"]["merge"] = json!("queue");
         view["tickets"]["onHold"] = json!(2);
-        view["defaultBranchProtected"] = json!(false);
+        // "Could not be read", which is not the same as saying nothing.
+        view["defaultBranchProtected"] = Value::Null;
+        view["pausedDetail"] = json!({"ref": "main", "kind": "branch", "commit": "9c04be1aa77d", "at": 1});
         let mut run = ticket_run();
         run["phase"] = json!("rehearsing");
         run["waitReason"] = json!("moon-phase");
@@ -12029,7 +12035,7 @@ mod tests {
         let (_, service) = test_service(&base);
         let detail = serde_json::to_value(service.schedule(None, SCHEDULE).unwrap()).unwrap();
         request.join().unwrap();
-        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected"] { assert_eq!(detail["schedule"][field], view[field], "{field}"); }
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail"] { assert_eq!(detail["schedule"].get(field), view.get(field), "{field}"); }
         for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awake", "awakeSeconds", "costMicros", "skippedEvents"] {
             assert_eq!(detail["runs"][0][field], run[field], "{field}");
             assert_eq!(detail["schedule"]["lastRun"][field], run[field], "{field}");
@@ -12043,7 +12049,7 @@ mod tests {
         let (_, service) = test_service(&base);
         let listed = serde_json::to_value(service.schedules(None, None).unwrap()).unwrap();
         request.join().unwrap();
-        for field in ["autopilot", "ticketLimits", "tickets", "spend"] { assert!(listed["schedules"][0].get(field).is_none(), "{field}"); }
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail"] { assert!(listed["schedules"][0].get(field).is_none(), "{field}"); }
         for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awakeSeconds", "costMicros"] {
             assert!(listed["schedules"][0]["lastRun"].get(field).is_none(), "{field}");
         }
