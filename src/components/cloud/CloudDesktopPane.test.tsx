@@ -695,3 +695,9 @@ it("puts the stats away on Escape or a press outside them, and keeps them for a 
   fireEvent.click(toggle);
   expect(screen.queryByTestId("cloud-desktop-stats-popover")).toBeNull();
 });
+
+it("says a workspace on its way back is starting, and offers no second start", () => {
+  render(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} onStartWorkspace={vi.fn()} />);
+  expect(screen.getByRole("status").textContent).toBe("Starting workspace…");
+  expect(screen.queryByRole("button", { name: "Start workspace" })).toBeNull();
+});

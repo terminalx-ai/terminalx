@@ -613,6 +613,13 @@ export async function wakeCloudConnection(target: CloudTarget): Promise<CloudLea
   return retainCloudConnection(target, "connect");
 }
 
+/** The longest a wait goes on for a machine that is still starting. */
+const STARTING_WITHIN_MS = 15 * 60 * 1000;
+/** How long a machine that finished starting has to connect. */
+const STARTED_WITHIN_MS = 60 * 1000;
+/** How often such a wait reads what the list says: a list does not announce itself to a wait. */
+const LOOK_EVERY_MS = 5 * 1000;
+
 /**
  * Resolve with the lease's client once it is connected; reject when the
  * runtime cannot be reached in time, needs an update, the connection was
@@ -623,8 +630,17 @@ export async function wakeCloudConnection(target: CloudTarget): Promise<CloudLea
  * connection (the workspace stopped and came back), the wait continues on
  * the new one and resolves with its client. It never waits out the timeout
  * on a client that was closed.
+ *
+ * `whileStarting` is for a wait that follows a wake: a slow machine can take
+ * longer than `withinMs`, so the wait goes on while the workspace list says it
+ * is starting, and for a minute after, up to `STARTING_WITHIN_MS` in all.
+ * `signal` ends the wait when the person stops waiting; the machine goes on.
  */
-export function waitCloudConnected(lease: CloudLease, withinMs = 5 * 60 * 1000, options: { stoppedIsError?: boolean } = {}): Promise<WorkspaceRpcClient> {
+export function waitCloudConnected(
+  lease: CloudLease,
+  withinMs = 5 * 60 * 1000,
+  options: { stoppedIsError?: boolean; whileStarting?: boolean; signal?: AbortSignal } = {},
+): Promise<WorkspaceRpcClient> {
   return new Promise((resolve, reject) => {
     let stop: (() => void) | null = null;
     let settled = false;
@@ -633,10 +649,25 @@ export function waitCloudConnected(lease: CloudLease, withinMs = 5 * 60 * 1000, 
       settled = true;
       clearTimeout(timer);
       stop?.();
+      options.signal?.removeEventListener("abort", stopWaiting);
       if (error) reject(error);
       else resolve(client!);
     };
-    const timer = setTimeout(() => finish(new Error("cloud_workspace_unreachable")), withinMs);
+    const stopWaiting = () => finish(new Error("cloud_wait_stopped"));
+    const startedAt = Date.now();
+    let startingAt: number | null = null;
+    const isStarting = () => !!options.whileStarting && !!entries.get(lease.key)?.listed?.starting;
+    const last = startedAt + Math.max(withinMs, STARTING_WITHIN_MS);
+    /** Reject once the time is up; else look again then, or sooner where the list can still move it. */
+    const look = () => {
+      const now = Date.now();
+      const starting = isStarting();
+      if (starting) startingAt = now;
+      const until = Math.min(last, Math.max(startedAt + withinMs, startingAt === null ? 0 : startingAt + STARTED_WITHIN_MS));
+      if (now >= until) finish(new Error(starting ? "cloud_workspace_still_starting" : "cloud_workspace_unreachable"));
+      else timer = setTimeout(look, Math.min(until - now, options.whileStarting ? LOOK_EVERY_MS : Infinity));
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const check = () => {
       if (lease.ended()) return finish(new Error("cloud_connection_closed"));
       const connection = lease.current();
@@ -649,8 +680,11 @@ export function waitCloudConnected(lease: CloudLease, withinMs = 5 * 60 * 1000, 
     };
     // Every state change of every connection, a replacement and a close included, is published by the manager.
     stop = subscribeCloudConnections(check);
-    check();
+    options.signal?.addEventListener("abort", stopWaiting);
+    if (options.signal?.aborted) stopWaiting();
+    else check();
     if (settled) stop();
+    else look();
   });
 }
 

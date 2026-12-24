@@ -1252,6 +1252,42 @@ describe("the session header's location and connection chips", () => {
     expect(activate).not.toHaveBeenCalled();
   });
 
+  it("says a workspace someone else is waking is starting, everywhere the header says so, and offers no second start", async () => {
+    const waking = { ...workspaceItem("suspended"), latestOperation: { id: "op", type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: Date.now() - 252_000 } } as unknown as CloudWorkspaceListItem;
+    setCatalog(waking);
+    const view = render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.emit({ state: "suspended" }));
+    expect(screen.getByTestId("session-connection").textContent).toBe("Starting…");
+    const page = view.container.textContent!;
+    expect(page).toMatch(/Starting workspace…4m 1\ds/);
+    expect(page).toContain("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
+    expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("The workspace is starting. Changes, Files and Git appear once it runs.");
+    expect(page).not.toMatch(/stopped/i);
+    expect(screen.queryByRole("button", { name: "Start workspace" })).toBeNull();
+    // Stopped for good: it says so again, and can be started.
+    setCatalog(workspaceItem("suspended"));
+    view.rerender(wrap(<CloudHarness />));
+    expect(view.container.textContent).toContain("Workspace stopped");
+    expect(screen.getByRole("button", { name: "Start workspace" })).toBeTruthy();
+  });
+
+  it("offers the start again when the resume it woke for failed", async () => {
+    setCatalog(workspaceItem("suspended"));
+    const view = render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.emit({ state: "suspended" }));
+    // This window woke it: on its way, whatever the list still says.
+    const { wakeCloudConnection } = await import("@/lib/cloudConnections");
+    await act(async () => { (await wakeCloudConnection({ orgId: ORG, workspaceId: WS })).release(); });
+    await act(async () => runtime.emit({ state: "suspended" }));
+    expect(view.container.textContent).toContain("Starting workspace…");
+    setCatalog({ ...workspaceItem("suspended"), latestOperation: { id: "op", type: "create", action: "resume", state: "failed", stage: "connecting-relay", createdAt: Date.now() } } as unknown as CloudWorkspaceListItem);
+    view.rerender(wrap(<CloudHarness />));
+    expect(view.container.textContent).not.toContain("Starting workspace…");
+    expect(screen.getByRole("button", { name: "Start workspace" })).toBeTruthy();
+  });
+
   it("goes Resuming, then Connecting, then Live while it wakes, never back", async () => {
     setCatalog(workspaceItem("suspended"));
     cache["t-1"] = { tab: tabInfo(), events: [], cursor: null, checkpoint: null, unread: false, completed: false, updatedAt: 1 };

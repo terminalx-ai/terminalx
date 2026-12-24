@@ -59,6 +59,7 @@ import { cloudAgentLabel } from "@/lib/cloudRowState";
 import { AccessChip, NotSharedNotice, PresenceAvatars } from "@/components/cloud/CloudCollab";
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
 import { CloudHeaderActions } from "./CloudHeaderActions";
+import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { presenceTab } from "@/lib/cloudCollab";
 import { resolveSessionTab, setVisibleSessionTab } from "@/lib/visibleTab";
@@ -470,6 +471,8 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
               ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
               : cloud.locked
                 ? "Changes, Files and Git are only shown to people this workspace is shared with."
+                : cloud.comingUp
+                  ? "The workspace is starting. Changes, Files and Git appear once it runs."
                 : cloud.asleep
                   ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
                   : "Changes, Files and Git appear once the workspace is connected."}
@@ -704,6 +707,11 @@ function CloudSessionEmpty({
               )}
             </>
           )
+        ) : cloud.comingUp ? (
+          <>
+            <CloudResumeStatus stacked orgId={cloud.orgId} workspaceId={cloud.workspaceId} title="Starting workspace…" />
+            <CloudLastSaved cloud={cloud} />
+          </>
         ) : cloud.asleep ? (
           <>
             <span>Workspace stopped</span>
@@ -927,6 +935,7 @@ export const SessionView = memo(function SessionView({
         key={`panel:${desktopScope}:${cloud.mayControlTerminals}`}
         client={cloud.client}
         asleep={cloud.asleep}
+        comingUp={cloud.comingUp}
         control={cloud.mayControlTerminals}
         visible
         agent={desktopAgent?.driving ?? null}

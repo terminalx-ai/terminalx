@@ -174,7 +174,8 @@ export function CloudAgentTerminal({
   const controller = terminal?.controllerId && terminal.controllerId !== you?.userId ? `${nameOf(terminal.controllerId)} controls this terminal; you are watching. ` : "";
   let status: { text: string; action?: { label: string; start: boolean } } | null = null;
   if (!client) {
-    if (target.asleep) {
+    if (target.comingUp) status = { text: "The workspace is starting. The agent's terminal appears once it runs." };
+    else if (target.asleep) {
       status = {
         text: blocked
           ? "Stopped: nothing runs while the workspace is stopped."

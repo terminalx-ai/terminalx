@@ -27,7 +27,7 @@ describe("dropping on a cloud agent's terminal", () => {
     return { el: document.createElement("div"), term, fit: { proposeDimensions: () => undefined } } as never;
   };
   // Not connected: the view shows its terminal without asking the runtime for anything.
-  const target: AgentTerminalTarget = { workspaceKey: "cloud:o1:w1", client: null, asleep: false, base, process: () => "running", wake: vi.fn() };
+  const target: AgentTerminalTarget = { workspaceKey: "cloud:o1:w1", client: null, asleep: false, comingUp: false, base, process: () => "running", wake: vi.fn() };
 
   beforeEach(() => {
     vi.clearAllMocks();

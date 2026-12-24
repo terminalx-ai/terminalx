@@ -463,6 +463,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     mayControlTerminals: manage,
     canWakeForTerminal: false,
     asleep: false,
+    comingUp: false,
     terminals,
     openTerminal,
     addAgentTab,

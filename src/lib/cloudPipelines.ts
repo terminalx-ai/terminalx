@@ -257,7 +257,7 @@ export async function setCloudPipelineResolveConflicts(pipeline: IssuePipeline, 
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
   try {
-    const client = await waitCloudConnected(lease, WAKE_WITHIN_MS);
+    const client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { whileStarting: true });
     takeOne(target, await client.setPipelineResolveConflicts(pipeline.id, value));
   } finally { lease.release(); }
 }
@@ -268,7 +268,7 @@ export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclud
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
   try {
-    const client = await waitCloudConnected(lease, WAKE_WITHIN_MS);
+    const client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { whileStarting: true });
     takeOne(target, await client.actOnPipeline(pipeline.id, action));
   } finally {
     lease.release();

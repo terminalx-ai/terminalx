@@ -74,6 +74,7 @@ export function formatGapMs(ms: number): string {
 export function CloudDesktopPane({
   client,
   asleep,
+  comingUp = false,
   control,
   visible = true,
   agent = null,
@@ -89,6 +90,8 @@ export function CloudDesktopPane({
 }: {
   client: CloudSessionModel["client"];
   asleep: boolean;
+  /** Stopped, and already on its way back: it says so and offers no start. */
+  comingUp?: boolean;
   control: boolean;
   visible?: boolean;
   /** An agent driving the desktop's browser (PRO-209): local input is not sent meanwhile. */
@@ -654,7 +657,7 @@ export function CloudDesktopPane({
     if (!showBar || state !== "connected" || !isInteractive) setFocused(false);
   }, [showBar, state, isInteractive]);
 
-  const message = asleep ? "Workspace stopped"
+  const message = asleep ? (comingUp ? "Starting workspace…" : "Workspace stopped")
     : failure === "image" ? "Not available in this workspace image."
     : failure === "setup" ? "Setting up the cloud desktop…"
     : failure === "chrome" ? "Chrome could not start in this workspace image."
@@ -674,7 +677,7 @@ export function CloudDesktopPane({
     : lastError ? lastError
     : null;
   const connecting = message === "Connecting…" || failure === "setup";
-  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
+  const Icon = asleep ? (comingUp ? LoadingIcon : PauseCircle) : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
   const barLabel = `${state === "connected" ? "Live" : state === "connecting" ? "Connecting" : "Disconnected"} · ${workspaceName || "Cloud desktop"}`;
   const barHint = driving
     ? `${driving.agent} is driving`
@@ -837,7 +840,7 @@ export function CloudDesktopPane({
           <Icon className="size-5" aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
-          {asleep && onStartWorkspace && (
+          {asleep && !comingUp && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
               {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
               <span>{startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
