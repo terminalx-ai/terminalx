@@ -45,6 +45,11 @@ const PROACTIVE_PING_AFTER: Duration = Duration::from_secs(25);
 const LIVENESS_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const SUSPENDING_LIVENESS_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
+/// The cell closes a control connection 60 s after its last pong and looks
+/// every 5 s (`PONG_DEADLINE_MS` and `SWEEP_INTERVAL_MS` in the relay's
+/// `cell-server.ts`), so one the machine slept on for this long is gone. After
+/// a shorter suspend it is often still good, and keeping it is the fastest.
+const CELL_DROPS_AFTER: Duration = Duration::from_secs(65);
 const PROBE_PONG_TIMEOUT: Duration = Duration::from_secs(3);
 /// Kernel TCP keepalive probes on the idle control socket.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
@@ -1963,6 +1968,7 @@ struct ControlTiming {
     silence: Duration,
     proactive_ping: Duration,
     thaw_jump: Duration,
+    cell_drops_after: Duration,
     probe_timeout: Duration,
 }
 
@@ -1972,8 +1978,7 @@ enum Suspend {
     No,
     /// The control connection may have outlived it: probe it.
     Brief,
-    /// The cell heard nothing for a whole silence window, so it dropped the
-    /// connection meanwhile and a probe could only time out.
+    /// The cell dropped the connection meanwhile: a probe could only fail.
     Dropped,
 }
 
@@ -1982,7 +1987,7 @@ impl ControlTiming {
         let suspended = wall.saturating_sub(mono);
         if suspended <= self.thaw_jump {
             Suspend::No
-        } else if suspended < self.silence {
+        } else if suspended < self.cell_drops_after {
             Suspend::Brief
         } else {
             Suspend::Dropped
@@ -1997,6 +2002,7 @@ impl Default for ControlTiming {
             silence: SILENCE_TIMEOUT,
             proactive_ping: PROACTIVE_PING_AFTER,
             thaw_jump: THAW_JUMP_THRESHOLD,
+            cell_drops_after: CELL_DROPS_AFTER,
             probe_timeout: PROBE_PONG_TIMEOUT,
         }
     }
@@ -3018,8 +3024,10 @@ mod tests {
         assert_eq!(after(0), Suspend::No);
         assert_eq!(after(3), Suspend::No);
         assert_eq!(after(4), Suspend::Brief);
-        assert_eq!(after(44), Suspend::Brief);
-        assert_eq!(after(45), Suspend::Dropped);
+        // 49 s: measured on a VM, the cell still had the connection.
+        assert_eq!(after(49), Suspend::Brief);
+        assert_eq!(after(64), Suspend::Brief);
+        assert_eq!(after(65), Suspend::Dropped);
         assert_eq!(after(3 * 60 * 60), Suspend::Dropped);
         // The wall clock set back, or a loop that was only slow.
         assert_eq!(timing.after(Duration::ZERO, tick), Suspend::No);
@@ -3049,6 +3057,7 @@ mod tests {
             silence: Duration::from_millis(80),
             proactive_ping: Duration::from_secs(60),
             thaw_jump: Duration::from_secs(60),
+            cell_drops_after: CELL_DROPS_AFTER,
             probe_timeout: Duration::from_millis(40),
         };
         let _ = commands.send(ControlCommand::Revoke { device_id: "dev-1".into() });
@@ -3084,6 +3093,7 @@ mod tests {
             silence: Duration::from_secs(10),
             proactive_ping: Duration::from_millis(30),
             thaw_jump: Duration::from_secs(60),
+            cell_drops_after: CELL_DROPS_AFTER,
             probe_timeout: Duration::from_millis(40),
         };
         let error = tokio::time::timeout(
@@ -3143,6 +3153,7 @@ mod tests {
             silence: Duration::from_secs(30),
             proactive_ping: Duration::from_secs(30),
             thaw_jump: Duration::from_secs(60),
+            cell_drops_after: CELL_DROPS_AFTER,
             probe_timeout: Duration::from_secs(3),
         };
         tokio::spawn(async move {
