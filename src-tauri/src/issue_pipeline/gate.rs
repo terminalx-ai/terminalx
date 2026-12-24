@@ -166,7 +166,7 @@ impl StopReason {
         match self {
             Self::AutoMergeOff => "Reviewed, checks passed. Automatic merge is off for this issue.".into(),
             Self::PersonRequired => "Reviewed, checks passed. This project has a person do the merge.".into(),
-            Self::CloudWorkspace => "Reviewed, checks passed. A cloud workspace does not merge by itself: merge it from the issue page, with your own GitHub sign-in, or on GitHub.".into(),
+            Self::CloudWorkspace => "Reviewed, checks passed. A person merges this one: on GitHub, or from its issue page in TerminalX with your own GitHub sign-in.".into(),
             Self::ProtectedCategory { hits } => format!("Reviewed, checks passed. A person merges this one: {}.", protected_phrase(hits)),
             Self::NoVerdict { detail } => format!("There is no usable verdict from the reviewer. {detail}"),
             Self::HeadMoved { reviewed, head } => format!("The branch moved to {} after the review of {}. The new commit has not been reviewed.", short(head), short(reviewed)),
