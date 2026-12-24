@@ -176,6 +176,7 @@ describe("what a ticket's VM does not get", () => {
     expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this workspace through");
     expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This workspace does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.");
     expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace")).toContain("does not contain that repository,");
+    expect(repositoryRefusal("cloud_workspace_repository_verification_unavailable")).toContain("Try again in a moment");
     expect(repositoryRefusal("cloud_ticket_held")).toBeNull();
   });
 });

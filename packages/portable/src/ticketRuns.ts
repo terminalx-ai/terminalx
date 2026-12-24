@@ -211,6 +211,7 @@ export function outsideMergeText(value: unknown): string {
 export function repositoryRefusal(code: string, names?: string): string | null {
   if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this workspace"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
   if (code === "cloud_ticket_repository_not_in_workspace") return `This workspace does not contain ${names ?? "that repository"}, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.`;
+  if (code === "cloud_workspace_repository_verification_unavailable") return "GitHub could not be reached to check the repositories, so nothing was changed. Try again in a moment.";
   return null;
 }
 
