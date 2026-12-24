@@ -1868,6 +1868,48 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     vm.client.close();
   });
 
+  it("S4 fallback: breaks reconnect loop after 2 drops even when caller unsubscribes on disconnect and re-follows on reconnect", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const vm = new SimulatedVm();
+    vm.supportsPagination = false;
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    backend.checkpoints["t-1"] = {
+      epoch: 1,
+      version: 1,
+      projection: {
+        sessionId: "s-1",
+        tabId: "t-1",
+        status: "idle",
+        events: [ev(1, { type: "assistant_text", text: "saved copy" })],
+      },
+    } as unknown as Checkpoint;
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 400 })]);
+
+    // Mirror React useEffect: followCloudAgentTab when connected, stop() when disconnected.
+    let activeStop: (() => void) | null = null;
+    const unlistenState = vm.client.onState((st) => {
+      if (st.state === "connected") {
+        void followCloudAgentTab(scope, "t-1", vm.client).then((s) => { activeStop = s; });
+      } else {
+        activeStop?.();
+        activeStop = null;
+      }
+    });
+
+    vm.connect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vm.drops).toBe(2);
+    expect(vm.reads).toBe(2);
+    const current = getCloudAgents(scope).tabs[0];
+    expect(current.live).toBe(false);
+    expect(current.historyRead).toBe(true);
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1]);
+    unlistenState();
+    (activeStop as (() => void) | null)?.();
+    vm.client.close();
+  });
+
   it("S5: late turn_checkpoint event with lower seq merges in order without regressing cursor", async () => {
     const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
     const vm = new SimulatedVm();

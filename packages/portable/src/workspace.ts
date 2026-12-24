@@ -1612,6 +1612,8 @@ export class WorkspaceRpcClient {
   private resuming = 0;
   /** The runtime process each known terminal belongs to. */
   private readonly ptyEpochs = new Map<string, string>();
+  /** Consecutive mid-flight disconnects per subscription key (persists across unsubscribe/resubscribe on reconnect). */
+  private readonly midFlightDrops = new Map<string, number>();
   private state: WorkspaceConnectionState = { state: "idle" };
   private linkEpoch = 0;
   private nextLocal = 0;
@@ -2045,9 +2047,15 @@ export class WorkspaceRpcClient {
       },
       // Another runtime generation: the snapshot that follows starts over.
       onCursorExpired: () => moved(undefined),
+      dropKey: `session.subscribe:${sessionId}:${tabId}`,
       maxMidFlightDrops: SESSION_OVERSIZED_DROP_LIMIT,
       onOversized: options.onOversized,
     });
+  }
+
+  /** Clear the oversized-history circuit breaker for a tab (e.g. on explicit user Retry). */
+  resetSessionOversized(sessionId: string, tabId: string): void {
+    this.midFlightDrops.delete(`session.subscribe:${sessionId}:${tabId}`);
   }
 
   /** Every agent tab on the runtime, with its turn and process state. */
@@ -3012,6 +3020,7 @@ export class WorkspaceRpcClient {
     this.rpc.close("Workspace connection closed");
     for (const subscription of this.subscriptions.values()) this.clearRetryTimer(subscription);
     this.subscriptions.clear();
+    this.midFlightDrops.clear();
     this.notificationListeners.clear();
     for (const input of this.inputs.values()) for (const entry of input.pending.splice(0)) entry.reject(new Error("Workspace connection closed"));
     this.inputs.clear();
@@ -3081,11 +3090,18 @@ export class WorkspaceRpcClient {
     /** True: the refusal was handled and ends the subscription quietly. */
     onRefused?: (error: WorkspaceRpcError) => boolean;
     /** Break reconnect loops after this many consecutive mid-flight drops (older-VM oversized replay fallback). */
+    dropKey?: string;
     maxMidFlightDrops?: number;
     onOversized?: (error: WorkspaceRpcError) => void;
   }): Promise<() => void> {
+    const dropKey = spec.dropKey ?? spec.method;
+    if (spec.maxMidFlightDrops && (this.midFlightDrops.get(dropKey) ?? 0) >= spec.maxMidFlightDrops) {
+      spec.onOversized?.(
+        new WorkspaceRpcError("frame_too_large", "Conversation history exceeds the runtime frame limit", spec.method),
+      );
+      return () => {};
+    }
     const localId = `local-${++this.nextLocal}`;
-    let consecutiveMidFlightDrops = 0;
     const subscription: Subscription = {
       method: spec.method,
       params: spec.params,
@@ -3109,8 +3125,9 @@ export class WorkspaceRpcClient {
             return await this.untilDropped(this.rpc.request(spec.method, params));
           } catch (error) {
             if (spec.maxMidFlightDrops && this.state.state !== "connected") {
-              consecutiveMidFlightDrops++;
-              if (consecutiveMidFlightDrops >= spec.maxMidFlightDrops) {
+              const drops = (this.midFlightDrops.get(dropKey) ?? 0) + 1;
+              this.midFlightDrops.set(dropKey, drops);
+              if (drops >= spec.maxMidFlightDrops) {
                 this.clearRetryTimer(subscription);
                 this.subscriptions.delete(localId);
                 spec.onOversized?.(
@@ -3130,7 +3147,7 @@ export class WorkspaceRpcClient {
             spec.onCursorExpired?.();
             result = await requestOnce(spec.params);
           }
-          consecutiveMidFlightDrops = 0;
+          this.midFlightDrops.delete(dropKey);
           if (!result.ok && spec.onRefused?.(refusalError(spec.method, result.refusal))) {
             this.clearRetryTimer(subscription);
             this.subscriptions.delete(localId);

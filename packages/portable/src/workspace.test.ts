@@ -1842,6 +1842,67 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     client.close();
   });
 
+  it("persists mid-flight drop count across unsubscribe on disconnect and fresh subscribeSession on reconnect (S4 React cleanup)", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    let subscribes = 0;
+    let drops = 0;
+    let up = false;
+    const connect = () => {
+      up = true;
+      for (const l of states) l(connected());
+    };
+    const drop = () => {
+      drops++;
+      up = false;
+      for (const l of states) l({ state: "reconnecting", attempt: drops, reason: "1006", retryInMs: 10 });
+    };
+    const transport: WorkspaceTransport = {
+      send: (frame) => {
+        if (!up) return false;
+        if (frame.method === "session.subscribe") {
+          subscribes++;
+          queueMicrotask(() => drop());
+        }
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    };
+    const client = new WorkspaceRpcClient(transport);
+    let oversizedCalls = 0;
+
+    // Attempt 1: connect -> subscribe -> drops mid-flight -> React unsubscribes on disconnect.
+    connect();
+    const stop1 = await client.subscribeSession("s1", "t1", () => {}, { onOversized: () => { oversizedCalls++; } });
+    stop1();
+
+    // Attempt 2: reconnect -> fresh subscribeSession -> drops mid-flight -> trips onOversized -> React unsubscribes.
+    connect();
+    const stop2 = await client.subscribeSession("s1", "t1", () => {}, { onOversized: () => { oversizedCalls++; } });
+    stop2();
+    expect(subscribes).toBe(2);
+    expect(drops).toBe(2);
+    expect(oversizedCalls).toBe(1);
+
+    // Attempt 3: reconnect -> fresh subscribeSession must NOT send a 3rd RPC; immediately invokes onOversized.
+    connect();
+    const stop3 = await client.subscribeSession("s1", "t1", () => {}, { onOversized: () => { oversizedCalls++; } });
+    stop3();
+    expect(subscribes).toBe(2);
+    expect(drops).toBe(2);
+    expect(oversizedCalls).toBe(2);
+
+    // Manual Retry clears the breaker and allows a fresh attempt.
+    client.resetSessionOversized("s1", "t1");
+    connect();
+    const stop4 = await client.subscribeSession("s1", "t1", () => {}, { onOversized: () => { oversizedCalls++; } });
+    stop4();
+    expect(subscribes).toBe(3);
+    client.close();
+  });
+
   it("does not regress session.subscribe cursor backwards on late out-of-order events (S5)", async () => {
     const msgs = new Set<(m: unknown) => void>();
     const states = new Set<(s: WorkspaceConnectionState) => void>();
