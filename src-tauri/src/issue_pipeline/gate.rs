@@ -8,6 +8,7 @@
 //! repository. The merge itself is then made with `--match-head-commit`, so a
 //! head that moves after this decision is refused by GitHub rather than merged.
 
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::verdict::{Decision, ReviewChecks, SecurityPass, Severity, Verdict};
@@ -329,17 +330,32 @@ pub(super) fn gating_checks(pr: &PrSnapshot, ignored_checks: &[String]) -> (Vec<
 /// Decide. The order is the order a reader would want the reasons in: what is
 /// wrong with the change first, then what GitHub still has to say, and only
 /// then the switches that hold back a change with nothing wrong with it.
-/// Explicit local-only policy substitutes local evidence only when GitHub
-/// positively reports no required checks. Unreadable protection, blocked
-/// merges and required hosted checks still use the unchanged gate.
-pub fn decide_with_local(facts: &Facts<'_>, local_only_passed: bool) -> Gate {
-    if local_only_passed && !facts.pr.checks_unread && facts.pr.required_checks.as_ref().is_some_and(Vec::is_empty) && facts.pr.validation.is_some() {
-        let mut pr = facts.pr.clone();
-        pr.checks.clear();
-        pr.validation = Some(Vec::new());
-        return decide(&Facts { pr: &pr, allow_no_ci: true, checks_vouched: true, ..*facts });
+/// Explicit local-only policy substitutes local evidence only when none of the
+/// checks reported on the commit is required, and the base branch requires
+/// none that has yet to report. That is asked of GitHub (`base_requires_checks`)
+/// where the local evidence would change the answer, and nowhere else.
+/// Unreadable protection, blocked merges and required hosted checks still use
+/// the unchanged gate.
+pub fn decide_with_local(facts: &Facts<'_>, local_only_passed: bool, base_requires_checks: impl FnOnce() -> Result<bool>) -> Gate {
+    let hosted = decide(facts);
+    if !local_only_passed || facts.pr.checks_unread || !facts.pr.required_checks.as_ref().is_some_and(Vec::is_empty) || facts.pr.validation.is_none() {
+        return hosted;
     }
-    decide(facts)
+    let mut pr = facts.pr.clone();
+    pr.checks.clear();
+    pr.validation = Some(Vec::new());
+    let local = decide(&Facts { pr: &pr, allow_no_ci: true, checks_vouched: true, ..*facts });
+    if local == hosted {
+        return hosted;
+    }
+    match base_requires_checks() {
+        Ok(false) => local,
+        Ok(true) => hosted,
+        Err(error) => {
+            log::warn!("whether {} requires checks on {}: {error:#}", facts.pr.url, facts.pr.base);
+            hosted
+        }
+    }
 }
 
 pub fn decide(facts: &Facts<'_>) -> Gate {
@@ -557,7 +573,7 @@ pub(crate) mod tests {
             auto_merge: case.auto_merge, require_person: case.require_person, cloud: case.cloud,
             verdict: case.verdict.as_ref(), pr: &case.pr, security_areas: &case.security_areas,
             protected: &case.protected, ignored_checks: &case.ignored_checks, allow_no_ci: false, checks_vouched: false,
-        }, true);
+        }, true, || Ok(false));
         case.pr.checks = vec![check("build", "failure")];
         case.pr.required_checks = Some(vec!["build".into()]);
         assert!(matches!(local_decision(&case), Gate::NeedsYou(StopReason::ChecksFailed { .. })));
@@ -573,6 +589,34 @@ pub(crate) mod tests {
         case.pr.merge_state = "CLEAN".into();
         case.pr.checks_unread = true;
         assert!(matches!(local_decision(&case), Gate::NeedsYou(StopReason::ChecksUnreadable { .. })));
+    }
+
+    /// `gh` names the required checks among those that have reported.
+    #[test]
+    fn a_required_check_that_has_not_reported_is_asked_for_before_local_checks_stand_for_the_hosted_ones() {
+        let asked = std::cell::Cell::new(0);
+        let decision = |case: &Case, local_only_passed: bool, requires: Result<bool>| {
+            asked.set(0);
+            decide_with_local(&Facts {
+                auto_merge: case.auto_merge, require_person: case.require_person, cloud: case.cloud,
+                verdict: case.verdict.as_ref(), pr: &case.pr, security_areas: &case.security_areas,
+                protected: &case.protected, ignored_checks: &case.ignored_checks, allow_no_ci: false, checks_vouched: false,
+            }, local_only_passed, || { asked.set(asked.get() + 1); requires })
+        };
+        let failed = |gate: &Gate| matches!(gate, Gate::NeedsYou(StopReason::ChecksFailed { .. }));
+        let mut case = Case::clean();
+        case.pr.checks = vec![check("coverage", "failure")];
+        case.pr.required_checks = Some(Vec::new());
+        assert!(matches!(decision(&case, true, Ok(false)), Gate::Merge { .. }));
+        assert_eq!(asked.get(), 1);
+        assert!(failed(&decision(&case, true, Ok(true))), "required, and not there yet");
+        assert!(failed(&decision(&case, true, Err(anyhow::anyhow!("HTTP 502")))), "nobody knows");
+        // Not where local checks do not stand for anything, or would change nothing.
+        assert!(failed(&decision(&case, false, Ok(false))));
+        assert_eq!(asked.get(), 0);
+        case.pr.merge_state = "DRAFT".into();
+        assert!(matches!(decision(&case, true, Ok(false)), Gate::NeedsYou(StopReason::Draft)));
+        assert_eq!(asked.get(), 0);
     }
 
     #[test]

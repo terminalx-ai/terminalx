@@ -123,6 +123,8 @@ struct World {
     local_error: bool,
     startup_blocker: Option<String>,
     validation_pending: bool,
+    /// Whether the base branch requires a check, reported or not. `None`: GitHub does not say.
+    base_requires_checks: Option<bool>,
     during_local: Option<LocalHook>,
     resolution_error: Option<String>,
     /// Merges TerminalX aborted: `(head, merge_head)`.
@@ -235,6 +237,7 @@ impl FakeHost {
             local_error: false,
             startup_blocker: None,
             validation_pending: false,
+            base_requires_checks: None,
             during_local: None,
             resolution_error: None,
             aborts: Vec::new(),
@@ -658,6 +661,10 @@ impl Host for FakeHost {
             }
         }
         Ok(pr)
+    }
+
+    fn base_requires_checks(&self, _pr: &PrSnapshot) -> Result<bool> {
+        self.world().base_requires_checks.ok_or_else(|| anyhow::anyhow!("HTTP 502"))
     }
 
     fn edit_pull_request_body(&self, _cwd: &Path, _number: u64, body: &str) -> Result<()> {
@@ -3235,6 +3242,44 @@ fn a_real_check_failure_is_not_erased_by_incident_recovery() {
     assert!(run.merges().is_empty());
 }
 
+/// "Use local checks instead of optional hosted checks", from what `gh` says
+/// to the merge. A hosted check is red all the while.
+fn local_checks_merge_past_a_red_check_only_where_nothing_requires_one() {
+    let none = "no required checks reported on the 'raccoon/433-open-a-pull-request' branch";
+    let build = r#"[{"name":"build"}]"#;
+    type Change = fn(&mut PrSnapshot);
+    let as_it_is: Change = |_| {};
+    let cases: [(&str, &str, Option<bool>, Change, bool); 6] = [
+        ("nobody requires it", none, Some(false), as_it_is, true),
+        ("it is the required one", build, Some(true), as_it_is, false),
+        ("another one is required and has not reported", none, Some(true), as_it_is, false),
+        ("GitHub does not say what is required", none, None, as_it_is, false),
+        ("GitHub blocks the merge", none, Some(false), |pr| pr.merge_state = "BLOCKED".into(), false),
+        ("the checks could not be read", none, Some(false), |pr| pr.checks_unread = true, false),
+    ];
+    for (case, gh_says, requires, change, merges) in cases {
+        let run = Run::start(&github_issue(), true);
+        {
+            let mut world = run.host.world();
+            world.settings.local_check_command = Some("project-check".into());
+            world.settings.local_checks_only = true;
+            world.base_requires_checks = requires;
+            world.checks = vec![check("build", "failure")];
+        }
+        run.to_review();
+        {
+            let said = crate::github::GhOutput { success: false, stdout: if gh_says == none { String::new() } else { gh_says.into() }, stderr: if gh_says == none { gh_says.into() } else { String::new() } };
+            let mut world = run.host.world();
+            let pr = world.pr.as_mut().unwrap();
+            pr.required_checks = Some(crate::github::parse_required_checks(&said).unwrap());
+            change(pr);
+        }
+        let end = run.reviewer(&reviewed(C1, "merge", "[]"));
+        assert_eq!((end.state == State::Merged, run.merges().len()), (merges, usize::from(merges)), "{case}: {:?}", end.note);
+        assert_eq!(run.host.world().local_runs.len(), 1, "{case}: they ran and passed");
+    }
+}
+
 fn a_successful_check_on_an_old_head_does_not_certify_the_final_head() {
     let run = Run::start(&github_issue(), false);
     run.host.world().settings.local_check_command = Some("project-check".into());
@@ -5738,6 +5783,7 @@ fn issue_pipeline_engine_batch_8() {
     interrupted_recorder_details_survive_polling_and_restart_without_duplicate_alerts();
     fresh_health_does_not_release_a_pending_recorder_or_accept_its_late_result();
     a_real_check_failure_is_not_erased_by_incident_recovery();
+    local_checks_merge_past_a_red_check_only_where_nothing_requires_one();
     a_successful_check_on_an_old_head_does_not_certify_the_final_head();
     local_checks_wait_for_an_active_author_then_resume_on_the_next_poll();
     a_resolver_never_runs_beside_a_reviewer_or_discards_its_security_findings();

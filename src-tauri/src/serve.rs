@@ -1376,6 +1376,11 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
+    // No agent is left that could need one, and nobody would take it back if
+    // this runtime is never started again. A handover does not come here.
+    if let Err(error) = crate::harness::claude::trust::ticket::take_back_all() {
+        log::warn!("take back the folder answers of ticket runs: {error:#}");
+    }
     // Hold the shared account session lock through the rest of shutdown so any
     // in-flight `AccountLink::fresh_session()` finishes saving `session.json`
     // and no new refresh begins before exit.

@@ -138,6 +138,9 @@ impl SessionObserver for RuntimeObserver {
     }
 
     fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
+        if let Some(host) = self.local_automations.get() {
+            crate::automations::message_held(host, session_id, tab_id, why);
+        }
         let (session, tab, why) = (session_id.to_string(), tab_id.to_string(), why.to_string());
         self.off_thread(session_id, tab_id, move |host| engine::message_held(host, &session, &tab, &why));
     }
@@ -328,6 +331,52 @@ mod tests {
         assert_eq!(moved.state, State::NeedsYou);
         assert_eq!(moved.reason, Some(StopReason::AuthorNotDone { detail: "Which database?".into() }));
         assert!(*announced.lock().unwrap() >= 1);
+    }
+
+    /// Autopilot asks a person about a message that is held. A run without it
+    /// has nobody else to hear of it.
+    #[test]
+    fn a_run_without_autopilot_ends_with_the_words_its_message_is_held_at() {
+        use crate::store::automations as runs;
+        let _home = crate::store::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let session = |id: &str, run: serde_json::Value| -> crate::store::index::SessionEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "projectPath": checkout.path(), "cwd": checkout.path(), "title": id, "automation": run,
+                "created": "2026-11-14T00:00:00Z", "modified": "2026-11-14T00:00:00Z",
+                "tabs": [{"id": "own", "harness": "claude", "created": "2026-11-14T00:00:00Z"}, {"id": "beside", "harness": "claude", "created": "2026-11-14T00:00:00Z"}]
+            })).unwrap()
+        };
+        let of = |run: &str| serde_json::json!({"id": "watch", "name": "Watch", "runId": run, "runNumber": 1});
+        crate::store::index::save(&[session("runs", of("running")), session("ended", of("over")), session("theirs", serde_json::Value::Null)]).unwrap();
+        for (run, session, status) in [("running", "runs", "running"), ("over", "ended", "completed")] {
+            runs::insert_run(serde_json::from_value(serde_json::json!({
+                "runId": run, "runNumber": 1, "automationId": "watch", "trigger": "issue", "status": status, "sessionId": session, "tabId": "own"
+            })).unwrap()).unwrap();
+        }
+        let sink = Arc::new(BroadcastSink::new(16));
+        let observer = RuntimeObserver::default();
+        let sessions = crate::session::SessionManager::new(
+            sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()), Arc::new(Default::default()), Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        observer.attach_local_automations(crate::automations::RuntimeHost { sink, sessions });
+        let runs = || {
+            let mut runs: Vec<_> = runs::list_runs("watch").unwrap().into_iter().map(|run| (run.run_id, serde_json::to_value(run.status).unwrap(), run.error)).collect();
+            runs.sort_by(|a, b| a.0.cmp(&b.0));
+            runs
+        };
+        let before = runs();
+        let why = "Its terminal asks \"Select login method\"";
+        // A person's chat, a tab somebody opened beside the run's, and a run that is over.
+        for (session, tab) in [("theirs", "own"), ("runs", "beside"), ("ended", "own")] {
+            observer.message_held(session, tab, why);
+            assert_eq!(runs(), before, "{session}/{tab}");
+        }
+        observer.message_held("runs", "own", why);
+        assert_eq!(runs()[0], before[0]);
+        assert_eq!(runs()[1], ("running".into(), "failed".into(), Some(format!("{why}, so the message for the agent was held, not sent."))));
     }
 
     #[test]

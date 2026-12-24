@@ -634,7 +634,7 @@ fn settle_asker(rt: &mut TabRuntime) {
     rt.asker.settle(|seq| waiting.contains(&seq));
 }
 
-type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer);
+type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer, claude::pty::InPlace);
 
 /// How the wait for a pane's CLI to listen ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2481,6 +2481,14 @@ fn held_by_terminal(rt: &TabRuntime, choice: bool, words: Option<&str>) -> Strin
 static INPUT_OCCUPIED_TIMEOUT_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 fn input_occupied_timeout() -> std::time::Duration {
+    unless_a_test_says(tui::INPUT_OCCUPIED_TIMEOUT)
+}
+
+fn unannounced_timeout() -> std::time::Duration {
+    unless_a_test_says(tui::UNANNOUNCED_TIMEOUT)
+}
+
+fn unless_a_test_says(timeout: std::time::Duration) -> std::time::Duration {
     #[cfg(test)]
     {
         let millis = INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
@@ -2488,7 +2496,7 @@ fn input_occupied_timeout() -> std::time::Duration {
             return std::time::Duration::from_millis(millis);
         }
     }
-    tui::INPUT_OCCUPIED_TIMEOUT
+    timeout
 }
 
 /// Per-tab message-activity fast-path state so repeated `Delta::TextDelta` chunks
@@ -5463,10 +5471,13 @@ impl SessionManager {
     /// One it can read is shown with its choices once it has stood still:
     /// the pane quiet for a moment, or the same question read on two passes
     /// in a row (a CLI that keeps redrawing a timer around it). Its input box
-    /// gone for two looks in a row, with nothing readable in its place, is a
-    /// question too, one the chat can only send the reader to the terminal
-    /// for. Either has the tab waiting on the reader, and its going puts the
-    /// tab back. A question a hook asked has its own card, and is left to it.
+    /// gone, with the same thing in its place on two looks in a row, is a
+    /// question too, one the chat can only name and send the reader to the
+    /// terminal for. Not that the pane is quiet: the CLI goes on blinking the
+    /// dot beside the command it holds. Only where nothing on the screen sets
+    /// that thing apart does it take a quiet pane. Either has the tab waiting
+    /// on the reader, and its going puts the tab back. A question a hook asked
+    /// has its own card, and is left to it.
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
@@ -5490,15 +5501,15 @@ impl SessionManager {
         let Ok(_typing) = writer.as_ref().map_or(Ok(None), |writer| writer.try_lock().map(Some)) else { return };
         // Skip redundant 5s VT100 screen scans when pane output has not advanced
         // since the previous scan, reusing the cached screen parse (P-82).
-        let cached = self.screen_prompt_scans.lock().unwrap().get(&key).and_then(|(last_drawn, read, composer)| {
-            (*last_drawn == drawn).then(|| (read.clone(), composer.clone()))
+        let cached = self.screen_prompt_scans.lock().unwrap().get(&key).and_then(|(last_drawn, read, composer, in_place)| {
+            (*last_drawn == drawn).then(|| (read.clone(), composer.clone(), in_place.clone()))
         });
-        let (read, composer) = match cached {
-            Some(pair) => pair,
+        let (read, composer, in_place) = match cached {
+            Some(seen) => seen,
             None => {
-                let Some(pair) = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), claude::pty::composer(screen))) else { return };
-                self.screen_prompt_scans.lock().unwrap().insert(key, (drawn, pair.0.clone(), pair.1.clone()));
-                pair
+                let Some(seen) = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), claude::pty::composer(screen), claude::pty::in_place_of_the_box(screen))) else { return };
+                self.screen_prompt_scans.lock().unwrap().insert(key, (drawn, seen.0.clone(), seen.1.clone(), seen.2.clone()));
+                seen
             }
         };
         let quiet = quiet.unwrap_or_default();
@@ -5518,13 +5529,27 @@ impl SessionManager {
                 }
                 Some(prompt)
             }
-            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
-                state.unread_passes = state.unread_passes.saturating_add(1);
-                if state.unread_passes < 2 && state.shown.is_none() {
-                    return;
+            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen => match in_place {
+                claude::pty::InPlace::Something(said) => {
+                    state.unread_passes = 0;
+                    if state.candidate.as_ref() != Some(&said) && state.shown.is_none() {
+                        state.candidate = Some(said);
+                        return;
+                    }
+                    Some(said)
                 }
-                Some(tui::ScreenPrompt::unread())
-            }
+                claude::pty::InPlace::Unknown if quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
+                    state.unread_passes = state.unread_passes.saturating_add(1);
+                    if state.unread_passes < 2 && state.shown.is_none() {
+                        return;
+                    }
+                    Some(tui::ScreenPrompt::unread())
+                }
+                claude::pty::InPlace::Unknown | claude::pty::InPlace::Box => {
+                    state.unread_passes = 0;
+                    None
+                }
+            },
             None => {
                 state.unread_passes = 0;
                 None
@@ -7792,12 +7817,16 @@ impl SessionManager {
         found
     }
 
+    /// Whether nobody sits in front of a tab, since it works on a ticket: in
+    /// the cloud workspace made for one, or in the worktree an automation gave
+    /// its run on this computer.
     fn works_on_a_ticket(&self, rt: &Mutex<TabRuntime>) -> bool {
         let (session, tab) = {
             let rt = rt.lock().unwrap();
             (rt.session_id.clone(), rt.tab_id.clone())
         };
         crate::issue_pipeline::store::works_on_a_ticket(&session, &tab)
+            || index::get(&session).is_ok_and(|entry| entry.tab(&tab).is_some_and(|tab| crate::automations::ticket_folder::is_of_a_ticket_run(&entry, tab)))
     }
 
     /// A question the agent's terminal shows in the middle of a turn and that
@@ -15436,6 +15465,11 @@ impl SessionManager {
     /// something only for a moment, a CLI still drawing it empty after
     /// taking the prompt before, is waited out without a word.
     ///
+    /// Not so for a ticket's Claude Code that has yet to say it is up: it may
+    /// be asking something nobody foresaw, which our Enter would answer, and
+    /// nobody is there to see it. It is waited for
+    /// ([`tui::UNANNOUNCED_TIMEOUT`]), and is then a person's.
+    ///
     /// Every message sent and not yet typed is said to be waiting, not only
     /// this one: those behind it in the pane's line cannot get to the box
     /// before it. A command the app types for itself is nobody's message and
@@ -15463,7 +15497,13 @@ impl SessionManager {
         let mut waiting = false;
         let mut last_choice = false;
         let max_wait = input_occupied_timeout();
+        let alone = kind == CliKind::Claude && self.works_on_a_ticket(rt_arc);
+        // Held back only because the CLI has not said that it is up.
+        let mut unannounced = false;
         let outcome = loop {
+            if unannounced && ready.settled() {
+                (unannounced, held_since) = (false, None);
+            }
             let screen_state = match kind {
                 CliKind::Claude => {
                     let (composer, prompt) = self
@@ -15488,12 +15528,22 @@ impl SessionManager {
                         && self.terminals.read_output(pane).and_then(|out| claude::pty::blocking_screen(&out)).is_some()
                     {
                         tui::Composer::Choice
+                    } else if composer == tui::Composer::Unseen && alone && !ready.settled() && (unannounced || held_since.is_none()) {
+                        unannounced = true;
+                        tui::Composer::Choice
                     } else {
                         composer
                     }
                 }
                 CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
             };
+            if matches!(screen_state, tui::Composer::Empty | tui::Composer::Holds(_)) {
+                // The first command of a turn may stop on something before the
+                // watcher has looked once.
+                if let Engine::Cli(p) = &mut rt_arc.lock().unwrap().engine {
+                    if Arc::ptr_eq(&p.ready, &ready) { p.input.prompt.box_seen = true; }
+                }
+            }
             match screen_state {
                 tui::Composer::Empty => {
                     // Re-acquire the writer lock and re-verify the screen once
@@ -15535,8 +15585,9 @@ impl SessionManager {
                 }
             }
             if let Some(since) = held_since {
+                let max_wait = if unannounced { unannounced_timeout() } else { max_wait };
                 if since.elapsed() >= max_wait {
-                    stage("input_occupied_timeout", serde_json::json!({ "choice": last_choice, "timeout_ms": max_wait.as_millis() as u64 }));
+                    stage("input_occupied_timeout", serde_json::json!({ "choice": last_choice, "unannounced": unannounced, "timeout_ms": max_wait.as_millis() as u64 }));
                     break InputWait::TimedOut { choice: last_choice };
                 }
             }

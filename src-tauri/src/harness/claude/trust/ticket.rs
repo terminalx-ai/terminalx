@@ -20,8 +20,9 @@
 //! second, too late for a stand-in that answers at once.
 //!
 //! What is answered is written down first, in `ticket-folders.json`: one left
-//! by a crash is found at the next start. An answer that was there before is
-//! the person's own, and stays.
+//! by a crash is found at the next start; a runtime that is stopped takes back
+//! what it gave. An answer that was there before is the person's own, and
+//! stays.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -145,14 +146,30 @@ pub fn take_back(now: DateTime<Utc>, needed: impl Fn(&str, &str) -> bool) -> Res
     if over.is_empty() {
         return Ok(());
     }
+    forget(|answer| over.contains(answer), false)
+}
+
+/// Take back every answer at once, a new one too: the runtime stops, and none
+/// of its agents is left. Nothing else would, if it is not started again. So
+/// it does not give way to the CLI's lock for longer than a moment either: a
+/// CLI that is alive lets go of it in milliseconds, and one that was just
+/// killed may have left it.
+pub fn take_back_all() -> Result<()> {
+    if crate::store::read_json::<Answers>(&file()?)?.unwrap_or_default().answers.is_empty() {
+        return Ok(());
+    }
+    forget(|_| true, true)
+}
+
+fn forget(over: impl Fn(&Answer) -> bool, at_last: bool) -> Result<()> {
     locked(|file| {
         let mut known: Answers = crate::store::read_json_or_quarantine(file)?;
-        let (over, mut kept): (Vec<_>, Vec<_>) = known.answers.into_iter().partition(|answer| over.contains(answer));
+        let (over, mut kept): (Vec<_>, Vec<_>) = known.answers.into_iter().partition(|answer| over(answer));
         let configs: BTreeSet<PathBuf> = over.iter().map(|answer| answer.config.clone()).collect();
         let mut failed = None;
         for config in configs {
             let of_it: Vec<Answer> = over.iter().filter(|answer| answer.config == config).cloned().collect();
-            if let Err(error) = withdraw(&config, &of_it) {
+            if let Err(error) = withdraw(&config, &of_it, at_last) {
                 // Still written down, so the next look tries again.
                 kept.extend(of_it);
                 failed = Some(error);
@@ -164,8 +181,11 @@ pub fn take_back(now: DateTime<Utc>, needed: impl Fn(&str, &str) -> bool) -> Res
     })
 }
 
-fn withdraw(config: &Path, answers: &[Answer]) -> Result<()> {
-    let Some(_cli) = super::CliLock::take(config) else { bail!("the Claude Code config is being written") };
+fn withdraw(config: &Path, answers: &[Answer], at_last: bool) -> Result<()> {
+    let cli = super::CliLock::take(config);
+    if cli.is_none() && !at_last {
+        bail!("the Claude Code config is being written");
+    }
     let Some(mut value) = read(config)? else { return Ok(()) };
     let Some(projects) = value.get_mut("projects").and_then(Value::as_object_mut) else { return Ok(()) };
     let mut changed = false;

@@ -425,6 +425,70 @@ pub fn composer(screen: &vt100::Screen) -> crate::harness::tui::Composer {
     }
 }
 
+/// What stands where the input box is, on a screen that [`composer`] sees none
+/// on and [`terminal_prompt`] reads no question from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InPlace {
+    /// The box, of which a window this small shows only a part.
+    Box,
+    /// Something of the CLI's own, below the lowest rule: it says there what
+    /// it wants, and the agent does no more until somebody has seen to it.
+    /// Its first paragraph is its title.
+    Something(crate::harness::tui::ScreenPrompt),
+    /// No rule sets it apart from the conversation.
+    Unknown,
+}
+
+/// See [`InPlace`]. Told from the box by where it begins: the box has its
+/// glyph in the first column, right below its upper rule, and a dialog is set
+/// in from there. While the agent works, on one long command, thinking, with
+/// an agent of its own or compacting its conversation, the box stays where it
+/// is (recorded from 2.1.285 and 2.1.358).
+pub fn in_place_of_the_box(screen: &vt100::Screen) -> InPlace {
+    use crate::harness::tui::ScreenPrompt;
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let cell = |row: u16, col: u16| screen.cell(row, col).map_or("", |cell| cell.contents());
+    let line = |row: u16| {
+        let text: String = (0..cols).filter(|col| !screen.cell(row, *col).is_some_and(|cell| cell.is_wide_continuation())).map(|col| if cell(row, col).is_empty() { " " } else { cell(row, col) }).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let ruled = |row: u16| (0..cols).filter(|col| cell(row, *col) == "─").count() >= usize::from(cols) * 3 / 4;
+    let Some(rule) = (0..rows).rev().find(|row| ruled(*row)) else { return InPlace::Unknown };
+    // Its lower rule is cut off: this is the upper one.
+    if rule + 1 < rows && !cell(rule + 1, 0).trim().is_empty() {
+        return InPlace::Box;
+    }
+    // Its upper rule is: what it holds reaches down to this one.
+    for row in (0..rule).rev() {
+        if line(row).is_empty() {
+            break;
+        }
+        if row == 0 || PROMPT_GLYPHS.contains(&cell(row, 0)) {
+            return InPlace::Box;
+        }
+    }
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut open = false;
+    for row in rule + 1..rows {
+        let line = line(row);
+        if line.is_empty() {
+            open = false;
+        } else if open {
+            let paragraph = paragraphs.last_mut().expect("an open paragraph");
+            paragraph.push(' ');
+            paragraph.push_str(&line);
+        } else {
+            paragraphs.push(line);
+            open = true;
+        }
+    }
+    let mut paragraphs = paragraphs.into_iter();
+    let Some(title) = paragraphs.next() else { return InPlace::Unknown };
+    let text = paragraphs.collect::<Vec<_>>().join("\n\n");
+    InPlace::Something(ScreenPrompt { title: Some(title), text: (!text.is_empty()).then_some(text), ..ScreenPrompt::unread() })
+}
+
 /// The glyph Claude Code points at the chosen option of a list with.
 const POINTER: &str = "❯";
 /// How far above its keys line a dialog's choices may start, and how far
@@ -681,6 +745,66 @@ mod tests {
         let Composer::Holds(text) = composer(drawn(include_bytes!("fixtures/composer_restored.bin")).screen()) else { panic!("the restored prompt is in the box") };
         assert!(text.starts_with("This is a long prompt that the probe pastes"), "{text}");
         assert!(text.ends_with("so I want you to understand this scenario and create a proper issue with expected behavior"), "every wrapped row: {text}");
+    }
+
+    /// `output` as a window of this size has drawn it.
+    fn drawn_in(output: &[u8], rows: u16, cols: u16) -> vt100::Parser {
+        let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(rows).unwrap(), std::num::NonZeroU16::new(cols).unwrap(), 0);
+        parser.process(output);
+        parser
+    }
+
+    /// The real CLI at the first command auto mode checks through a gateway.
+    #[test]
+    fn a_dialog_without_choices_stands_in_place_of_the_box_and_says_what_it_is() {
+        for output in [&include_bytes!("fixtures/notice_gateway_2_1_285.bin")[..], &include_bytes!("fixtures/notice_gateway_2_1_358.bin")[..]] {
+            let parser = drawn_in(output, 45, 110);
+            assert_eq!((composer(parser.screen()), terminal_prompt(parser.screen())), (Composer::Unseen, None));
+            let InPlace::Something(said) = in_place_of_the_box(parser.screen()) else { panic!("{:?}", in_place_of_the_box(parser.screen())) };
+            assert!(said.title.as_deref().unwrap().starts_with("We're changing auto mode to no longer charge for classifier requests in Claude Code."), "{said:?}");
+            assert_eq!((said.id.as_str(), said.options.len()), (crate::harness::tui::ScreenPrompt::UNREAD, 0));
+        }
+        // Its sister, as it was read off the screen: another title and other keys.
+        let rule = "─".repeat(80);
+        let sister = drawn_in(format!("❯ Commit it.\r\n\r\n● Commit\r\n  ⎿  $ git commit\r\n\r\n{rule}\r\n  Auto mode can't check actions in this session\r\n\r\n  This model cannot say whether an action is safe.\r\n\r\n  enter to stay in auto mode · shift+tab to change mode · esc to cancel").as_bytes(), 24, 80);
+        let InPlace::Something(said) = in_place_of_the_box(sister.screen()) else { panic!() };
+        assert_eq!(said.title.as_deref(), Some("Auto mode can't check actions in this session"));
+    }
+
+    /// Whole turns of the real CLI, looked at once a second: a command that
+    /// runs for 16 s, a reply that ends in the words of a dialog's keys line,
+    /// and a conversation being compacted; an agent of its own at work while
+    /// it thinks for 14 s. In a window of its usual size, and in one of six
+    /// rows, where only a part of the box is left.
+    #[test]
+    fn an_agent_at_work_has_its_box_whatever_it_does_and_however_small_its_window() {
+        let recorded: [(&str, u16, &[u8], &str); 6] = [
+            ("2.1.285, with an agent", 45, include_bytes!("fixtures/busy_2_1_285_agent.bin"), include_str!("fixtures/busy_2_1_285_agent.json")),
+            ("2.1.358, with an agent", 45, include_bytes!("fixtures/busy_2_1_358_agent.bin"), include_str!("fixtures/busy_2_1_358_agent.json")),
+            ("2.1.285", 45, include_bytes!("fixtures/busy_2_1_285_45x110.bin"), include_str!("fixtures/busy_2_1_285_45x110.json")),
+            ("2.1.358", 45, include_bytes!("fixtures/busy_2_1_358_45x110.bin"), include_str!("fixtures/busy_2_1_358_45x110.json")),
+            ("2.1.285", 6, include_bytes!("fixtures/busy_2_1_285_6x110.bin"), include_str!("fixtures/busy_2_1_285_6x110.json")),
+            ("2.1.358", 6, include_bytes!("fixtures/busy_2_1_358_6x110.bin"), include_str!("fixtures/busy_2_1_358_6x110.json")),
+        ];
+        for (version, rows, output, by_second) in recorded {
+            let by_second: Vec<usize> = serde_json::from_str(by_second).unwrap();
+            assert!(by_second.len() > 40);
+            // It is up after three.
+            for (second, so_far) in by_second.into_iter().enumerate().skip(3) {
+                let parser = drawn_in(&output[..so_far], rows, 110);
+                let screen = parser.screen();
+                assert!(terminal_prompt(screen).is_none(), "{version}, {rows} rows, at {second} s");
+                // A small window may show nothing of the box, behind the list of
+                // commands for instance: that is no telling, and no question.
+                let in_place = in_place_of_the_box(screen);
+                let healthy = composer(screen) != Composer::Unseen || (rows == 6 && !matches!(in_place, InPlace::Something(_)));
+                assert!(healthy, "{version}, {rows} rows, at {second} s: {in_place:?}\n{}", screen.contents());
+            }
+        }
+        // Text over several rows in a box whose upper rule is cut off.
+        let cut = drawn_in(format!("  and the third\r\n  and the fourth line\r\n{}\r\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt", "─".repeat(80)).as_bytes(), 4, 80);
+        assert_eq!(in_place_of_the_box(cut.screen()), InPlace::Box);
+        assert_eq!(in_place_of_the_box(drawn_in(b"a shell\r\n$ ", 24, 80).screen()), InPlace::Unknown);
     }
 
     /// Claude Code 2.1.328, recorded in a pty: its folder trust dialog as it

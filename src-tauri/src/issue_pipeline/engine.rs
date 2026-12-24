@@ -215,6 +215,9 @@ pub trait Host: Send + Sync {
     /// Whether the turn a conversation is in, or was in last, began with that
     /// request and nothing else.
     fn turn_for(&self, _who: &SessionRef, _pipeline_id: &str) -> bool { false }
+    /// Whether the branch a pull request goes into requires any check,
+    /// reported yet or not.
+    fn base_requires_checks(&self, _pr: &PrSnapshot) -> Result<bool> { bail!("Branch protection cannot be read on this host") }
     /// The latest try of each Actions run.
     fn run_attempts(&self, _pr_url: &str, _runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> { bail!("Actions runs cannot be read on this host") }
     /// Run the failed jobs of a check's Actions run again.
@@ -2576,7 +2579,7 @@ impl Step<'_> {
             checks_vouched: by_person || local_checked,
         };
         let verified = facts.cloud && self.p.ticket_run.as_ref().is_some_and(|ticket| ticket.verified);
-        let decision = if verified { gate::decide_verified(&facts) } else { gate::decide_with_local(&facts, self.settings.local_checks_only && local_checked) };
+        let decision = if verified { gate::decide_verified(&facts) } else { gate::decide_with_local(&facts, self.settings.local_checks_only && local_checked, || self.host.base_requires_checks(&pr)) };
         self.p.stage = Stage::Merge;
         self.p.pr = Some(link.clone());
         let waited_since = self.p.waiting_since.clone();
