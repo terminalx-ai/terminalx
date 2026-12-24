@@ -77,10 +77,9 @@ vi.mock("expo-router", async () => {
       replace: mocks.replace,
       back: mocks.back,
     }),
-    useFocusEffect: (cb: () => void) => {
-      useEffect(() => {
-        cb();
-      }, []);
+    // As the real one on a screen in front: again for each new callback, after the last one's clean-up.
+    useFocusEffect: (cb: () => void | (() => void)) => {
+      useEffect(() => cb(), [cb]);
     },
   };
 });
@@ -1276,6 +1275,35 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
   });
 
+  it("shows the first ticket to whoever has looked since before it came", async () => {
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })], runs: [] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("run-row-r1")).toBeNull();
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1")]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+      // A look that fails says nothing and takes nothing away.
+      cloudApi.listOrgScheduleRuns.mockRejectedValueOnce(new Error("The network was lost."));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(byId("run-row-r1")).not.toBeNull();
+      expect(container.textContent).not.toContain("The network was lost.");
+      // Nor does a slow one put an older state back.
+      let late: (runs: CloudOrgScheduleRun[]) => void = () => {};
+      cloudApi.listOrgScheduleRuns.mockImplementationOnce(() => new Promise<CloudOrgScheduleRun[]>((resolve) => { late = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1", { state: "completed", phase: "merged" })]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")!.textContent).toContain("Merged"));
+      await act(async () => { late([ticketRunOf("r1")]); });
+      expect(byId("run-row-r1")!.textContent).toContain("Merged");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("says why a run ended without a result", async () => {
     mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "github-cli-missing" })] }) };
     mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
@@ -1293,6 +1321,9 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       await act(async () => { root.unmount(); });
       root = createRoot(container);
     }
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge: "verified", mergeChangedTests: true } })], runs: [] }) };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("ticket-summary")?.textContent).toContain("Merges when verified. A ticket that changes an existing test is merged too."));
   });
 
   it("says what is missing when a ticket automation cannot be resumed", async () => {

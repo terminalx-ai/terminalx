@@ -73,9 +73,14 @@ export const WORKFLOW_TOKEN_NOTE = "Workflows that run on pull requests should h
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
 /** The settings as the form shows them: what the server left out reads as its default, without being added to what is sent. */
-export function autopilotShown(raw: CloudAutopilotSettings | null | undefined): CloudAutopilotSettings & { requiredChecks: string[] } {
+export function autopilotShown(raw: CloudAutopilotSettings | null | undefined): CloudAutopilotSettings & { requiredChecks: string[]; mergeChangedTests: boolean } {
   const settings = { ...DEFAULT_AUTOPILOT, ...raw };
-  return { ...settings, protectedPaths: list(settings.protectedPaths), requiredChecks: list(settings.requiredChecks) };
+  return { ...settings, protectedPaths: list(settings.protectedPaths), requiredChecks: list(settings.requiredChecks), mergeChangedTests: settings.mergeChangedTests === true };
+}
+
+/** Whether the server knows the switch for changed tests: a saved automation has the key then, whatever it says. A new one is offered it. */
+export function knowsChangedTests(saved: CloudAutopilotSettings | null | undefined): boolean {
+  return !saved || Object.hasOwn(saved, "mergeChangedTests");
 }
 
 export function ticketLimitsShown(raw: CloudTicketLimits | null | undefined): CloudTicketLimits {
@@ -219,24 +224,31 @@ export function ticketCleanupLines(archiveOnPrMerge: boolean, archiveAfterDays: 
   ];
 }
 
-/** What a person merges whatever is chosen. */
-export const ALWAYS_A_PERSON = [
+/** What a person merges although "Merge when verified" is chosen. The switch for changed tests is for tests that say something else, not for tests that say less. */
+export const alwaysAPerson = (mergeChangedTests: boolean): string[] => [
   "Tickets written by somebody without write access to the repository.",
   "Database migrations: migration directories, .sql files, schema files.",
   "Deploy and CI configuration: everything under .github, Dockerfiles, infrastructure and hosting config.",
-  "Any change to an existing test, a skipped test, and test setup. New tests may be added.",
+  ...(mergeChangedTests
+    ? [
+        "Fewer tests than before, a test that is skipped, a test file that is deleted or renamed, and test setup.",
+        "Something taken out of an existing test with nothing in its place.",
+        "A change to tests in a language TerminalX cannot count.",
+      ]
+    : ["Any change to an existing test, a skipped test, and test setup. New tests may be added."]),
   "Agent instructions such as AGENTS.md and CLAUDE.md, and CODEOWNERS.",
   "More than 300 changed files.",
   "Whatever the security pass flags, and the paths you add under More options.",
 ];
 
 /** Asked before "Merge when verified" is chosen, each time. */
-export function verifiedMergeConfirm(acceptLocalChecks: boolean): ConfirmRequest {
+export function verifiedMergeConfirm({ acceptLocalChecks, mergeChangedTests = false }: { acceptLocalChecks: boolean; mergeChangedTests?: boolean }): ConfirmRequest {
   return {
     title: "Merge verified results without you?",
     body: [
       `TerminalX's server will merge a ticket's pull request into the default branch when a second session has reviewed the exact commit, ${acceptLocalChecks ? "every GitHub check has passed (where there is none, your check command is enough)" : "every GitHub check has passed (there must be at least one)"}, and GitHub allows the merge.`,
-      "Tickets from people without write access to the repository, migrations, deploy and CI files, test setup, agent instructions, protected paths and anything the security pass flags still wait for you. So does every ticket that changes or skips an existing test; one that only adds tests does not.",
+      "Tickets from people without write access to the repository, migrations, deploy and CI files, test setup, agent instructions, protected paths and anything the security pass flags still wait for you." + (mergeChangedTests ? "" : " So does every ticket that changes or skips an existing test; one that only adds tests does not."),
+      ...(mergeChangedTests ? ["You also let it merge tickets that change existing tests. An agent could change a test until it passes, and the checks would be green. A ticket that skips a test, leaves fewer of them or takes something out of one still waits for you."] : []),
       acceptLocalChecks
         ? "The review and your check command both run in the VM that wrote the change. With no GitHub check, nothing outside that VM has tested it."
         : "The review runs in the VM that wrote the change. That is why a GitHub check has to pass as well.",

@@ -18,7 +18,6 @@ import {
   type AutomationForm,
 } from "./cloudSchedules";
 import {
-  ALWAYS_A_PERSON,
   DEFAULT_AUTOPILOT,
   DEFAULT_TICKET_LIMITS,
   capMicros,
@@ -27,7 +26,10 @@ import {
   ticketCostLines,
   ticketReachLines,
   ticketSettingsErrors,
+  alwaysAPerson,
   branchProtectionNote,
+  knowsChangedTests,
+  autopilotShown,
   capBelowHour,
   providerHold,
   providerUnknown,
@@ -236,15 +238,15 @@ describe("the settings", () => {
 
 describe("what is said", () => {
   it("tells before a merge without a person who checks what, and what stays with a person", () => {
-    const { title, body, action } = verifiedMergeConfirm(false);
+    const { title, body, action } = verifiedMergeConfirm({ acceptLocalChecks: false });
     expect([title, action]).toEqual(["Merge verified results without you?", "Merge when verified"]);
     for (const words of ["second session has reviewed", "there must be at least one", "without write access to the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
-    expect(verifiedMergeConfirm(true).body).toContain("nothing outside that VM has tested it");
+    expect(verifiedMergeConfirm({ acceptLocalChecks: true }).body).toContain("nothing outside that VM has tested it");
     // The rule people meet most often; both places that list what waits say it.
     expect(body).toContain("So does every ticket that changes or skips an existing test; one that only adds tests does not.");
-    expect(ALWAYS_A_PERSON.join(" ")).toContain("Any change to an existing test");
+    expect(alwaysAPerson(false).join(" ")).toContain("Any change to an existing test");
     // Said to everybody: a new automation cannot know yet whether the branch is protected.
-    for (const local of [true, false]) expect(verifiedMergeConfirm(local).body).toMatch(/Protect the default branch on GitHub\. Only that prevents a push past these rules.*Workflows that run on pull requests should have a read-only token/);
+    for (const local of [true, false]) expect(verifiedMergeConfirm({ acceptLocalChecks: local }).body).toMatch(/Protect the default branch on GitHub\. Only that prevents a push past these rules.*Workflows that run on pull requests should have a read-only token/);
   });
 
   it("names the checks that have to be there", () => {
@@ -280,6 +282,24 @@ describe("what is said", () => {
     // Asked for in general until the server has said how this branch stands, and never said twice.
     expect(ticketReachLines(undefined).join(" ")).toContain("Only branch protection on GitHub prevents that");
     for (const known of [true, false, null]) expect(ticketReachLines(known).join(" ")).not.toContain("default branch");
+  });
+
+  it("lets changed tests through only after a clear yes, says what that means, and loosens nothing else", () => {
+    for (const unset of [undefined, null, "true", 1]) expect(autopilotShown({ ...DEFAULT_AUTOPILOT, mergeChangedTests: unset as never }).mergeChangedTests).toBe(false);
+    const [off, on] = [alwaysAPerson(false), alwaysAPerson(true)];
+    expect(on.filter((line) => !off.includes(line))).toEqual([
+      "Fewer tests than before, a test that is skipped, a test file that is deleted or renamed, and test setup.",
+      "Something taken out of an existing test with nothing in its place.",
+      "A change to tests in a language TerminalX cannot count.",
+    ]);
+    expect(off.filter((line) => !on.includes(line))).toEqual(["Any change to an existing test, a skipped test, and test setup. New tests may be added."]);
+    const { body } = verifiedMergeConfirm({ acceptLocalChecks: false, mergeChangedTests: true });
+    expect(body).toMatch(/You also let it merge tickets that change existing tests\. An agent could change a test until it passes/);
+    expect(body).not.toContain("So does every ticket that changes or skips an existing test");
+    // A server that has never heard of it is not asked about it; a new automation is offered it.
+    expect([knowsChangedTests({ ...DEFAULT_AUTOPILOT }), knowsChangedTests({ ...DEFAULT_AUTOPILOT, mergeChangedTests: false }), knowsChangedTests(null), knowsChangedTests(undefined)]).toEqual([false, true, true, true]);
+    // A new automation says nothing about it until somebody has touched the switch.
+    expect(Object.keys(DEFAULT_AUTOPILOT)).not.toContain("mergeChangedTests");
   });
 
   it("names a provider that charges for a stopped machine, and no other", () => {

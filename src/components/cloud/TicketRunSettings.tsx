@@ -2,15 +2,15 @@ import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "@/icons";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AUTOMATION_INPUT, AUTOMATION_LABEL, BoundedNumberInput } from "@/components/automations/automationFormStyles";
-import { EXISTING_TEST_RULE } from "@terminalx/portable/ticketRuns";
+import { changedTestsText } from "@terminalx/portable/ticketRuns";
 import type { CloudAutopilotSettings, CloudTicketLimits } from "@/lib/api";
 import {
-  ALWAYS_A_PERSON,
   MERGE_CHOICES,
   MERGE_METHODS,
   TICKET_BOUNDS,
   TICKET_REACH_MORE,
   WORKFLOW_TOKEN_NOTE,
+  alwaysAPerson,
   autopilotShown,
   branchProtectionNote,
   patchAutopilot,
@@ -94,8 +94,10 @@ export function TicketReach({ isProtected, withheld }: { isProtected: boolean | 
  * project's Autopilot settings, with the rarely used ones folded. A person
  * merges unless "Merge when verified" was chosen and confirmed here.
  */
-export function TicketAutopilotSettings({ value, errors, onChange }: {
+export function TicketAutopilotSettings({ value, changedTestsKnown, errors, onChange }: {
   value: CloudAutopilotSettings | null;
+  /** Whether the server has the switch for changed tests. */
+  changedTestsKnown: boolean;
   errors: Errors;
   onChange: (value: CloudAutopilotSettings) => void;
 }) {
@@ -110,27 +112,41 @@ export function TicketAutopilotSettings({ value, errors, onChange }: {
 
   const chooseMerge = async (merge: string) => {
     if (merge === settings.merge) return;
-    if (merge === "verified" && !(await confirmInApp(verifiedMergeConfirm(settings.acceptLocalChecks)))) return;
+    if (merge === "verified" && !(await confirmInApp(verifiedMergeConfirm(settings)))) return;
     patch({ merge });
   };
   // Dropping the need for a GitHub check while results merge by themselves is the same act again.
   const acceptLocal = async (acceptLocalChecks: boolean) => {
-    if (acceptLocalChecks && verified && !(await confirmInApp(verifiedMergeConfirm(true)))) return;
+    if (acceptLocalChecks && verified && !(await confirmInApp(verifiedMergeConfirm({ ...settings, acceptLocalChecks: true })))) return;
     patch({ acceptLocalChecks });
+  };
+  // So is letting a changed test through: what the checks prove rests on the tests.
+  const mergeChanged = async (mergeChangedTests: boolean) => {
+    if (mergeChangedTests && !(await confirmInApp(verifiedMergeConfirm({ ...settings, mergeChangedTests })))) return;
+    patch({ mergeChangedTests });
   };
 
   return (
     <Section title="Autopilot">
       <SettingRow stacked="narrow"
         label="When a run is ready to merge"
-        description={verified ? `It merges once verified. ${EXISTING_TEST_RULE}` : settings.merge === "person" ? "It stops at Ready to merge, for you to merge." : "Set by a newer version of TerminalX. It stays as it is until you choose."}
+        description={verified ? `It merges once verified. ${changedTestsText(settings)}` : settings.merge === "person" ? "It stops at Ready to merge, for you to merge." : "Set by a newer version of TerminalX. It stays as it is until you choose."}
         control={<Segmented packed aria-label="When a run is ready to merge" value={settings.merge} onChange={(merge) => void chooseMerge(merge)} options={withSaved(MERGE_CHOICES, settings.merge)} />}
       />
       {verified && (
         <div data-testid="ticket-verified-rules" className="mb-2.5 flex flex-col gap-2.5 rounded-xl border border-hairline bg-card px-3.5 py-2.5 text-xs leading-relaxed">
           <Points title="It merges only when all of this holds" items={verifiedRules(settings)} />
-          <Points title="Always left for a person" items={ALWAYS_A_PERSON} />
+          <Points title="Always left for a person" items={alwaysAPerson(settings.mergeChangedTests)} />
           <p className="text-foreground">{WORKFLOW_TOKEN_NOTE}</p>
+          {changedTestsKnown && (
+            <div className="border-t border-hairline">
+              <SettingRow stacked="narrow"
+                label="Also merge when existing tests were changed"
+                description="Off: such a ticket waits for you. On: an agent could change a test until it passes. Turning it on applies to tickets that start from now on, turning it off at once."
+                control={<Switch aria-label="Also merge when existing tests were changed" checked={settings.mergeChangedTests} onCheckedChange={(checked) => void mergeChanged(checked)} />}
+              />
+            </div>
+          )}
         </div>
       )}
       <SettingRow stacked="narrow"
@@ -170,7 +186,7 @@ export function TicketAutopilotSettings({ value, errors, onChange }: {
           />
           <label className="flex flex-col gap-1 py-2 text-xs">
             <span className="text-sm font-medium">Checks that must pass</span>
-            <span className="leading-relaxed text-muted-foreground">For “Merge when verified”: the full name of a check on GitHub, one per line. Empty: at least one GitHub check, whichever it is. Naming the check that runs your tests is safer, since a preview deployment also reports a passed check.</span>
+            <span className="leading-relaxed text-muted-foreground">For “Merge when verified”: the full name of a check on GitHub, one per line. Empty: at least one GitHub check, whichever it is. Naming the check that runs your tests is safer, since a preview deployment also reports a passed check. If your tests run outside GitHub Actions, name them here; to be sure that a merge waits for them, also make them required on GitHub.</span>
             <textarea aria-label="Checks that must pass" rows={2} spellCheck={false} placeholder="At least one GitHub check" value={checks}
               onChange={(event) => {
                 setChecks(event.target.value);
