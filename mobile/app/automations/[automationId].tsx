@@ -33,9 +33,13 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
+import { COMPUTE_ONLY, canStopTicket, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
+import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
+  editableHere,
   normalizeLocalAutomation,
+  startedByTickets,
   useAutomations,
   type AutomationSource,
   type UnifiedAutomation,
@@ -295,6 +299,31 @@ export function AutomationDetailView({
     );
   };
 
+  const confirmStop = (run: UnifiedAutomationRun, name: string) => {
+    if (!automation || !canMutate) return;
+    Alert.alert(
+      `Stop ${name}?`,
+      "Autopilot ends, its VM is put to sleep and the ticket is free to be taken again. An open pull request stays open.",
+      [
+        { text: "Keep it", style: "cancel" },
+        {
+          text: "Stop",
+          style: "destructive",
+          onPress: () => {
+            setActionNotice(null);
+            void state.stopTicketRun(automation, run.runId).then((res) => {
+              if (res.ok) setRuns((prev) => prev.map((entry) => (entry.runId === res.value.runId ? res.value : entry)));
+              else setActionNotice({ tone: "danger", text: res.message });
+              // The counts above, and a ticket that took the free place.
+              void state.refresh();
+              void loadRuns(automation);
+            });
+          },
+        },
+      ],
+    );
+  };
+
   const openEdit = () => {
     if (!automation) return;
     router.push({
@@ -329,6 +358,9 @@ export function AutomationDetailView({
 
   const localAuto = automation?.local ?? null;
   const orgAuto = automation?.organization ?? null;
+  const ofTickets = startedByTickets(orgAuto);
+  const editable = !orgAuto || editableHere(orgAuto);
+  const spend = ticketSpend(orgAuto?.spend) ?? (orgAuto?.estimate?.currency ? { currency: orgAuto.estimate.currency, mixed: false } : null);
 
   const pollInterval =
     localAuto?.issueTrigger?.pollIntervalMinutes ??
@@ -357,16 +389,17 @@ export function AutomationDetailView({
             : "Existing session"
           : orgAuto
             ? orgAuto.workspaceMode === "fresh"
-              ? "Fresh workspace"
+              ? ofTickets ? "A VM per ticket" : "Fresh workspace"
               : "Existing workspace"
             : null,
-        maxRunsPerDay ? `Max ${maxRunsPerDay}/day` : null,
+        maxRunsPerDay && !ofTickets ? `Max ${maxRunsPerDay}/day` : null,
       ]
         .filter(Boolean)
         .join(" · ")
     : "";
 
-  const timeoutLabel = localAuto
+  // The limits of a timer's runs say nothing about tickets, whose own are set on a computer.
+  const timeoutLabel = ofTickets ? null : localAuto
     ? localAuto.runTimeoutMinutes
       ? `Timeout: ${localAuto.runTimeoutMinutes}m`
       : "Timeout: None"
@@ -374,7 +407,7 @@ export function AutomationDetailView({
       ? `Max run: ${orgAuto.maxRunMinutes}m`
       : null;
 
-  const graceLabel = localAuto
+  const graceLabel = ofTickets ? null : localAuto
     ? localAuto.missedRunGraceMinutes > 0
       ? `Grace: ${localAuto.missedRunGraceMinutes}m`
       : "Missed: Skip"
@@ -433,7 +466,7 @@ export function AutomationDetailView({
           ) : null}
         </View>
 
-        {automation && canMutate ? (
+        {automation && canMutate && editable ? (
           <Pressable
             testID="detail-edit-button"
             accessibilityRole="button"
@@ -539,9 +572,12 @@ export function AutomationDetailView({
                     </View>
                   ) : null}
 
-                  <Text style={[styles.scheduleLine, { color: palette.ink }]}>
-                    {scheduleSummaryLine}
-                  </Text>
+                  {/* A ticket automation's trigger is its badge; it has no next run to add to it. */}
+                  {ofTickets && automation.enabled ? null : (
+                    <Text style={[styles.scheduleLine, { color: palette.ink }]}>
+                      {ofTickets ? nextRunText : scheduleSummaryLine}
+                    </Text>
+                  )}
                   <Text style={[styles.agentLine, { color: palette.muted }]}>
                     {agentSummaryLine}
                   </Text>
@@ -557,14 +593,23 @@ export function AutomationDetailView({
                 />
               </View>
 
-              {/* Run Now Primary Action */}
-              <Button
-                testID="detail-run-now-button"
-                label={state.mutating ? "Starting…" : "Run Now"}
-                disabled={!canMutate || state.mutating}
-                icon={(color) => <Play size={16} color={color} />}
-                onPress={() => void handleRunNow()}
-              />
+              {orgAuto ? <TicketSummary schedule={orgAuto} /> : null}
+              {!editable ? (
+                <Text testID="detail-edit-elsewhere" style={[styles.agentLine, { color: palette.muted }]}>
+                  Its settings are changed in TerminalX on a computer.
+                </Text>
+              ) : null}
+
+              {/* Run Now Primary Action. Without a ticket there is nothing for a ticket automation to run on. */}
+              {ofTickets ? null : (
+                <Button
+                  testID="detail-run-now-button"
+                  label={state.mutating ? "Starting…" : "Run Now"}
+                  disabled={!canMutate || state.mutating}
+                  icon={(color) => <Play size={16} color={color} />}
+                  onPress={() => void handleRunNow()}
+                />
+              )}
 
               {/* Policy Summary Pills */}
               <View style={styles.policyRow}>
@@ -617,7 +662,7 @@ export function AutomationDetailView({
                     </Text>
                   </View>
                 ) : null}
-                {orgAuto?.completionPolicy ? (
+                {orgAuto?.completionPolicy && !ofTickets ? (
                   <View
                     style={[
                       styles.policyPill,
@@ -660,7 +705,7 @@ export function AutomationDetailView({
               ) : orgAuto ? (
                 <Text style={[styles.promptText, { color: palette.muted }]}>
                   {orgAuto.promptBytes > 0
-                    ? `Encrypted cloud prompt (${orgAuto.promptBytes} bytes). Edit to replace the prompt.`
+                    ? `Encrypted cloud prompt (${orgAuto.promptBytes} bytes).${editable ? " Edit to replace the prompt." : ""}`
                     : "Cloud prompt configured on TerminalX Cloud."}
                 </Text>
               ) : null}
@@ -734,10 +779,10 @@ export function AutomationDetailView({
             <View testID="run-history-section" style={styles.section}>
               <View style={styles.sectionHeader}>
                 <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                  RUN HISTORY · {runs.length} {runs.length === 1 ? "RUN" : "RUNS"}
+                  {ofTickets ? `TICKETS · ${runs.length}` : `RUN HISTORY · ${runs.length} ${runs.length === 1 ? "RUN" : "RUNS"}`}
                 </Text>
                 <Text style={[styles.sectionMeta, { color: palette.muted }]}>
-                  Tap to open transcript
+                  {ofTickets ? "" : "Tap to open transcript"}
                 </Text>
               </View>
 
@@ -756,12 +801,45 @@ export function AutomationDetailView({
               ) : runs.length === 0 ? (
                 <Card testID="run-history-empty" style={styles.emptyRunsCard}>
                   <Text style={[styles.emptyRunsText, { color: palette.muted }]}>
-                    No runs recorded yet. Tap Run Now to test this automation.
+                    {ofTickets ? "No ticket has started yet." : "No runs recorded yet. Tap Run Now to test this automation."}
                   </Text>
                 </Card>
               ) : (
                 <Card>
-                  {runs.map((run, index) => {
+                  {(ofTickets ? waitingFirst(runs, (run) => (run.organization ? ticketRun(run.organization) : null)) : runs).map((run, index) => {
+                    const ticket = run.organization ? ticketRun(run.organization) : null;
+                    if (ticket) {
+                      const name = ticket.ticket ? `#${ticket.ticket.number}` : "this ticket";
+                      return (
+                        <View
+                          key={run.key}
+                          testID={`run-row-${run.runId}`}
+                          style={[
+                            styles.runRow,
+                            index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                          ]}
+                        >
+                          <TicketRunText ticket={ticket} spend={spend} category={run.error} />
+                          {canMutate && canStopTicket(ticket) ? (
+                            <Pressable
+                              testID={`stop-ticket-${run.runId}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Stop ${ticketTitle(ticket)}`}
+                              accessibilityState={{ disabled: state.mutating }}
+                              disabled={state.mutating}
+                              hitSlop={6}
+                              onPress={() => confirmStop(run, name)}
+                              style={({ pressed }) => [
+                                styles.editPill,
+                                { backgroundColor: pressed ? palette.selected : palette.raised, borderColor: palette.border },
+                              ]}
+                            >
+                              <Text style={[styles.editPillText, { color: palette.danger }]}>Stop</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      );
+                    }
                     const status = runStatusMeta(run.status);
                     const sColors = toneColors(palette, status.tone);
                     const when =
@@ -874,6 +952,10 @@ export function AutomationDetailView({
                 </Card>
               )}
             </View>
+
+            {ofTickets && runs.length > 0 ? (
+              <Text style={[styles.sectionMeta, { color: palette.muted }]}>{COMPUTE_ONLY}</Text>
+            ) : null}
 
             {/* Destructive Delete Action */}
             {canMutate ? (

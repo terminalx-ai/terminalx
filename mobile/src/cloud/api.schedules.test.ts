@@ -342,4 +342,48 @@ describe("mobile organization cloud schedules REST API (PRO-640)", () => {
     expect(result.schedule.updatedAt).toBe(1700000000999);
     expect(result.prompt).toBe("Inspect nightly alerts");
   });
+
+  it("lists automations whose event, filter or shape a newer server added, and hides none of them", async () => {
+    const github = (event: string, field = "label") => sampleSchedule({ id: `sched-${event}-${field}`, schedule: null, githubTrigger: { repositoryId: "row-1", event, filters: [{ field, operator: "is", value: "ready" }] } });
+    const { client, calls } = makeApi(() => ({
+      body: {
+        schedules: [
+          sampleSchedule(),
+          github("issueReady"),
+          github("issueAssigned", "milestone"),
+          // Nothing this app can read but who it is and whether it runs.
+          { id: "sched-odd", workspaceId: "ws-1", name: "Later", agent: "claude", state: "active", schedule: { preset: "fortnightly", minute: "?" }, estimate: "soon" },
+        ],
+      },
+    }));
+    const listed = await client.listOrgSchedules("org-1");
+    expect(listed.map((each) => [each.id, each.githubTrigger?.event ?? null, each.partlyRead ?? false])).toEqual([
+      ["sched-1", null, false],
+      ["sched-issueReady-label", "issueReady", false],
+      ["sched-issueAssigned-milestone", "issueAssigned", false],
+      ["sched-odd", null, true],
+    ]);
+    // Without this the server leaves ticket automations out.
+    expect(calls[0]!.headers["X-TerminalX-Cloud-Ticket-Runs"]).toBe("v1");
+  });
+
+  it("still refuses a list with a row that names no automation", async () => {
+    const { client } = makeApi(() => ({ body: { schedules: [sampleSchedule(), { name: "?" }] } }));
+    await expect(client.listOrgSchedules("org-1")).rejects.toMatchObject({ code: "cloud_workspace_invalid_response" });
+  });
+
+  it("keeps what a ticket's run says, whatever shape a newer server gives it, and stops it", async () => {
+    const ticket = { issue: { number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" }, phase: "asleep", needs: "person", note: "Which port?", awakeSeconds: 60, costMicros: 2_000 };
+    const { client, calls } = makeApi((call) => call.method === "POST"
+      ? { body: { run: sampleRun({ state: "canceled", ...ticket, phase: "ended" }) } }
+      : { body: { schedule: sampleSchedule(), runs: [sampleRun({ state: "working", ...ticket }), sampleRun({ id: "run-2", state: "working", phase: { code: 3 }, awakeSeconds: "long" })] } });
+    const runs = await client.listOrgScheduleRuns("org-1", "sched-1");
+    expect(runs[0]).toMatchObject(ticket);
+    expect(runs[1]).toMatchObject({ id: "run-2", phase: { code: 3 } });
+    expect((await client.stopOrgScheduleRun("org-1", "sched-1", "run-1")).phase).toBe("ended");
+    expect(calls.at(-1)).toMatchObject({ method: "POST", url: "https://login.terminalx.ai/v1/mobile/orgs/org-1/cloud-schedules/sched-1/runs/run-1/stop", body: {} });
+    // Another run's answer is not this one's.
+    await expect(client.stopOrgScheduleRun("org-1", "sched-1", "run-9")).rejects.toMatchObject({ code: "cloud_workspace_invalid_response" });
+    await expect(client.stopOrgScheduleRun("org-1", "sched-1", " ")).rejects.toMatchObject({ code: "cloud_workspace_request_invalid" });
+  });
 });
