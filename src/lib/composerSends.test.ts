@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { beginComposerSend, clearComposerSendError, composerSendScope, finishComposerSend, noteLocalComposerProgress, useComposerSend } from "./composerSends";
+import { beginComposerSend, cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, finishComposerSend, noteLocalComposerProgress, useComposerSend } from "./composerSends";
 
 afterEach(cleanup);
 
@@ -84,26 +84,35 @@ it("keeps the same mailbox owner through generations while fencing distinct dest
   act(() => clearComposerSendError(key));
 });
 
-it("retires cloud send errors and queued sends (message: null) when live progress advances", () => {
+it("keeps cloud send errors visible across live progress and does not supersede in-flight queued sends", () => {
   const cloud = { kind: "cloud", key: "cloud:org-1:ws-1:sess-1", logSessionId: "sess-1" };
   const cloudKey = composerSendScope(cloud, "tab-1");
   const cloudOp = beginComposerSend(cloudKey, null, 10)!;
-  finishComposerSend(cloudKey, cloudOp, new Error("transient send failure"));
+  const cloudErr = new Error("Connect to this workspace once");
+  finishComposerSend(cloudKey, cloudOp, cloudErr);
   const view = renderHook(() => useComposerSend(cloudKey));
-  expect(view.result.current.error).toBeInstanceOf(Error);
-  act(() => noteLocalComposerProgress("sess-1", "tab-1", 10));
-  expect(view.result.current.error).toBeInstanceOf(Error);
+  expect(view.result.current.error).toBe(cloudErr);
+  // Cloud/machine commandError reasons must NOT vanish on live progress.
   act(() => noteLocalComposerProgress("sess-1", "tab-1", 11));
+  expect(view.result.current.error).toBe(cloudErr);
+  act(() => dismissComposerSendNotice(cloudKey));
   expect(view.result.current.error).toBeNull();
 
-  // In-flight queued send (message: null) whose afterSeq is overtaken by progress before rejection.
-  const inflightQueued = beginComposerSend(cloudKey, null, 11)!;
-  act(() => noteLocalComposerProgress("sess-1", "tab-1", 12));
-  act(() => finishComposerSend(cloudKey, inflightQueued, new Error("late rejection")));
-  expect(view.result.current.error).toBeNull();
+  // In-flight local queued send (message: null) is NOT superseded while in-flight by progress of the current turn,
+  // but once rejected, later progress after failedAfterSeq still retires it.
+  const local = { kind: "local", key: "sess-q", logSessionId: "sess-q" };
+  const localKey = composerSendScope(local, "tab-q");
+  const localView = renderHook(() => useComposerSend(localKey));
+  const inflightQueued = beginComposerSend(localKey, null, 11)!;
+  act(() => noteLocalComposerProgress("sess-q", "tab-q", 12));
+  const queuedErr = new Error("queue failed");
+  act(() => finishComposerSend(localKey, inflightQueued, queuedErr));
+  expect(localView.result.current.error).toBe(queuedErr);
+  act(() => noteLocalComposerProgress("sess-q", "tab-q", 13));
+  expect(localView.result.current.error).toBeNull();
 });
 
-it("keeps request-only refusals when clearing errors with keepRefusal", () => {
+it("clears both error and deliveredAfterCancel via dismissComposerSendNotice, and keeps refusals on keepRefusal", () => {
   const key = composerSendScope({ kind: "local", key: "s-refusal", logSessionId: "s-refusal" }, "t-refusal");
   const op = beginComposerSend(key, null, 1)!;
   const refusal = new Error("Native Codex can't clear its conversation, so /clear was not sent. Open a new Codex tab to start fresh.");
@@ -113,4 +122,12 @@ it("keeps request-only refusals when clearing errors with keepRefusal", () => {
   expect(view.result.current.error).toBe(refusal);
   act(() => clearComposerSendError(key));
   expect(view.result.current.error).toBeNull();
+
+  // Cancelled send that arrived after cancel (`deliveredAfterCancel`) is dismissed by dismissComposerSendNotice.
+  const late = beginComposerSend(key, { text: "deploy", images: [], pressedAt: 1, afterSeq: 2 })!;
+  act(() => cancelComposerSend(key, late, "t-refusal"));
+  act(() => finishComposerSend(key, late));
+  expect(view.result.current.deliveredAfterCancel).toBe("deploy");
+  act(() => dismissComposerSendNotice(key));
+  expect(view.result.current.deliveredAfterCancel).toBeUndefined();
 });

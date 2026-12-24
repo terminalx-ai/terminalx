@@ -90,37 +90,43 @@ export function finishComposerSend(key: string, operation: ComposerSend, error: 
   publish(key, { pending: null, error, failedAfterSeq: operation.afterSeq ?? operation.message?.afterSeq });
 }
 
-function scopeMatchesTab(key: string, sessionId: string, tabId: string): boolean {
-  if (!key.includes(tabId) || !key.includes(sessionId)) return false;
-  try {
-    const parsed: unknown = JSON.parse(key);
-    return Array.isArray(parsed) && parsed.length === 4 && parsed[2] === sessionId && parsed[3] === tabId;
-  } catch {
-    return false;
-  }
+type TabProgressListener = (sessionId: string, tabId: string, seq: number) => void;
+const tabProgressListeners = new Set<TabProgressListener>();
+
+/** Subscribe to live work progress seq updates without introducing a cycle with `agentEvents` / `sessions`. */
+export function onTabProgress(listener: TabProgressListener): () => void {
+  tabProgressListeners.add(listener);
+  return () => { tabProgressListeners.delete(listener); };
 }
 
-/** Retire a send failure at its owner (local, cloud, or machine), even when its composer is unmounted.
- * A late rejection still returns the draft. A command-specific refusal remains actionable. */
-export function noteComposerProgress(sessionId: string, tabId: string, seq: number) {
+/** Retire a local send failure at its owner, even when its composer is unmounted.
+ * A late rejection still returns the draft. A command-specific refusal remains actionable.
+ * Cloud/machine sends produce specific `commandError` text and are never retired by live progress. */
+export function noteLocalComposerProgress(sessionId: string, tabId: string, seq: number) {
+  for (const listener of tabProgressListeners) listener(sessionId, tabId, seq);
   if (!states.size) return;
-  for (const [key, state] of [...states.entries()]) {
-    if (!scopeMatchesTab(key, sessionId, tabId)) continue;
-    const pendingAfterSeq = state.pending?.afterSeq ?? state.pending?.message?.afterSeq;
-    if (state.pending && pendingAfterSeq != null && pendingAfterSeq < seq) state.pending.superseded = true;
-    if (state.error != null && (state.failedAfterSeq ?? 0) < seq && !requestRefusalNotice(state.error)) {
-      clearComposerSendError(key);
-    }
+  const key = composerSendScope({ kind: "local", key: sessionId, logSessionId: sessionId }, tabId);
+  const state = states.get(key);
+  // Only supersede non-queued sends (`message != null`): live progress of the running turn does not prove a queued follow-up was accepted.
+  if (state?.pending?.message && state.pending.message.afterSeq < seq) state.pending.superseded = true;
+  if (state?.error != null && (state.failedAfterSeq ?? 0) < seq && !requestRefusalNotice(state.error)) {
+    clearComposerSendError(key);
   }
 }
-
-export const noteLocalComposerProgress = noteComposerProgress;
 
 /** An explicit successful recovery or resumed turn supersedes the prior send failure. */
 export function clearComposerSendError(key: string, options?: { keepRefusal?: boolean }) {
   const state = states.get(key);
   if (state?.error != null && !(options?.keepRefusal && requestRefusalNotice(state.error))) {
     publish(key, { ...state, error: null });
+  }
+}
+
+/** Dismiss any composer notice (error or late-delivery banner) when the user closes it. */
+export function dismissComposerSendNotice(key: string) {
+  const state = states.get(key);
+  if (state && (state.error != null || state.deliveredAfterCancel)) {
+    publish(key, { ...state, error: null, deliveredAfterCancel: undefined });
   }
 }
 

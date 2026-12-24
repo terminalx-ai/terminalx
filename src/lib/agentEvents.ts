@@ -313,13 +313,19 @@ function resumesWork(ev: AgentEvent): boolean {
     case "recovery": return !ev.subagent && p.kind === null;
     case "turn_completed": return !ev.subagent && p.status === "ok";
     case "prompt_absorbed": return !ev.subagent;
-    case "background_tasks_changed": return p.tasks.length > 0;
     case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
     case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
     case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
     case "context_compaction_started": case "context_compacted": return true;
     default: return false;
   }
+}
+
+function highestCommittedProgressSeq(events: readonly AgentEvent[]): number | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (resumesWork(events[i])) return events[i].seq;
+  }
+  return undefined;
 }
 
 function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent): boolean {
@@ -782,13 +788,18 @@ let reconciling = false;
 
 /** Read saved history again after suspension or a new live connection; never
  * send input or restart work. */
-export async function reconcileAgentEvents() {
+export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolean }) {
   if (reconciling) return;
   reconciling = true;
   for (const [k, log] of logs) {
     log.admission.generation++;
     // A cloud tab's feed follows its own connection, which this read cannot restore.
-    if (!log.fed) log.compactionContinuityKnown = false;
+    if (!log.fed) {
+      log.compactionContinuityKnown = false;
+      // Unpersisted deltas advance `lastProgressSeq` ahead of committed disk seq; after a runtime
+      // restart the new runtime resumes from the highest persisted seq, so clamp back to committed progress.
+      if (options?.runtimeRestarted) log.lastProgressSeq = highestCommittedProgressSeq(log.events);
+    }
     dirty.add(k);
   }
   // A frame requested before suspension need not be delivered on resume.
@@ -844,7 +855,7 @@ export async function subscribeAgentEvents() {
     // Events published while the live connection was down never arrived.
     const liveTab = (sessionId: string, tabId: string) => getSessions().sessions.some((session) => session.id === sessionId && session.tabs.some((tab) => tab.id === tabId));
     await Promise.all([
-      listen("local_runtime_reattached", () => void reconcileAgentEvents()),
+      listen("local_runtime_reattached", () => void reconcileAgentEvents({ runtimeRestarted: true })),
       listen<AgentEvent>("agent_event", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
       }),
