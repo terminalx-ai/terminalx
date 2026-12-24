@@ -1412,6 +1412,9 @@ const STARTUP_EXIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How long after a new tab was added its first start is told apart
 /// (PRO-291): the window that opened it watches it that long.
 const FIRST_START_WATCH: Duration = Duration::from_secs(10);
+/// How long after its last sign of life an agent of a ticket's run may be woken
+/// by work it left running and still find its folder question answered.
+const WAKES_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// What a new tab's first start came to (PRO-291).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10743,6 +10746,37 @@ impl SessionManager {
         self.background_work(session_id, tab_id).is_some()
     }
 
+    /// Nobody is there to say that a ticket's run may work in its worktree
+    /// ([`claude::trust::ticket`]). Where the repository was approved in the
+    /// app, [`claude::trust::prepare`] has said it. Asked at every prompt of
+    /// every Claude tab: the reading of files comes after what the entry says.
+    fn answer_for_a_ticket(entry: &index::SessionEntry, tab: &TabEntry, account: Option<&Path>) {
+        let cwd = tab.effective_cwd(&entry.cwd);
+        if !crate::automations::ticket_folder::is_of_a_ticket_run(entry, tab) || claude::trust::is_trusted(cwd) {
+            return;
+        }
+        if let Err(error) = claude::trust::ticket::answer(account, cwd, (&entry.id, &tab.id), chrono::Utc::now()) {
+            log::warn!("answer the folder question of {}/{} in {cwd}: {error:#}", entry.id, tab.id);
+        }
+    }
+
+    /// Whether the tab's Claude CLI still reads whether its folder is trusted:
+    /// while it starts, in a turn, and between a turn and the work it left
+    /// running, which wakes another without a prompt. Such work is not waited
+    /// for longer than [`WAKES_WITHIN`]: a server it started has no end.
+    pub(crate) fn turn_reads_folder_trust(&self, session_id: &str, tab_id: &str, now: Instant) -> bool {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        let watch = {
+            let rt = runtime.lock().unwrap();
+            let Engine::Cli(cli) = &rt.engine else { return false };
+            if cli.by_hand.is_some() || !self.terminals.is_running(&cli.pane_id) { return false; }
+            if !cli.ready.marked() || Self::automation_runtime_busy(&rt) { return true; }
+            if now.saturating_duration_since(rt.last_activity) >= WAKES_WITHIN { return false; }
+            rt.background.clone()
+        };
+        watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some())
+    }
+
     fn automation_runtime_busy(rt: &TabRuntime) -> bool {
         rt.turn_open || rt.stopping || !rt.pending.is_empty() || !rt.queued.is_empty()
             || rt.held_queue.keeps_runtime_busy() || rt.status == TabStatus::Waiting
@@ -13344,7 +13378,7 @@ impl SessionManager {
         // on a new machine. 2.1.285 does read the line from here, and leaves
         // out the notice it otherwise opens with.
         let for_ticket = crate::issue_pipeline::store::works_on_a_ticket(&entry.id, &tab.id);
-        if for_ticket {
+        if for_ticket || crate::automations::ticket_folder::is_of_a_ticket_run(entry, tab) {
             settings["skipAutoPermissionPrompt"] = true.into();
         }
         // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
@@ -13413,6 +13447,7 @@ impl SessionManager {
         if let Err(e) = trusted {
             log::warn!("prepare the Claude Code config for {}: {e:#}", tab_cwd);
         }
+        Self::answer_for_a_ticket(entry, tab, on.home.as_deref());
         let derived = claude::transcript::transcript_in(&projects, tab_cwd, &provider_id);
         // The folder derived from the checkout is where the CLI files what
         // it starts here, and a file it reports has to be in it — or be this
@@ -14705,7 +14740,10 @@ impl SessionManager {
             )));
         }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
-        self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        let started = self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        if !started && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude) {
+            Self::answer_for_a_ticket(entry, tab, account_dirs(CliKind::Claude, Some(tab)).0.as_deref());
+        }
         let (pane, ready, stops) = match &rt.engine {
             Engine::Cli(p) => (p.pane_id.clone(), p.ready.clone(), p.input.stops),
             _ => bail!("the agent is not running"),
@@ -15980,6 +16018,15 @@ impl SessionManager {
                     }
                 }
                 rt.last_activity = Instant::now();
+                // Typed into the terminal, or begun by the CLI itself: no
+                // prompt of the app's came before it to answer for it.
+                if kind == CliKind::Claude && (frame.event == "UserPromptSubmit" || !rt.turn_open) {
+                    if let Ok(entry) = index::get(&frame.session) {
+                        if let Some(tab) = entry.tab(&frame.tab) {
+                            Self::answer_for_a_ticket(&entry, tab, account_dirs(kind, Some(tab)).0.as_deref());
+                        }
+                    }
+                }
                 if frame.event == "UserPromptSubmit" {
                     // A slash command the CLI runs on a schedule is work, not
                     // a command typed at it that may never end.

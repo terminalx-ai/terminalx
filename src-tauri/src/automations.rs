@@ -62,6 +62,7 @@ use crate::store::{automations as automation_store, index};
 
 pub(crate) mod sources;
 pub(crate) mod ticket_claims;
+pub(crate) mod ticket_folder;
 pub use sources::PendingReviewEvent;
 pub use sources::{AutomationEventSource, AutomationEventTrigger, SourceMatch};
 
@@ -2976,6 +2977,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
                 }
                 if let Err(error) = enforce_run_timeouts(&app, now) {
                     log::warn!("automation timeout enforcement: {error:#}");
+                }
+                if let Err(error) = ticket_folder::settle(&app, now) {
+                    log::warn!("take back the folder answers of ticket runs: {error:#}");
                 }
                 ticks = (ticks + 1) % 6;
                 std::thread::sleep(std::time::Duration::from_secs(5));

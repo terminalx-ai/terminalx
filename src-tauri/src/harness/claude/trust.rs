@@ -38,6 +38,8 @@ const CLI_LOCK_WAIT: Duration = Duration::from_secs(1);
 /// From when on the CLI takes a lock for one a dead process left.
 const CLI_LOCK_STALE: Duration = Duration::from_secs(10);
 
+pub mod ticket;
+
 /// The CLI's config file, and the directory it keeps timestamped backups of
 /// that file in.
 fn config_paths() -> Option<(PathBuf, PathBuf)> {
