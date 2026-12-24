@@ -111,6 +111,7 @@ import { showRunView } from "@/lib/orchestration";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { SessionEntry, WorkStatus } from "@/types/session";
 import { cloudPlacementError, cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
+import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
 import { initialIdleSuspend } from "@/lib/idleSuspend";
@@ -682,6 +683,11 @@ export function NewSessionView({
   const launchSeen = useRef(false);
   const catalog = useCloudCatalog();
   const [starting, setStarting] = useState<string | null>(null);
+  /** This form is still there: a session that took minutes to start does not pull back someone who left. */
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  /** The stopped workspace this session waits for, and how to stop waiting. */
+  const [resuming, setResuming] = useState<{ orgId: string; workspaceId: string; askedAt: number; stop: AbortController } | null>(null);
   /** An existing branch, not open anywhere, to check out in the session's worktree. */
   const [checkoutBranch, setCheckoutBranch] = useState<string | null>(null);
   /** The issue the session starts from: its prompt, branch name and link. */
@@ -1240,7 +1246,11 @@ export function NewSessionView({
           };
         }
         setStarting(plan.kind === "wake" ? `Resuming ${plan.node.item.workspace.name}…` : "Starting the session…");
-        const createdKey = await startInWorkspace(plan, req);
+        const stop = new AbortController();
+        if (plan.kind === "wake") setResuming({ orgId: project.orgId, workspaceId: plan.node.item.workspace.id, askedAt: Date.now(), stop });
+        const createdKey = await (plan.kind === "wake"
+          ? startInWorkspace(plan, req, { signal: stop.signal, select: () => mounted.current, onConnected: () => { setResuming(null); setStarting("Starting the session…"); } })
+          : startInWorkspace(plan, req));
         const createdSessionId = parseCloudWorkspaceKey(createdKey)?.sessionId;
         if (createdSessionId && remoteSwarmClient) {
           promoteSessionStickyToNewSession(swarmScopeKey, createdSessionId, remoteSwarmClient);
@@ -1248,8 +1258,13 @@ export function NewSessionView({
         setText("");
       }
     } catch (e) {
-      showCloudError(e, project.orgId);
+      // The person stopped waiting: their message is still here, and there is nothing to report.
+      const code = e instanceof Error ? e.message : null;
+      if (code === "cloud_workspace_still_starting" && plan.kind !== "create") {
+        showCloudError(new Error(`${plan.node.item.workspace.name} is still starting. Your message is kept here: send it again when the workspace is ready.`), project.orgId);
+      } else if (code !== "cloud_wait_stopped") showCloudError(e, project.orgId);
     } finally {
+      setResuming(null);
       if (!held) {
         setStarting(null);
         setBusy(false);
@@ -2745,7 +2760,12 @@ export function NewSessionView({
                   void Promise.all([readiness.refresh(), refreshHarnesses()]).catch(() => setError("Could not re-check installed agents. Try again."));
                 }} />
               )}
-              {cloud && starting && (
+              {cloud && starting && resuming && (
+                <div data-testid="cloud-start-status">
+                  <CloudResumeStatus orgId={resuming.orgId} workspaceId={resuming.workspaceId} askedAt={resuming.askedAt} title={starting} onStop={() => resuming.stop.abort()} />
+                </div>
+              )}
+              {cloud && starting && !resuming && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="cloud-start-status">
                   {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} {starting}
                 </div>

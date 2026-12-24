@@ -34,7 +34,7 @@ import {
 } from "@/lib/cloudAgents";
 import { lastKnownWorkspace, refreshCloudCatalog, repositoryOf, useCloudCatalog } from "@/lib/cloudCatalog";
 import { phaseOf, settled } from "@/lib/cloudCreate";
-import { deletion, isOpen, machineReachable, machineRunning, machineStarting, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
+import { deletion, isOpen, machineReachable, machineRunning, machineStarting, resumeFailed, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
 import { ensureCloudSyncReady } from "@/lib/cloudMirror";
 import {
   accessLoss,
@@ -58,7 +58,7 @@ import { closeCloudTerminal, createCloudTerminal, detachCloudTerminals, followCl
 import { cloudGitSource, desktopGitIdentity, type GitSource } from "@/lib/gitSource";
 import { cloudWorkspaceHost } from "@/lib/cloudWorkspaceHost";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
-import { agentPtyServed, clearCloudWake, cloudAsleep, cloudSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
+import { agentPtyServed, clearCloudWake, cloudAsleep, cloudComingUp, cloudSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
 import { closeTerminal, getTerminalState, openTerminal as openLocalPty, selectSessionTab, type SelectedSessionTab } from "@/lib/terminal";
 import { cloudProviderLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { useTheme } from "@/lib/theme";
@@ -144,7 +144,9 @@ export const START_STEPS = [STARTING_LABEL, CONNECTING_LABEL] as const;
  * resumed (`starting`, from the workspace list). A workspace that is running
  * and that this window is only attaching to (a member opening a session
  * someone else has live) reads "Connecting…", also while the relay waits for
- * its runtime: nothing is starting there.
+ * its runtime: nothing is starting there. A connection parked since the stop
+ * (`suspended`) learns of the start only once the machine is up, so the list's
+ * word counts there too.
  *
  * "Live" is the transport's word alone: `state` is the connection's own
  * state, never the workspace list's. While a stop runs (`stopping`, from the
@@ -178,7 +180,7 @@ export function cloudConnectionChip(
     const step = Math.max(options.wakeFloor ?? 0, state.state === "connecting" || state.state === "reconnecting" ? 1 : 0);
     return { label: WAKE_STEPS[step], tone: "pending" };
   }
-  if (options.starting && !options.reattaching && (state.state === "opening" || state.state === "waitingForRuntime" || state.state === "connecting")) {
+  if (options.starting && !options.reattaching && (state.state === "opening" || state.state === "waitingForRuntime" || state.state === "connecting" || state.state === "suspended")) {
     const step = Math.max(options.wakeFloor ?? 0, state.state === "connecting" ? 1 : 0);
     return { label: START_STEPS[step], tone: "pending" };
   }
@@ -288,6 +290,8 @@ export interface CloudSessionModel {
   canWakeForTerminal: boolean;
   /** Stopped as far as this client knows: nothing here attaches or wakes until an interactive command. */
   asleep: boolean;
+  /** `asleep`, and on its way back, as the header chip says: nothing offers to start it again. */
+  comingUp: boolean;
   terminals: CloudTerminal[];
   /**
    * A new terminal on the VM. On a stopped workspace it opens only with
@@ -842,6 +846,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const unavailable = workspaceUnreachable(state, workspaceState) ? unreachableReason(item, state) : null;
   // #1291: the same state, for the line under a queued message.
   const workspaceStatus = cloudWorkspaceStatus(chip);
+  const comingUp = cloudComingUp(asleep, workspaceStatus, !!item && resumeFailed(item));
   // Woken and back: the list still says stopped until it is read again.
   const wokeLive = managed.woke && state.state === "connected";
   useEffect(() => {
@@ -895,6 +900,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         followUps,
         mailboxKinds,
         workspaceStatus,
+        comingUp,
         wake,
         you,
         collabClient: collabLive ? client : null,
@@ -908,7 +914,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         historyError,
         checkoutPath: worktreePath || null,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, mailboxKinds, workspaceStatus, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, mailboxKinds, workspaceStatus, comingUp, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
   );
 
   const ownTabs = useMemo(() => {
@@ -1018,7 +1024,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         const lease = await wakeCloudConnection({ orgId, workspaceId });
         try {
           // The lease's client of now: a workspace that came back has a new one.
-          target = await waitCloudConnected(lease);
+          target = await waitCloudConnected(lease, undefined, { whileStarting: true });
         } finally {
           lease.release();
         }
@@ -1103,6 +1109,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     mayControlTerminals: manage || (collabLive && canTypeInTerminals(you)),
     canWakeForTerminal,
     asleep,
+    comingUp,
     terminals: locked ? NO_TERMINALS : terminals,
     openTerminal,
     openLocalTerminal,

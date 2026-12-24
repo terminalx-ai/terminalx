@@ -183,6 +183,8 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
             <p className="px-3 py-2 text-xs text-muted-foreground">
               {starting
                 ? `Starting ${cloud.workspaceName}…`
+                : cloud.comingUp
+                  ? `${cloud.workspaceName} is starting. Terminals open once it runs.`
                 : cloud.asleep
                   ? "This workspace is stopped. Start it or send a message to open a terminal."
                   : `Terminals open once ${cloud.workspaceName} is connected.`}

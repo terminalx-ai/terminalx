@@ -74,6 +74,7 @@ export function formatGapMs(ms: number): string {
 export function CloudDesktopPane({
   client,
   asleep,
+  comingUp = false,
   control,
   visible = true,
   agent = null,
@@ -86,9 +87,12 @@ export function CloudDesktopPane({
   onReconnect,
   onStartWorkspace,
   startingWorkspace = false,
+  startNote = null,
 }: {
   client: CloudSessionModel["client"];
   asleep: boolean;
+  /** Stopped, and already on its way back: it says so, and `onStartWorkspace` is another try. */
+  comingUp?: boolean;
   control: boolean;
   visible?: boolean;
   /** An agent driving the desktop's browser (PRO-209): local input is not sent meanwhile. */
@@ -104,6 +108,8 @@ export function CloudDesktopPane({
   /** Optional wake callback for stopped workspaces so users can start right from the desktop pane. */
   onStartWorkspace?: () => void;
   startingWorkspace?: boolean;
+  /** Why the last start was refused, or failed. */
+  startNote?: string | null;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [, setConnTick] = useState(0);
@@ -654,7 +660,7 @@ export function CloudDesktopPane({
     if (!showBar || state !== "connected" || !isInteractive) setFocused(false);
   }, [showBar, state, isInteractive]);
 
-  const message = asleep ? "Workspace stopped"
+  const message = asleep ? (comingUp ? "Starting workspace…" : "Workspace stopped")
     : failure === "image" ? "Not available in this workspace image."
     : failure === "setup" ? "Setting up the cloud desktop…"
     : failure === "chrome" ? "Chrome could not start in this workspace image."
@@ -663,7 +669,7 @@ export function CloudDesktopPane({
     : online && !available ? "Cloud desktop is unavailable in this runtime."
     : !online || state === "disconnected" ? "Disconnected"
     : "Connecting…";
-  const guidance = asleep ? null
+  const guidance = asleep ? (startNote ?? null)
     : failure === "setup" ? "This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready."
     : failure === "image" ? "This workspace image does not include the Linux desktop packages. Switch to an image with desktop support or rebuild the workspace."
     : failure === "chrome" ? "Chrome could not launch inside this workspace. Reconnect to restart the desktop session."
@@ -674,7 +680,7 @@ export function CloudDesktopPane({
     : lastError ? lastError
     : null;
   const connecting = message === "Connecting…" || failure === "setup";
-  const Icon = asleep ? PauseCircle : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
+  const Icon = asleep ? (comingUp ? LoadingIcon : PauseCircle) : failure === "access" ? Lock : connecting ? LoadingIcon : Monitor;
   const barLabel = `${state === "connected" ? "Live" : state === "connecting" ? "Connecting" : "Disconnected"} · ${workspaceName || "Cloud desktop"}`;
   const barHint = driving
     ? `${driving.agent} is driving`
@@ -840,7 +846,7 @@ export function CloudDesktopPane({
           {asleep && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
               {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
-              <span>{startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
+              <span>{comingUp ? (startingWorkspace ? "Trying again…" : "Try again") : startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
             </Button>
           )}
           {showCenteredReconnect &&
