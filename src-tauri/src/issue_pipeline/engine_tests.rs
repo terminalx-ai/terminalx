@@ -3375,6 +3375,60 @@ fn which_apps_check_nothing_is_asked_again_when_it_was_not_read() {
     assert_eq!((run.look_after(6).state, run.host.world().quiet_apps_asked), (State::Merged, 2));
 }
 
+/// Reviewed clean, and the merge loses the race with another one, in the words
+/// `gh` passes on.
+fn lost_the_race() -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), None, |world| world.merge_answer = base_modified())
+}
+
+fn base_modified() -> Option<PinnedMerge> {
+    Some(PinnedMerge::Refused("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)".into()))
+}
+
+/// Two tickets done at the same moment: GitHub refuses the second merge, and
+/// says to try it again.
+#[test]
+fn a_merge_that_lost_the_race_with_another_is_tried_again() {
+    let (run, end) = lost_the_race();
+    assert_eq!((end.state, run.merges().len()), (State::Waiting, 1), "{:?}", end.note);
+    assert!(end.note.unwrap().contains("tried again"));
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::Merged, 2));
+}
+
+#[test]
+fn before_a_merge_is_tried_again_every_rule_is_held_against_the_pull_request_as_it_is() {
+    let (run, _) = lost_the_race();
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "failure")];
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::NeedsYou, 1));
+}
+
+/// Refused at every look: a person is asked, with GitHub's words.
+#[test]
+fn a_merge_that_goes_on_losing_the_race_is_a_persons_after_ten_minutes() {
+    let (run, _) = lost_the_race();
+    for minute in 1..=9 {
+        run.host.world().merge_answer = base_modified();
+        assert_eq!(run.look_after(1).state, State::Waiting, "after {minute} minutes");
+    }
+    run.host.world().merge_answer = base_modified();
+    let p = run.look_after(1);
+    assert!(p.state == State::NeedsYou && matches!(&p.reason, Some(StopReason::MergeRefused { message }) if message.contains("Base branch was modified")), "{:?}", p.reason);
+}
+
+#[test]
+fn only_githubs_own_words_for_a_lost_race_have_a_merge_tried_again() {
+    for (words, again) in [
+        ("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)", true),
+        ("Base branch was modified. Review and try the merge again.", true),
+        ("GraphQL: Pull request is not mergeable: Base branch was modified by a rule. (mergePullRequest)", false),
+        ("Merge commits are not allowed on this repository.", false),
+    ] {
+        let (run, end) = reviewed_beside(Vec::new(), None, |world| world.merge_answer = Some(PinnedMerge::Refused(words.into())));
+        assert_eq!(end.state, if again { State::Waiting } else { State::NeedsYou }, "{words}");
+        assert_eq!(run.look_after(1).state, if again { State::Merged } else { State::NeedsYou }, "{words}");
+    }
+}
+
 /// "Use local checks instead of optional hosted checks", from what `gh` says
 /// to the merge. A hosted check is red all the while.
 fn local_checks_merge_past_a_red_check_only_where_nothing_requires_one() {

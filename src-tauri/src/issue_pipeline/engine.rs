@@ -37,6 +37,9 @@ pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_w
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
+/// Seconds a merge is tried again for, from when it first lost the race with
+/// another one. As in a cloud workspace.
+const MERGE_AGAIN_FOR: i64 = 600;
 /// Seconds until the Apps that check nothing are asked for again after GitHub gave no answer.
 const QUIET_APPS_AGAIN: i64 = 600;
 /// How long an author at work on an answer may be idle before its report is
@@ -276,6 +279,13 @@ pub trait Host: Send + Sync {
 
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Whether GitHub refused a merge because another one came first, and asks for
+/// it again. `gh` puts the name of the interface before GitHub's words.
+fn lost_the_race(refusal: &str) -> bool {
+    let words = refusal.trim_start();
+    words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Base branch was modified")
 }
 
 fn short(commit: &str) -> &str {
@@ -2794,6 +2804,13 @@ impl Step<'_> {
                 self.p.merge_requested = None;
                 self.needs_you(StopReason::HeadMoved { reviewed: commit.to_string(), head });
             }
+            // Another merge came first. One verified decision is one try, so
+            // no loop belongs around the merge: GitHub's "again" is taken up by
+            // the next look, which reads and decides everything anew.
+            Ok(PinnedMerge::Refused(message)) if merger != Merger::Person && lost_the_race(&message) && self.may_try_again(commit) => {
+                self.p.merge_requested = None;
+                self.settle(State::Waiting, None, format!("Another change was merged into {} at the same moment. The merge of {} is tried again.", link.base, short(commit)));
+            }
             Ok(PinnedMerge::Refused(message)) => {
                 self.p.merge_requested = None;
                 self.p.merge_refused = Some(commit.to_string());
@@ -2814,6 +2831,15 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the merge of `commit` may lose the race once more: for a while
+    /// from the first time it did.
+    fn may_try_again(&mut self, commit: &str) -> bool {
+        let since = self.p.base_moved.take().filter(|moved| same_commit(&moved.commit, commit)).map_or_else(|| self.stamp(), |moved| moved.since);
+        let again = self.seconds_since(&since).is_some_and(|since| since < MERGE_AGAIN_FOR);
+        self.p.base_moved = Some(super::BaseMoved { commit: commit.to_string(), since });
+        again
     }
 
     /// For a pipeline that is not at the merge stage: has its pull request
@@ -3232,6 +3258,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         failed_local_checks: Vec::new(),
         local_check: None,
         quiet_apps: None,
+        base_moved: None,
         checking_locally: false,
         security_areas: Vec::new(),
         summary: None,

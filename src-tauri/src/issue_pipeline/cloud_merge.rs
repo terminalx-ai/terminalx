@@ -265,6 +265,7 @@ mod tests {
             failed_local_checks: Vec::new(),
         local_check: None,
         quiet_apps: None,
+        base_moved: None,
         checking_locally: false,
             security_areas: Vec::new(),
             summary: None,
