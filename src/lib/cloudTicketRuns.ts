@@ -169,7 +169,7 @@ export function providerHold(provider: { label: string; offering?: { suspendedBi
 
 /** What a person merges whatever is chosen. */
 export const ALWAYS_A_PERSON = [
-  "Tickets written by somebody who is not a member of the repository.",
+  "Tickets written by somebody without write access to the repository.",
   "Database migrations: migration directories, .sql files, schema files.",
   "Deploy and CI configuration: everything under .github, Dockerfiles, infrastructure and hosting config.",
   "Test setup, and tests that were deleted or skipped.",
@@ -184,7 +184,7 @@ export function verifiedMergeConfirm(acceptLocalChecks: boolean): ConfirmRequest
     title: "Merge verified results without you?",
     body: [
       `TerminalX's server will merge a ticket's pull request into the default branch when a second session has reviewed the exact commit, ${acceptLocalChecks ? "every GitHub check has passed (where there is none, your check command is enough)" : "every GitHub check has passed (there must be at least one)"}, and GitHub allows the merge.`,
-      "Tickets from people outside the repository, migrations, deploy and CI files, test setup, deleted or skipped tests, agent instructions, protected paths and anything the security pass flags still wait for you.",
+      "Tickets from people without write access to the repository, migrations, deploy and CI files, test setup, deleted or skipped tests, agent instructions, protected paths and anything the security pass flags still wait for you.",
       acceptLocalChecks
         ? "The review and your check command both run in the VM that wrote the change. With no GitHub check, nothing outside that VM has tested it."
         : "The review runs in the VM that wrote the change. That is why a GitHub check has to pass as well.",

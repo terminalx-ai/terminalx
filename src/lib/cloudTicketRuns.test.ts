@@ -198,7 +198,7 @@ describe("what is said", () => {
   it("tells before a merge without a person who checks what, and what stays with a person", () => {
     const { title, body, action } = verifiedMergeConfirm(false);
     expect([title, action]).toEqual(["Merge verified results without you?", "Merge when verified"]);
-    for (const words of ["second session has reviewed", "there must be at least one", "outside the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
+    for (const words of ["second session has reviewed", "there must be at least one", "without write access to the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
     expect(verifiedMergeConfirm(true).body).toContain("nothing outside that VM has tested it");
   });
 

@@ -340,13 +340,13 @@ describe("setting one up", () => {
     fireEvent.click(within(choice()).getByRole("radio", { name: "Merge when verified" }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
     const asked = mocks.confirm.mock.calls[0]![0] as ConfirmRequest;
-    expect(asked.body).toMatch(/there must be at least one[\s\S]*outside the repository/);
+    expect(asked.body).toMatch(/there must be at least one[\s\S]*without write access to the repository/);
     expect(chosen()).toBe("I merge");
 
     fireEvent.click(within(choice()).getByRole("radio", { name: "Merge when verified" }));
     const rules = await screen.findByTestId("ticket-verified-rules");
     expect(rules.textContent).toContain("Every GitHub check has passed, and there is at least one.");
-    expect(rules.textContent).toContain("Tickets written by somebody who is not a member of the repository.");
+    expect(rules.textContent).toContain("Tickets written by somebody without write access to the repository.");
     expect(rules.textContent).toContain("Database migrations");
 
     // Going without a GitHub check is the same decision again; without a command it is not offered.
