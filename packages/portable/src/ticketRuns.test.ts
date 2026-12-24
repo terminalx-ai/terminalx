@@ -6,10 +6,10 @@ import {
   deleteTicketsWarning,
   moneyText,
   outsideMerge,
-  notConnectedText,
   outsideMergeText,
   pausedTicketsNotice,
   plainWords,
+  repositoryRefusal,
   stopTicketQuestion,
   ticketActive,
   ticketCapReached,
@@ -166,14 +166,15 @@ describe("what a ticket's VM does not get", () => {
     expect(withheldText([{ kind: "secret", name: "DEPLOY_PAT", value: "ghp_canary" }])).toBe("Held back from its VMs: DEPLOY_PAT (secret that holds a GitHub token).");
     expect(withheldText([{ kind: "secret", name: "A" }, { kind: "mcp-server", name: "tracker" }, { kind: "secret", name: "B" }, { kind: "moon", name: "C" }]))
       .toBe("Held back from its VMs: A, B (secrets that hold a GitHub token); tracker (MCP server signed in as a person); C (other).");
-    // Whoever may not manage it gets no names.
-    expect(withheldText([{ kind: "secret" }, { kind: "secret" }, { kind: "mcp-server" }])).toBe("Held back from its VMs: 2 secrets that hold a GitHub token; 1 MCP server signed in as a person.");
-    for (const none of [undefined, null, [], "DEPLOY_PAT"]) expect(withheldText(none)).toBeNull();
+    for (const none of [undefined, null, [], [{ kind: "secret" }], "DEPLOY_PAT"]) expect(withheldText(none)).toBeNull();
   });
 
-  it("asks for the connection by name where there is one", () => {
-    expect(notConnectedText("acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
-    expect(notConnectedText()).toContain("Connect every repository of this workspace through");
+  it("says what to do about a repository it could not work with, by name where there is one", () => {
+    expect(repositoryRefusal("cloud_ticket_repository_not_connected", "acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this workspace through");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This workspace does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace")).toContain("does not contain that repository,");
+    expect(repositoryRefusal("cloud_ticket_held")).toBeNull();
   });
 });
 

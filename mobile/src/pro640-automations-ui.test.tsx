@@ -1283,7 +1283,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await render(<AutomationDetailScreen />);
     await waitFor(() => expect(byId("detail-enabled-switch")).not.toBeNull());
     await act(async () => { byId("detail-enabled-switch")!.click(); });
-    await waitFor(() => expect(container.textContent).toContain("Connect every repository of this workspace through the GitHub App first."));
+    await waitFor(() => expect(container.textContent).toContain("Connect every private repository of this workspace through the GitHub App first."));
   });
 
   it("offers a member no Stop, and tells an admin why one was refused", async () => {

@@ -207,24 +207,19 @@ export function outsideMergeText(value: unknown): string {
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
-/** The refusal `cloud_ticket_repository_not_connected`, with the repositories where the server named them. */
-export function notConnectedText(repositories = "every repository of this workspace"): string {
-  return `Connect ${repositories} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
+/** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */
+export function repositoryRefusal(code: string, names?: string): string | null {
+  if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this workspace"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
+  if (code === "cloud_ticket_repository_not_in_workspace") return `This workspace does not contain ${names ?? "that repository"}, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.`;
+  return null;
 }
 
-/**
- * What the workspace has and a ticket's VM does not get; null where nothing is
- * held back. By name for whoever may manage the automation: everybody else
- * gets the entries without one, and reads how many there are.
- */
+/** What the workspace has and a ticket's VM does not get, by name; null where nothing is held back. */
 export function withheldText(value: unknown): string | null {
   const items = (Array.isArray(value) ? value : []).filter(isObject);
   const part = (wanted: (kind: unknown) => boolean, one: string, many: string) => {
-    const found = items.filter((item) => wanted(item.kind));
-    const names = found.flatMap((item) => text(item.name) ?? []);
-    if (!found.length) return null;
-    const what = found.length === 1 ? one : many;
-    return names.length === found.length ? `${names.join(", ")} (${what})` : `${found.length} ${what}`;
+    const names = items.flatMap((item) => (wanted(item.kind) ? text(item.name) ?? [] : []));
+    return names.length ? `${names.join(", ")} (${names.length === 1 ? one : many})` : null;
   };
   const parts = [
     part((kind) => kind === "secret", "secret that holds a GitHub token", "secrets that hold a GitHub token"),

@@ -322,7 +322,8 @@ describe("what is said", () => {
     const notConnected = (repositories?: unknown) => ticketFailureMessage({ code: "cloud_ticket_repository_not_connected", repositories });
     expect(notConnected(["acme/tools"])).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
     expect(notConnected(["acme/tools", "acme/docs"])).toContain("Connect acme/tools and acme/docs through");
-    for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every repository of this workspace through the GitHub App first.");
+    for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every private repository of this workspace through the GitHub App first.");
+    expect(scheduleFailureMessage({ code: "cloud_ticket_repository_not_in_workspace", repositories: ["acme/docs"] })).toContain("This workspace does not contain acme/docs, so");
     expect(runEndText("repository-not-connected")).toContain("not connected through the GitHub App");
   });
 
