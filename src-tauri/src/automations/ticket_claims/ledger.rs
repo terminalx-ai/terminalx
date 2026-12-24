@@ -30,6 +30,8 @@ const STARTS_WITHIN: TimeDelta = TimeDelta::minutes(15);
 /// A session by hand left alone this long is not working on its ticket, as
 /// far as anyone else can tell (`work_claims::claims::FORGET_AFTER_SECONDS`).
 const LEFT_ALONE_AFTER: TimeDelta = TimeDelta::hours(24);
+/// How long a repository nobody connected is not asked about again.
+const NOT_CONNECTED_FOR: TimeDelta = TimeDelta::hours(6);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -38,6 +40,9 @@ struct File {
     /// computer's name.
     holder_id: String,
     claims: Vec<Entry>,
+    /// The repositories the service knew nothing of, in lower case, and when it said so.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    not_connected: BTreeMap<String, String>,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
 }
@@ -132,6 +137,39 @@ pub(super) fn installation() -> Result<Installation> {
     let shared = crate::store::settings::load().work_status.share_with_team;
     let label = if shared { crate::machine_name::current().name } else { "Computer".into() };
     Ok(Installation { id, label })
+}
+
+fn said_lately(told: &str, now: DateTime<Utc>) -> bool {
+    parse(Some(told)).is_some_and(|told| (TimeDelta::zero()..NOT_CONNECTED_FOR).contains(&(now - told)))
+}
+
+/// Whether the service said lately that nobody connected this repository, so
+/// that its name need not be sent again for every ticket in it.
+pub(super) fn not_connected(repository: &str, now: DateTime<Utc>) -> bool {
+    let read = path().and_then(|path| crate::store::read_json::<File>(&path)).ok().flatten().unwrap_or_default();
+    read.not_connected.get(&repository.to_ascii_lowercase()).is_some_and(|told| said_lately(told, now))
+}
+
+/// What the service said of a repository. That one is connected is worth
+/// writing only where it takes back what was said before.
+pub(super) fn note_connected(repository: &str, connected: bool, now: DateTime<Utc>) -> Result<()> {
+    if connected && !not_connected(repository, now) {
+        return Ok(());
+    }
+    change(|file| {
+        file.not_connected.retain(|_, told| said_lately(told, now));
+        let repository = repository.to_ascii_lowercase();
+        if connected {
+            file.not_connected.remove(&repository);
+        } else {
+            file.not_connected.insert(repository, stamp(now));
+        }
+    })
+}
+
+/// Somebody signed in, whose organizations may have connected other repositories.
+pub(super) fn forget_not_connected() -> Result<()> {
+    change(|file| file.not_connected.clear())
 }
 
 pub(super) fn add(ticket: &Ticket, claim_id: Option<String>, by_hand: bool, now: DateTime<Utc>) -> Result<String> {

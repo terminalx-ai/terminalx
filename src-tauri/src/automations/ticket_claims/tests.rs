@@ -571,6 +571,55 @@ fn a_service_that_shares_nothing_here_changes_nothing() {
 }
 
 #[test]
+fn a_repository_nobody_connected_is_not_named_for_every_ticket() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    searching("claims-not-connected");
+    sign_in();
+    let asked_at = |at: DateTime<Utc>| {
+        service.asked();
+        assert!(matches!(ask_for_it(&mut Waits::default(), at), Taking::Start(_)));
+        service.asked().len()
+    };
+    service.instead(404, "", r#"{"error":"ticket_repository_unknown"}"#);
+    assert_eq!(asked_at(now), 1);
+    assert_eq!(asked_at(now + TimeDelta::minutes(5 * 60 + 59)), 0, "it starts, and nothing is sent");
+    assert_eq!(asked_at(now + TimeDelta::hours(6)), 1, "it may be connected by now");
+    // Somebody else's organizations may have it.
+    service.works_again();
+    Keeper::default().look(Some("user-2"), || Some("session-2".into()), now + TimeDelta::hours(6));
+    assert_eq!(asked_at(now + TimeDelta::hours(7)), 1);
+    assert!(service.holds(7));
+    service.freed(7);
+    // Another refusal says nothing of the repository, and is no reason to stop asking.
+    for (status, body) in [(404, "<html>"), (403, r#"{"error":"forbidden"}"#)] {
+        service.instead(status, "", body);
+        assert_eq!((asked_at(now + TimeDelta::hours(8)), asked_at(now + TimeDelta::hours(8))), (1, 1), "{status}");
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn a_person_who_starts_a_ticket_always_asks() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    searching("claims-not-connected-by-hand");
+    sign_in();
+    service.instead(404, "", r#"{"error":"ticket_repository_unknown"}"#);
+    assert!(matches!(ask_for_it(&mut Waits::default(), now), Taking::Start(_)));
+    service.works_again();
+    service.asked();
+    assert_eq!(take_by_hand(&key::KeyFile, &crate::automations::issue_ref(&ticket(7)), now), None);
+    assert_eq!(service.asked().len(), 1);
+    assert!(service.holds(7));
+    // It is connected after all, so automations ask again too.
+    assert!(matches!(ask_for_it(&mut Waits::default(), now), Taking::Start(_)));
+    assert_eq!(service.asked().len(), 1);
+}
+
+#[test]
 fn a_ticket_somebody_has_waits_also_when_the_answer_cannot_be_read() {
     let _home = crate::store::temp_home();
     let service = Service::start();
@@ -584,7 +633,9 @@ fn a_ticket_somebody_has_waits_also_when_the_answer_cannot_be_read() {
 
 #[test]
 fn without_an_answer_a_ticket_waits_half_an_hour_and_then_starts_with_a_note() {
-    let silences: [(&str, Option<(u16, &'static str, &str)>); 7] = [
+    /// Status, extra headers and body. None: it does not answer.
+    type Said = Option<(u16, &'static str, &'static str)>;
+    let silences: [(&str, Said); 7] = [
         ("a server that fails", Some((500, "", r#"{"error":"internal"}"#))),
         ("a proxy that finds no server", Some((502, "", "<html>"))),
         ("a server asked too often", Some((429, "Retry-After: 60\r\n", r#"{"error":"rate_limited"}"#))),
@@ -676,6 +727,51 @@ fn a_taken_ticket_is_asked_about_less_often_each_time() {
     assert!(gaps.iter().zip([15, 30, 60, 120, 120, 120]).all(|(gap, wanted)| (gap - wanted).abs() <= 1), "{gaps:?}");
 }
 
+/// What the service answers, word for word, with invented names: its own tests wrote these down.
+#[test]
+fn the_services_own_answers_are_read_as_they_are_meant() {
+    let service = Service::start();
+    let http = client(TIMEOUT);
+    let (installation, wanted) = (client::Installation { id: "h".into(), label: "Desk".into() }, Ticket { repository: REPOSITORY.into(), issue: 7 });
+    let answers = |status: u16, body: Value| service.instead(status, "", &if body.is_null() { String::new() } else { body.to_string() });
+    let claimed = |status: u16, body: Value| {
+        answers(status, body);
+        http.claim("key", &installation, &wanted, None)
+    };
+    let id = "ticket_00000000-0000-4000-8000-000000000001";
+    assert_eq!(claimed(200, json!({ "v": 1, "claim": { "id": id, "expiresAt": 1798292669044_i64 } })), Answer::Yes(Granted { id: id.into() }));
+    let since = Some("2026-12-24T13:44:29.044Z".to_string());
+    assert_eq!(
+        claimed(409, json!({ "error": "ticket_taken", "holder": { "kind": "computer", "label": "Studio", "since": 1798119869044_i64, "sameOrganization": true } })),
+        Answer::Taken(Holder { since: since.clone(), label: Some("Studio".into()) })
+    );
+    assert_eq!(
+        claimed(409, json!({ "error": "ticket_taken", "holder": { "kind": "computer", "since": 1798119869044_i64, "sameOrganization": false } })),
+        Answer::Taken(Holder { since, label: None })
+    );
+    assert_eq!(
+        claimed(409, json!({ "error": "ticket_finished", "outcome": "done", "releasedAt": 1798119869524_i64 })),
+        Answer::Finished { released_at: Some("2026-12-24T13:44:29.524Z".into()) }
+    );
+    assert_eq!(claimed(404, json!({ "error": "ticket_repository_unknown" })), Answer::NotShared { not_connected: true });
+    assert_eq!(claimed(400, json!({ "error": "ticket_claims_invalid_request" })), Answer::NotShared { not_connected: false });
+
+    answers(200, json!({ "v": 1, "claim": { "id": id, "expiresAt": 1798292669462_i64 } }));
+    assert_eq!(http.renew("key", id), Answer::Yes(()));
+    answers(404, json!({ "error": "ticket_claim_not_found" }));
+    assert_eq!(http.renew("key", id), Answer::NotShared { not_connected: false }, "gone, which says nothing of the repository");
+    answers(200, json!({ "v": 1 }));
+    assert_eq!(http.release("key", id, Outcome::Done), Answer::Yes(()));
+
+    let key = "tck_00000000-0000-4000-8000-000000000001.INVENTED-INVENTED-INVENTED-INVENTED-INVENT";
+    answers(200, json!({ "v": 1, "key": key, "expiresAt": 1805895869698_i64 }));
+    let Answer::Yes(made) = http.make_key("session", &installation) else { panic!("a key") };
+    assert_eq!((made.key.as_str(), made.expires_at.map(stamp).as_deref()), (key, Some("2027-03-24T13:44:29.698Z")));
+    answers(204, Value::Null);
+    assert_eq!(http.forget_key("session", "h"), Answer::Yes(()));
+    assert_eq!(service.asked().last().unwrap().path, "/v1/desktop/ticket-claim-keys");
+}
+
 // ------------------------------------------------------------------ holding it
 
 #[test]
@@ -695,7 +791,7 @@ fn after_a_restart_the_same_installation_keeps_its_claim_and_renews_it_hourly() 
     look(now + TimeDelta::minutes(62));
     assert_eq!(service.paths(), [format!("/v1/desktop/ticket-claims/{held}/renew")]);
     let reference = crate::automations::issue_ref(&ticket(7));
-    assert_eq!(claim(&key::KeyFile, TIMEOUT, &Ticket::of(&reference).unwrap(), None), Answer::Yes(Granted { id: held }), "asked again, it is the same claim");
+    assert_eq!(claim(&key::KeyFile, TIMEOUT, &Ticket::of(&reference).unwrap(), None, now), Answer::Yes(Granted { id: held }), "asked again, it is the same claim");
 }
 
 #[test]
@@ -1047,6 +1143,29 @@ fn the_key_is_there_while_it_is_of_use_and_only_then() {
     assert_eq!((asked[0].method.as_str(), asked[0].path.as_str()), ("DELETE", "/v1/desktop/ticket-claim-keys"));
     assert_eq!(asked[0].body, json!({ "v": 1, "holderId": ledger::installation().unwrap().id }));
     assert!(!key_path().exists());
+}
+
+#[test]
+fn a_search_switched_on_a_moment_ago_lets_the_key_come_first() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let mut automation = searching("claims-key-gap");
+    automation.modified = stamp(now);
+    automation_store::save(std::slice::from_ref(&automation)).unwrap();
+    assert!(!key_is_coming(&automation, now), "nobody ever signed in here, so nothing waits");
+    crate::store::write_json(&crate::store::root().unwrap().join("account.json"), &json!({ "userId": "user-1", "email": "", "displayName": "", "bindingGeneration": 1 })).unwrap();
+    search(&automation, &[ticket(7)], now);
+    assert!(runs(&automation).is_empty() && service.asked().is_empty());
+    assert!(automation_store::load_seen(&automation.id).unwrap().is_none(), "it has not polled, so the next tick does");
+    sign_in();
+    search(&automation, &[ticket(7)], now + TimeDelta::seconds(30));
+    assert_eq!(runs(&automation).len(), 1);
+    assert!(service.holds(7));
+    // A key that does not come, from a server without the route say, holds nothing up for longer.
+    std::fs::remove_file(key_path()).unwrap();
+    assert!(key_is_coming(&automation, now + TimeDelta::seconds(59)));
+    assert!(!key_is_coming(&automation, now + TimeDelta::seconds(60)));
 }
 
 #[test]

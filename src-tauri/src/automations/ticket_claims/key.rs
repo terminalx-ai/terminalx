@@ -163,7 +163,7 @@ impl Keeper {
                     made_at: super::stamp(now),
                     expires_at: made.expires_at.map(super::stamp),
                 };
-                if let Err(error) = save(&saved) {
+                if let Err(error) = save(&saved).and_then(|()| super::ledger::forget_not_connected()) {
                     log::warn!("ticket claims: keep the key: {error:#}");
                 }
             }

@@ -2633,7 +2633,7 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
         .as_ref()
         .context("issue trigger missing")?;
     let loaded = automation_store::load_seen(&automation.id)?;
-    if !issue_poll_due(loaded.as_ref(), trigger.poll_interval_minutes, now) {
+    if !issue_poll_due(loaded.as_ref(), trigger.poll_interval_minutes, now) || ticket_claims::key_is_coming(automation, now) {
         return Ok(());
     }
 

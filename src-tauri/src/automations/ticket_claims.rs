@@ -59,6 +59,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// A person waits for this one.
 #[cfg(feature = "desktop")]
 const TIMEOUT_BY_HAND: Duration = Duration::from_secs(5);
+/// A key is made within seconds of the first automation that needs one; a search waits this long for it at most.
+const KEY_COMES_WITHIN: TimeDelta = TimeDelta::minutes(1);
 /// How often what is held is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// The most taken tickets a notice names.
@@ -137,10 +139,29 @@ fn ask<T>(access: &dyn Access, timeout: Duration, request: impl Fn(&Client, &str
     }
 }
 
-fn claim(access: &dyn Access, timeout: Duration, ticket: &Ticket, changed_at: Option<&str>) -> Answer<Granted> {
+fn claim(access: &dyn Access, timeout: Duration, ticket: &Ticket, changed_at: Option<&str>, now: DateTime<Utc>) -> Answer<Granted> {
     // Without an id of its own this installation cannot hold anything.
-    let Ok(installation) = ledger::installation() else { return Answer::NotShared };
-    ask(access, timeout, |client, token| client.claim(token, &installation, ticket, changed_at))
+    let Ok(installation) = ledger::installation() else { return Answer::NotShared { not_connected: false } };
+    let answer = ask(access, timeout, |client, token| client.claim(token, &installation, ticket, changed_at));
+    let connected = match answer {
+        Answer::Yes(_) | Answer::Taken(_) | Answer::Finished { .. } => Some(true),
+        Answer::NotShared { not_connected: true } => Some(false),
+        // Nothing was said of the repository.
+        Answer::NotShared { .. } | Answer::SignedOut | Answer::Silent { .. } => None,
+    };
+    if let Err(error) = connected.map_or(Ok(()), |connected| ledger::note_connected(&ticket.repository, connected, now)) {
+        log::warn!("ticket claims: note whether a repository is connected: {error:#}");
+    }
+    answer
+}
+
+/// [`claim`] for an automation, which does not name a repository to the
+/// service again and again that nobody connected. A person's start always asks.
+fn claim_unattended(ticket: &Ticket, access: &dyn Access, changed_at: Option<&str>, now: DateTime<Utc>) -> Answer<Granted> {
+    if ledger::not_connected(&ticket.repository, now) {
+        return Answer::NotShared { not_connected: true };
+    }
+    claim(access, TIMEOUT, ticket, changed_at, now)
 }
 
 /// Whether an automation starts work on GitHub issues, and so has tickets to claim.
@@ -151,6 +172,25 @@ fn starts_from_github_issues() -> bool {
 fn claims_for(automation: &Automation) -> bool {
     let event = automation.event_trigger.as_ref().is_some_and(|trigger| matches!(trigger.source, sources::AutomationEventSource::GithubIssue(_)));
     (automation.issue_trigger.is_some() || event) && !crate::bots::duties::is_duty(automation)
+}
+
+/// Whether an issue search that was just saved or switched on should let the
+/// key come first. The key is there only while an automation needs it, so
+/// right after the first one is switched on there is none yet, and a search
+/// that starts what it finds at once would start all of it unclaimed. The next
+/// tick looks again. Where nobody ever signed in no key comes, and nothing
+/// waits; where somebody signed out since, it is the one minute at most.
+/// An event trigger needs none of this: its first read starts nothing.
+pub(super) fn key_is_coming(automation: &Automation, now: DateTime<Utc>) -> bool {
+    let just_saved = parse(Some(&automation.modified)).is_some_and(|at| (now - at).abs() < KEY_COMES_WITHIN);
+    just_saved && claims_for(automation) && !crate::data_privacy::enabled() && key::KeyFile.token().is_none() && somebody_signed_in()
+}
+
+/// Whether an account was ever signed in here: the window keeps who it was
+/// beside its pairings, a self-hosted runtime has the session itself.
+fn somebody_signed_in() -> bool {
+    let window = crate::phone::registry::load_account_mirror().ok().flatten().is_some_and(|mirror| !mirror.user_id.is_empty());
+    window || crate::store::root().and_then(|root| crate::machine_account::load(&root)).is_ok_and(|session| session.is_some())
 }
 
 // ------------------------------------------------------------------ waiting
@@ -377,7 +417,7 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
     let Some(ticket) = Ticket::of(found.issue) else { return Taking::Start(Leave::default()) };
     // Only a time says when it changed; anything else is not sent.
     let changed_at = Some(found.changed_at).filter(|at| parse(Some(at)).is_some());
-    let answer = if asking.silent { Answer::Silent { retry_after: None } } else { claim(&key::KeyFile, TIMEOUT, &ticket, changed_at) };
+    let answer = if asking.silent { Answer::Silent { retry_after: None } } else { claim_unattended(&ticket, &key::KeyFile, changed_at, now) };
     let (claim_id, note) = match answer {
         Answer::Yes(granted) => {
             waits.answered(key);
@@ -391,7 +431,7 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
             waits.told_finished(key, found, released_at, now);
             return Taking::Finished;
         }
-        Answer::NotShared | Answer::SignedOut => {
+        Answer::NotShared { .. } | Answer::SignedOut => {
             waits.answered(key);
             return Taking::Start(Leave::default());
         }
@@ -415,7 +455,7 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
 #[cfg(feature = "desktop")]
 pub(crate) fn take_by_hand(access: &dyn Access, issue: &index::IssueRef, now: DateTime<Utc>) -> Option<Holder> {
     let ticket = Ticket::of(issue)?;
-    match claim(access, TIMEOUT_BY_HAND, &ticket, None) {
+    match claim(access, TIMEOUT_BY_HAND, &ticket, None, now) {
         Answer::Yes(granted) => {
             if let Err(error) = ledger::add(&ticket, Some(granted.id), true, now) {
                 log::warn!("ticket claims: keep a claim: {error:#}");
@@ -423,7 +463,7 @@ pub(crate) fn take_by_hand(access: &dyn Access, issue: &index::IssueRef, now: Da
             None
         }
         Answer::Taken(holder) => Some(holder),
-        Answer::Finished { .. } | Answer::NotShared | Answer::SignedOut | Answer::Silent { .. } => None,
+        Answer::Finished { .. } | Answer::NotShared { .. } | Answer::SignedOut | Answer::Silent { .. } => None,
     }
 }
 
@@ -527,7 +567,7 @@ fn keep(access: &dyn Access, entry: &Entry, now: DateTime<Utc>, noted: &dyn Fn(&
         match ask(access, TIMEOUT, |client, token| client.renew(token, claim_id)) {
             Answer::Yes(()) => return Ok(renewed(entry, claim_id.clone(), now)),
             // Gone there: asked for again below.
-            Answer::NotShared | Answer::Taken(_) | Answer::Finished { .. } => {}
+            Answer::NotShared { .. } | Answer::Taken(_) | Answer::Finished { .. } => {}
             answer @ (Answer::SignedOut | Answer::Silent { .. }) => return Err(Later::of(&answer)),
         }
     } else if entry.refused {
@@ -539,7 +579,7 @@ fn keep(access: &dyn Access, entry: &Entry, now: DateTime<Utc>, noted: &dyn Fn(&
         entry.failures = 0;
         entry.retry_at = None;
     };
-    match claim(access, TIMEOUT, &entry.ticket, None) {
+    match claim_unattended(&entry.ticket, access, None, now) {
         Answer::Yes(granted) => Ok(renewed(entry, granted.id, now)),
         // Two are at it. Neither is stopped from here: the run says so, and the person decides.
         Answer::Taken(holder) => {
@@ -554,7 +594,7 @@ fn keep(access: &dyn Access, entry: &Entry, now: DateTime<Utc>, noted: &dyn Fn(&
             }
             Ok(ledger::edit(&entry.id, refused))
         }
-        Answer::NotShared | Answer::Finished { .. } => Ok(ledger::edit(&entry.id, refused)),
+        Answer::NotShared { .. } | Answer::Finished { .. } => Ok(ledger::edit(&entry.id, refused)),
         answer @ (Answer::SignedOut | Answer::Silent { .. }) => Err(Later::of(&answer)),
     }
 }
@@ -576,7 +616,7 @@ fn give_back(access: &dyn Access, entry: &Entry, outcome: Outcome, shared: bool,
         return Ok(());
     }
     match ask(access, TIMEOUT, |client, token| client.release(token, claim_id, outcome)) {
-        Answer::Yes(()) | Answer::NotShared | Answer::Taken(_) | Answer::Finished { .. } => Ok(()),
+        Answer::Yes(()) | Answer::NotShared { .. } | Answer::Taken(_) | Answer::Finished { .. } => Ok(()),
         answer @ (Answer::SignedOut | Answer::Silent { .. }) => Err(Later::of(&answer)),
     }
 }

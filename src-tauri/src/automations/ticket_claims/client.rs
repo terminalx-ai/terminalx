@@ -31,8 +31,8 @@ pub(super) enum Answer<T> {
     /// Somebody else was done with the ticket after its last change.
     Finished { released_at: Option<String> },
     /// Nothing is shared here: no organization of the person's connected the
-    /// repository, they may not use it, or the server has no such route.
-    NotShared,
+    /// repository (`not_connected`), they may not use it, or the server has no such route.
+    NotShared { not_connected: bool },
     /// The token is not accepted.
     SignedOut,
     /// Nobody knows: unreachable, over its limit, failing, or unreadable.
@@ -142,7 +142,7 @@ impl Client {
             Ok(mut segments) => {
                 segments.pop_if_empty().extend(["v1", "desktop"]).extend(path);
             }
-            Err(()) => return Answer::NotShared,
+            Err(()) => return Answer::NotShared { not_connected: false },
         }
         let request = self.agent.request_url(method, &url).set("authorization", &format!("Bearer {token}"));
         match request.send_json(body) {
@@ -158,7 +158,9 @@ impl Client {
                 body => Answer::Taken(body.map(|body| holder(&body["holder"])).unwrap_or_default()),
             },
             Err(ureq::Error::Status(status, response)) if status == 408 || status == 429 || status >= 500 => Answer::Silent { retry_after: retry_after(&response) },
-            Err(ureq::Error::Status(..)) => Answer::NotShared,
+            Err(ureq::Error::Status(status, response)) => {
+                Answer::NotShared { not_connected: status == 404 && bounded_json(response).is_some_and(|body| body["error"] == "ticket_repository_unknown") }
+            }
             Err(ureq::Error::Transport(_)) => Answer::Silent { retry_after: None },
         }
     }
@@ -171,7 +173,7 @@ impl<T> Answer<T> {
             Self::Yes(value) => read(value).map_or(Answer::Silent { retry_after: None }, Answer::Yes),
             Self::Taken(holder) => Answer::Taken(holder),
             Self::Finished { released_at } => Answer::Finished { released_at },
-            Self::NotShared => Answer::NotShared,
+            Self::NotShared { not_connected } => Answer::NotShared { not_connected },
             Self::SignedOut => Answer::SignedOut,
             Self::Silent { retry_after } => Answer::Silent { retry_after },
         }
