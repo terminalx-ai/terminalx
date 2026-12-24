@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps 
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
-import { buildTranscript, type Transcript } from "@/lib/transcript";
+import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
@@ -85,6 +85,7 @@ import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidReques
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
+import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { useAccount } from "@/lib/account";
@@ -599,6 +600,9 @@ export function TabView({
     }
     return false;
   }, [terminalMode, transcript.pendingAsks.length, lastTurn, lastTurnFailure, backend.resendMessage, backend.caps.write, gate?.blocked, readOnly, local, mayHandOff, handoff, recovery]);
+  // A cloud chat has no recovery card, and its runtime marks a turn its restart cut off as waiting: this is what it waits for.
+  const mayContinueCutOff = !local && !readOnly && !recovery && tab.status !== "in_progress" && !transcript.pendingAsks.length
+    && backend.caps.write && !gate?.blocked && cutOffByRestart(lastTurn);
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
@@ -2018,6 +2022,10 @@ export function TabView({
         onAnswer={backend.answerTerminalPrompt ? (choice) => void answerTerminalPrompt(terminalPrompt.id, choice) : undefined}
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
+    </div>
+  ) : placement === "composer" && mayContinueCutOff ? (
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+      <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} />
     </div>
   ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}

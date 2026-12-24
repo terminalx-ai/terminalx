@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -988,5 +988,20 @@ describe("a turn saved as failed when a stop signal ended its agent", () => {
       expect(turn.completed?.status, detail).toBe("error");
       expect(turn.finalText, detail).toBe(FAILED);
     }
+  });
+});
+
+describe("cutOffByRestart", () => {
+  const notice = "The workspace runtime restarted and the agent process running this turn ended.";
+  const turnOf = (...payloads: Payload[]) => buildTranscript(payloads.map((payload, index) => ({ id: `e${index}`, seq: index + 1, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-01-01T00:00:00Z", payload }) as AgentEvent), false).turns.at(-1);
+  const asked = { type: "user_message", text: "go", queued: false } as Payload;
+
+  it("is a turn whose last word is the restart notice", () => {
+    expect(cutOffByRestart(turnOf(asked, { type: "assistant_text", text: "1" } as Payload, { type: "status", text: notice } as Payload))).toBe(true);
+    // Something was said since, it ended by itself, another notice, nothing at all.
+    expect(cutOffByRestart(turnOf(asked, { type: "status", text: notice } as Payload, { type: "assistant_text", text: "back" } as Payload))).toBe(false);
+    expect(cutOffByRestart(turnOf(asked, { type: "status", text: notice } as Payload, { type: "turn_completed", status: "ok", authFailed: false } as Payload))).toBe(false);
+    expect(cutOffByRestart(turnOf(asked, { type: "status", text: "Retrying" } as Payload))).toBe(false);
+    expect(cutOffByRestart(undefined)).toBe(false);
   });
 });
