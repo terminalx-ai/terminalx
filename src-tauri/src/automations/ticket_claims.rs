@@ -510,13 +510,17 @@ pub(crate) fn look_after(access: &dyn Access, whose: Whose, now: DateTime<Utc>, 
             #[cfg(feature = "desktop")]
             Whose::ByHand => entry.by_hand,
         };
-        if !theirs || parse(entry.retry_at.as_deref()).is_some_and(|at| now < at) {
+        if !theirs {
             continue;
         }
-        if entry.by_hand && !entry.begun && view.has_session(entry) {
+        // Seen while it is there, also while the service is not to be asked.
+        if !entry.begun && view.has_begun(entry, now) {
             if let Err(error) = ledger::edit(&entry.id, |entry| entry.begun = true) {
-                log::warn!("ticket claims: note that a session came: {error:#}");
+                log::warn!("ticket claims: note that work began: {error:#}");
             }
+        }
+        if parse(entry.retry_at.as_deref()).is_some_and(|at| now < at) {
+            continue;
         }
         // The service gives one installation one claim on a ticket, whatever
         // it is for here: it goes back with the last work that needs it.

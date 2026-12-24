@@ -912,6 +912,7 @@ fn a_parked_ticket_is_given_back_and_taken_again_when_somebody_answers() {
     ends(&run, AutomationRunStatus::Completed);
     look(now);
     assert!(!service.holds(7), "here too it may start again");
+    assert_eq!(service.outcomes(), ["stopped"], "a person is asked here, so nobody else starts it meanwhile");
     service.asked();
     look(now);
     assert!(service.asked().is_empty(), "said once");
@@ -920,6 +921,118 @@ fn a_parked_ticket_is_given_back_and_taken_again_when_somebody_answers() {
     crate::issue_pipeline::store::commit(&mut resumed).unwrap();
     look(now);
     assert!(service.holds(7));
+}
+
+#[test]
+fn a_ticket_whose_first_turn_was_cut_off_is_open_to_others() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-cut-off-turn");
+    sign_in();
+    let run = at_work(&automation, now);
+    session("session-7", now);
+    crate::issue_pipeline::store::insert(&pipeline("cut-off", "working", false)).unwrap();
+    automation_store::replace_run(&automation.id, &run.run_id, |run| {
+        run.awaits_pipeline = Some("cut-off".into());
+        Ok(())
+    })
+    .unwrap();
+    look(now);
+    assert!(service.holds(7));
+    ends(&run, AutomationRunStatus::Failed);
+    look(now);
+    assert_eq!(service.outcomes(), ["failed"], "nobody is asked about it, and nobody is at it");
+}
+
+#[test]
+fn a_ticket_whose_agent_a_person_stopped_starts_nowhere_else() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-stopped-by-hand");
+    sign_in();
+    let run = at_work(&automation, now);
+    session("session-7", now);
+    // Stopping the agent tells the automation. Its pipeline goes on saying that it works.
+    crate::issue_pipeline::store::insert(&pipeline("stopped-by-hand", "working", false)).unwrap();
+    automation_store::replace_run(&automation.id, &run.run_id, |run| {
+        run.awaits_pipeline = Some("stopped-by-hand".into());
+        Ok(())
+    })
+    .unwrap();
+    look(now);
+    ends(&run, AutomationRunStatus::Cancelled);
+    look(now + TimeDelta::minutes(2));
+    assert_eq!(service.outcomes(), ["stopped"]);
+}
+
+#[test]
+fn a_ticket_whose_automation_was_turned_off_before_an_agent_started_is_open_to_others() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-turned-off-first");
+    sign_in();
+    let run = at_work(&automation, now);
+    automation_store::replace_run(&automation.id, &run.run_id, |run| {
+        (run.session_id, run.tab_id) = (None, None);
+        Ok(())
+    })
+    .unwrap();
+    look(now);
+    ends(&run, AutomationRunStatus::Cancelled);
+    look(now);
+    assert_eq!(service.outcomes(), ["failed"], "nobody worked on it");
+}
+
+/// `failed` hands the ticket to the next one at once: right for a computer that could not work on it, not for hours of work.
+#[test]
+fn what_an_agent_worked_on_is_not_given_to_the_next_one() {
+    let long = |run: &mut AutomationRun| run.status = AutomationRunStatus::Running;
+    let waits_for_a_sign_in = |run: &mut AutomationRun| run.status = AutomationRunStatus::Pending;
+    let only_the_background_goes_on = |run: &mut AutomationRun| run.deferred_completion = Some(crate::automations::DeferredCompletion { message: None, turn_generation: None, quiet_since: None });
+    type Stands<'a> = &'a dyn Fn(&mut AutomationRun);
+    let cases: [(&str, Stands, i64, &str); 4] = [
+        ("cut off after a few minutes", &long, 9, "failed"),
+        ("at work for longer", &long, 11, "stopped"),
+        ("an hour without a turn", &waits_for_a_sign_in, 60, "failed"),
+        ("its first turn done", &only_the_background_goes_on, 1, "stopped"),
+    ];
+    for (what, stands, minutes, outcome) in cases {
+        let _home = crate::store::temp_home();
+        let service = Service::start();
+        let now = Utc::now();
+        let automation = searching("claims-worked");
+        sign_in();
+        let run = at_work(&automation, now);
+        automation_store::replace_run(&automation.id, &run.run_id, |run| {
+            stands(run);
+            Ok(())
+        })
+        .unwrap();
+        look(now + TimeDelta::minutes(minutes));
+        assert!(service.holds(7), "{what}");
+        ends(&run, AutomationRunStatus::TimedOut);
+        look(now + TimeDelta::minutes(minutes));
+        assert_eq!(service.outcomes(), [outcome], "{what}");
+        assert_eq!(runs(&automation)[0].status, AutomationRunStatus::TimedOut, "{what}: here it says what happened");
+    }
+}
+
+#[test]
+fn a_run_cut_off_by_a_crash_counts_no_night_as_work() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-crash");
+    sign_in();
+    // Seen a minute into its turn. The app starts again the next morning, and only then the run ends.
+    let run = at_work(&automation, now);
+    look(now + TimeDelta::minutes(1));
+    ends(&run, AutomationRunStatus::Failed);
+    look(now + TimeDelta::hours(14));
+    assert_eq!(service.outcomes(), ["failed"]);
 }
 
 #[test]
