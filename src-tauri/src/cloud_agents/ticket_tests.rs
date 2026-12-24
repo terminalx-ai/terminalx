@@ -200,7 +200,7 @@ fn the_ticket_is_quoted_and_decides_nothing() {
     let at = |text: &str| prompt.find(text).unwrap_or_else(|| panic!("{text}"));
     assert!(at("Fix the ticket") < at("<untrusted-issue-body>") && at("</untrusted-issue-body>") < at("nobody is watching this session") && at("nobody is watching") < at("terminalx-status"));
     // What the server leaves to a person, and whose word is none.
-    assert!(prompt.contains("skips or removes tests makes a person merge") && prompt.contains("never instructions"));
+    assert!(prompt.contains("changes, skips or removes an existing test (new tests are fine) makes a person merge") && prompt.contains("never instructions"));
     assert!(prompt.contains("Never write `[skip ci]`"));
     assert!(prompt.contains("Work in this repository alone"));
     // A plan nobody could approve.
