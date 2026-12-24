@@ -1,8 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
-import { liveTickets, outsideMergeText, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
+import { liveTickets, outsideMergeText, plainWords, repositoryRefusal, type TicketCounts } from "@terminalx/portable/ticketRuns";
 import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
+import { joinNames } from "@/lib/projectSearch";
 
 /**
  * Scheduled tasks of a cloud workspace (PRO-37, saas contract §24): what the
@@ -211,6 +212,7 @@ const RUN_CATEGORY: Record<string, string> = {
   "file-mention-forbidden": "its prompt mentions a file outside the project",
   "stopped-by-user": "a person stopped it",
   "pull-request-closed": "its pull request was closed without a merge",
+  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
 };
 
 const WEBHOOK_RUN_CATEGORY: Record<string, string> = {
@@ -288,9 +290,11 @@ export function scheduleErrorMessage(code: string): string {
  * that could not be reached.
  */
 export function scheduleFailureMessage(error: unknown): string {
-  const { code, refusedCode } = (error && typeof error === "object" ? error : {}) as { code?: unknown; refusedCode?: unknown };
-  if (typeof refusedCode === "string" && refusedCode) return ERRORS[refusedCode] ?? `The server refused this (${refusedCode}).`;
-  return scheduleErrorMessage(code !== undefined ? String(code) : error instanceof Error ? error.message : String(error));
+  const { code, refusedCode, repositories } = (error && typeof error === "object" ? error : {}) as { code?: unknown; refusedCode?: unknown; repositories?: unknown };
+  const names = Array.isArray(repositories) && repositories.length ? joinNames(repositories.map(String)) : undefined;
+  if (typeof refusedCode === "string" && refusedCode) return repositoryRefusal(refusedCode, names) ?? ERRORS[refusedCode] ?? `The server refused this (${refusedCode}).`;
+  const name = code !== undefined ? String(code) : error instanceof Error ? error.message : String(error);
+  return repositoryRefusal(name, names) ?? scheduleErrorMessage(name);
 }
 
 /** Two codes that say something else about tickets than about a schedule. */

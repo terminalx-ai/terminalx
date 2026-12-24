@@ -2524,9 +2524,16 @@ pub struct CloudTicketAutomation {
     pub tickets: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<Value>,
-    /// Only said of one automation, never in the list.
+    /// With the pause reason `merged-outside`: the ref and commit that nobody decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_detail: Option<Value>,
+    /// Only said of one automation, never in the list. `null` is an answer of its
+    /// own, "could not be read", and has to reach the window as one.
+    #[serde(default, deserialize_with = "present_automation_field", skip_serializing_if = "Option::is_none")]
     pub default_branch_protected: Option<Value>,
+    /// What a ticket's VM does not get of the workspace, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -3090,14 +3097,25 @@ pub struct CloudWorkspaceClientError {
     pub retry_after_seconds: Option<u64>,
     pub retry_with_same_idempotency_key: bool,
     pub requires_original_account_context: bool,
-    /// The code of an automation's refusal this build does not know, beside
-    /// `cloud_workspace_unavailable`: the server was reached and said no, so
-    /// a screen can say that instead of that it could not be reached. Only a
-    /// code named as those of automations and tickets are; any other text of
-    /// the server, on any route, stays here (it could repeat a credential).
     /// Boxed: it is almost never there, and errors are returned by value.
+    #[serde(flatten)]
+    pub refused: Option<Box<CloudRefusal>>,
+}
+
+/// What a refusal of an automation says beside its code. Any other text of the
+/// server, on any route, stays here (it could repeat a credential).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRefusal {
+    /// A code this build does not know, beside `cloud_workspace_unavailable`:
+    /// the server was reached and said no, so a screen can say that instead of
+    /// that it could not be reached. Only one named as those of automations
+    /// and tickets are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refused_code: Option<Box<str>>,
+    pub refused_code: Option<String>,
+    /// With a refusal about repositories ([`names_repositories`]): which, as `owner/name`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 impl CloudWorkspaceClientError {
@@ -3109,7 +3127,7 @@ impl CloudWorkspaceClientError {
             retry_after_seconds: None,
             retry_with_same_idempotency_key: false,
             requires_original_account_context: false,
-            refused_code: None,
+            refused: None,
         }
     }
 
@@ -3125,6 +3143,8 @@ impl CloudWorkspaceClientError {
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: String,
+    #[serde(default)]
+    repositories: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -5633,7 +5653,7 @@ impl CloudWorkspaceService {
             client.request_as("POST", context, &["cloud-schedules", "estimate"], None, Some(body), None, RequestRisk::Read).map_err(|mut error: CloudWorkspaceClientError| {
                 // A 404 that names no refusal is a server without the route
                 // (another person's private workspace says so by its code).
-                if error.status == Some(404) && error.code == "cloud_workspace_unavailable" && error.refused_code.is_none() {
+                if error.status == Some(404) && error.code == "cloud_workspace_unavailable" && error.refused.is_none() {
                     error.code = "cloud_schedule_estimate_not_supported".into();
                     error.retryable = false;
                 }
@@ -6007,12 +6027,9 @@ fn http_error(
     risk: RequestRisk,
 ) -> CloudWorkspaceClientError {
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
-    let (parsed_code, unknown_code) = bounded_body(response, risk)
-        .ok()
-        .and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok())
-        .map(|error| error.error)
-        .map_or((None, None), |code| if known_error_code(&code) { (Some(code), None) } else { (None, Some(code)) });
-    let refused_code = unknown_code.filter(|code| (400..500).contains(&status) && automation_refusal_shaped(code)).map(String::into_boxed_str);
+    let envelope = bounded_body(response, risk).ok().and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok());
+    let refused = envelope.as_ref().filter(|_| (400..500).contains(&status)).and_then(automation_refusal).map(Box::new);
+    let parsed_code = envelope.map(|envelope| envelope.error).filter(|code| known_error_code(code));
     if parsed_code.is_none() && matches!(risk, RequestRisk::Create) {
         return create_outcome_unknown();
     }
@@ -6026,8 +6043,28 @@ fn http_error(
         retry_after_seconds,
         retry_with_same_idempotency_key: matches!(risk, RequestRisk::Create) && uncertain,
         requires_original_account_context: !matches!(risk, RequestRisk::Read) && uncertain,
-        refused_code,
+        refused,
     }
+}
+
+fn automation_refusal(envelope: &ErrorEnvelope) -> Option<CloudRefusal> {
+    if names_repositories(&envelope.error) {
+        let named = envelope.repositories.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| repository_shaped(name));
+        let repositories: Vec<String> = named.take(10).map(str::to_owned).collect();
+        return (!repositories.is_empty()).then_some(CloudRefusal { refused_code: None, repositories });
+    }
+    (!known_error_code(&envelope.error) && automation_refusal_shaped(&envelope.error))
+        .then(|| CloudRefusal { refused_code: Some(envelope.error.clone()), repositories: Vec::new() })
+}
+
+fn names_repositories(code: &str) -> bool {
+    matches!(code, "cloud_ticket_repository_not_connected" | "cloud_ticket_repository_not_in_workspace")
+}
+
+/// `owner/name` as GitHub allows it: 39 and 100 characters at most.
+fn repository_shaped(name: &str) -> bool {
+    let part = |part: &str, limit: usize| (1..=limit).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    name.split_once('/').is_some_and(|(owner, repository)| part(owner, 39) && part(repository, 100))
 }
 
 /// A refusal as the server names those of automations: `cloud_ticket_run_over`.
@@ -6063,7 +6100,7 @@ fn bedrock_http_error(status: u16, response: ureq::Response) -> BedrockConnectEr
             retry_after_seconds,
             retry_with_same_idempotency_key: false,
             requires_original_account_context: uncertain,
-            refused_code: None,
+            refused: None,
         },
         bedrock,
     }
@@ -6205,6 +6242,8 @@ fn known_error_code(code: &str) -> bool {
             | "cloud_ticket_label_required"
             | "cloud_ticket_mode_cannot_work"
             | "cloud_ticket_provider_bills_asleep"
+            | "cloud_ticket_repository_not_connected"
+            | "cloud_ticket_repository_not_in_workspace"
             | "cloud_ticket_run_over"
             | "cloud_ticket_running_limit_reached"
             | "cloud_ticket_runs_disabled"
@@ -6301,7 +6340,7 @@ fn create_outcome_unknown() -> CloudWorkspaceClientError {
         retry_after_seconds: None,
         retry_with_same_idempotency_key: true,
         requires_original_account_context: true,
-        refused_code: None,
+        refused: None,
     }
 }
 
@@ -12020,7 +12059,10 @@ mod tests {
         let mut view = ticket_view();
         view["autopilot"]["merge"] = json!("queue");
         view["tickets"]["onHold"] = json!(2);
-        view["defaultBranchProtected"] = json!(false);
+        // "Could not be read", which is not the same as saying nothing.
+        view["defaultBranchProtected"] = Value::Null;
+        view["withheld"] = json!([{"kind": "secret", "name": "DEPLOY_PAT"}, {"kind": "mcp-server", "name": "tracker"}]);
+        view["pausedDetail"] = json!({"ref": "main", "kind": "branch", "commit": "9c04be1aa77d", "at": 1});
         let mut run = ticket_run();
         run["phase"] = json!("rehearsing");
         run["waitReason"] = json!("moon-phase");
@@ -12029,7 +12071,7 @@ mod tests {
         let (_, service) = test_service(&base);
         let detail = serde_json::to_value(service.schedule(None, SCHEDULE).unwrap()).unwrap();
         request.join().unwrap();
-        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected"] { assert_eq!(detail["schedule"][field], view[field], "{field}"); }
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail", "withheld"] { assert_eq!(detail["schedule"].get(field), view.get(field), "{field}"); }
         for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awake", "awakeSeconds", "costMicros", "skippedEvents"] {
             assert_eq!(detail["runs"][0][field], run[field], "{field}");
             assert_eq!(detail["schedule"]["lastRun"][field], run[field], "{field}");
@@ -12043,7 +12085,7 @@ mod tests {
         let (_, service) = test_service(&base);
         let listed = serde_json::to_value(service.schedules(None, None).unwrap()).unwrap();
         request.join().unwrap();
-        for field in ["autopilot", "ticketLimits", "tickets", "spend"] { assert!(listed["schedules"][0].get(field).is_none(), "{field}"); }
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail", "withheld"] { assert!(listed["schedules"][0].get(field).is_none(), "{field}"); }
         for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awakeSeconds", "costMicros"] {
             assert!(listed["schedules"][0]["lastRun"].get(field).is_none(), "{field}");
         }
@@ -12178,6 +12220,32 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_about_repositories_names_them_and_passes_on_nothing_else() {
+        let refused = |status: &str, body: Value| {
+            let (base, _, request) = serve_once(response(status, &body.to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            let error = service.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap_err();
+            request.join().unwrap();
+            serde_json::to_value(error).unwrap()
+        };
+        let code = "cloud_ticket_repository_not_connected";
+        let shown = refused("422 Unprocessable Entity", json!({"error": code, "repositories": ["acme/tools", "acme/docs.site", "sk-canary", "a/b/c", "acme/<b>", 7, "/x"], "raw": "provider account secret"}));
+        assert_eq!((&shown["code"], &shown["repositories"]), (&json!(code), &json!(["acme/tools", "acme/docs.site"])));
+        assert!(shown.get("refusedCode").is_none() && !shown.to_string().contains("secret"));
+        let missing = "cloud_ticket_repository_not_in_workspace";
+        let shown = refused("422 Unprocessable Entity", json!({"error": missing, "repositories": ["acme/tools"]}));
+        assert_eq!((&shown["code"], &shown["repositories"]), (&json!(missing), &json!(["acme/tools"])));
+        let many: Vec<String> = (0..30).map(|at| format!("acme/r{at}")).collect();
+        assert_eq!(refused("422 Unprocessable Entity", json!({"error": code, "repositories": many}))["repositories"].as_array().unwrap().len(), 10);
+        // Without names, or with something else in their place, the code alone; and no other refusal carries any.
+        for body in [json!({"error": code}), json!({"error": code, "repositories": "acme/tools"}), json!({"error": "cloud_ticket_held", "repositories": ["acme/tools"]})] {
+            let shown = refused("422 Unprocessable Entity", body.clone());
+            assert_eq!(shown["code"], body["error"]);
+            assert!(shown.get("repositories").is_none(), "{shown}");
+        }
+    }
+
+    #[test]
     fn a_ticket_run_is_stopped_without_readiness_and_started_only_with_the_confirmed_spend() {
         // Stop also works while the server has ticket runs turned off.
         let (base, _, request) = serve_once(response("200 OK", &json!({"run": ticket_run()}).to_string(), ""), Duration::ZERO);
@@ -12209,7 +12277,7 @@ mod tests {
             let (base, _, request) = serve_once(response(status, &json!({"error": code}).to_string(), ""), Duration::ZERO);
             let (_, service) = phase2_service(&base);
             let error = service.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap_err();
-            assert_eq!((error.code.as_str(), error.refused_code.as_deref()), ("cloud_workspace_unavailable", named.then_some(code)));
+            assert_eq!((error.code.as_str(), error.refused.and_then(|refused| refused.refused_code).as_deref()), ("cloud_workspace_unavailable", named.then_some(code)));
             request.join().unwrap();
         }
         for code in ["cloud_ticket_spend_cap_reached", "cloud_ticket_running_limit_reached", "cloud_ticket_run_over", "cloud_ticket_runs_disabled", "cloud_ticket_daily_cap_reached",

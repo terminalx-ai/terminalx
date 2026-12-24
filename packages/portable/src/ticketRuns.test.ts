@@ -9,6 +9,7 @@ import {
   outsideMergeText,
   pausedTicketsNotice,
   plainWords,
+  repositoryRefusal,
   stopTicketQuestion,
   ticketActive,
   ticketCapReached,
@@ -21,6 +22,7 @@ import {
   ticketUse,
   ticketWhy,
   waitingFirst,
+  withheldText,
 } from "./ticketRuns";
 
 const run = (fields: Record<string, unknown> = {}) =>
@@ -156,6 +158,26 @@ describe("something nobody decided", () => {
     // It never points at a pull request: there may be none.
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
+  });
+});
+
+describe("what a ticket's VM does not get", () => {
+  it("names what was held back and why, and never more than a name", () => {
+    expect(withheldText([{ kind: "secret", name: "DEPLOY_PAT", value: "ghp_canary" }])).toBe("Held back from its VMs: DEPLOY_PAT (secret that holds a GitHub token or private key).");
+    expect(withheldText([{ kind: "secret", name: "A" }, { kind: "mcp-server", name: "tracker" }, { kind: "secret", name: "B" }, { kind: "moon", name: "C" }]))
+      .toBe("Held back from its VMs: A, B (secrets that hold a GitHub token or private key); tracker (MCP server signed in as a person); C (other).");
+    // A server that keeps the names from this reader.
+    expect(withheldText([{ kind: "secret" }, { kind: "secret" }, { kind: "mcp-server" }])).toBe("Held back from its VMs: 2 secrets that hold a GitHub token or private key; 1 MCP server signed in as a person.");
+    for (const none of [undefined, null, [], "DEPLOY_PAT"]) expect(withheldText(none)).toBeNull();
+  });
+
+  it("says what to do about a repository it could not work with, by name where there is one", () => {
+    expect(repositoryRefusal("cloud_ticket_repository_not_connected", "acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this workspace through");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This workspace does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace")).toContain("does not contain that repository,");
+    expect(repositoryRefusal("cloud_workspace_repository_verification_unavailable")).toContain("Try again in a moment");
+    expect(repositoryRefusal("cloud_ticket_held")).toBeNull();
   });
 });
 

@@ -157,7 +157,7 @@ fn no_secret_value_reaches_settings_files_logs_or_the_diagnostics_export() {
     #[cfg(feature = "desktop")]
     {
         use crate::cloud_diagnostics::{build_export, AppInfo, ExportInputs};
-        let error = crate::cloud_workspaces::CloudWorkspaceClientError { code: "account_signed_out".into(), status: None, retryable: false, retry_after_seconds: None, retry_with_same_idempotency_key: false, requires_original_account_context: false, refused_code: None };
+        let error = crate::cloud_workspaces::CloudWorkspaceClientError { code: "account_signed_out".into(), status: None, retryable: false, retry_after_seconds: None, retry_with_same_idempotency_key: false, requires_original_account_context: false, refused: None };
         let export = build_export(&ExportInputs { app: AppInfo { version: "0".into(), os: "macos".into(), arch: "aarch64".into() }, exported_at: 0, window_days: 7, organization_id: None, server: Err(&error), closes: &[] });
         assert!(!export.to_string().contains(SECRET), "the diagnostics export holds a secret value");
     }

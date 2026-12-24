@@ -8,9 +8,13 @@ import {
   MERGE_CHOICES,
   MERGE_METHODS,
   TICKET_BOUNDS,
+  TICKET_REACH_MORE,
+  WORKFLOW_TOKEN_NOTE,
   autopilotShown,
+  branchProtectionNote,
   patchAutopilot,
   ticketLimitsShown,
+  ticketReachLines,
   verifiedMergeConfirm,
   verifiedRules,
   withSaved,
@@ -60,15 +64,37 @@ function moreSummary(settings: ReturnType<typeof autopilotShown>): string {
   return set.join(" · ") || "Merge method, review rounds, checks, protected paths";
 }
 
+/** What a ticket's agent can reach, said for every ticket automation, and what was held back from it. */
+export function TicketReach({ isProtected, withheld }: { isProtected: boolean | null | undefined; withheld: string | null }) {
+  const branchNote = branchProtectionNote(isProtected);
+  const [moreOpen, setMoreOpen] = useState(false);
+  return (
+    <Section title="What a ticket's agent can reach">
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-2xs leading-relaxed text-muted-foreground">
+        {ticketReachLines(isProtected).map((line) => <li key={line}>{line}</li>)}
+      </ul>
+      {withheld && <p className="mt-1.5 text-2xs leading-relaxed text-foreground wrap-anywhere">{withheld}</p>}
+      {branchNote && <p data-testid="branch-protection-note" className="mt-1.5 rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-2xs text-foreground">{branchNote}</p>}
+      <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} className="py-1.5 text-2xs text-muted-foreground">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded font-medium outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
+          {moreOpen ? <ChevronDown aria-hidden className="size-3" /> : <ChevronRight aria-hidden className="size-3" />}
+          Learn more
+        </summary>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4 leading-relaxed">
+          {TICKET_REACH_MORE.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      </details>
+    </Section>
+  );
+}
+
 /**
  * How Autopilot carries a ticket on: the same settings, words and order as a
  * project's Autopilot settings, with the rarely used ones folded. A person
  * merges unless "Merge when verified" was chosen and confirmed here.
  */
-export function TicketAutopilotSettings({ value, branchNote, errors, onChange }: {
+export function TicketAutopilotSettings({ value, errors, onChange }: {
   value: CloudAutopilotSettings | null;
-  /** That GitHub does not protect the default branch, where that is so. */
-  branchNote: string | null;
   errors: Errors;
   onChange: (value: CloudAutopilotSettings) => void;
 }) {
@@ -103,7 +129,7 @@ export function TicketAutopilotSettings({ value, branchNote, errors, onChange }:
         <div data-testid="ticket-verified-rules" className="mb-2.5 flex flex-col gap-2.5 rounded-xl border border-hairline bg-card px-3.5 py-2.5 text-xs leading-relaxed">
           <Points title="It merges only when all of this holds" items={verifiedRules(settings)} />
           <Points title="Always left for a person" items={ALWAYS_A_PERSON} />
-          {branchNote && <p data-testid="branch-protection-note" className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-foreground">{branchNote}</p>}
+          <p className="text-foreground">{WORKFLOW_TOKEN_NOTE}</p>
         </div>
       )}
       <SettingRow stacked="narrow"

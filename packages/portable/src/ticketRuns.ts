@@ -207,6 +207,36 @@ export function outsideMergeText(value: unknown): string {
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
+/** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */
+export function repositoryRefusal(code: string, names?: string): string | null {
+  if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this workspace"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
+  if (code === "cloud_ticket_repository_not_in_workspace") return `This workspace does not contain ${names ?? "that repository"}, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.`;
+  if (code === "cloud_workspace_repository_verification_unavailable") return "GitHub could not be reached to check the repositories, so nothing was changed. Try again in a moment.";
+  return null;
+}
+
+/**
+ * What the workspace has and a ticket's VM does not get; null where nothing is
+ * held back. By name; a server that keeps the names from a reader sends the
+ * entries without one, and then their number is said.
+ */
+export function withheldText(value: unknown): string | null {
+  const items = (Array.isArray(value) ? value : []).filter(isObject);
+  const part = (wanted: (kind: unknown) => boolean, one: string, many: string) => {
+    const found = items.filter((item) => wanted(item.kind));
+    const names = found.flatMap((item) => text(item.name) ?? []);
+    const what = found.length === 1 ? one : many;
+    if (!found.length) return null;
+    return names.length === found.length ? `${names.join(", ")} (${what})` : `${found.length} ${what}`;
+  };
+  const parts = [
+    part((kind) => kind === "secret", "secret that holds a GitHub token or private key", "secrets that hold a GitHub token or private key"),
+    part((kind) => kind === "mcp-server", "MCP server signed in as a person", "MCP servers signed in as a person"),
+    part((kind) => kind !== "secret" && kind !== "mcp-server", "other", "others"),
+  ].filter(Boolean);
+  return parts.length ? `Held back from its VMs: ${parts.join("; ")}.` : null;
+}
+
 /** Start now skips the wait for a free place and nothing else, so it is offered for that wait alone. */
 export function canStartTicketNow(run: TicketRun): boolean {
   return !run.over && run.waitReason === "parallel";

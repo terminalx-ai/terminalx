@@ -2170,6 +2170,8 @@ export interface CloudAutomationDto extends Omit<CloudSchedule, "schedule" | "ne
   pausedDetail?: { ref?: string; kind?: string; commit?: string; at?: number; by?: string; url?: string } | null;
   /** Whether GitHub protects the default branch; null: it could not be read. Said of one automation, never in the list. */
   defaultBranchProtected?: boolean | null;
+  /** What the workspace has and a ticket's VM does not get. Read through `withheldText`; said of one automation. */
+  withheld?: { kind?: string; name?: string }[] | null;
 }
 
 export interface CloudAutomationMutationDto extends CloudAutomationDto {
