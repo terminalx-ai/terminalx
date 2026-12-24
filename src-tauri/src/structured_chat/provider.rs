@@ -2790,16 +2790,17 @@ impl StdioChild {
             .name(format!("tx-structured-stdin-{pid}"))
             .spawn(move || {
                 while let Ok(req) = write_rx.recv() {
-                    let mut non_fatal_refusal = false;
-                    let res = if req.cancelled.load(Ordering::Acquire)
+                    let (res, non_fatal_refusal) = if req.cancelled.load(Ordering::Acquire)
                         || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
                         || retired_for_writer.load(Ordering::Acquire)
                     {
-                        non_fatal_refusal = true;
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Provider stdin write cancelled or retired before delivery",
-                        ))
+                        (
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "Provider stdin write cancelled or retired before delivery",
+                            )),
+                            true,
+                        )
                     } else {
                         if req.portfolio_manager_target.is_some()
                             || req.driver_cancelled.is_some()
@@ -2823,38 +2824,35 @@ impl StdioChild {
                                     retired: &retired_for_writer,
                                     timeout: STDIN_WRITE_TIMEOUT,
                                 };
-                                let (res, non_fatal) =
-                                    write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts);
-                                non_fatal_refusal = non_fatal;
-                                res
+                                write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts)
                             }
                             #[cfg(not(windows))]
                             {
                                 if pm_target.is_some() || lent_grant.is_some() {
-                                    non_fatal_refusal = true;
-                                    Err(std::io::Error::new(
-                                        std::io::ErrorKind::Unsupported,
-                                        "Nonblocking guarded stdin is not available on this platform",
-                                    ))
+                                    (
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::Unsupported,
+                                            "Nonblocking guarded stdin is not available on this platform",
+                                        )),
+                                        true,
+                                    )
                                 } else {
-                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                                    (raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()), false)
                                 }
                             }
                         } else {
                             #[cfg(windows)]
                             {
-                                let (res, non_fatal) = write_plain_nonblocking_windows(
+                                write_plain_nonblocking_windows(
                                     &raw_stdin,
                                     &req.bytes,
                                     &req.cancelled,
                                     &retired_for_writer,
-                                );
-                                non_fatal_refusal = non_fatal;
-                                res
+                                )
                             }
                             #[cfg(not(windows))]
                             {
-                                raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                                (raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()), false)
                             }
                         }
                     };
@@ -3265,7 +3263,7 @@ mod retire_tests {
         let long = serde_json::json!({ "text": "x".repeat(1024 * 1024) });
         child.stdin.write_json(&long).expect("a long message");
         child.stdin.write_json_cancellable(&serde_json::json!({ "after": true })).expect("the next one");
-        let mut next = || lines.recv_timeout(Duration::from_secs(20)).expect("a line");
+        let next = || lines.recv_timeout(Duration::from_secs(20)).expect("a line");
         assert_eq!(next().trim_end(), format!("{} {{\"text\":\"xxx", 1024 * 1024 + 11));
         assert_eq!(next().trim_end(), "14 {\"after\":tru");
         child.retire();
