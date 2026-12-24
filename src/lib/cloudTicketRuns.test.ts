@@ -308,6 +308,7 @@ describe("what is said", () => {
   it("says why a run ended and why an automation was paused after a merge nobody decided", () => {
     expect(runEndText("pull-request-closed")).toBe("Its pull request was closed without a merge.");
     expect(runEndText("moon-phase")).toBe("Moon phase.");
+    expect(runEndText("github-cli-missing")).toContain("no GitHub CLI that can open a pull request");
     expect(runEndText(undefined)).toBeNull();
     expect(pausedText({ state: "paused", pausedReason: "merged-outside" })).toContain("that TerminalX did not decide");
     expect(pausedText({ state: "paused", pausedReason: "provider-bills-asleep" })).toContain("keeps charging");

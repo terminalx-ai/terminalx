@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
-import { liveTickets, outsideMergeText, plainWords, repositoryRefusal, type TicketCounts } from "@terminalx/portable/ticketRuns";
+import { TICKET_ENDS, liveTickets, outsideMergeText, plainWords, repositoryRefusal, type TicketCounts } from "@terminalx/portable/ticketRuns";
 import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
 import { joinNames } from "@/lib/projectSearch";
@@ -210,9 +210,7 @@ const RUN_CATEGORY: Record<string, string> = {
   "shell-command-forbidden": "its prompt is a shell command",
   "slash-command-forbidden": "its prompt is a slash command",
   "file-mention-forbidden": "its prompt mentions a file outside the project",
-  "stopped-by-user": "a person stopped it",
-  "pull-request-closed": "its pull request was closed without a merge",
-  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
+  ...TICKET_ENDS,
 };
 
 const WEBHOOK_RUN_CATEGORY: Record<string, string> = {

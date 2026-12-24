@@ -1,10 +1,10 @@
 import { StyleSheet, Text, View } from "react-native";
 import {
   COMPUTE_ONLY,
-  plainWords,
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
+  ticketEndText,
   ticketPhase,
   ticketSpend,
   ticketSpendText,
@@ -43,7 +43,7 @@ export function ticketLines(ticket: TicketRun, spend: { currency: string; mixed:
     ticket.pr ? `Pull request #${ticket.pr.number}` : null,
     ticketUse(ticket, spend),
   ].filter(Boolean).join(" · ");
-  return { why: ticketWhy(ticket) ?? (ticket.over && category ? `${plainWords(category)}.` : null), facts: facts || null };
+  return { why: ticketWhy(ticket) ?? (ticket.over && category ? ticketEndText(category) : null), facts: facts || null };
 }
 
 export const ticketTitle = (ticket: TicketRun) => (ticket.ticket ? `#${ticket.ticket.number} ${ticket.ticket.title}`.trim() : "Ticket not named by the server");

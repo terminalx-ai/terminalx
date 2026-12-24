@@ -1276,6 +1276,13 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
   });
 
+  it("says why a run ended without a result", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "github-cli-missing" })] }) };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")?.textContent).toContain("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started."));
+  });
+
   it("says what is missing when a ticket automation cannot be resumed", async () => {
     const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "by-user" })], runs: [] }), setOrgScheduleEnabled: vi.fn(async () => { throw new CloudApiError("cloud_ticket_repository_not_connected", 422); }) };
     mocks.cloudCatalog = { api: cloudApi };

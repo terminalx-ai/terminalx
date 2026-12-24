@@ -59,6 +59,20 @@ export function plainWords(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Why a run ended, for the reasons that only a ticket's run has; written to follow "Failed: ". */
+export const TICKET_ENDS: Record<string, string> = {
+  "stopped-by-user": "a person stopped it",
+  "pull-request-closed": "its pull request was closed without a merge",
+  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
+  "github-cli-missing": "its workspace has no GitHub CLI that can open a pull request, so the agent was not started",
+};
+
+/** The same as a sentence of its own; any other reason in plain words. */
+export function ticketEndText(category: string): string {
+  const words = Object.hasOwn(TICKET_ENDS, category) ? TICKET_ENDS[category]! : plainWords(category);
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+}
+
 const PHASES: Record<string, { label: string; tone: TicketTone }> = {
   queued: { label: "Queued", tone: "neutral" },
   starting: { label: "Starting", tone: "working" },

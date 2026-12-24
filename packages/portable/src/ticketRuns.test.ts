@@ -15,6 +15,7 @@ import {
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
+  ticketEndText,
   ticketPhase,
   ticketRun,
   ticketSpend,
@@ -145,6 +146,12 @@ describe("what can be done with a run", () => {
     }
     expect(canStartTicketNow(run({ phase: "ended", waitReason: "parallel" }))).toBe(false);
   });
+});
+
+it("says why a run ended, in plain words where this build has no sentence", () => {
+  expect(ticketEndText("github-cli-missing")).toBe("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started.");
+  expect(ticketEndText("stopped-by-user")).toBe("A person stopped it.");
+  expect(ticketEndText("moon-phase")).toBe("Moon phase.");
 });
 
 describe("something nobody decided", () => {
