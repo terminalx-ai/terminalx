@@ -163,9 +163,24 @@ pub fn waits_on_checks(pipeline: &Pipeline) -> bool {
         || pipeline.ci_fix.as_ref().is_some_and(|fix| fix.is(ci_fix::RERUN) || fix.is(ci_fix::SETTLING))
 }
 
+/// Whether a ticket waits for something its workspace may sleep through: the
+/// checks, or an automation that is paused or at a limit. The server knows of
+/// both and wakes it. Counted as work, the second would keep the machine on
+/// for as long as a pause lets a turn finish, with nothing to finish.
+pub fn may_sleep(pipeline: &Pipeline) -> bool {
+    waits_on_checks(pipeline)
+        || pipeline.state == State::Waiting
+            && pipeline.stage == Stage::Merge
+            && pipeline.ticket_run.as_ref().and_then(|ticket| ticket.merge_wait.as_ref()).is_some_and(|wait| wait.what == FOR_AUTOMATION)
+}
+
 /// Cut to what the server takes, which counts characters as JavaScript does.
-/// One line: a note is shown in a list.
+/// One line of plain text: a note is shown in a list, and for a control
+/// character in it (the colours of a failed test run) the server refuses the
+/// whole report, hears nothing more, and stops the workspace as silent.
 pub fn short_text(text: &str) -> String {
+    let text = crate::background_tasks::strip_ansi(text);
+    let text: String = text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.encode_utf16().count() <= NOTE {
         return text;
