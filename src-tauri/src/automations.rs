@@ -2374,6 +2374,15 @@ fn archive_finished_run(app: &impl AutomationHost, finished: &AutomationRun) {
     }
 }
 
+/// The message a run began with is held at something its agent's terminal
+/// shows (`why`), and the run has no Autopilot, which would ask a person. Its
+/// turn never began, so nothing else would end the run.
+pub fn message_held(app: &impl AutomationHost, session_id: &str, tab_id: &str, why: &str) {
+    if !crate::issue_pipeline::store::takes_part(session_id, tab_id) {
+        fail_from_hook(app, session_id, tab_id, &format!("{why}, so the message for the agent was held, not sent."));
+    }
+}
+
 pub fn fail_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str, message: &str) {
     end_unsuccessfully(app, session_id, tab_id, message, AutomationRunStatus::Failed);
 }
