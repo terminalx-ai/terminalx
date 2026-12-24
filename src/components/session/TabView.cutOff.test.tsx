@@ -1,0 +1,146 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentEvent, Payload } from "@/types/events";
+import type { SessionEntry } from "@/types/session";
+
+const mocks = vi.hoisted(() => ({ loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
+vi.mock("@/lib/mobileDriver", () => ({ useMobileDrivenTabs: () => new Set<string>() }));
+vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
+vi.mock("@/lib/tabViews", () => ({
+  useTabViews: () => mocks.views, isPtyFirst: () => true, startTabAgent: vi.fn(), terminalPaneId: (id: string) => id,
+  clearTabViewError: vi.fn(), forgetTabView: vi.fn(), forgetClosedTabViews: vi.fn(), leaveTerminalView: vi.fn(),
+  enterTerminalView: mocks.enterTerminalView,
+}));
+vi.mock("@/lib/terminal", async importOriginal => {
+  const original = await importOriginal<typeof import("@/lib/terminal")>();
+  return { ...original, openTerminal: mocks.openTerminal,
+    getTerminalState: () => ({ ...original.getTerminalState(), panes: mocks.loginPanes }),
+  };
+});
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => <div>Terminal output</div> }));
+vi.mock("@/components/chat/Chat", async importOriginal => {
+  const { Chat } = await importOriginal<typeof import("@/components/chat/Chat")>();
+  return { Chat: (props: React.ComponentProps<typeof Chat>) => {
+    mocks.answerPermission = props.onAnswerPermission;
+    return <Chat {...props} />;
+  } };
+});
+vi.mock("@/components/chat/Composer", () => ({ Composer: ({ draft }: { draft: string }) => <textarea aria-label="Unsent prompt" value={draft} readOnly /> }));
+vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: ({ onClose, onDelivered }: {
+  onClose: () => void; onDelivered: (to: { sessionId: string; tabId: string }) => void;
+}) => <div role="dialog" aria-label="Continue dialog">
+  <button onClick={onClose}>Dismiss continuation</button>
+  <button onClick={() => { onDelivered({ sessionId: "destination", tabId: "destination-tab" }); onClose(); }}>Deliver continuation</button>
+</div> }));
+
+vi.mock("./RemoteHandoffDialog", () => ({ RemoteHandoffDialog: ({ agent, purpose }: { agent: string; purpose: { kind: string } }) =>
+  <div role="dialog" aria-label="Hand off on the runtime">{`${agent} ${purpose.kind}`}</div> }));
+vi.mock("@/lib/cloudModels", async importOriginal => {
+  const original = await importOriginal<typeof import("@/lib/cloudModels")>();
+  return { ...original, useRuntimeModels: (client: unknown) => client ? { agents: mocks.runtimeAgents, models: [] } : null,
+    usePickerModels: () => ({ models: [], refresh: async () => undefined, loaded: true, foreign: false }) };
+});
+vi.mock("@/lib/account", () => {
+  const account = { status: { state: "signed-in", identity: { name: null, email: "member@example.com", organization: "Acme", organizationId: "org-1" }, expiresAt: null, lastError: null,
+    get phase2Readiness() { return { "org-1": mocks.readiness }; }, organizations: [{ id: "org-1", name: "Acme Robotics", cloud: { enabled: true, flags: {} }, role: "member" }] } };
+  return { useAccount: () => account, getAccount: () => account, subscribeAccount: () => () => undefined, refreshAccount: vi.fn() };
+});
+vi.mock("@/lib/api", async importOriginal => {
+  const original = await importOriginal<typeof import("@/lib/api")>();
+  return { ...original, api: { ...original.api, cloudAgentLogins: mocks.logins } };
+});
+
+import { TabView } from "./TabView";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { applyEvent } from "@/lib/agentEvents";
+import { getSessionStore, removeSessions, upsertSession, useSessionStore, selectSession } from "@/lib/sessions";
+import { localSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
+
+let seq = 0;
+let session: SessionEntry;
+const event = (payload: Payload): AgentEvent => ({ id: `e${++seq}`, seq, sessionId: session.id, tabId: session.tabs[0].id, harness: "codex", ts: new Date().toISOString(), payload });
+const emit = (payload: Payload) => act(() => applyEvent(event(payload)));
+
+/**
+ * A cloud tab's backend: the workspace key, a cloud backend's caps (no recovery card of its own), and a send that
+ * is only counted.
+ */
+function cloudBackend(over: Partial<SessionBackend> = {}): SessionBackend {
+  const local = localSessionBackend(session.id);
+  return { ...local, key: "cloud:org-1:ws-1", caps: { ...local.caps, local: false, recovery: false }, agentLogin: () => null, send,
+    handoff: {} as NonNullable<SessionBackend["handoff"]>, modelClient: {} as NonNullable<SessionBackend["modelClient"]>, ...over };
+}
+function Harness({ backend }: { backend: SessionBackend }) {
+  const store = useSessionStore();
+  const current = store.sessions.find(s => s.id === session.id)!;
+  return <TooltipProvider><TabView session={current} tab={current.tabs[0]} active backend={backend} /></TooltipProvider>;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  session = { id: `session${++seq}`, projectPath: "/workspace", cwd: "/workspace", title: "Restart test", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false,
+    tabs: [{ id: `tab${seq}`, harness: "codex", model: "original", permissionMode: "default", status: "in_progress", created: "", modified: "" }] };
+  mocks.views.views = { [session.tabs[0].id]: "chat" };
+  mocks.readiness = ["cloud.agent-logins.usage-limit-card.v1"];
+  mocks.runtimeAgents = [{ id: "codex" }, { id: "claude" }];
+  mocks.logins.mockReset().mockRejectedValue({ code: "organization_admin_required" });
+  mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === "load_tab_events" || command === "list_workspaces") return [];
+    if (command === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
+    if (command === "list_models") return [];
+    return null;
+  });
+  upsertSession(session);
+  selectSession(session.id);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  removeSessions(getSessionStore().sessions.map(s => s.id));
+});
+
+const send = vi.fn(async () => ({ queued: false, events: [] }));
+const NOTICE = "The workspace runtime restarted and the agent process running this turn ended. Its saved conversation resumes when you send the next message.";
+const status = (next: "idle" | "waiting" | "in_progress") => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: next }] }));
+const cutOff = () => {
+  emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+  emit({ type: "assistant_text", text: "1 - apple" } as Payload);
+  emit({ type: "status", text: NOTICE } as Payload);
+};
+const button = () => screen.queryByRole("button", { name: "Continue" });
+
+describe("an answer a workspace restart cut off", () => {
+  beforeEach(() => { send.mockClear(); });
+
+  it.each(["idle", "waiting"] as const)("offers one press to carry on in the same conversation (%s), and goes once it has", async (now) => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOff();
+    status(now);
+    expect(screen.getByTestId("turn-cut-off").textContent).toContain("A restart cut this answer off.");
+    // The banner for a terminal's question has nothing to add.
+    expect(screen.queryByText(/Check the terminal/)).toBeNull();
+    await act(async () => button()!.click());
+    expect(send).toHaveBeenCalledExactlyOnceWith(session.tabs[0].id, "continue", []);
+    emit({ type: "user_message", text: "continue", queued: false } as Payload);
+    expect(button()).toBeNull();
+  });
+
+  it("says nothing while the agent works, after a turn that ended, or where this person may not send", () => {
+    const view = render(<Harness backend={cloudBackend()} />);
+    cutOff();
+    expect(button()).toBeNull();
+    status("idle");
+    expect(button()).toBeTruthy();
+    const local = localSessionBackend(session.id);
+    view.rerender(<Harness backend={cloudBackend({ caps: { ...local.caps, local: false, recovery: false, write: false } })} />);
+    expect(button()).toBeNull();
+    view.rerender(<Harness backend={cloudBackend()} />);
+    emit({ type: "user_message", text: "Again", queued: false } as Payload);
+    emit({ type: "assistant_text", text: "Done" } as Payload);
+    emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
+    expect(button()).toBeNull();
+  });
+});

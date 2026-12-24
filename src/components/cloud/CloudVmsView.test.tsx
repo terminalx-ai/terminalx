@@ -414,6 +414,33 @@ describe("CloudVmsView", () => {
     expect(screen.getByText("No Cloud VMs in Demo · demo")).toBeTruthy();
   });
 
+  it("keeps the cards where they are while the pointer or the keyboard is on them, and sorts them once it leaves", () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as AccountStatus;
+    const show = (first: "ready" | "suspended", second: "ready" | "suspended") => {
+      mocks.catalog = { ...mocks.catalog, orgs: { "org-1": { orgId: "org-1", workspaces: [
+        makeWorkspace({ id: "ws-1", name: "alpha", state: first }), makeWorkspace({ id: "ws-2", name: "beta", state: second }),
+      ], repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} } } } as CloudCatalogState;
+    };
+    const cards = () => screen.getAllByTestId("cloud-vm-card").map((card) => card.getAttribute("data-workspace"));
+    show("ready", "suspended");
+    const view = renderView();
+    const again = () => view.rerender(<TooltipProvider><CloudVmsView /></TooltipProvider>);
+    expect(cards()).toEqual(["ws-1", "ws-2"]);
+
+    fireEvent.pointerEnter(screen.getByTestId("cloud-vms-list"));
+    show("suspended", "ready");
+    again();
+    // The card says its new state where it is.
+    expect(cards()).toEqual(["ws-1", "ws-2"]);
+    expect(within(screen.getAllByTestId("cloud-vm-card")[0]).getByText("Suspended")).toBeTruthy();
+    fireEvent.pointerLeave(screen.getByTestId("cloud-vms-list"));
+    expect(cards()).toEqual(["ws-2", "ws-1"]);
+  });
+
   it("shows search input when more than 3 VMs exist and filters by name or branch", () => {
     mocks.accountStatus = {
       state: "signed-in",
