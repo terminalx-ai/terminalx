@@ -89,3 +89,28 @@ it("counts a session on the dock badge while its run waits for a person", async 
   say(pipeline("merged"));
   expect(mocks.badge).toHaveBeenLastCalledWith(undefined);
 });
+
+describe("an Autopilot run on a paired machine", () => {
+  const there = (state: IssuePipeline["state"], patch: Partial<IssuePipeline> = {}) => pipeline(state, { projectPath: "machine:m1:P1", author: { sessionId: "machine:m1:P1:author", tabId: "t1" }, ...patch });
+
+  it("says that it was merged, once, and where", async () => {
+    const { notify, shown } = await boot([]);
+    const { act } = await import("@testing-library/react");
+    act(() => {
+      notify.noteMachinePipeline(there("merged"), there("waiting"), "build-box");
+      notify.noteMachinePipeline(there("merged"), there("merged"), "build-box");
+    });
+    expect(shown.result.current).toHaveLength(1);
+    expect(shown.result.current[0]).toMatchObject({ kind: "done", title: "#389 was merged", body: "Add the workspace roles table (build-box)", sessionId: "machine:m1:P1:author" });
+  });
+
+  it("says that it needs somebody, and nothing while it goes on", async () => {
+    const { notify, titles, shown } = await boot([]);
+    const { act } = await import("@testing-library/react");
+    act(() => notify.noteMachinePipeline(there("waiting"), there("working"), "build-box"));
+    expect(titles()).toEqual([]);
+    act(() => notify.noteMachinePipeline(there("needsYou"), there("waiting"), "build-box"));
+    expect(titles()).toEqual(["#389 needs you"]);
+    expect(shown.result.current[0]!.body).toBe("Note for needsYou. (build-box)");
+  });
+});

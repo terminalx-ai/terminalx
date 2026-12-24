@@ -60,6 +60,8 @@ impl AutomationHost for RuntimeHost {
 
 use crate::store::{automations as automation_store, index};
 
+pub(crate) mod manage;
+pub(crate) mod readiness;
 pub(crate) mod sources;
 pub(crate) mod taken_up;
 pub(crate) mod ticket_claims;

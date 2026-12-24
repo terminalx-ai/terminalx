@@ -29,6 +29,8 @@ export interface LocalRow {
   name: string;
   trigger: string;
   paused: boolean;
+  /** The paired machine it runs on; absent for this computer's. */
+  place?: string;
   lastRun?: { label: string; at?: string; tone?: string };
   onRunNow?: () => void;
   onEdit?: () => void;
@@ -219,8 +221,8 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
       name: row.name,
       paused: row.paused,
       trigger: row.trigger,
-      by: ThisComputer,
-      source: ThisComputer,
+      by: row.place ?? ThisComputer,
+      source: row.place ?? ThisComputer,
       workspaceName: undefined as string | undefined,
       tickets: undefined as ReturnType<typeof ticketLines>,
       latestRun: row.lastRun

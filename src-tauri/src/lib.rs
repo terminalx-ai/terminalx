@@ -1221,6 +1221,7 @@ pub fn run() {
             commands::automation_update,
             commands::automation_delete,
             commands::automation_precheck_try,
+            commands::automation_readiness,
             commands::automation_run_now,
             commands::automation_list_pending_reviews,
             commands::automation_approve_pending_review,

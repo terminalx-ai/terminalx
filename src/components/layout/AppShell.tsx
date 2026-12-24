@@ -104,6 +104,7 @@ import { bootCloudSelection } from "@/lib/cloudSelection";
 import { bootCloudMirrors } from "@/lib/cloudMirror";
 import { bootCloudSessions } from "@/lib/cloudSessions";
 import { bootCloudPipelines } from "@/lib/cloudPipelines";
+import { bootMachineAutomations } from "@/lib/machineAutomations";
 import { bootPairing } from "@/lib/pairing";
 import { bootKeepAwake } from "@/lib/keepAwake";
 import { DeviceStatus } from "@/components/pairing/DeviceStatus";
@@ -277,6 +278,7 @@ export function AppShell() {
       void bootSelfUi();
       startNotifications();
       bootCloudPipelines();
+      bootMachineAutomations();
       // The reader's cloud sessions say which issues they work on, as this Mac's do (#441).
       bootCloudWorkClaims();
       void bootPairing();

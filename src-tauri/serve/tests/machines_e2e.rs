@@ -498,3 +498,54 @@ async fn refused_after_pairing(code: &MachineCode, endpoint: &str, port: u16, na
         Outcome::In(_) => panic!("{PAIRING_BROKEN}: {name} admitted a paired computer's token sent with another client key"),
     }
 }
+
+/// The automations of a machine nobody sits at, set up from another computer
+/// over the real pairing: said to be not ready, saved switched off, changed,
+/// run with the scripted agent, and deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_automations_are_set_up_and_run_from_another_computer() {
+    let mini = MacMini::start();
+    let (code, _) = pair_mac_mini(&mini).await;
+    let mut link = Link::open("Mac mini", Kept::new(&code, &mini.endpoint(), &code.device_token, OPERATOR_KEY)).await;
+    assert!(link.has("automations/1"), "{:?}", link.granted);
+    let project = mini.project_ids()[0].clone();
+    let input = |change: Value| {
+        let mut input = json!({
+            "name": "Night shift", "enabled": false, "projectId": project, "harness": "claude", "mode": "auto", "prompt": "echo:done", "workspace": "newWorktree",
+            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+        });
+        for (key, value) in change.as_object().unwrap() { input[key] = value.clone(); }
+        input
+    };
+    let id = || uuid::Uuid::new_v4().to_string();
+
+    // This project has no repository on GitHub, whatever this host is signed in to.
+    let tickets = json!({ "issueTrigger": { "provider": "github", "repo": "acme/widgets", "query": "label:ready" }, "enabled": true });
+    let readiness = link.ok("automations.readiness", json!({ "input": input(tickets.clone()) })).await;
+    let push = readiness["readiness"]["items"].as_array().unwrap().iter().find(|item| item["id"] == "gitPush").cloned();
+    assert!(readiness["readiness"]["ready"] == false && push.as_ref().is_some_and(|push| push["standing"] == "missing"), "{readiness}");
+    assert_eq!(link.refused("automations.save", json!({ "input": input(tickets), "clientRequestId": id() })).await, "not_ready");
+    assert_eq!(link.ok("automations.list", json!({})).await["automations"], json!([]));
+
+    let saved = link.ok("automations.save", json!({ "input": input(json!({})), "clientRequestId": id() })).await["automation"].clone();
+    link.notified("automations.changed", |_| true).await;
+    assert!(!saved.to_string().contains(&*mini.projects[0].to_string_lossy()), "no path leaves the machine: {saved}");
+    let change = json!({ "automationId": saved["id"], "revision": saved["revision"], "input": input(json!({ "name": "Day shift" })), "clientRequestId": id() });
+    // A resend of the same change is answered as the first was; the same change made anew is not.
+    for _ in 0..2 { assert_eq!(link.ok("automations.save", change.clone()).await["automation"]["name"], "Day shift"); }
+    let mut again = change;
+    again["clientRequestId"] = json!(id());
+    assert_eq!(link.refused("automations.save", again).await, "conflict");
+
+    let started = link.ok("automations.runNow", json!({ "automationId": saved["id"], "clientRequestId": id() })).await["run"].clone();
+    let ended = link.notified("automations.run", |params| params["run"]["runId"] == started["runId"] && params["run"]["endedAt"].is_string()).await;
+    assert_eq!(ended["run"]["status"], "completed", "{ended}");
+    let runs = link.ok("automations.runs", json!({ "automationId": saved["id"] })).await["runs"].clone();
+    assert_eq!((runs.as_array().map(Vec::len), &runs[0]["runId"]), (Some(1), &started["runId"]));
+
+    link.ok("automations.delete", json!({ "automationId": saved["id"], "clientRequestId": id() })).await;
+    assert_eq!(link.ok("automations.list", json!({})).await["automations"], json!([]));
+    let kinds: Vec<String> = std::fs::read_to_string(mini.world.data.join("machine-host/activity.jsonl")).unwrap_or_default().lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok()?["kind"].as_str().map(String::from)).collect();
+    assert!(kinds.iter().filter(|kind| *kind == "automationChanged").count() >= 3 && kinds.iter().any(|kind| kind == "automationRun"), "the machine keeps a record of it: {kinds:?}");
+}

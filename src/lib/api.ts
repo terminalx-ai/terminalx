@@ -71,7 +71,7 @@ import type {
 } from "@/types/session";
 import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
-import type { Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
+import type { AutomationReadiness, Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
 import type { CiFixAction, CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
 import type { MachineName, PairingConnectionMode, PairingStatus } from "@/types/pairing";
@@ -2792,6 +2792,7 @@ export const automationsApi = {
   update: (id: string, input: AutomationInput) => invoke<Automation>("automation_update", { id, input }),
   remove: (id: string) => invoke<void>("automation_delete", { id }),
   runNow: (id: string) => invoke<AutomationRun>("automation_run_now", { id }),
+  readiness: (input: AutomationInput) => invoke<AutomationReadiness>("automation_readiness", { input }),
   tryPrecheck: (input: PrecheckTryInput) => invoke<PrecheckTrial>("automation_precheck_try", { input }),
 };
 

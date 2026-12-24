@@ -194,7 +194,7 @@ pub(super) fn key_is_coming(automation: &Automation, now: DateTime<Utc>) -> bool
 
 /// Whether an account was ever signed in here: the window keeps who it was
 /// beside its pairings, a self-hosted runtime has the session itself.
-fn somebody_signed_in() -> bool {
+pub(super) fn somebody_signed_in() -> bool {
     let window = crate::phone::registry::load_account_mirror().ok().flatten().is_some_and(|mirror| !mirror.user_id.is_empty());
     window || crate::store::root().and_then(|root| crate::machine_account::load(&root)).is_ok_and(|session| session.is_some())
 }

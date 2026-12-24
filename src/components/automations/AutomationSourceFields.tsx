@@ -225,7 +225,14 @@ type SourceChange<S> = Partial<S> | ((current: S) => Partial<S>);
  * The fields of a Linear issue or pull request trigger, with what it would match now. `forDuty`: a bot's duty
  * (PRO-472), which runs one run at a time and reports to its owner, never on the issue, so neither is asked.
  */
-export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty = false }: { projectPath: string; trigger: AutomationEventTrigger; onChange: (next: AutomationEventTrigger) => void; forDuty?: boolean }) {
+export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty = false, elsewhere }: {
+  projectPath: string;
+  trigger: AutomationEventTrigger;
+  onChange: (next: AutomationEventTrigger) => void;
+  forDuty?: boolean;
+  /** The machine it runs on, when that is another computer: `projectPath` is then a key, and nothing is looked up from here. */
+  elsewhere?: string;
+}) {
   const [preview, setPreview] = useState<SourceMatch[]>([]);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -240,7 +247,7 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
   };
 
   useEffect(() => {
-    if (!projectPath || !eventTriggerKnown(trigger) || !eventTriggerReady(trigger)) {
+    if (elsewhere || !projectPath || !eventTriggerKnown(trigger) || !eventTriggerReady(trigger)) {
       setPreview([]);
       setPreviewError(null);
       return;
@@ -265,7 +272,7 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
       live = false;
       window.clearTimeout(timer);
     };
-  }, [projectPath, sourceKey]);
+  }, [projectPath, sourceKey, elsewhere]);
 
   const noun = source.kind === "githubPullRequest" ? "pull request" : "issue";
   if (!eventTriggerKnown(trigger)) return <div role="note" className={AUTOMATION_WARNING_NOTE}>{NEEDS_NEWER}</div>;
@@ -277,7 +284,7 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
           ? <GithubIssueFields source={source} onChange={merge} />
           : source.kind === "jiraIssue"
             ? <JiraIssueFields source={source} onChange={merge} />
-            : <PullRequestFields projectPath={projectPath} source={source} onChange={merge} />}
+            : <PullRequestFields projectPath={elsewhere ? "" : projectPath} source={source} onChange={merge} />}
       <label className={forDuty ? `${AUTOMATION_LABEL} col-span-2` : AUTOMATION_LABEL}>
         Check every (minutes)
         <BoundedNumberInput

@@ -125,6 +125,13 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// - `automation-reviews/1`: remote `ReviewBeforeSend` approval queue
 ///   (`automations.pendingReviews.list`, `automations.pendingReviews.approve`,
 ///   `automations.pendingReviews.reject`).
+/// - `automations/1`: a machine's automations, listed, changed, switched and
+///   run from another computer that operates it, what that machine still needs
+///   for one (`automations.readiness`), and the notifications
+///   `automations.changed`, `automations.run`, `automations.runRemoved` and
+///   `automations.issueState` (`super::automations_rpc`). Offered as
+///   `machine/1` is, by a machine only: a cloud workspace's automations are
+///   its organization's, on the server.
 ///
 /// `machine/1` ([`super::machine::MACHINE`], PRO-340) is offered only by a
 /// runtime that serves every project of its machine, so it is not in this
@@ -140,6 +147,8 @@ pub const SEMANTIC_REVIEW: &str = "semantic-review/1";
 pub const VERIFY_PR: &str = "verify-pr/1";
 /// Automation `ReviewBeforeSend` pending review queue and Manager decisions.
 pub const AUTOMATION_REVIEWS: &str = "automation-reviews/1";
+/// A machine's automations from another computer (spelled out in [`CAPABILITIES`]).
+pub const AUTOMATIONS: &str = "automations/1";
 
 /// Per-workspace Google Antigravity sign-in via the VM's own `agy acp --login`.
 pub const ANTIGRAVITY_LOGIN: &str = "antigravity-login/1";
@@ -186,7 +195,7 @@ pub fn served(machine: bool) -> Vec<&'static str> {
     if !machine {
         return CAPABILITIES.to_vec();
     }
-    CAPABILITIES.iter().copied().filter(|capability| !super::machine::WITHHELD.contains(capability)).chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9]).collect()
+    CAPABILITIES.iter().copied().filter(|capability| !super::machine::WITHHELD.contains(capability)).chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9, AUTOMATIONS]).collect()
 }
 
 /// Authority an attachment grants, from the API's `authority` (`manage` →
@@ -557,6 +566,16 @@ pub const METHODS: &[Method] = &[
     method("automations.pendingReviews.list", "automation-reviews/1", Participate, false, Served),
     method("automations.pendingReviews.approve", "automation-reviews/1", Manage, true, Served),
     method("automations.pendingReviews.reject", "automation-reviews/1", Manage, true, Served),
+    // A machine's automations (`automations/1`). A definition holds a prompt
+    // and may hold a command that runs there, so reading one is the manager's
+    // as changing one is.
+    method("automations.list", "automations/1", Manage, false, Served),
+    method("automations.runs", "automations/1", Manage, false, Served),
+    method("automations.readiness", "automations/1", Manage, false, Served),
+    method("automations.save", "automations/1", Manage, true, Served),
+    method("automations.setEnabled", "automations/1", Manage, true, Served),
+    method("automations.delete", "automations/1", Manage, true, Served),
+    method("automations.runNow", "automations/1", Manage, true, Served),
 ];
 
 /// Method prefixes of a namespace: `collab/1` spans presence, notes and
@@ -610,6 +629,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         SEMANTIC_REVIEW => &["semanticReview."],
         VERIFY_PR => &["verifyPr."],
         AUTOMATION_REVIEWS => &["automations.pendingReviews."],
+        AUTOMATIONS => &["automations.list", "automations.runs", "automations.readiness", "automations.save", "automations.setEnabled", "automations.delete", "automations.runNow"],
         _ => &[],
     }
 }
@@ -786,6 +806,7 @@ pub(crate) fn leak_code(code: &str) -> &'static str {
         "update_busy",
         "update_unavailable",
         "invalid_project",
+        "not_ready",
     ];
     CODES.iter().find(|known| **known == code).copied().unwrap_or("internal")
 }
@@ -1082,6 +1103,24 @@ mod tests {
         }
         let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["machine/1", "machine/6"]}), &machine).unwrap();
         assert_eq!(older, vec!["machine/1", "machine/6"], "an older desktop is not handed machine/8");
+    }
+
+    /// A machine's automations are its manager's, to read too, and no cloud
+    /// workspace offers them.
+    #[test]
+    fn automations_are_offered_by_a_machine_only_and_every_call_is_the_managers() {
+        let (workspace, machine) = (served(false), served(true));
+        assert!(machine.contains(&AUTOMATIONS) && !workspace.contains(&AUTOMATIONS));
+        let methods: Vec<_> = METHODS.iter().filter(|method| method.capability == AUTOMATIONS).collect();
+        assert_eq!(methods.len(), 7);
+        for method in methods {
+            assert_eq!(method.authority, Manage, "{}", method.name);
+            assert_eq!(method.idempotent, super::super::automations_rpc::is_configuration_method(method.name), "{}", method.name);
+            assert!(namespace_prefixes(AUTOMATIONS).contains(&method.name), "{}", method.name);
+        }
+        assert_eq!(leak_code("not_ready"), "not_ready");
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["machine/1", "automation-reviews/1"]}), &machine).unwrap();
+        assert_eq!(older, vec!["automation-reviews/1", "machine/1"], "an older desktop is not handed automations/1");
     }
 
     /// PRO-487: `machine/9` is offered by a machine only, and choosing where
