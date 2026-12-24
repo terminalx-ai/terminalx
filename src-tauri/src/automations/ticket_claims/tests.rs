@@ -1194,6 +1194,31 @@ fn l2_a_sign_in_that_ran_out_is_said_on_every_run_until_there_is_a_key_again() {
     assert_eq!(note(), None);
 }
 
+#[test]
+fn l19_a_key_past_its_date_has_run_out_and_one_nobody_wants_is_not_missed() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    searching("claims-key-l19");
+    sign_in();
+    let note = || match ask_for_it(&mut Waits::default(), now) {
+        Taking::Start(leave) => leave.note,
+        other => panic!("it starts: {other:?}"),
+    };
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(key_path()).unwrap()).unwrap();
+    saved["expiresAt"] = json!(stamp(now - TimeDelta::minutes(1)));
+    std::fs::write(key_path(), saved.to_string()).unwrap();
+    service.asked();
+    assert_eq!(note(), Some(SIGN_IN_RAN_OUT));
+    assert!(service.asked().is_empty(), "a key past its date is not offered");
+
+    // Refused, and its file gone with that. Then nobody is signed in here any more, by their own choice.
+    assert_eq!(key::KeyFile.refused("key-1"), None);
+    assert_eq!(note(), Some(SIGN_IN_RAN_OUT));
+    Keeper::default().look(None, || None, now);
+    assert_eq!(note(), None);
+}
+
 /// The key is refused, and then the person signs out.
 fn forget_after_refusal(service: &Service) {
     service.instead(401, "", r#"{"error":"unauthorized"}"#);

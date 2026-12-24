@@ -132,6 +132,13 @@ impl Access for crate::account::AccountManager {
     }
 }
 
+/// Whether the runtime has no key to ask with because the sign-in ran out:
+/// the service refused the last one, or it is past its date. Not so for
+/// somebody who signed out, or who turned on data privacy mode since.
+pub(super) fn ran_out(now: DateTime<Utc>) -> bool {
+    !crate::data_privacy::enabled() && (super::ledger::key_refused() || load().is_some_and(|saved| saved.expired(now)))
+}
+
 /// Makes, replaces and removes the key, for whoever has the account's session.
 #[derive(Default)]
 pub(crate) struct Keeper {
@@ -148,6 +155,10 @@ impl Keeper {
         let wanted = user_id.filter(|_| !crate::data_privacy::enabled() && super::starts_from_github_issues());
         let Some(user_id) = wanted else {
             *self = Self::default();
+            // No key is wanted, so none is missed, also when the file went with the refusal.
+            if let Err(error) = super::ledger::note_key_refused(false) {
+                log::warn!("ticket claims: forget that a key was refused: {error:#}");
+            }
             if saved.is_some() {
                 let session = user_id.filter(|_| !crate::data_privacy::enabled()).and_then(|_| session());
                 forget(session.as_deref(), super::TIMEOUT);

@@ -440,7 +440,7 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
             waits.answered(key);
             // Somebody who signed out knows it. One whose sign-in ran out, with
             // the window closed perhaps, learns it from the run.
-            return Taking::Start(Leave { entry: None, note: ledger::key_refused().then_some(SIGN_IN_RAN_OUT) });
+            return Taking::Start(Leave { entry: None, note: key::ran_out(now).then_some(SIGN_IN_RAN_OUT) });
         }
         Answer::Silent { .. } => {
             asking.silent = true;

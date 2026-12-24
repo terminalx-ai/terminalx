@@ -310,9 +310,10 @@ impl View {
         // Its automation was deleted, and its history with it.
         let Some(run) = runs.iter().find(|value| value.run_id == run.run_id) else { return Standing::Over(Outcome::Stopped) };
         if !run.status.is_terminal() {
-            // Held for a person after all: approved, it is taken again with a run of its own.
+            // Held for a person after all: approved, it is taken again with a
+            // run of its own. Nobody worked on it, so others may have it.
             let waits = run.unknown.get("awaitingHumanApproval").and_then(Value::as_bool).unwrap_or(false);
-            return if waits { Standing::Over(Outcome::Stopped) } else { Standing::Open };
+            return if waits { Standing::Over(Outcome::Failed) } else { Standing::Open };
         }
         // Given back only once its report is written, as the ticket is kept
         // busy here: whoever has it next would take our comment for news.
