@@ -36,7 +36,7 @@ import { useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { Markdown } from "@/components/chat/Markdown";
-import { api, errorMessage, gh, issues as issuesApi, type Issue, type IssueTeam, type JiraStatus, type LinearStatus } from "@/lib/api";
+import { api, errorMessage, gh, issues as issuesApi, workStatus, type Issue, type IssueTeam, type JiraStatus, type LinearStatus } from "@/lib/api";
 import { filterMiss, issueFilterFor, issueFilterKey, wireFilter, type IssueListFilter } from "@/lib/issueListFilter";
 import { openAutomation, selectProject, selectSession, startCloudSessionIn, takeNewIssueRequest, upsertSession, useSessionStore } from "@/lib/sessions";
 import { openCloudSession } from "@/lib/cloudDashboard";
@@ -105,6 +105,20 @@ const AFTER_MERGE_MS = [3000, 12000];
 function issueOfPipeline(pipeline: IssuePipeline): Issue {
   const { provider, id, identifier, title, url } = pipeline.issue!;
   return { provider: provider === "linear" ? "linear" : "github", id, identifier, number: Number(id) || 0, title, url, state: "", stateType: "completed", labels: [], updatedAt: pipeline.modified };
+}
+
+/**
+ * Take the ticket for this computer, and say who has it when that is somebody
+ * else. Only an answer that says so holds the person up: Linear and Jira
+ * issues are nobody's to take, and a question that fails is no answer.
+ */
+async function ticketHeldElsewhere({ provider, id, identifier, title, url }: Issue): Promise<string | null> {
+  if (provider !== "github") return null;
+  try {
+    return (await workStatus.takeTicket({ provider, id, identifier, title, url })) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** True when the target of a key is somewhere text is typed. */
@@ -208,6 +222,8 @@ export function IssuesView({
   const [workFilter, setWorkFilter] = useState<WorkFilter>("all");
   // Work on the issue to say before a session starts on it.
   const [takenBy, setTakenBy] = useState<IssueWorker[] | null>(null);
+  // Another computer or a cloud machine has the ticket: what the account service says of it.
+  const [takenElsewhere, setTakenElsewhere] = useState<string | null>(null);
   /** The start in progress, or waiting on the taken-issue warning, is an Orchestrate start (PRO-337). */
   const [orchestrating, setOrchestrating] = useState(false);
   const [assigneeOpen, setAssigneeOpen] = useState(false);
@@ -520,6 +536,7 @@ export function IssuesView({
       return;
     }
     setTakenBy(null);
+    setTakenElsewhere(null);
     setStarting(true);
     setError(null);
     setStartNote(null);
@@ -527,6 +544,12 @@ export function IssuesView({
     const retained = startedRows.current.scope === startedRowScope ? startedRows.current.keys : null;
     const wasRetained = retained?.has(rowKey);
     try {
+      // Asked also when the person starts anyway: a ticket that turns out free is theirs then.
+      const elsewhere = cloud ? null : await ticketHeldElsewhere(issue);
+      if (elsewhere && !anyway) {
+        setTakenElsewhere(elsewhere);
+        return;
+      }
       // The discussion goes with the first prompt: the pane's thread when it was read, else read now, before the session exists.
       const key = `${projectPath}\n${issue.provider}\n${issue.id}`;
       const read = thread.current?.key === key ? thread.current.thread : null;
@@ -1246,20 +1269,26 @@ export function IssuesView({
         )}
       </div>
       </div>
-      {takenBy && (
+      {(takenBy || takenElsewhere) && (
         <TakenIssueDialog
           workers={workToWarnAbout(selected ? workOf(selected) : undefined)}
           now={work.now}
+          elsewhere={takenElsewhere}
           onStart={() => void start(true, orchestrating)}
           onOpen={(sessionId) => {
             setTakenBy(null);
+            setTakenElsewhere(null);
             selectSession(sessionId);
           }}
           onOpenCloud={(key, tabId) => {
             setTakenBy(null);
+            setTakenElsewhere(null);
             openCloudSession(key, tabId);
           }}
-          onCancel={() => setTakenBy(null)}
+          onCancel={() => {
+            setTakenBy(null);
+            setTakenElsewhere(null);
+          }}
         />
       )}
     </div>

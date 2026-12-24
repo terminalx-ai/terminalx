@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::automations::ticket_claims::Waits;
 use crate::automations::{Automation, AutomationRun, AutomationRunStatus};
 
 /// How many finished runs each automation's log keeps; older ones are dropped.
@@ -45,6 +46,9 @@ pub struct SeenState {
     /// Until when it holds what it found, its runs a day met.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_until: Option<String>,
+    /// Tickets that wait for another computer or cloud machine, by the same key as `issues`.
+    #[serde(default, skip_serializing_if = "Waits::is_empty")]
+    pub ticket_waits: Waits,
 }
 
 pub fn list() -> Result<Vec<Automation>> {
@@ -516,6 +520,7 @@ mod tests {
             reported: None,
             awaits_pipeline: None,
             issue_left_at: None,
+            ticket_note: None,
             repeat_count: 1,
             last_repeat_at: None,
             unknown: BTreeMap::new(),

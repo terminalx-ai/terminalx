@@ -1650,6 +1650,7 @@ function RunDetails({ run }: { run: AutomationRun }) {
         </div>
       )}
       {run.precheck && <PrecheckDetails run={run} />}
+      {run.ticketNote && <div className="mt-2 text-2xs text-muted-foreground">{run.ticketNote}</div>}
       {run.finalMessage && run.error && <div className="mt-2 text-2xs text-destructive">{run.error}</div>}
     </div>
   );

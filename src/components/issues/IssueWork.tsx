@@ -105,6 +105,7 @@ export function IssueWorkPanel({ workers, now = Date.now(), note }: { workers: I
 export function TakenIssueDialog({
   workers,
   now = Date.now(),
+  elsewhere = null,
   onStart,
   onOpen,
   onCancel,
@@ -112,6 +113,8 @@ export function TakenIssueDialog({
 }: {
   workers: IssueWorker[];
   now?: number;
+  /** What the account service says of another computer or cloud machine that has the ticket. */
+  elsewhere?: string | null;
   onStart: () => void;
   /** The existing session, when it is on this Mac. */
   onOpen: ((sessionId: string) => void) | null;
@@ -119,7 +122,7 @@ export function TakenIssueDialog({
   onOpenCloud?: (key: string, tabId?: string) => void;
 }) {
   const first = workers[0];
-  if (!first) return null;
+  if (!first && !elsewhere) return null;
   const local = workers.find((worker) => worker.place === "this" && worker.sessionId);
   const cloud = workers.find((worker) => worker.you && worker.place === "cloud" && worker.cloudSession);
   return (
@@ -128,11 +131,11 @@ export function TakenIssueDialog({
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">Someone is working on this issue</DialogTitle>
           <DialogDescription className="text-sm text-muted-foreground" data-testid="taken-issue-warning">
-            {warningText(first, now)}
-            {workers.length > 1 && ` ${workers.length - 1} other session${workers.length === 2 ? " works" : "s work"} on it too.`}
+            {elsewhere ?? (first && warningText(first, now))}
+            {!elsewhere && workers.length > 1 && ` ${workers.length - 1} other session${workers.length === 2 ? " works" : "s work"} on it too.`}
           </DialogDescription>
         </DialogHeader>
-        <IssueWorkList workers={workers} now={now} className="max-h-48 overflow-y-auto rounded-md bg-well px-3 py-2" />
+        {workers.length > 0 && <IssueWorkList workers={workers} now={now} className="max-h-48 overflow-y-auto rounded-md bg-well px-3 py-2" />}
         <DialogFooter>
           <Button variant="ghost" onClick={onCancel}>Cancel</Button>
           {local && onOpen && (

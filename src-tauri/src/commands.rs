@@ -8328,6 +8328,17 @@ pub fn work_claims_set_cloud(sessions: Vec<crate::work_claims::claims::CloudSess
     state.work_claims.set_cloud(sessions);
 }
 
+/// Take a GitHub ticket for this computer before a session starts on it by
+/// hand. Answers who has it when that is somebody else, and in what words;
+/// nothing else keeps the person from starting.
+#[tauri::command]
+pub async fn ticket_claim_take(issue: index::IssueRef, state: tauri::State<'_, crate::AppState>) -> CmdResult<Option<String>> {
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::automations::ticket_claims::take_by_hand(account.as_ref(), &issue, chrono::Utc::now()).map(|holder| holder.words()))
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn work_status_settings() -> CmdResult<crate::store::settings::WorkStatusSettings> {
     tauri::async_runtime::spawn_blocking(|| store::settings::load().work_status)

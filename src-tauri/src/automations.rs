@@ -61,6 +61,7 @@ impl AutomationHost for RuntimeHost {
 use crate::store::{automations as automation_store, index};
 
 pub(crate) mod sources;
+pub(crate) mod ticket_claims;
 pub use sources::PendingReviewEvent;
 pub use sources::{AutomationEventSource, AutomationEventTrigger, SourceMatch};
 
@@ -574,6 +575,9 @@ pub struct AutomationRun {
     /// the run's own (its comment, its labels, the merge), and starts nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_left_at: Option<String>,
+    /// What to know about its ticket and the other computers and cloud machines that watch it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_note: Option<String>,
     #[serde(default = "one")]
     pub repeat_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -871,6 +875,7 @@ fn new_run(
         reported: None,
         awaits_pipeline: None,
         issue_left_at: None,
+        ticket_note: None,
         repeat_count: 1,
         last_repeat_at: None,
         unknown: BTreeMap::new(),
@@ -1423,6 +1428,7 @@ fn dispatch_issue(
     automation: &Automation,
     issue: &crate::issues::Issue,
     seen: &mut automation_store::SeenState,
+    leave: ticket_claims::Leave,
 ) -> Result<AutomationRun> {
     let reference = issue_ref(issue);
     let mut pending = new_run(
@@ -1432,7 +1438,7 @@ fn dispatch_issue(
         AutomationRunStatus::Pending,
     );
     pending.issue = Some(reference.clone());
-    let run = automation_store::insert_run(pending)?;
+    let run = leave.tie(&automation.id, automation_store::insert_run(pending)?);
 
     // Persist the dedupe stamp before creating a worktree or starting an agent.
     // A crash after this point leaves an inspectable run rather than launching
@@ -2042,6 +2048,8 @@ fn settle_carried_runs(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<
         crate::github::pr_state(Path::new(&pipeline.project_path), pr.number, Some(&pr.url)).ok()
     };
     for (automation_id, run_id, landing) in landed_runs(now, state)? {
+        // Noted before its report, which clears what the run waits on.
+        ticket_claims::over(&automation_id, &run_id, if landing.merged { ticket_claims::Outcome::Merged } else { ticket_claims::Outcome::Closed });
         if automations.iter().any(|automation| automation.id == automation_id && reports_on_issues(automation)) {
             let failed = !landing.merged;
             spawn_landing_report(app, None, automation_id, run_id, failed, Some(landing));
@@ -2105,6 +2113,7 @@ fn landed_runs(
             DateTime::parse_from_rfc3339(&pipeline.modified).is_ok_and(|at| now.signed_duration_since(at) > TAKEN_OVER_FOR)
         });
         if pipeline.is_none() || given_up || run.session_id.as_ref().is_none_or(|id| !sessions.contains(id)) {
+            ticket_claims::over(&automation_id, &run_id, ticket_claims::Outcome::Stopped);
             forget_carried(&automation_id, &run_id);
         }
     }
@@ -2497,12 +2506,19 @@ fn public_issue_state(
 fn issue_state_of(automation: &Automation, state: &automation_store::SeenState, now: DateTime<Utc>) -> AutomationIssueState {
     let mut public = public_issue_state(&automation.id, state);
     let cap = sources::runs_per_day(automation.issue_trigger.as_ref().and_then(|trigger| trigger.max_runs_per_day));
-    public.notice = state
+    let day = state
         .held_until
         .as_deref()
         .filter(|resume| DateTime::parse_from_rfc3339(resume).is_ok_and(|resume| resume > now))
         .map(|resume| sources::day_hold_notice(resume, cap));
+    public.notice = joined([day, state.ticket_waits.notice(now)]);
     public
+}
+
+/// Several things to know, as the one line a trigger's status has room for.
+fn joined(notices: [Option<String>; 2]) -> Option<String> {
+    let said: Vec<String> = notices.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 fn emit_issue_state(app: &impl AutomationHost, automation: &Automation, state: &automation_store::SeenState) {
@@ -2581,6 +2597,33 @@ fn record_source_error(app: &impl AutomationHost, automation: &Automation, trigg
     Ok(())
 }
 
+/// What an issue search finds now.
+fn search_issues(automation: &Automation, trigger: &AutomationIssueTrigger) -> Result<Vec<crate::issues::Issue>> {
+    #[cfg(test)]
+    if let Some(found) = test_search::take(&automation.id) {
+        return Ok(found);
+    }
+    crate::issues::github_search(Path::new(&automation.project_path), &trigger.repo, &trigger.query, 50)
+}
+
+/// Issue searches a test answers itself, by automation, as `sources::test_reads` does for the event triggers.
+#[cfg(test)]
+pub(crate) mod test_search {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static FOUND: Mutex<BTreeMap<String, Vec<crate::issues::Issue>>> = Mutex::new(BTreeMap::new());
+
+    /// The next search of `automation_id` finds these.
+    pub(crate) fn queue(automation_id: &str, found: Vec<crate::issues::Issue>) {
+        FOUND.lock().unwrap_or_else(|error| error.into_inner()).insert(automation_id.to_owned(), found);
+    }
+
+    pub(super) fn take(automation_id: &str) -> Option<Vec<crate::issues::Issue>> {
+        FOUND.lock().unwrap_or_else(|error| error.into_inner()).remove(automation_id)
+    }
+}
+
 fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateTime<Utc>) -> Result<()> {
     if !automation.enabled {
         return Ok(());
@@ -2590,19 +2633,14 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
         .as_ref()
         .context("issue trigger missing")?;
     let loaded = automation_store::load_seen(&automation.id)?;
-    if !issue_poll_due(loaded.as_ref(), trigger.poll_interval_minutes, now) {
+    if !issue_poll_due(loaded.as_ref(), trigger.poll_interval_minutes, now) || ticket_claims::key_is_coming(automation, now) {
         return Ok(());
     }
 
     let mut state = loaded.unwrap_or_default();
     let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     state.last_polled_at = Some(stamp);
-    let issues = match crate::issues::github_search(
-        Path::new(&automation.project_path),
-        &trigger.repo,
-        &trigger.query,
-        50,
-    ) {
+    let mut issues = match search_issues(automation, trigger) {
         Ok(issues) => issues,
         Err(error) => {
             let message = format!("{error:#}");
@@ -2617,7 +2655,13 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
 
     let runs = automation_store::list_runs(&automation.id)?;
     let carriers = carrying(&runs)?;
-    let active = busy_issues(trigger, &runs, &carriers, now);
+    let mut active = busy_issues(trigger, &runs, &carriers, now);
+    // A ticket another computer or a cloud machine has is as busy as one of our
+    // own, until it is asked about again; then it goes behind the others.
+    let mut asking = ticket_claims::Asking::begin(&mut state.ticket_waits, trigger.poll_interval_minutes);
+    state.ticket_waits.keep(|key| issues.iter().any(|issue| issue_key(trigger, issue) == key));
+    active.extend(state.ticket_waits.held(now).cloned());
+    issues.sort_by_key(|issue| state.ticket_waits.was_taken(&issue_key(trigger, issue)));
     note_own_changes(trigger, &issues, &runs, &carriers, &mut state);
     let initialized = state.initialized;
     match select_issue_candidates(trigger, &issues, initialized.then_some(&state), &active) {
@@ -2654,7 +2698,23 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
                 if !precheck::batch_goes_on(automation) {
                     break;
                 }
-                let run = dispatch_issue(app, automation, &issue, &mut state)?;
+                // The last question before anything of it exists: does another computer or a cloud machine have this ticket?
+                let (key, reference) = (issue_key(trigger, &issue), issue_ref(&issue));
+                let found = ticket_claims::Found { issue: &reference, changed_at: &issue.updated_at, on_change: true };
+                let leave = match ticket_claims::take(&mut state.ticket_waits, &mut asking, &key, &found, now) {
+                    ticket_claims::Taking::Start(leave) => leave,
+                    // Unseen still, and the status says why.
+                    ticket_claims::Taking::Later => {
+                        automation_store::save_seen(&automation.id, &state)?;
+                        continue;
+                    }
+                    ticket_claims::Taking::Finished => {
+                        state.issues.insert(key, automation_store::SeenIssue { last_updated_at: issue.updated_at.clone(), last_run_id: None, last_run_at: None });
+                        automation_store::save_seen(&automation.id, &state)?;
+                        continue;
+                    }
+                };
+                let run = dispatch_issue(app, automation, &issue, &mut state, leave)?;
                 if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
                     let entry = run.session_id.as_deref().and_then(|id| index::get(id).ok());
                     spawn_issue_report(app, entry, automation.id.clone(), run.run_id.clone(), true);
@@ -2888,6 +2948,7 @@ pub(crate) fn enforce_run_timeouts(
 
 /// Local owners recover synchronously before accepting external commands.
 pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
+    ticket_claims::start(app.clone());
     std::thread::Builder::new()
         .name("automation-scheduler".into())
         .spawn(move || {

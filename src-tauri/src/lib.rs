@@ -1605,6 +1605,7 @@ pub fn run() {
             commands::set_merged_cleanup_settings,
             commands::work_claims_list,
             commands::work_claims_set_cloud,
+            commands::ticket_claim_take,
             commands::work_status_settings,
             commands::set_work_status_settings,
             commands::agent_settings,

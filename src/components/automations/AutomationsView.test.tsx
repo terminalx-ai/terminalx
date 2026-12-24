@@ -1036,6 +1036,17 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByText("#10")).toBeTruthy();
   });
 
+  it("says on a run what to know about its ticket and the other computers that watch it", async () => {
+    const note = "TerminalX could not ask whether another computer or cloud machine has this ticket, so it started without knowing.";
+    automationStore.runs = { "automation-1": [run({ runId: "r-ok", runNumber: 10, status: "completed", finalMessage: "Summary output", ticketNote: note })] };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    await screen.findByRole("table", { name: "Automation runs" });
+    fireEvent.click(screen.getByText("#10").closest("tr")!);
+    // A note, not a failure: the run went as it should.
+    expect(screen.getByText(note).className).not.toContain("destructive");
+    expect(screen.getByText("Summary output")).toBeTruthy();
+  });
+
   it("validates cron as the scheduler reads it and spells out the days a weekday field means", async () => {
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: "New" }));

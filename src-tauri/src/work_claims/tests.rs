@@ -273,6 +273,44 @@ fn signing_out_withdraws_this_devices_claims() {
 }
 
 #[test]
+fn the_runtimes_ticket_key_comes_and_goes_with_the_session() {
+    let _home = crate::store::temp_home();
+    let key = crate::store::root().unwrap().join("account").join("ticket-key.json");
+    let automation: crate::automations::Automation = serde_json::from_value(json!({
+        "id": "auto-1", "name": "Tickets", "enabled": true, "projectPath": "/project", "harness": "claude", "prompt": "p", "workspace": "newWorktree",
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+        "nextRunAt": "9999-01-01T00:00:00Z", "created": "c", "modified": "m",
+        "issueTrigger": { "provider": "github", "repo": "acme/widgets", "query": "label:bot" }
+    }))
+    .unwrap();
+    crate::store::automations::save(&[automation]).unwrap();
+    let (base, requests) = serve(r#"{"v":1,"key":"ticket-key-1","expiresAt":4102444800000}"#);
+    ticket_claims::asked_of(&base, Duration::from_secs(5));
+    let claims = service(&base);
+    let mut keeper = Keeper::default();
+    claims.keep_ticket_key(&mut keeper, chrono::Utc::now());
+    claims.keep_ticket_key(&mut keeper, chrono::Utc::now());
+    assert!(key.exists());
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /v1/desktop/ticket-claim-keys "), "{}", requests[0]);
+        assert!(requests[0].contains("authorization: Bearer native-secret-token"));
+    }
+    // The account's own tokens are in no file of the runtime's.
+    assert!(!std::fs::read_to_string(&key).unwrap().contains("native-secret-token"));
+
+    claims.sign_out(|| ((), claims.account.end_session_generation_for_test()));
+    assert!(!key.exists());
+    assert!(requests.lock().unwrap().iter().any(|request| request.starts_with("DELETE /v1/desktop/ticket-claim-keys ")));
+    // A look that was already under way makes no other for the session that ended.
+    let before = requests.lock().unwrap().len();
+    claims.keep_ticket_key(&mut keeper, chrono::Utc::now());
+    assert!(!key.exists());
+    assert_eq!(requests.lock().unwrap().len(), before);
+}
+
+#[test]
 fn the_organization_switch_is_asked_only_of_a_member_organization() {
     let (base, requests) = serve(r#"{"shareWorkStatus":false,"canManage":true,"personal":false,"linearWorkspaces":["acme"]}"#);
     let claims = service(&base);

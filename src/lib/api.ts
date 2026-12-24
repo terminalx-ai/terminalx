@@ -4887,6 +4887,8 @@ export interface OrganizationWorkStatusPatch {
 /** Who is working on an issue, across machines and teammates (#441). */
 export const workStatus = {
   claims: (projectPath: string, provider: string, issueUrls: string[]) => invoke<WorkClaimsAnswer>("work_claims_list", { projectPath, provider, issueUrls }),
+  /** Take a GitHub ticket for this computer before a session starts on it; what to say of whoever has it, if somebody else does. */
+  takeTicket: (issue: IssueRef) => invoke<string | null>("ticket_claim_take", { issue }),
   setCloud: (sessions: WorkCloudSession[]) => invoke<void>("work_claims_set_cloud", { sessions }),
   settings: () => invoke<WorkStatusSettings>("work_status_settings"),
   setShareWithTeam: (shareWithTeam: boolean) => invoke<WorkStatusSettings>("set_work_status_settings", { shareWithTeam }),
