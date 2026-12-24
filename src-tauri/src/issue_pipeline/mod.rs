@@ -27,9 +27,12 @@
 //! workspace is: the desktop backend for a project on this computer
 //! ([`desktop`]), the workspace's runtime for a cloud one ([`runtime`]). A
 //! cloud workspace never merges by itself: it stops at *Ready to merge*, and
-//! a person merges from the issue page with their own `gh`, pinned the same way.
+//! a person merges from the issue page with their own `gh`, pinned the same
+//! way. One that carries a ticket for an automation that has verified results
+//! merged asks the server to do it instead ([`ticket`]).
 
 pub mod admission;
+pub mod awake;
 pub mod carry;
 pub mod categories;
 pub mod ci_fix;
@@ -42,9 +45,11 @@ pub mod engine;
 mod engine_tests;
 pub mod gate;
 pub mod host;
+pub mod locks;
 pub mod prompts;
 pub mod runtime;
 pub mod store;
+pub mod ticket;
 pub mod trial;
 pub mod verdict;
 
@@ -188,7 +193,8 @@ pub struct Pipeline {
     pub trial: Option<trial::Trial>,
     #[serde(default)]
     pub resolve_conflicts: bool,
-    /// "Fix failed checks", for this run. Never on in a cloud workspace.
+    /// "Fix failed checks", for this run. In a cloud workspace only on for a
+    /// ticket, inside its review rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fix_checks: bool,
     /// The fixes this pull request's failed checks have had.
@@ -216,6 +222,11 @@ pub struct Pipeline {
     /// the merge is a person's, made from their computer with their own `gh`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud: bool,
+    /// The ticket of a cloud automation this workspace was started for. A
+    /// field of its own, not another state: a build that does not know it
+    /// shows a cloud workspace's pipeline, which a person merges.
+    #[serde(default, deserialize_with = "ticket::record", skip_serializing_if = "Option::is_none")]
+    pub ticket_run: Option<ticket::TicketRun>,
     /// The issue's text as the session was started with it, for the
     /// reviewer, where the tracker cannot be read again (a cloud workspace
     /// has no Linear key, and its GitHub token no access to issues).

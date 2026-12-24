@@ -19,6 +19,11 @@
 //! turn starts a tab like a schedule's run; a later one names that tab
 //! (`target`) and is typed into it, held to the same rules, and only into a
 //! tab that is idle and fit to run unattended.
+//!
+//! A run that carries a ticket (`issue` and `autopilot`, `super::ticket`)
+//! starts a session with that ticket and a pipeline. The end of its first
+//! turn is not the end of the run: the pipeline has the work, the run is
+//! reported `handed-over`, and `ticket::Keeper` tells the server the rest.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,6 +35,7 @@ use serde_json::{json, Value};
 
 use super::api::{CallError, HttpMailboxApi};
 use super::launch::{valid_agent, StartError, MAX_PROMPT_BYTES};
+use super::ticket::{self, Autopilot, Job, Pipelines, Refused, RepositoryName, Ticket, TicketStore};
 use crate::events::TurnStatus;
 
 const FILE: &str = "scheduled-run.json";
@@ -60,6 +66,9 @@ const PROJECT_UNAVAILABLE: &str = "project-unavailable";
 /// was attached.
 const NEEDS_APPROVAL: &str = "needs-approval";
 
+/// The first turn of a ticket's run is over and its pipeline has the work.
+const HANDED_OVER: &str = "handed-over";
+
 /// `run` of a claim response. No `Debug`: the prompt stays out of logs.
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +90,31 @@ pub struct Run {
     /// server sends it only to a runtime of protocol 3 or later.
     #[serde(default)]
     pub target: Option<Target>,
+    /// The ticket this run is for, and how its pipeline is set. Both or
+    /// neither; a server sends them only to a runtime of protocol 4 or later.
+    #[serde(default)]
+    pub issue: Option<Ticket>,
+    #[serde(default)]
+    pub autopilot: Option<Autopilot>,
+    /// Where a ticket is worked on: the repository, and the branch the server
+    /// gave this run. Needed with a ticket and never guessed: the server
+    /// merges from no other branch.
+    #[serde(default)]
+    pub repository: Option<RepositoryName>,
+    #[serde(default)]
+    pub work_branch: Option<String>,
+}
+
+impl Run {
+    /// The ticket this run carries, or the category it is refused with.
+    fn job(&self) -> Result<Option<Job<'_>>, &'static str> {
+        let job = Job::read(self.issue.as_ref(), self.autopilot.as_ref(), self.work_branch.as_deref(), self.repository.as_ref()).map_err(|refused| match refused {
+            Refused::Malformed => RUNTIME_ERROR,
+            Refused::NoProject => PROJECT_UNAVAILABLE,
+        })?;
+        // A ticket starts a session of its own, never a turn in somebody's tab.
+        if job.is_some() && self.target.is_some() { Err(RUNTIME_ERROR) } else { Ok(job) }
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -142,7 +176,7 @@ pub enum Claimed {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub run_id: String,
-    /// `started`, `completed` or `failed`.
+    /// `started`, `completed` or `failed`, and for a ticket `handed-over`.
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
@@ -150,6 +184,9 @@ pub struct Report {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
+    /// The pipeline a ticket was handed over to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -225,6 +262,24 @@ pub enum Turn {
     Gone,
 }
 
+/// What a ticket's start made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartedTicket {
+    pub session_id: String,
+    pub tab_id: String,
+    pub pipeline_id: String,
+}
+
+/// Why a ticket's checkout cannot be worked in.
+#[derive(Debug)]
+pub enum Unready {
+    /// The workspace is still being set up.
+    BeingSetUp,
+    /// It is not there, or not on the run's branch. A workspace that has just
+    /// started may not have begun to set it up.
+    Missing(String),
+}
+
 /// The agent tab of a run. The real one is [`ManagerAgent`]; tests stand in.
 pub trait Agent: Send + Sync {
     /// Whether `agent` is offered and installed here, and can run `model`.
@@ -236,6 +291,15 @@ pub trait Agent: Send + Sync {
     /// Create the session and tab and send the prompt. Returns
     /// `(session id, tab id)`.
     fn start(&self, run: &Run, title: &str) -> Result<(String, String), StartError>;
+    /// The folder a ticket is worked on in, on the run's branch.
+    fn checkout(&self, _job: &Job<'_>) -> Result<PathBuf, Unready> {
+        Err(Unready::Missing("tickets are not worked on here".into()))
+    }
+    /// Create the session of a ticket in `place`, start its pipeline and send
+    /// the prompt.
+    fn start_ticket(&self, _run: &Run, _job: &Job<'_>, _place: &Path) -> Result<StartedTicket, StartError> {
+        Err(StartError::NotStarted(anyhow!("tickets are not worked on here")))
+    }
     /// Type the prompt into the tab `run` names, if it is there, idle and
     /// fit to run unattended. Returns whether its agent was already running,
     /// in which case the run leaves it running.
@@ -257,7 +321,14 @@ pub trait Agent: Send + Sync {
 enum Record {
     /// Claimed; the agent may or may not have been given the prompt.
     Claimed { run_id: String },
-    Started { run_id: String, session_id: String, tab_id: String },
+    Started {
+        run_id: String,
+        session_id: String,
+        tab_id: String,
+        /// The pipeline of a ticket's run, which goes on after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline_id: Option<String>,
+    },
     /// Over; `report` is still owed to the server.
     Done { report: Report },
 }
@@ -323,6 +394,10 @@ pub struct Timing {
     /// for someone opening the workspace to connect; short next to a run's
     /// limit, which the machine would otherwise be billed for.
     pub approval_grace: Duration,
+    /// How long a ticket's checkout may be missing while nothing sets it up:
+    /// a workspace that just started asks for its work and for its
+    /// repositories at the same time.
+    pub checkout_grace: Duration,
     pub tick: Duration,
 }
 
@@ -336,6 +411,7 @@ impl Default for Timing {
             start_grace: Duration::from_secs(2 * 60),
             heartbeat: Duration::from_secs(60),
             approval_grace: Duration::from_secs(3 * 60),
+            checkout_grace: Duration::from_secs(2 * 60),
             tick: Duration::from_secs(1),
         }
     }
@@ -355,6 +431,9 @@ pub struct Runner {
     pub hold: Arc<dyn Fn() -> Box<dyn Send> + Send + Sync>,
     /// Whether someone who may answer a permission request is attached.
     pub approver: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The pipelines tickets are handed over to, and the ticket in hand.
+    pub pipelines: Arc<dyn Pipelines>,
+    pub tickets: Arc<TicketStore>,
 }
 
 /// The real [`Runner::hold`]: reported as a running turn, like a launch.
@@ -421,8 +500,30 @@ impl Runner {
         let report = match self.store.get() {
             None => return Ok(()),
             Some(Record::Done { report }) => report,
-            Some(Record::Claimed { run_id }) => failed(&run_id, RUNTIME_ERROR, None),
-            Some(Record::Started { run_id, session_id, tab_id }) => failed(&run_id, RUNTIME_ERROR, Some((session_id, tab_id))),
+            Some(Record::Claimed { run_id }) => {
+                // A ticket's pipeline may be there already. Its author may not have the ticket.
+                self.give_up(self.pipelines.of_run(&run_id).as_deref());
+                failed(&run_id, RUNTIME_ERROR, None)
+            }
+            Some(Record::Started { run_id, session_id, tab_id, pipeline_id }) => {
+                // A ticket's first turn was cut off with its workspace. The
+                // pipeline takes it up again by itself, so the work is handed
+                // over now and not lost.
+                let alive = match &pipeline_id {
+                    // Not known is not gone: a run called failed frees its
+                    // ticket for others while the pipeline works on it.
+                    Some(id) => self.pipelines.get(id).map_err(CallError::Transient)?.is_some_and(|pipeline| !pipeline.stopped),
+                    None => false,
+                };
+                match pipeline_id.filter(|_| alive) {
+                    Some(id) => {
+                        let report = handed_over(&run_id, session_id, tab_id, id);
+                        self.begin_ticket(&report);
+                        report
+                    }
+                    None => failed(&run_id, RUNTIME_ERROR, Some((session_id, tab_id))),
+                }
+            }
         };
         match self.api.report(&report) {
             // The record waits for a server that takes reports; the claim
@@ -430,7 +531,7 @@ impl Runner {
             Ok(Reported::NotOffered) => Ok(()),
             Ok(outcome) => {
                 log::info!("scheduled run {}: reported {} from its record: {outcome:?}", report.run_id, report.outcome);
-                self.store.clear();
+                self.reported(&report, &outcome);
                 Ok(())
             }
             // The credential is not accepted right now: the record waits,
@@ -456,15 +557,25 @@ impl Runner {
             log::warn!("scheduled run {}: not started: {category}", run.run_id);
             return self.finish(failed(&run.run_id, category, None));
         }
-        let (session_id, tab_id, kept_running) = match &run.target {
-            Some(target) => match self.agent.send_into(run, &target.session_id, &target.tab_id) {
+        // Read already by `refusal`, which lets no other answer through.
+        let job = run.job().ok().flatten();
+        let mut pipeline_id = None;
+        let (session_id, tab_id, kept_running) = match (&run.target, &job) {
+            (None, Some(job)) => match self.start_ticket(run, job, deadline) {
+                Ok(started) => {
+                    pipeline_id = Some(started.pipeline_id);
+                    (started.session_id, started.tab_id, false)
+                }
+                Err(report) => return self.finish(*report),
+            },
+            (Some(target), _) => match self.agent.send_into(run, &target.session_id, &target.tab_id) {
                 Ok(running) => (target.session_id.clone(), target.tab_id.clone(), running),
                 Err(refusal) => {
                     log::warn!("scheduled run {}: not sent into its tab: {refusal:?}", run.run_id);
                     return self.finish(failed(&run.run_id, refusal.category(), None));
                 }
             },
-            None => match self.agent.start(run, &title_of(run)) {
+            (None, None) => match self.agent.start(run, &title_of(run)) {
                 Ok((session_id, tab_id)) => (session_id, tab_id, false),
                 Err(StartError::NotStarted(error)) => {
                     log::warn!("scheduled run {}: start the agent: {error:#}", run.run_id);
@@ -478,25 +589,36 @@ impl Runner {
             },
         };
         let ids = Some((session_id.clone(), tab_id.clone()));
-        if let Err(error) = self.store.put(&Record::Started { run_id: run.run_id.clone(), session_id: session_id.clone(), tab_id: tab_id.clone() }) {
+        if let Err(error) = self.store.put(&Record::Started { run_id: run.run_id.clone(), session_id: session_id.clone(), tab_id: tab_id.clone(), pipeline_id: pipeline_id.clone() }) {
             log::warn!("record the scheduled run's tab: {error:#}");
         }
-        let started = Report { run_id: run.run_id.clone(), outcome: "started".into(), category: None, session_id: Some(session_id.clone()), tab_id: Some(tab_id.clone()) };
+        let started = Report { run_id: run.run_id.clone(), outcome: "started".into(), category: None, session_id: Some(session_id.clone()), tab_id: Some(tab_id.clone()), pipeline_id: None };
         let mut launching = Some(launching);
         let sent = Instant::now();
+        let sent_at = chrono::Utc::now();
         let mut next_beat = sent;
         // Since when the turn has waited at a permission request with
         // nobody attached who could answer it.
         let mut unanswered: Option<Instant> = None;
+        // The same for a ticket's author, by what it asked.
+        let mut asked: Option<(String, Instant)> = None;
         // Whatever ends the run, its agent process ends with it: a workspace
         // people keep up would otherwise collect one idle CLI per run. The
         // transcript and the resume state stay, so the tab can be continued.
         // An agent that was running in the tab before the run is left as it
         // was. `stopped`: it is already gone.
+        // A ticket whose run ends here has nobody it could be handed to.
         let over = |stopped: bool, report: Report| {
+            self.give_up(pipeline_id.as_deref());
             if !stopped && !kept_running {
                 self.agent.stop(&session_id, &tab_id);
             }
+            self.finish(report)
+        };
+        // The agent is left running: its pipeline may be asking it something already.
+        let hand_over = |pipeline_id: &str| {
+            let report = handed_over(&run.run_id, session_id.clone(), tab_id.clone(), pipeline_id.to_string());
+            self.begin_ticket(&report);
             self.finish(report)
         };
         loop {
@@ -508,6 +630,7 @@ impl Runner {
                     // or deleted, or it gave up waiting): the turn ends here.
                     Ok(Reported::Settled(state)) => {
                         log::info!("scheduled run {}: {state} on the server; ending its turn", run.run_id);
+                        self.give_up(pipeline_id.as_deref());
                         if !self.end_turn(&session_id, &tab_id) && !kept_running {
                             self.agent.stop(&session_id, &tab_id);
                         }
@@ -523,7 +646,13 @@ impl Runner {
             let category = match self.agent.turn(&session_id, &tab_id) {
                 Turn::Running => {
                     launching = None;
-                    if self.agent.awaiting_approval(&session_id, &tab_id) && !(self.approver)() {
+                    if let Some(id) = pipeline_id.as_deref() {
+                        // What it needs waits for a person with the pipeline; the run has not failed.
+                        if self.ended_unanswered(id, &tab_id, &mut asked) {
+                            log::warn!("scheduled run {}: its ticket's author needs a person and nobody is attached; its turn was ended", run.run_id);
+                            return hand_over(id);
+                        }
+                    } else if self.agent.awaiting_approval(&session_id, &tab_id) && !(self.approver)() {
                         let since = *unanswered.get_or_insert_with(Instant::now);
                         if since.elapsed() >= self.timing.approval_grace {
                             log::warn!("scheduled run {}: stopped at a permission request with nobody to answer it; ending its turn", run.run_id);
@@ -537,6 +666,14 @@ impl Runner {
                 }
                 Turn::Pending if sent.elapsed() < self.timing.start_grace => None,
                 Turn::Pending => Some((AGENT_START_FAILED, false)),
+                // Finished or stopped by a person in the workspace: what comes
+                // next is the pipeline's to say.
+                Turn::Ended(TurnStatus::Ok | TurnStatus::Aborted) if pipeline_id.is_some() => return hand_over(pipeline_id.as_deref().unwrap_or_default()),
+                // Suspended with its memory in the middle of this turn, the
+                // workspace woke to an agent without a connection. That is no
+                // failure of the ticket's: the pipeline takes the turn up
+                // again, as it does after a restart, or says why it cannot.
+                Turn::Ended(TurnStatus::Error) | Turn::Exited if pipeline_id.is_some() && self.pipelines.slept_since(sent_at) => return hand_over(pipeline_id.as_deref().unwrap_or_default()),
                 Turn::Ended(TurnStatus::Ok) => {
                     return over(false, Report { outcome: "completed".into(), ..started });
                 }
@@ -559,8 +696,109 @@ impl Runner {
         }
     }
 
+    /// Start a ticket once its repository is there, or the report to end the run with.
+    fn start_ticket(&self, run: &Run, job: &Job<'_>, deadline: Instant) -> Result<StartedTicket, Box<Report>> {
+        let mut missing_since = Instant::now();
+        let place = loop {
+            let why = match self.agent.checkout(job) {
+                Ok(place) => break place,
+                Err(Unready::BeingSetUp) => {
+                    missing_since = Instant::now();
+                    "the workspace was still being set up".to_string()
+                }
+                Err(Unready::Missing(why)) => why,
+            };
+            if missing_since.elapsed() >= self.timing.checkout_grace || Instant::now() >= deadline {
+                log::warn!("scheduled run {}: no checkout for its ticket: {why}", run.run_id);
+                return Err(Box::new(failed(&run.run_id, PROJECT_UNAVAILABLE, None)));
+            }
+            std::thread::sleep(self.timing.tick);
+        };
+        self.agent.start_ticket(run, job, &place).map_err(|error| {
+            self.give_up(self.pipelines.of_run(&run.run_id).as_deref());
+            Box::new(match error {
+                StartError::NotStarted(error) => {
+                    log::warn!("scheduled run {}: start its ticket: {error:#}", run.run_id);
+                    failed(&run.run_id, AGENT_START_FAILED, None)
+                }
+                StartError::SendFailed { session_id, tab_id, error } => {
+                    log::warn!("scheduled run {}: send its ticket: {error:#}", run.run_id);
+                    self.agent.stop(&session_id, &tab_id);
+                    failed(&run.run_id, AGENT_START_FAILED, Some((session_id, tab_id)))
+                }
+            })
+        })
+    }
+
+    /// End the turn of a ticket's author once it needs a person and nobody
+    /// has come for as long as anybody is given. Returns whether it was ended.
+    fn ended_unanswered(&self, pipeline_id: &str, tab_id: &str, waiting: &mut Option<(String, Instant)>) -> bool {
+        let pipeline = if (self.approver)() { None } else { self.pipelines.get(pipeline_id).ok().flatten() };
+        let asked = pipeline.map(|pipeline| self.pipelines.asked(&pipeline)).unwrap_or_default().into_iter().find(|asked| asked.tab_id == tab_id);
+        let Some(asked) = asked else {
+            *waiting = None;
+            return false;
+        };
+        let since = match waiting {
+            Some((request, since)) if *request == asked.request_id => *since,
+            _ => waiting.insert((asked.request_id.clone(), Instant::now())).1,
+        };
+        if !asked.at_once && since.elapsed() < self.timing.approval_grace {
+            return false;
+        }
+        self.pipelines.unanswered(&asked);
+        true
+    }
+
+    /// The run ends without its pipeline, if it has one: once the server lets
+    /// go of the ticket, somebody else may start on it.
+    fn give_up(&self, pipeline_id: Option<&str>) {
+        if let Some(id) = pipeline_id {
+            self.pipelines.end(id, "The automation's run has ended, so nothing further happens here.");
+        }
+    }
+
+    /// On record before the server is told, so that a restart in between
+    /// still knows whom to report on.
+    fn begin_ticket(&self, report: &Report) {
+        if let Some(id) = &report.pipeline_id {
+            if let Err(error) = self.tickets.begin(&report.run_id, id) {
+                log::error!("record the ticket's run: {error:#}");
+            }
+        }
+    }
+
+    /// The server has answered a run's last report.
+    fn reported(&self, report: &Report, outcome: &Reported) {
+        if report.outcome == HANDED_OVER {
+            match outcome {
+                Reported::Accepted => {
+                    if let Err(error) = self.tickets.handed_over(&report.run_id) {
+                        // Told again by the next pass, which the server takes once more.
+                        return log::error!("record that the ticket was handed over: {error:#}");
+                    }
+                }
+                Reported::Settled(state) => {
+                    log::info!("scheduled run {}: {state} on the server before its ticket was handed over", report.run_id);
+                    self.give_up(report.pipeline_id.as_deref());
+                    self.tickets.clear();
+                }
+                Reported::NotOffered => return,
+            }
+        }
+        self.store.clear();
+    }
+
     /// Why `run` is not started, as the category the server is told.
     fn refusal(&self, run: &Run) -> Option<&'static str> {
+        match run.job() {
+            Err(category) => return Some(category),
+            // One ticket at a time: this workspace has one branch to work on.
+            Ok(Some(_)) if self.tickets.get().is_some() => return Some(RUNTIME_ERROR),
+            // It would stop at its first command with nobody there, or change nothing.
+            Ok(Some(_)) if run.mode.as_deref().is_some_and(|mode| mode == "plan" || ticket::asks_about_everything(mode)) => return Some(RUNTIME_ERROR),
+            Ok(_) => {}
+        }
         if !valid_agent(&run.agent) || run.prompt.trim().is_empty() || run.prompt.len() > MAX_PROMPT_BYTES || run.prompt.contains('\0') {
             return Some(RUNTIME_ERROR);
         }
@@ -621,7 +859,7 @@ impl Runner {
                 }
                 Ok(outcome) => {
                     log::info!("scheduled run {}: {} {}: {outcome:?}", report.run_id, report.outcome, report.category.as_deref().unwrap_or(""));
-                    return self.store.clear();
+                    return self.reported(&report, &outcome);
                 }
                 Err(error) => {
                     log::warn!("scheduled run {}: report {}: {error}", report.run_id, report.outcome);
@@ -636,7 +874,11 @@ impl Runner {
 
 fn failed(run_id: &str, category: &str, ids: Option<(String, String)>) -> Report {
     let (session_id, tab_id) = ids.unzip();
-    Report { run_id: run_id.into(), outcome: "failed".into(), category: Some(category.into()), session_id, tab_id }
+    Report { run_id: run_id.into(), outcome: "failed".into(), category: Some(category.into()), session_id, tab_id, pipeline_id: None }
+}
+
+fn handed_over(run_id: &str, session_id: String, tab_id: String, pipeline_id: String) -> Report {
+    Report { run_id: run_id.into(), outcome: HANDED_OVER.into(), category: None, session_id: Some(session_id), tab_id: Some(tab_id), pipeline_id: Some(pipeline_id) }
 }
 
 /// A number in `0..1` for spreading waits.
@@ -676,6 +918,8 @@ pub struct ManagerAgent {
     root: String,
     agents: std::sync::Weak<super::CloudAgents>,
     watched: Watched,
+    /// The pipelines of this workspace, which a ticket needs.
+    host: Option<Arc<crate::issue_pipeline::host::LocalHost>>,
 }
 
 impl ManagerAgent {
@@ -716,7 +960,12 @@ impl ManagerAgent {
                 }
             }),
         );
-        Self { manager, sink, root, agents, watched }
+        Self { manager, sink, root, agents, watched, host: None }
+    }
+
+    pub fn with_pipelines(mut self, host: Arc<crate::issue_pipeline::host::LocalHost>) -> Self {
+        self.host = Some(host);
+        self
     }
 }
 
@@ -760,6 +1009,63 @@ impl Agent for ManagerAgent {
             agents.changed(Some(&tab.id), true);
         }
         Ok((entry.id, tab.id))
+    }
+
+    fn checkout(&self, job: &Job<'_>) -> Result<PathBuf, Unready> {
+        // One of them is the run's own hold.
+        if crate::cloud_activity::launches() > 1 {
+            return Err(Unready::BeingSetUp);
+        }
+        ticket::checkout(Path::new(&self.root), job).map_err(|error| Unready::Missing(format!("{error:#}")))
+    }
+
+    /// As a computer's automation starts a ticket (`automations::start_run`):
+    /// the session has the issue, the pipeline is there before the author
+    /// hears of it, and the prompt ends with how the work is handed over.
+    fn start_ticket(&self, run: &Run, job: &Job<'_>, place: &Path) -> Result<StartedTicket, StartError> {
+        let not_started = |error: anyhow::Error| StartError::NotStarted(error);
+        let host = self.host.as_deref().ok_or_else(|| not_started(anyhow!("this runtime has no pipelines")))?;
+        let prompt = job.prompt(&run.prompt, place);
+        // The ticket's text went through this already. Nothing is sent on trust.
+        if let Err(refusal) = super::slash::check(&prompt, &run.agent, Some(place)) {
+            return Err(not_started(anyhow!("the prompt would do something by itself ({})", refusal.category())));
+        }
+        let entry = crate::session_ops::create_session_blocking(
+            &*self.sink,
+            crate::session_ops::NewSession {
+                parent: None,
+                section_id: None,
+                project_path: self.root.clone(),
+                title: Some(job.title()),
+                use_worktree: false,
+                on_main: true,
+                checkout_branch: None,
+                checkout_pr: None,
+                base_ref: None,
+                worktree_name: None,
+                issue: Some(job.ticket.reference(place)),
+                automation: None,
+                cwd: (place != Path::new(&self.root)).then(|| place.to_string_lossy().into_owned()),
+                tab: Some(new_tab(run)),
+                orchestrate: false,
+            },
+        )
+        .map_err(|error| not_started(anyhow!("{error}")))?;
+        let tab = entry.tabs.first().cloned().ok_or_else(|| not_started(anyhow!("the new session has no tab")))?;
+        crate::store::environment::prepare_unattended(&entry.cwd, None).map_err(not_started)?;
+        let pipeline = crate::issue_pipeline::engine::start_ticket(host, &entry.id, &tab.id, job.ticket_run(&run.run_id), job.autopilot.max_review_rounds, &job.ticket.text(place)).map_err(not_started)?;
+        *self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((tab.id.clone(), None));
+        if let Err(error) = self.manager.send(&entry.id, &tab.id, prompt, Vec::new()) {
+            return Err(StartError::SendFailed { session_id: entry.id, tab_id: tab.id, error });
+        }
+        if let Err(error) = crate::issue_pipeline::engine::ticket_begun(host, &pipeline.id) {
+            // It then waits for a person after a restart, instead of going on by itself.
+            log::warn!("record that the ticket reached its author: {error:#}");
+        }
+        if let Some(agents) = self.agents.upgrade() {
+            agents.changed(Some(&tab.id), true);
+        }
+        Ok(StartedTicket { session_id: entry.id, tab_id: tab.id, pipeline_id: pipeline.id })
     }
 
     fn send_into(&self, run: &Run, session_id: &str, tab_id: &str) -> Result<bool, TargetError> {

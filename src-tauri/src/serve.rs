@@ -598,8 +598,10 @@ fn report_activity(runtime: &Runtime, cloud: Arc<crate::cloud_bootstrap::Bootstr
             Err(error) => {
                 let described = crate::cloud_bootstrap::describe(&error);
                 log::debug!("report the next bot wake: {described}");
-                // An API from before terminalx-saas PRO-482 has no such endpoint.
-                if described.ends_with("HTTP 404") { Sent::Unserved } else { Sent::Failed }
+                // An API from before terminalx-saas PRO-482 has no such
+                // endpoint, and one that knows this workspace was made for a
+                // ticket refuses.
+                crate::cloud_wake::failure(&described)
             }
         }
     });
@@ -1097,9 +1099,7 @@ fn start_cloud_agents(
     let api = api.map(|(http, identity)| (http as Arc<dyn crate::cloud_agents::api::MailboxApi>, identity));
     let agents = open_agents(ops, runtime.sink.clone(), &runtime.interrupted, data_dir, api, generation)?;
     // A machine's pipelines already run as its own (`runs_local_work`).
-    if root.is_some() {
-        start_issue_pipelines(runtime, &agents);
-    }
+    let pipelines = root.is_some().then(|| start_issue_pipelines(runtime, &agents, http.clone().map(crate::cloud_agents::ticket::merge_server)));
     if let Some((cloud, _)) = cloud {
         watch_access(agents.clone(), cloud.clone());
         // A login brought or taken away changes what the tabs say (PRO-110).
@@ -1111,9 +1111,9 @@ fn start_cloud_agents(
         });
     }
     // Launch intents and scheduled runs are a cloud workspace's.
-    if let (Some(http), Some(root)) = (http, root) {
+    if let (Some(http), Some(root), Some(pipelines)) = (http, root, pipelines) {
         start_launch(runtime, root, data_dir, http.clone(), &agents);
-        start_scheduled_runs(runtime, root, data_dir, http, &agents);
+        start_scheduled_runs(runtime, root, data_dir, http, &agents, pipelines);
     }
     Ok(agents)
 }
@@ -1152,7 +1152,9 @@ fn machine_agents(runtime: &Runtime, data_dir: &std::path::Path) -> crate::machi
 /// (#433) here in the workspace, with or without a desktop attached
 /// (`issue_pipeline::runtime`). A session the pipeline opens is announced to
 /// the agent tabs, so desktops list it like any other.
-fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::CloudAgents>) {
+///
+/// `server` is asked to merge what a ticket's pipeline has verified.
+fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::CloudAgents>, server: Option<crate::issue_pipeline::host::AskToMerge>) -> Arc<crate::issue_pipeline::host::LocalHost> {
     use crate::issue_pipeline::host::{LocalHost, TabAdded};
     let weak = Arc::downgrade(agents);
     let tab_added: TabAdded = Arc::new(move |tab_id| {
@@ -1160,9 +1162,24 @@ fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::Cl
             agents.changed(Some(tab_id), true);
         }
     });
-    let host = Arc::new(LocalHost::cloud_workspace(runtime.sink.clone(), runtime.manager.clone(), tab_added));
+    let host = LocalHost::cloud_workspace(runtime.sink.clone(), runtime.manager.clone(), tab_added);
+    let host = Arc::new(match server {
+        Some(server) => host.with_merge_server(server),
+        None => host,
+    });
     runtime.pipelines.attach(host.clone());
-    crate::issue_pipeline::runtime::start(host, runtime.interrupted.clone());
+    let (stopping, woke) = (Arc::downgrade(agents), Arc::downgrade(agents));
+    let sleeper = crate::issue_pipeline::runtime::Sleeper {
+        stopping: Arc::new(move || stopping.upgrade().is_some_and(|agents| agents.quiesced())),
+        // The stop this runtime was held still for has come and gone.
+        woke: Arc::new(move || {
+            if let Some(agents) = woke.upgrade() {
+                agents.resume_work();
+            }
+        }),
+    };
+    crate::issue_pipeline::runtime::start(host.clone(), runtime.interrupted.clone(), sleeper);
+    host
 }
 
 /// Consume the workspace's launch intent (PRO-21): its repositories, work
@@ -1194,20 +1211,34 @@ fn start_launch(
 
 /// Take the scheduled runs this workspace is woken for (PRO-37): one agent
 /// turn each, reported, and ended at the schedule's limit
-/// (`cloud_agents::scheduled`).
+/// (`cloud_agents::scheduled`). One that carries a ticket goes on in its
+/// pipeline, and is reported on until that ends (`cloud_agents::ticket`).
 fn start_scheduled_runs(
     runtime: &Runtime,
     root: &str,
     data_dir: &std::path::Path,
     api: Arc<crate::cloud_agents::api::HttpMailboxApi>,
     agents: &Arc<crate::cloud_agents::CloudAgents>,
+    host: Arc<crate::issue_pipeline::host::LocalHost>,
 ) {
     use crate::cloud_agents::scheduled::{ManagerAgent, Runner, Store, Timing};
+    use crate::cloud_agents::ticket::{EnginePipelines, Keeper, KeeperTiming, TicketStore};
     let quiesced = Arc::downgrade(agents);
+    let state = crate::cloud_agents::CloudAgents::state_dir(data_dir);
+    let tickets = Arc::new(TicketStore::open(&state));
+    let pipelines = Arc::new(EnginePipelines { host: host.clone(), manager: runtime.manager.clone() });
+    let keeper = Keeper {
+        api: api.clone(),
+        pipelines: pipelines.clone(),
+        store: tickets.clone(),
+        approver: Arc::new(crate::cloud_activity::approver_attached),
+        timing: KeeperTiming::default(),
+    };
+    let _ = std::thread::Builder::new().name("cloud-ticket".into()).spawn(move || keeper.run());
     let runner = Runner {
         api,
-        agent: Arc::new(ManagerAgent::new(runtime.manager.clone(), runtime.sink.clone(), root.to_string(), Arc::downgrade(agents))),
-        store: Store::open(&crate::cloud_agents::CloudAgents::state_dir(data_dir)),
+        agent: Arc::new(ManagerAgent::new(runtime.manager.clone(), runtime.sink.clone(), root.to_string(), Arc::downgrade(agents)).with_pipelines(host)),
+        store: Store::open(&state),
         root: std::path::PathBuf::from(root),
         timing: Timing::default(),
         // No run is taken while the workspace's launch is still cloning its
@@ -1215,6 +1246,8 @@ fn start_scheduled_runs(
         paused: Arc::new(move || crate::cloud_activity::launches() > 0 || quiesced.upgrade().is_none_or(|agents| agents.quiesced())),
         hold: Arc::new(crate::cloud_agents::scheduled::working),
         approver: Arc::new(crate::cloud_activity::approver_attached),
+        pipelines,
+        tickets,
     };
     let _ = std::thread::Builder::new().name("cloud-scheduled-runs".into()).spawn(move || runner.run());
 }

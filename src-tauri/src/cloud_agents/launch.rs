@@ -1003,10 +1003,18 @@ const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "bui
 
 /// A Git repository at `root` or up to two levels below it.
 fn contains_repository(root: &Path) -> bool {
+    !repositories_in(root).is_empty()
+}
+
+/// The Git repositories at `root` or up to two levels below it; none is
+/// looked for inside another.
+pub(super) fn repositories_in(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     let mut frontier = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = frontier.pop() {
         if dir.join(".git").exists() {
-            return true;
+            found.push(dir);
+            continue;
         }
         if depth >= 2 {
             continue;
@@ -1022,7 +1030,8 @@ fn contains_repository(root: &Path) -> bool {
             }
         }
     }
-    false
+    found.sort();
+    found
 }
 
 /// Make a folder with no repository a Git repository on `branch`, with an
