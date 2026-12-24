@@ -92,6 +92,8 @@ const CONTRACT_HEADERS = {
   "X-TerminalX-Cloud-Workspace-Contract": "providers-v1",
   "X-TerminalX-Cloud-Workspace-Providers": SUPPORTED_PROVIDERS,
   "X-TerminalX-Cloud-Workspace-Lifecycle": "archive-v1",
+  // This app can read automations that tickets start; the server leaves them out for one that cannot.
+  "X-TerminalX-Cloud-Ticket-Runs": "v1",
 } as const;
 
 /**
@@ -821,13 +823,15 @@ const orgScheduleTimingSchema = z.object({
 });
 export type CloudOrgScheduleTiming = z.infer<typeof orgScheduleTimingSchema>;
 
+// Read as any name: one a newer server added must not make the whole list unreadable.
 const orgScheduleGithubFilterSchema = z.object({
-  field: z.enum(["label", "author", "baseBranch"]),
-  operator: z.enum(["is", "is-not"]),
+  field: z.string().min(1),
+  operator: z.string().min(1),
   value: z.string().min(1),
 });
 export type CloudOrgScheduleGithubFilter = z.infer<typeof orgScheduleGithubFilterSchema>;
 
+/** The events this app can set. A saved automation may have another one (`TICKET_EVENT`, or a newer server's). */
 export const ORG_SCHEDULE_GITHUB_EVENTS = [
   "opened",
   "pushed",
@@ -843,7 +847,7 @@ export type CloudOrgScheduleGithubEvent = (typeof ORG_SCHEDULE_GITHUB_EVENTS)[nu
 
 const orgScheduleGithubTriggerSchema = z.object({
   repositoryId: z.string().min(1),
-  event: z.enum(ORG_SCHEDULE_GITHUB_EVENTS),
+  event: z.string().min(1),
   filters: z.array(orgScheduleGithubFilterSchema).default([]),
   allowForkPullRequests: z.boolean().default(false),
 });
@@ -891,6 +895,17 @@ const orgScheduleRunSchema = z.object({
   tabId: z.string().nullish(),
   startedAt: millis.nullish(),
   finishedAt: millis.nullish(),
+  // Of a run a ticket started. Kept as they came and read by `ticketRun` (@terminalx/portable/ticketRuns),
+  // which takes what it knows, so a value of another shape never costs the rest of the answer.
+  issue: z.unknown().optional(),
+  phase: z.unknown().optional(),
+  waitReason: z.unknown().optional(),
+  needs: z.unknown().optional(),
+  note: z.unknown().optional(),
+  pr: z.unknown().optional(),
+  awake: z.unknown().optional(),
+  awakeSeconds: z.unknown().optional(),
+  costMicros: z.unknown().optional(),
 });
 export type CloudOrgScheduleRun = z.infer<typeof orgScheduleRunSchema>;
 
@@ -923,11 +938,36 @@ const orgScheduleSchema = z.object({
   lastRunAt: millis.nullish(),
   estimate: orgScheduleEstimateSchema.nullish(),
   lastRun: orgScheduleRunSchema.nullish(),
+  // Of an automation that tickets start, as they came (see the run above).
+  autopilot: z.unknown().optional(),
+  ticketLimits: z.unknown().optional(),
+  tickets: z.unknown().optional(),
+  spend: z.unknown().optional(),
+  pausedDetail: z.unknown().optional(),
 });
-export type CloudOrgSchedule = z.infer<typeof orgScheduleSchema>;
+export type CloudOrgSchedule = z.infer<typeof orgScheduleSchema> & {
+  /** Parts of it could not be read: it is listed, can be paused and deleted, and is edited elsewhere. */
+  partlyRead?: true;
+};
+
+/**
+ * One row of the list. A newer server may describe an automation in a way
+ * this app cannot read; it is then listed without what could not be read,
+ * since hiding it would hide something that may be spending money, and
+ * refusing the answer would hide all the others with it.
+ */
+const orgScheduleRowSchema = z.unknown().transform((row, context): CloudOrgSchedule => {
+  const whole = orgScheduleSchema.safeParse(row);
+  if (whole.success) return whole.data;
+  const { id, workspaceId, name, agent, state, pausedReason } = (row ?? {}) as Record<string, unknown>;
+  const outline = orgScheduleSchema.safeParse({ id, workspaceId, name, agent, state, ...(typeof pausedReason === "string" ? { pausedReason } : {}) });
+  if (outline.success) return { ...outline.data, partlyRead: true };
+  context.addIssue({ code: "custom", message: "Cloud schedule without an identity" });
+  return z.NEVER;
+});
 
 const orgSchedulesListSchema = z.object({
-  schedules: z.array(orgScheduleSchema),
+  schedules: z.array(orgScheduleRowSchema),
 });
 
 const orgScheduleAnswerSchema = z.object({
@@ -952,6 +992,10 @@ export interface CloudOrgScheduleEditRead {
   schedule: CloudOrgSchedule;
   prompt: string;
 }
+
+const orgScheduleRunAnswerSchema = z.object({
+  run: orgScheduleRunSchema,
+});
 
 const orgScheduleRunNowSchema = z.object({
   run: orgScheduleRunSchema,
@@ -1899,6 +1943,16 @@ export class CloudApi {
     const answer = read(orgScheduleDetailSchema, await this.request("GET", `${base(orgId)}/cloud-schedules/${id(cleanId)}`));
     if (answer.schedule.id !== cleanId) throw invalidResponse();
     return answer.runs;
+  }
+
+  /** Stop one ticket's run: its machine is put to sleep and the ticket is free to be taken again. */
+  async stopOrgScheduleRun(orgId: string, scheduleId: string, runId: string): Promise<CloudOrgScheduleRun> {
+    const cleanId = scheduleId.trim();
+    const cleanRun = runId.trim();
+    if (!cleanId || !cleanRun) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const answer = read(orgScheduleRunAnswerSchema, await this.request("POST", `${base(orgId)}/cloud-schedules/${id(cleanId)}/runs/${id(cleanRun)}/stop`, {}));
+    if (answer.run.id !== cleanRun) throw invalidResponse();
+    return answer.run;
   }
 
   private async request(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}, secrets: readonly string[] = []): Promise<unknown> {

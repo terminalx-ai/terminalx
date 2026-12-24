@@ -7,6 +7,8 @@
  */
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { plainWords, TICKET_EVENT } from "@terminalx/portable/ticketRuns";
+import { CloudApiError, ORG_SCHEDULE_GITHUB_EVENTS } from "../cloud/api";
 import type {
   CloudApi,
   CloudOrgSchedule,
@@ -174,13 +176,46 @@ export function normalizeLocalAutomation(auto: SanitizedAutomation): UnifiedAuto
   };
 }
 
+/** Tickets start this automation: many runs at once, each with a machine of its own. */
+export function startedByTickets(schedule: Pick<CloudOrgSchedule, "githubTrigger"> | null | undefined): boolean {
+  return schedule?.githubTrigger?.event === TICKET_EVENT;
+}
+
+/** An event this app has a name for; any other is a newer server's. */
+export function knownGithubEvent(event: string): boolean {
+  return (ORG_SCHEDULE_GITHUB_EVENTS as readonly string[]).includes(event);
+}
+
+/**
+ * Whether this app's form can hold all there is to an automation. One it
+ * would save with something missing is edited on a computer.
+ */
+export function editableHere(schedule: CloudOrgSchedule): boolean {
+  return !schedule.partlyRead && (!schedule.githubTrigger || knownGithubEvent(schedule.githubTrigger.event));
+}
+
+/** What to say when a ticket could not be stopped: the server's reason, or that it was not reached. */
+export function stopFailureText(cause: unknown): string {
+  if (!(cause instanceof CloudApiError)) return errorMessage(cause);
+  if (cause.refusal === "unreachable") return "The server could not be reached. The ticket may still be at work.";
+  if (cause.code === "cloud_ticket_run_over") return "This run is already over.";
+  if (cause.code === "organization_admin_required") return "Only an owner or admin of the organization can stop a ticket.";
+  return `The server refused this (${cause.code}).`;
+}
+
 /** Normalizes a Cloud REST `CloudOrgSchedule` into the unified model. */
 export function normalizeOrgSchedule(schedule: CloudOrgSchedule, orgId: string): UnifiedAutomation {
   let triggerKind: AutomationTriggerKind = "schedule";
   let triggerLabel = "Scheduled";
-  if (schedule.githubTrigger) {
+  if (schedule.partlyRead) {
+    triggerLabel = "Set up in a newer version";
+  } else if (startedByTickets(schedule)) {
     triggerKind = "github";
-    triggerLabel = `GitHub (${schedule.githubTrigger.event})`;
+    triggerLabel = "A ticket is ready";
+  } else if (schedule.githubTrigger) {
+    const { event } = schedule.githubTrigger;
+    triggerKind = "github";
+    triggerLabel = `GitHub (${knownGithubEvent(event) ? event : plainWords(event)})`;
   } else if (schedule.webhookTrigger) {
     triggerKind = "webhook";
     triggerLabel = "Webhook";
@@ -321,6 +356,8 @@ export interface UseAutomationsResult {
     idempotencyKey?: string,
   ) => Promise<RpcMutationResult<UnifiedAutomationRun>>;
   deleteAutomation: (item: UnifiedAutomation) => Promise<RpcMutationResult<{ id: string; deleted: true }>>;
+  /** Stop one ticket's run of an organization's automation. */
+  stopTicketRun: (item: UnifiedAutomation, runId: string) => Promise<RpcMutationResult<UnifiedAutomationRun>>;
   createLocalAutomation: (input: PhoneAutomationInput) => Promise<RpcMutationResult<UnifiedAutomation>>;
   updateLocalAutomation: (id: string, input: PhoneAutomationInput) => Promise<RpcMutationResult<UnifiedAutomation>>;
   createOrgAutomation: (input: CloudOrgScheduleCreateInput) => Promise<RpcMutationResult<UnifiedAutomation>>;
@@ -546,6 +583,24 @@ export function useAutomations(options: UseAutomationsOptions): UseAutomationsRe
     [hostApi, localSupported, canDriveLocal, cloudApi, orgId, orgSupported],
   );
 
+  const stopTicketRun = useCallback(
+    async (item: UnifiedAutomation, runId: string): Promise<RpcMutationResult<UnifiedAutomationRun>> => {
+      const targetOrgId = item.orgId ?? orgId;
+      if (item.source !== "organization" || !cloudApi || !targetOrgId || !orgSupported) {
+        return { ok: false, message: ORG_AUTOMATIONS_UNAVAILABLE_MESSAGE, code: "unsupported" };
+      }
+      setMutating(true);
+      try {
+        return { ok: true, value: normalizeOrgScheduleRun(item.id, await cloudApi.stopOrgScheduleRun(targetOrgId, item.id, runId)) };
+      } catch (cause) {
+        return { ok: false, message: stopFailureText(cause) };
+      } finally {
+        setMutating(false);
+      }
+    },
+    [cloudApi, orgId, orgSupported],
+  );
+
   const deleteAutomation = useCallback(
     async (item: UnifiedAutomation): Promise<RpcMutationResult<{ id: string; deleted: true }>> => {
       if (item.source === "local") {
@@ -756,6 +811,7 @@ export function useAutomations(options: UseAutomationsOptions): UseAutomationsRe
     toggleAutomation,
     runAutomationNow,
     deleteAutomation,
+    stopTicketRun,
     createLocalAutomation,
     updateLocalAutomation,
     createOrgAutomation,

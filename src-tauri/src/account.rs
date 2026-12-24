@@ -157,6 +157,9 @@ pub struct AccountStatus {
     /// The account service implements shared issue work status.
     work_claims: bool,
     phase2_readiness: BTreeMap<String, Vec<&'static str>>,
+    /// The agents that can finish a ticket with nobody there, by
+    /// organization. The server's list, so another agent needs no new app.
+    ticket_agents: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -493,6 +496,8 @@ pub(crate) const PHASE2_RESTART_DETAILS: &str = "cloud.workspaces.restart-detail
 pub(crate) const PHASE2_FRESH_WORKSPACE: &str = "cloud.automations.fresh-workspace.v1";
 pub(crate) const PHASE2_GITHUB_TRIGGER: &str = "cloud.automations.github-trigger.v1";
 pub(crate) const PHASE2_WEBHOOK_TRIGGER: &str = "cloud.automations.webhook-trigger.v1";
+/// A ticket starts a cloud workspace of its own, with Autopilot on.
+pub(crate) const PHASE2_TICKET_RUNS: &str = "cloud.automations.tickets.v1";
 pub(crate) const PHASE2_WORKSPACE_GROUPS: &str = "cloud.workspace-groups.v1";
 pub(crate) const PHASE2_AFFECTED_WORKSPACES: &str = "cloud.agent-logins.affected-workspaces.v1";
 pub(crate) const PHASE2_GENERAL_ACCESS: &str = "cloud.workspaces.general-access.v1";
@@ -520,7 +525,7 @@ pub(crate) const PHASE2_ORGANIZATION_ROUTES: &str = "cloud.agent-routes.organiza
 pub(crate) const PHASE2_INVITES_WELCOME: &str = "organization.invites-welcome.v1";
 /// PRO-241: the sidebar's announcement card.
 pub(crate) const PHASE2_ANNOUNCEMENTS: &str = "desktop.announcements.v1";
-const PHASE2_FEATURES: [&str; 34] = [
+const PHASE2_FEATURES: [&str; 35] = [
     PHASE2_AGENT_LOGIN_BEDROCK,
     PHASE2_AGENT_USAGE_LIMIT_CARD,
     PHASE2_ORGANIZATION_ROUTES,
@@ -535,7 +540,7 @@ const PHASE2_FEATURES: [&str; 34] = [
     PHASE2_NUDGES,
     PHASE2_WORKSPACE_SSH,
     PHASE2_EVENTS, PHASE2_PRESENCE, PHASE2_FOLLOW_REASSIGN, PHASE2_MENTIONS, PHASE2_RESTART_DETAILS,
-    PHASE2_FRESH_WORKSPACE, PHASE2_GITHUB_TRIGGER, PHASE2_WEBHOOK_TRIGGER,
+    PHASE2_FRESH_WORKSPACE, PHASE2_GITHUB_TRIGGER, PHASE2_WEBHOOK_TRIGGER, PHASE2_TICKET_RUNS,
     "cloud.environment-info.v1",
     "cloud.workspaces.start-progress.v1",
     "cloud.workspaces.start-recovery.v1",
@@ -555,6 +560,20 @@ fn phase2_organizations(session: &DesktopSession) -> Option<&serde_json::Map<Str
     let readiness = &session.capabilities.phase2_readiness;
     if readiness.get("version")?.as_u64()? != 1 { return None; }
     readiness.get("organizations")?.as_object()
+}
+
+/// The agents listed beside a server's ticket runs; none where it has no
+/// ticket runs or names no agent.
+fn ticket_agents(session: &DesktopSession, org: &str) -> Vec<String> {
+    if !phase2_enabled(session, PHASE2_TICKET_RUNS, Some(org)) { return Vec::new(); }
+    phase2_organizations(session)
+        .and_then(|organizations| organizations.get(org)?.get("ticketAgents")?.as_array())
+        .map(|agents| {
+            agents.iter().filter_map(serde_json::Value::as_str)
+                .filter(|agent| (1..=32).contains(&agent.len()) && agent.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+                .take(16).map(str::to_owned).collect()
+        })
+        .unwrap_or_default()
 }
 
 fn phase2_enabled(session: &DesktopSession, feature: &str, org: Option<&str>) -> bool {
@@ -2672,6 +2691,12 @@ fn snapshot(inner: &Inner) -> AccountStatus {
                 (!features.is_empty()).then(|| (org.org_id.clone(), features))
             }).collect())
         }).unwrap_or_default(),
+        ticket_agents: inner.session.as_ref().map(|session| {
+            session.organizations.iter()
+                .map(|org| (org.org_id.clone(), ticket_agents(session, &org.org_id)))
+                .filter(|(_, agents)| !agents.is_empty())
+                .collect()
+        }).unwrap_or_default(),
         work_claims: inner.session.as_ref().is_some_and(|session| session.capabilities.flags.get(crate::work_claims::CAPABILITY) == Some(&true)),
     }
 }
@@ -3679,6 +3704,23 @@ mod tests {
         });
         assert!(manager.refresh_roles_with(true, start + ROLES_REFRESH_FLOOR * (PHASE2_FEATURES.len() as u32 * 2 + 1), |_| Ok(answer)));
         assert!(!manager.phase2_ready(PHASE2_EVENTS, None, None));
+    }
+
+    #[test]
+    fn the_agents_for_tickets_are_the_servers_list_and_only_where_ticket_runs_are_on() {
+        let manager = signed_in("org-a");
+        let mut answer = body("owner");
+        let mut other = answer.organizations[0].clone();
+        other.org_id = "org-b".into();
+        answer.organizations.push(other);
+        answer.capabilities.phase2_readiness = json!({"version": 1, "organizations": {
+            "org-a": { (PHASE2_TICKET_RUNS): true, "ticketAgents": ["claude", "agent-2", 7, "Not An Agent", ""] },
+            "org-b": { (PHASE2_TICKET_RUNS): false, "ticketAgents": ["claude"] }
+        }});
+        assert!(manager.refresh_roles_with(true, Instant::now(), |_| Ok(answer)));
+        let status = serde_json::to_value(manager.snapshot()).unwrap();
+        assert_eq!(status["ticketAgents"], json!({"org-a": ["claude", "agent-2"]}));
+        assert_eq!(status["phase2Readiness"]["org-a"], json!([PHASE2_TICKET_RUNS]));
     }
 
     #[test]

@@ -2305,6 +2305,29 @@ pub async fn cloud_schedules_pause_all(
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedules_pause_all(org_id.as_deref()))
 }
 
+/// Stop one ticket's run of a cloud automation.
+#[tauri::command]
+pub async fn cloud_schedule_run_stop(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_stop(&org_id, &schedule_id, &run_id))
+}
+
+/// Start a queued ticket's run now. It starts billed compute, which the person confirmed.
+#[tauri::command]
+pub async fn cloud_schedule_run_start_now(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    confirm_provider_spend: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_start_now(&org_id, &schedule_id, &run_id, confirm_provider_spend))
+}
+
 /// Switch who may see a cloud workspace: `organization` so it can be shared,
 /// `private` to hide it again (the server revokes every share with it).
 #[tauri::command]

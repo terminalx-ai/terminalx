@@ -198,3 +198,19 @@ describe("no limit unless one is set (PRO-371)", () => {
     expect(messages({ maxWorkspaces: "many" }, older)).toEqual([refusal]);
   });
 });
+
+it("reads the spending caps of ticket automations, and leaves them out for a server without them", () => {
+  const base = { policy: { version: 1, maxWorkspaces: 2 }, counts: { workspaces: 0, running: 0 }, canEdit: true };
+  const older = normalizePolicyView(base);
+  expect("maxDailyAutomationSpendMicros" in older.policy || "maxMonthlyAutomationSpendMicros" in older.policy).toBe(false);
+  expect(older.automationSpend).toBeNull();
+  const newer = normalizePolicyView({
+    ...base,
+    policy: { ...base.policy, maxDailyAutomationSpendMicros: 25_000_000, maxMonthlyAutomationSpendMicros: null },
+    automationSpend: { currency: "EUR", last24hMicros: 4_100_000, monthMicros: 32_000_000 },
+  });
+  expect(newer.policy).toMatchObject({ maxDailyAutomationSpendMicros: 25_000_000, maxMonthlyAutomationSpendMicros: null });
+  expect(newer.automationSpend).toEqual({ currency: "EUR", mixed: false, last24hMicros: 4_100_000, monthMicros: 32_000_000 });
+  // Without a currency a figure cannot be read as money.
+  expect(normalizePolicyView({ ...base, automationSpend: { last24hMicros: 1 } }).automationSpend).toBeNull();
+});

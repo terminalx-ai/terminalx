@@ -652,6 +652,12 @@ export const api = {
     invoke<CloudAutomationDto>("cloud_schedule_patch", { orgId, scheduleId, input, expectedUpdatedAt, confirmProviderSpend: true }),
   cloudAutomationRunNow: (orgId: string, scheduleId: string, idempotencyKey: string, confirmProviderSpend: boolean) =>
     invoke<{ run: CloudScheduleRun; duplicate: boolean }>("cloud_schedule_run_now", { orgId, scheduleId, idempotencyKey, confirmProviderSpend }),
+  /** Stop one ticket's run: its machine is put to sleep and the ticket is free again. */
+  cloudAutomationRunStop: (orgId: string, scheduleId: string, runId: string) =>
+    invoke<CloudScheduleRun>("cloud_schedule_run_stop", { orgId, scheduleId, runId }),
+  /** Start a queued ticket without waiting for a free place. Only after the person confirmed that it starts billed compute. */
+  cloudAutomationRunStartNow: (orgId: string, scheduleId: string, runId: string) =>
+    invoke<CloudScheduleRun>("cloud_schedule_run_start_now", { orgId, scheduleId, runId, confirmProviderSpend: true }),
   cloudScheduleDelete: (scheduleId: string, orgId?: string | null) => invoke<void>("cloud_schedule_delete", { scheduleId, orgId: orgId ?? null }),
   /** Pause every active scheduled task of the organization. */
   cloudSchedulesPauseAll: (orgId?: string | null) => invoke<{ paused: number }>("cloud_schedules_pause_all", { orgId: orgId ?? null }),
@@ -1278,6 +1284,8 @@ export interface AccountStatus {
   /** True only when the account service reports account.work-claims.v1. */
   workClaims?: boolean;
   phase2Readiness?: Record<string, string[]>;
+  /** The agents that can finish a ticket with nobody there, by organization: the server's list. */
+  ticketAgents?: Record<string, string[]>;
 }
 
 /** One organization of the catalog feed: its list, or why it was not listed (the others are unaffected). */
@@ -2020,6 +2028,20 @@ export interface CloudScheduleRun {
   tabId?: string;
   startedAt?: number;
   finishedAt?: number;
+  // Of a run that a ticket started, as the server wrote it: read through `ticketRun` (@terminalx/portable/ticketRuns).
+  issue?: { number: number; title: string; url: string } | null;
+  /** queued | starting | working | waiting-checks | asleep | needs-you | ready | merging | merged | ended, or a newer server's. */
+  phase?: string | null;
+  waitReason?: string | null;
+  needs?: string | null;
+  note?: string | null;
+  pr?: { number: number; url: string } | null;
+  /** Whether its machine is on. `needs-you` and `ready` keep their phase while it sleeps. */
+  awake?: boolean | null;
+  awakeSeconds?: number | null;
+  costMicros?: number | null;
+  /** Events on the ticket that started nothing because this run has it. */
+  skippedEvents?: number | null;
 }
 
 /** A scheduled task. Its prompt is never returned. */
@@ -2086,7 +2108,8 @@ export interface CloudScheduleGithubFilter {
 export interface CloudScheduleGithubTrigger {
   /** Selected organization repository row ID. */
   repositoryId: string;
-  event: "opened" | "pushed" | "merged";
+  /** `issueReady` is a ticket (an open issue); any other name is a newer server's, kept as it is. */
+  event: "opened" | "pushed" | "merged" | "issueReady" | (string & {});
   /** At most five, ANDed by the service. */
   filters: CloudScheduleGithubFilter[];
   /** Defaults false and is persisted. UI label: Allow pull requests from forks. */
@@ -2096,6 +2119,33 @@ export interface CloudScheduleGithubTrigger {
 export interface CloudScheduleWebhookTrigger {
   url: string;
   secretUpdatedAt: number | null;
+}
+
+/**
+ * How Autopilot carries on the tickets of an automation. A newer server may
+ * have keys and values beyond these: they are read past and sent back as they
+ * were, so the object is only ever patched, never built again.
+ */
+export interface CloudAutopilotSettings {
+  merge: "person" | "verified" | (string & {});
+  mergeMethod: "merge" | "squash" | "rebase" | (string & {});
+  maxReviewRounds: number;
+  localCheckCommand?: string;
+  acceptLocalChecks: boolean;
+  protectedPaths: string[];
+  /** Names of GitHub checks that must be there and have succeeded. Empty or absent: at least one check, whichever it is. */
+  requiredChecks?: string[];
+  [key: string]: unknown;
+}
+
+/** What the tickets of an automation may use; patched, never built again, like the settings above. */
+export interface CloudTicketLimits {
+  maxParallel: number;
+  maxRunsPerDay: number;
+  maxAwakeMinutes: number;
+  /** Computer time of the automation in any 24 hours; null: no cap of its own. */
+  maxDailySpendMicros?: number | null;
+  [key: string]: unknown;
 }
 
 /** Raw native response. Event-based automations have no timer. */
@@ -2111,6 +2161,15 @@ export interface CloudAutomationDto extends Omit<CloudSchedule, "schedule" | "ne
   archiveOnPrMerge?: boolean | null;
   nextRunAt?: number | null;
   lastRun?: CloudScheduleRun | null;
+  // Of an automation that tickets start; absent from every other and from a server without ticket runs.
+  autopilot?: CloudAutopilotSettings | null;
+  ticketLimits?: CloudTicketLimits | null;
+  tickets?: { working: number; asleep: number; needsYou: number; queued: number } | null;
+  spend?: { currency: string; mixedCurrency?: boolean; last24hMicros: number; monthMicros: number; dailyCapMicros?: number | null } | null;
+  /** With `merged-outside`: what reached the repository without a decision. Read through `outsideMerge`. */
+  pausedDetail?: { ref?: string; kind?: string; commit?: string; at?: number; by?: string; url?: string } | null;
+  /** Whether GitHub protects the default branch; null: it could not be read. Said of one automation, never in the list. */
+  defaultBranchProtected?: boolean | null;
 }
 
 export interface CloudAutomationMutationDto extends CloudAutomationDto {
@@ -2130,12 +2189,18 @@ export type CloudAutomationTriggerInput =
 
 export type CloudAutomationWorkspaceInput =
   | { workspaceMode?: "existing"; archiveAfterDays?: never; archiveOnPrMerge?: false }
-  | { workspaceMode: "fresh"; archiveAfterDays?: number; archiveOnPrMerge?: boolean };
+  | { workspaceMode: "fresh"; archiveAfterDays?: number | null; archiveOnPrMerge?: boolean };
 
 export type CloudAutomationEstimateInput = Omit<CloudScheduleEstimateInput, "schedule"> &
   CloudAutomationTriggerInput & { workspaceMode?: "existing" | "fresh" };
 export type CloudAutomationCreateInput = Omit<CloudScheduleCreateInput, "schedule"> &
-  CloudAutomationTriggerInput & CloudAutomationWorkspaceInput;
+  CloudAutomationTriggerInput & CloudAutomationWorkspaceInput & {
+    /** Both or neither. Left out of an edit they stay as they are; null, sent when the trigger is no longer a ticket, clears them. */
+    autopilot?: CloudAutopilotSettings | null;
+    ticketLimits?: CloudTicketLimits | null;
+    /** A ticket automation whose VMs are not archived after some days. Read as `archiveAfterDays: null`; left out, it stays as it is. */
+    archiveNever?: true;
+  };
 
 /** Existing timer UI only. No fabricated timer or fresh workspace identity. */
 function projectLegacyCloudSchedule(value: CloudAutomationDto): CloudSchedule | null {
