@@ -1021,6 +1021,8 @@ pub fn run() {
             commands::cloud_schedule_edit,
             commands::cloud_schedule_patch,
             commands::cloud_schedules_pause_all,
+            commands::cloud_schedule_run_stop,
+            commands::cloud_schedule_run_start_now,
             commands::cloud_workspace_set_access,
             commands::phase2_desktop_contracts_available,
             commands::cloud_workspace_follow_put,
