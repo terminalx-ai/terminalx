@@ -39,6 +39,10 @@ impl RuntimeLink for BootstrapLink {
         if self.cloud.is_rejected() {
             return Err(Revoked.into());
         }
+        self.cloud.refresh_expired(&self.api);
+        if self.cloud.is_rejected() {
+            return Err(Revoked.into());
+        }
         let session = self.cloud.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         #[allow(unused_mut)]
         let mut relay = relay_session(&session, crate::cloud_bootstrap::CAPABILITIES);
@@ -72,6 +76,10 @@ impl RuntimeLink for BootstrapLink {
 
     fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
         Some(Arc::clone(&self.cloud.session_notify))
+    }
+
+    fn suspends(&self) -> bool {
+        true
     }
 }
 

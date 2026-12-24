@@ -83,6 +83,9 @@ const FAST_REFRESH_STAGES: &[(Duration, Duration)] = &[
     (Duration::from_secs(15), Duration::from_secs(1)),
 ];
 const REFRESH_THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
+/// How often a waiting refresh loop looks for a VM thaw: a person is waiting
+/// for the workspace they just resumed.
+const WAKE_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const STATE_DIR: &str = "cloud-workspace";
 const HOST_KEY_FILE: &str = "host-key.json";
 const STATE_FILE: &str = "runtime.json";
@@ -358,33 +361,39 @@ pub trait Api {
     }
 }
 
-fn shared_bootstrap_http_agent() -> ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT
-        .get_or_init(|| {
-            crate::data_privacy::http_agent()
-                .timeout(REQUEST_TIMEOUT)
-                .redirects(0)
-                .max_idle_connections_per_host(8)
-                .user_agent(&format!("terminalx-serve/{VERSION}"))
-                .build()
-        })
-        .clone()
+fn bootstrap_http_agent() -> ureq::Agent {
+    crate::data_privacy::http_agent()
+        .timeout(REQUEST_TIMEOUT)
+        .redirects(0)
+        .max_idle_connections_per_host(8)
+        .user_agent(&format!("terminalx-serve/{VERSION}"))
+        .build()
+}
+
+fn shared_bootstrap_http_agent() -> &'static std::sync::RwLock<ureq::Agent> {
+    static AGENT: std::sync::OnceLock<std::sync::RwLock<ureq::Agent>> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| std::sync::RwLock::new(bootstrap_http_agent()))
+}
+
+/// Drop every pooled API connection. The server closed them while the machine
+/// was suspended, and a request sent on one fails, or hangs until
+/// `REQUEST_TIMEOUT`, because a POST is never sent again by the agent.
+fn drop_pooled_connections() {
+    *shared_bootstrap_http_agent().write().unwrap_or_else(|poisoned| poisoned.into_inner()) = bootstrap_http_agent();
 }
 
 pub struct HttpApi {
     origin: String,
-    agent: ureq::Agent,
 }
 
 impl HttpApi {
     pub fn new(origin: &str) -> Self {
-        Self { origin: origin.to_string(), agent: shared_bootstrap_http_agent() }
+        Self { origin: origin.to_string() }
     }
 
     fn post<T: serde::de::DeserializeOwned>(&self, path: &str, bearer: &str, body: serde_json::Value, extra: Option<(&str, &str)>) -> Result<T, CallError> {
-        let mut request = self
-            .agent
+        let agent = shared_bootstrap_http_agent().read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let mut request = agent
             .post(&format!("{}{path}", self.origin))
             .set("authorization", &format!("Bearer {bearer}"))
             .set("content-type", "application/json")
@@ -676,6 +685,21 @@ fn redeem(config: &Config, api: &dyn Api, key: &HostKey, stored: Option<(&str, &
 }
 
 impl Bootstrapped {
+    /// Refresh now when the relay token has expired. The refresh loop renews it
+    /// long before that, so it expires only while the machine is suspended:
+    /// registering with it would be refused, and a resume would wait for the
+    /// loop's next turn. A failure keeps the session as it is.
+    pub fn refresh_expired(&self, api: &dyn Api) {
+        let expires_at = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).relay_token_expires_at;
+        if i64::try_from(expires_at).unwrap_or(i64::MAX) > crate::remote::host::now_ms() {
+            return;
+        }
+        drop_pooled_connections();
+        if let Err(error) = self.refresh(api) {
+            log::warn!("refresh the expired relay token: {}", describe(&error));
+        }
+    }
+
     /// Refresh once, replacing the session on success.
     pub fn refresh(&self, api: &dyn Api) -> Result<(), CallError> {
         const DESKTOP_REFRESH_FAILURE_LIMIT: u8 = 3;
@@ -915,29 +939,19 @@ impl Bootstrapped {
     ) {
         let stopped = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
         let mut started = Instant::now();
-        let mut last_wall = std::time::SystemTime::now();
-        let mut last_mono = started;
+        let mut clocks = WakeClocks::now();
         let mut ramp = RefreshRamp::new(stages, steady, self.current_attachment_ids());
         let mut last_outcome: Option<Result<(), CallError>> = None;
         while !stopped() {
             let interval = ramp.next_interval(started.elapsed(), last_outcome.as_ref());
-            std::thread::sleep(interval);
+            let suspended = clocks.sleep(interval, &stopped);
             if stopped() {
                 break;
             }
-            let now_wall = std::time::SystemTime::now();
-            let now_mono = Instant::now();
-            let wall_delta = now_wall.duration_since(last_wall).unwrap_or_default();
-            let mono_delta = now_mono.saturating_duration_since(last_mono);
-            last_wall = now_wall;
-            last_mono = now_mono;
-            if wall_delta > mono_delta.saturating_add(REFRESH_THAW_JUMP_THRESHOLD) {
-                log::info!(
-                    "cloud workspace refresh: detected clock jump ({}ms wall vs {}ms mono); resetting fast refresh ramp",
-                    wall_delta.as_millis(),
-                    mono_delta.as_millis()
-                );
-                started = now_mono;
+            if let Some(suspended) = suspended {
+                log::info!("cloud workspace refresh: the machine was suspended for {}s; refreshing now", suspended.as_secs());
+                drop_pooled_connections();
+                started = Instant::now();
                 ramp.reset_for_thaw(self.current_attachment_ids());
             }
             let outcome = self.refresh(api);
@@ -965,6 +979,41 @@ impl Bootstrapped {
         });
         if let Err(error) = spawned {
             log::error!("start the cloud workspace refresh loop: {error}");
+        }
+    }
+}
+
+/// Tells a suspended machine from a slow one: the wall clock runs on while a
+/// VM is asleep and the monotonic clock does not.
+struct WakeClocks {
+    wall: std::time::SystemTime,
+    mono: Instant,
+}
+
+impl WakeClocks {
+    fn now() -> Self {
+        Self { wall: std::time::SystemTime::now(), mono: Instant::now() }
+    }
+
+    /// How long the machine was suspended since the last look, if it was.
+    fn suspended(&mut self, now: Self) -> Option<Duration> {
+        let wall = now.wall.duration_since(self.wall).unwrap_or_default();
+        let mono = now.mono.saturating_duration_since(self.mono);
+        *self = now;
+        (wall > mono.saturating_add(REFRESH_THAW_JUMP_THRESHOLD)).then(|| wall - mono)
+    }
+
+    /// Sleep for `interval`, but return as soon as the machine is seen to have
+    /// been suspended, with for how long, or `stopped` says so.
+    fn sleep(&mut self, interval: Duration, stopped: &dyn Fn() -> bool) -> Option<Duration> {
+        let until = Instant::now() + interval;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            std::thread::sleep(left.min(WAKE_CHECK_INTERVAL));
+            let suspended = self.suspended(Self::now());
+            if suspended.is_some() || stopped() || Instant::now() >= until {
+                return suspended;
+            }
         }
     }
 }
@@ -1930,6 +1979,57 @@ mod tests {
         a_rejection_is_retried_within_the_window();
         a_bare_token_file_name_syncs_the_working_directory();
         a_replayed_redeem_for_the_same_host_recovers_a_lost_response();
+    }
+
+    #[test]
+    fn wake_clocks_tell_a_suspend_from_time_passing() {
+        let start = WakeClocks::now();
+        let at = |wall: u64, mono: u64| WakeClocks { wall: start.wall + Duration::from_secs(wall), mono: start.mono + Duration::from_secs(mono) };
+        let mut clocks = at(0, 0);
+        assert_eq!(clocks.suspended(at(5, 5)), None);
+        // A small step of the wall clock (NTP) is not a suspend.
+        assert_eq!(clocks.suspended(at(8, 6)), None);
+        assert_eq!(clocks.suspended(at(3608, 6)), Some(Duration::from_secs(3600)));
+        assert_eq!(clocks.suspended(at(3609, 7)), None, "a suspend is reported once");
+        // The wall clock set back.
+        assert_eq!(clocks.suspended(at(100, 8)), None);
+    }
+
+    #[test]
+    fn an_expired_relay_token_is_refreshed_before_it_is_used_and_a_live_one_is_not() {
+        let token = random_credential();
+        let server = FakeServer::with_token(&token);
+        let (_dir, config) = setup(&token);
+        let boot = establish(&config, &server, &quick()).unwrap();
+        let expire_at = |at: i64| boot.session.lock().unwrap().relay_token_expires_at = u64::try_from(at).unwrap();
+        let refreshes = || *server.refreshes.borrow();
+        let before = refreshes();
+
+        expire_at(crate::remote::host::now_ms() + 60_000);
+        boot.refresh_expired(&server);
+        assert_eq!(refreshes(), before);
+
+        expire_at(crate::remote::host::now_ms() - 1);
+        boot.refresh_expired(&server);
+        assert_eq!(refreshes(), before + 1);
+
+        // The API is away: the session stays, for the host to try with.
+        *server.down.borrow_mut() = true;
+        boot.refresh_expired(&server);
+        assert!(!boot.is_rejected());
+        assert_eq!(boot.session.lock().unwrap().workspace_id, WORKSPACE);
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_machine_was_suspended() {
+        let mut clocks = WakeClocks { wall: std::time::SystemTime::now() - Duration::from_secs(7200), mono: Instant::now() };
+        let began = Instant::now();
+        let suspended = clocks.sleep(Duration::from_secs(5), &|| false).expect("a suspend");
+        assert!(suspended >= Duration::from_secs(7190), "{suspended:?}");
+        assert!(began.elapsed() < Duration::from_secs(2), "waited out the interval");
+        let began = Instant::now();
+        assert_eq!(clocks.sleep(Duration::from_millis(400), &|| false), None);
+        assert!(began.elapsed() >= Duration::from_millis(400));
     }
 
     #[test]

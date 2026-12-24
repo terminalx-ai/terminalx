@@ -43,6 +43,7 @@ const PROACTIVE_PING_AFTER: Duration = Duration::from_secs(25);
 /// How often the control loop checks the source IP, sleep/thaw clock jump,
 /// and silence window.
 const LIVENESS_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const SUSPENDING_LIVENESS_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const THAW_JUMP_THRESHOLD: Duration = Duration::from_secs(3);
 const PROBE_PONG_TIMEOUT: Duration = Duration::from_secs(3);
 /// Kernel TCP keepalive probes on the idle control socket.
@@ -206,6 +207,12 @@ pub trait RuntimeLink: Send + Sync + 'static {
     /// letting `refresh_loop` wake immediately instead of waiting out `SESSION_POLL_INTERVAL`.
     fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
         None
+    }
+    /// Whether this runtime's machine is suspended when idle and woken by a
+    /// person who then waits for it (a cloud VM), so a wake is looked for more
+    /// often than a laptop's battery should pay for.
+    fn suspends(&self) -> bool {
+        false
     }
 }
 
@@ -1145,7 +1152,11 @@ impl RelayHost {
         commands: &mut mpsc::UnboundedReceiver<ControlCommand>,
         live: &Live,
     ) -> Result<()> {
-        self.control_loop_with(socket, commands, live, ControlTiming::default(), address_assigned).await
+        let mut timing = ControlTiming::default();
+        if self.link.suspends() {
+            timing.tick = SUSPENDING_LIVENESS_CHECK_INTERVAL;
+        }
+        self.control_loop_with(socket, commands, live, timing, address_assigned).await
     }
 
     async fn control_loop_with(
@@ -1207,7 +1218,11 @@ impl RelayHost {
                         }
                     } else if now_mono.saturating_duration_since(last_frame) >= timing.silence {
                         bail!("relay control went silent");
-                    } else if wall_delta > mono_delta.saturating_add(timing.thaw_jump) {
+                    } else if timing.after(wall_delta, mono_delta) == Suspend::Dropped {
+                        // `Ok` reconnects at once, with no backoff.
+                        log::info!("relay host: the machine was suspended for {}s; reconnecting", (wall_delta - mono_delta).as_secs());
+                        return Ok(());
+                    } else if timing.after(wall_delta, mono_delta) == Suspend::Brief {
                         log::info!("relay host: detected clock jump ({}ms wall vs {}ms mono); probing control socket", wall_delta.as_millis(), mono_delta.as_millis());
                         socket.send(Message::Ping(b"thaw".to_vec().into())).await?;
                         probe_deadline = Some(now_mono + timing.probe_timeout);
@@ -1949,6 +1964,30 @@ struct ControlTiming {
     proactive_ping: Duration,
     thaw_jump: Duration,
     probe_timeout: Duration,
+}
+
+/// What the clocks say happened to the machine between two liveness checks.
+#[derive(Debug, PartialEq)]
+enum Suspend {
+    No,
+    /// The control connection may have outlived it: probe it.
+    Brief,
+    /// The cell heard nothing for a whole silence window, so it dropped the
+    /// connection meanwhile and a probe could only time out.
+    Dropped,
+}
+
+impl ControlTiming {
+    fn after(&self, wall: Duration, mono: Duration) -> Suspend {
+        let suspended = wall.saturating_sub(mono);
+        if suspended <= self.thaw_jump {
+            Suspend::No
+        } else if suspended < self.silence {
+            Suspend::Brief
+        } else {
+            Suspend::Dropped
+        }
+    }
 }
 
 impl Default for ControlTiming {
@@ -2969,6 +3008,22 @@ mod tests {
     #[test]
     fn assign_agent_is_pooled_across_calls() {
         assert!(std::ptr::eq(assign_agent(), assign_agent()));
+    }
+
+    #[test]
+    fn a_long_suspend_reconnects_and_a_brief_one_probes() {
+        let timing = ControlTiming::default();
+        let tick = LIVENESS_CHECK_INTERVAL;
+        let after = |suspended: u64| timing.after(tick + Duration::from_secs(suspended), tick);
+        assert_eq!(after(0), Suspend::No);
+        assert_eq!(after(3), Suspend::No);
+        assert_eq!(after(4), Suspend::Brief);
+        assert_eq!(after(44), Suspend::Brief);
+        assert_eq!(after(45), Suspend::Dropped);
+        assert_eq!(after(3 * 60 * 60), Suspend::Dropped);
+        // The wall clock set back, or a loop that was only slow.
+        assert_eq!(timing.after(Duration::ZERO, tick), Suspend::No);
+        assert_eq!(timing.after(Duration::from_secs(90), Duration::from_secs(90)), Suspend::No);
     }
 
     #[tokio::test]
