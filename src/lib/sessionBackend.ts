@@ -15,6 +15,7 @@ import {
   decideCloudAgent,
   discardPendingConfig,
   dismissCloudAgentCommand,
+  hasExpiredDecision,
   isDeciding,
   isDevScope,
   markCloudAgentRead,
@@ -445,6 +446,8 @@ export interface SessionBackend {
     /** Where the workspace stands, for the line under a queued message (#1291); null where nothing says (a machine). */
     workspaceStatus: WorkspaceStatus;
     deciding(requestId: string): boolean;
+    /** Whether a previous permission decision for `requestId` expired without reaching the workspace (S10). */
+    expiredDecision?(requestId: string): boolean;
     sendAgain(entry: OutboxEntry): Promise<void>;
     /** Cancel a command still on its way (#1582: one its workspace cannot take); never wakes anything. */
     remove(entry: OutboxEntry): Promise<void>;
@@ -1110,6 +1113,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       followUps: ctx.followUps,
       workspaceStatus: ctx.workspaceStatus ?? null,
       deciding: (requestId) => isDeciding(scope, requestId),
+      expiredDecision: (requestId) => hasExpiredDecision(scope, requestId),
       sendAgain: (entry) => interactive(() => sendAgain(scope, entry, client)),
       remove: (entry) => cancelCloudAgentCommand(scope, entry.clientCommandId),
       dismiss: (entry) => dismissCloudAgentCommand(scope, entry.clientCommandId),

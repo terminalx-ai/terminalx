@@ -2962,3 +2962,68 @@ describe("a session of a workspace that was deleted", () => {
     expectDeletedPane();
   });
 });
+
+describe("cloud reliability UI (S10 & S13)", () => {
+  it("shows Couldn't read the repository with a Retry button when git.repositories fails and recovers on Retry (S13)", async () => {
+    let failRepos = true;
+    const origAnswer = (runtime as unknown as { answer: (frame: RpcWireRequest) => unknown }).answer.bind(runtime);
+    (runtime as unknown as { answer: (frame: RpcWireRequest) => unknown }).answer = (frame: RpcWireRequest) => {
+      if (frame.method === "git.repositories" && failRepos) {
+        return { id: frame.id, ok: false, error: { code: "internal", message: "git failed" } };
+      }
+      return origAnswer(frame);
+    };
+
+    await openConnected();
+    const alert = await screen.findByTestId("panel-repositories-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("Couldn't read the repository");
+
+    failRepos = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("panel-repositories-error")).toBeNull());
+    expect(runtime.methods("git.repositories").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("shows an expired-decision note on a still-pending cloud approval while keeping Allow enabled, and clears once re-sent (S10)", async () => {
+    outbox = [{
+      clientCommandId: "cmd-exp-1",
+      tabId: "t-1",
+      kind: "permission-decision",
+      text: null,
+      requestId: "req-exp-1",
+      state: "expired",
+      wake: null,
+      createdAt: 1,
+      updatedAt: 2,
+    }];
+    runtime.events = [
+      ev({
+        type: "permission_requested",
+        requestId: "req-exp-1",
+        toolUseId: "tool-1",
+        toolName: "Bash",
+        input: { command: "echo retry" },
+        options: [
+          { id: "allow", label: "Allow", kind: "allow_once" },
+          { id: "deny", label: "Deny", kind: "deny" },
+        ],
+      } as Payload),
+    ];
+    runtime.tabs = [tabInfo({ status: "waiting" })];
+
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connect());
+    await screen.findByText("Run a command");
+    const note = await screen.findByTestId("expired-decision-note");
+    expect(note.textContent).toContain("Your answer didn't reach the workspace");
+
+    const allow = screen.getByRole("button", { name: /^Allow/ }) as HTMLButtonElement;
+    expect(allow.disabled).toBe(false);
+    fireEvent.click(allow);
+
+    await waitFor(() => expect(enqueued.some((entry) => entry.kind === "permission-decision" && entry.payload.requestId === "req-exp-1")).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId("expired-decision-note")).toBeNull());
+  });
+});

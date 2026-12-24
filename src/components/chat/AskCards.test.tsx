@@ -891,3 +891,49 @@ it("approves CloudBrowserCard on Enter, keeps Deny beside aside, opens Desktop s
 
   window.removeEventListener("terminalx:open-cloud-desktop", onOpen);
 });
+
+it("displays an expired-decision warning on PermissionCard without disabling Allow or Deny, and clears once re-sent (S10)", () => {
+  const answer = vi.fn();
+  const { rerender } = render(
+    <PermissionCard
+      ask={threeWay}
+      onAnswer={answer}
+      expiredNote="Your answer didn't reach the workspace"
+    />,
+  );
+  const note = screen.getByTestId("expired-decision-note");
+  expect(note.textContent).toContain("Your answer didn't reach the workspace");
+  const allow = screen.getByRole("button", { name: /^Allow\s*⏎$/ }) as HTMLButtonElement;
+  const deny = screen.getByRole("button", { name: /^Deny/ }) as HTMLButtonElement;
+  expect(allow.disabled).toBe(false);
+  expect(deny.disabled).toBe(false);
+  fireEvent.click(allow);
+  expect(answer).toHaveBeenCalledWith("allow");
+
+  rerender(<PermissionCard ask={threeWay} onAnswer={answer} expiredNote={null} />);
+  expect(screen.queryByTestId("expired-decision-note")).toBeNull();
+});
+
+it("displays an expired-decision warning on QuestionCard without disabling options or Answer, and clears once re-sent (S10)", () => {
+  const answer = vi.fn();
+  const ask = questionsAsk([{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }]);
+  const { rerender } = render(
+    <QuestionCard
+      ask={ask}
+      onAnswer={answer}
+      expiredNote="Your answer didn't reach the workspace"
+    />,
+  );
+  const note = screen.getByTestId("expired-decision-note");
+  expect(note.textContent).toContain("Your answer didn't reach the workspace");
+  const yes = screen.getByRole("button", { name: "Yes" }) as HTMLButtonElement;
+  expect(yes.disabled).toBe(false);
+  fireEvent.click(yes);
+  const submit = screen.getByTestId("question-primary-action") as HTMLButtonElement;
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  expect(answer).toHaveBeenCalledWith({ "Ship it?": "Yes" });
+
+  rerender(<QuestionCard ask={ask} onAnswer={answer} expiredNote={null} />);
+  expect(screen.queryByTestId("expired-decision-note")).toBeNull();
+});

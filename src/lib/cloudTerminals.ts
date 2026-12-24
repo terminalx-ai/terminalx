@@ -355,6 +355,7 @@ export function typeIntoCloudTerminal(workspace: string, id: string, data: strin
 
 /** Start (or resume) the output stream of one terminal on `client`. */
 async function attach(workspace: string, client: WorkspaceRpcClient, terminal: CloudTerminal, create: () => TerminalInstance) {
+  clearAgentRetry(terminal.id);
   const existing = bindings.get(terminal.id);
   // Streaming on this client already, or about to: a second attach (the list
   // is read again every few seconds) would print the same output twice.
@@ -408,7 +409,7 @@ async function attach(workspace: string, client: WorkspaceRpcClient, terminal: C
         if (bindings.get(terminal.id) === binding) bindings.delete(terminal.id);
         instance.term.reset();
         patch(workspace, terminal.id, { control: "none", controllerId: null, inputError: null, live: false });
-        if (wantedAgents.has(terminal.id)) queueMicrotask(() => void attach(workspace, client, terminal, create).catch(() => undefined));
+        if (wantedAgents.has(terminal.id)) scheduleAgentReattach(workspace, client, terminal, create, 0);
         return;
       }
       patch(workspace, terminal.id, { gone, live: false });
@@ -434,6 +435,41 @@ async function attach(workspace: string, client: WorkspaceRpcClient, terminal: C
 
 /** Agent terminals whose view is showing: only these stream. */
 const wantedAgents = new Set<string>();
+const agentRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearAgentRetry(id: string) {
+  const timer = agentRetryTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    agentRetryTimers.delete(id);
+  }
+}
+
+function scheduleAgentReattach(
+  workspace: string,
+  client: WorkspaceRpcClient,
+  terminal: CloudTerminal,
+  create: () => TerminalInstance,
+  attempt = 0,
+) {
+  clearAgentRetry(terminal.id);
+  const run = () => {
+    agentRetryTimers.delete(terminal.id);
+    if (!wantedAgents.has(terminal.id) || client.connection.state !== "connected") return;
+    void attach(workspace, client, terminal, create).catch(() => {
+      if (!wantedAgents.has(terminal.id) || client.connection.state !== "connected") return;
+      const delay = Math.min(10_000, 250 * 2 ** attempt);
+      agentRetryTimers.set(
+        terminal.id,
+        setTimeout(() => {
+          scheduleAgentReattach(workspace, client, terminal, create, attempt + 1);
+        }, delay),
+      );
+    });
+  };
+  if (attempt === 0) queueMicrotask(run);
+  else run();
+}
 
 export function agentTerminalId(workspace: string, tabId: string): string {
   return terminalId(workspace, agentPtyId(tabId));
@@ -490,6 +526,7 @@ export async function attachAgentTerminal(workspace: string, client: WorkspaceRp
 export function detachAgentTerminal(workspace: string, tabId: string) {
   const id = agentTerminalId(workspace, tabId);
   wantedAgents.delete(id);
+  clearAgentRetry(id);
   const binding = bindings.get(id);
   if (binding) {
     const cursor = binding.attachment?.cursor();
@@ -675,6 +712,7 @@ export async function takeControl(
  */
 export function detachCloudTerminals(workspace: string) {
   const prefix = `cloud:${workspace}:`;
+  for (const id of [...agentRetryTimers.keys()]) if (id.startsWith(prefix)) clearAgentRetry(id);
   for (const [id, binding] of bindings) {
     if (!id.startsWith(prefix)) continue;
     const cursor = binding.attachment?.cursor();
@@ -702,6 +740,7 @@ export function dropCloudTerminals(workspace: string) {
   }
   for (const id of [...cursors.keys()]) if (id.startsWith(prefix)) cursors.delete(id);
   for (const terminal of [...(state[workspace]?.terminals ?? []), ...(state[workspace]?.agents ?? [])]) {
+    clearAgentRetry(terminal.id);
     disposeInstance(terminal.id);
     wantedAgents.delete(terminal.id);
     inputChains.delete(terminal.id);
@@ -727,6 +766,8 @@ export function dropCloudTerminalsIn(orgId: string) {
 export function resetCloudTerminals() {
   for (const binding of bindings.values()) binding.attachment?.detach();
   for (const workspace of Object.values(state)) for (const terminal of [...workspace.terminals, ...(workspace.agents ?? [])]) disposeInstance(terminal.id);
+  for (const timer of agentRetryTimers.values()) clearTimeout(timer);
+  agentRetryTimers.clear();
   bindings.clear();
   cursors.clear();
   openedAt.clear();

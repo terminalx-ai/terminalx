@@ -1540,13 +1540,29 @@ export class WorkspaceRpcError extends Error {
   }
 }
 
+const PERMANENT_SUBSCRIBE_REFUSALS = new Set([
+  "permission_denied",
+  "forbidden",
+  "not_found",
+  "capability_not_granted",
+  "invalid_params",
+  "method_not_found",
+]);
+
+function unsubscribeMethod(method: Subscription["method"]): "pty.detach" | "fs.unwatch" | "session.unsubscribe" {
+  return method === "pty.attach" ? "pty.detach" : method === "fs.watch" ? "fs.unwatch" : "session.unsubscribe";
+}
+
 type Subscription = {
   method: "pty.attach" | "session.subscribe" | "fs.watch";
   /** Re-sent on reconnect, with the resume point updated. */
   params: Record<string, unknown>;
   listener: (notification: WorkspaceNotification) => void;
   onReplay?: (result: Record<string, unknown>) => void;
+  resume: () => Promise<void>;
   serverId?: string;
+  retryTimer?: ReturnType<typeof setTimeout>;
+  resumeGen?: number;
 };
 
 class PtyInput {
@@ -1579,6 +1595,7 @@ export class WorkspaceRpcClient {
   /** The runtime process each known terminal belongs to. */
   private readonly ptyEpochs = new Map<string, string>();
   private state: WorkspaceConnectionState = { state: "idle" };
+  private linkEpoch = 0;
   private nextLocal = 0;
   private closed = false;
   private readonly dropWaiters = new Set<() => void>();
@@ -2964,11 +2981,61 @@ export class WorkspaceRpcClient {
     this.closed = true;
     for (const stop of this.detach) stop();
     this.rpc.close("Workspace connection closed");
+    for (const subscription of this.subscriptions.values()) this.clearRetryTimer(subscription);
     this.subscriptions.clear();
     this.notificationListeners.clear();
     for (const input of this.inputs.values()) for (const entry of input.pending.splice(0)) entry.reject(new Error("Workspace connection closed"));
     this.inputs.clear();
     this.transport.close();
+  }
+
+  private clearRetryTimer(subscription: Subscription): void {
+    if (subscription.retryTimer !== undefined) {
+      clearTimeout(subscription.retryTimer);
+      subscription.retryTimer = undefined;
+    }
+  }
+
+  /** Resume a stream until it is up again, backing off, for as long as this link lasts; the next link starts afresh. */
+  private keepResuming(localId: string, initialAttempt: number): void {
+    const subscription = this.subscriptions.get(localId);
+    if (!subscription) return;
+    this.clearRetryTimer(subscription);
+    const gen = (subscription.resumeGen ?? 0) + 1;
+    subscription.resumeGen = gen;
+    const link = this.linkEpoch;
+    const wanted = () =>
+      !this.closed
+      && link === this.linkEpoch
+      && this.state.state === "connected"
+      && this.subscriptions.get(localId) === subscription
+      && subscription.resumeGen === gen
+      && !subscription.serverId;
+    const go = (attempt: number) => {
+      if (!wanted()) return;
+      subscription.resume().catch((error: unknown) => {
+        if (!wanted()) return;
+        if (error instanceof WorkspaceRpcError && PERMANENT_SUBSCRIBE_REFUSALS.has(error.code)) {
+          this.clearRetryTimer(subscription);
+          this.subscriptions.delete(localId);
+          return;
+        }
+        const delay = Math.min(10_000, 250 * 2 ** attempt);
+        subscription.retryTimer = setTimeout(() => {
+          subscription.retryTimer = undefined;
+          go(attempt + 1);
+        }, delay);
+      });
+    };
+    if (!wanted()) return;
+    if (initialAttempt === 0) {
+      go(0);
+    } else {
+      subscription.retryTimer = setTimeout(() => {
+        subscription.retryTimer = undefined;
+        go(initialAttempt);
+      }, 250);
+    }
   }
 
   private async subscribe(spec: {
@@ -2985,23 +3052,20 @@ export class WorkspaceRpcClient {
     onRefused?: (error: WorkspaceRpcError) => boolean;
   }): Promise<() => void> {
     const localId = `local-${++this.nextLocal}`;
-    const subscription: Subscription & { resume: () => Promise<void> } = {
+    const subscription: Subscription = {
       method: spec.method,
       params: spec.params,
       listener: (notification) =>
         spec.listener(notification, () => {
           if (this.subscriptions.get(localId) !== subscription) return;
           subscription.serverId = undefined;
-          // Keep trying while the link is up; a reconnect resumes it anyway.
-          const retry = (attempt: number) => {
-            if (this.closed || this.state.state !== "connected" || this.subscriptions.get(localId) !== subscription || subscription.serverId) return;
-            subscription.resume().catch(() => setTimeout(() => retry(attempt + 1), Math.min(10_000, 250 * 2 ** attempt)));
-          };
-          retry(0);
+          this.keepResuming(localId, 0);
         }),
       onReplay: spec.onReplay,
       resume: async () => {
+        const link = this.linkEpoch;
         if (spec.beforeResume && !spec.beforeResume()) {
+          this.clearRetryTimer(subscription);
           this.subscriptions.delete(localId);
           return;
         }
@@ -3023,11 +3087,21 @@ export class WorkspaceRpcClient {
           }
         }
         if (!result.ok && spec.onRefused?.(refusalError(spec.method, result.refusal))) {
+          this.clearRetryTimer(subscription);
           this.subscriptions.delete(localId);
           return;
         }
         const value = unwrap(spec.method, result);
-        subscription.serverId = String(value.subscriptionId);
+        const serverId = String(value.subscriptionId);
+        // The subscription was ended or superseded by a newer link while in flight.
+        if (this.closed || this.subscriptions.get(localId) !== subscription || link !== this.linkEpoch) {
+          if (!this.closed && link === this.linkEpoch && this.state.state === "connected") {
+            void this.rpc.request(unsubscribeMethod(spec.method), { subscriptionId: serverId }).catch(() => undefined);
+          }
+          return;
+        }
+        this.clearRetryTimer(subscription);
+        subscription.serverId = serverId;
         spec.onReplay(value);
         const early = this.unrouted.filter((notification) => notification.params.subscriptionId === subscription.serverId);
         if (early.length) {
@@ -3046,15 +3120,21 @@ export class WorkspaceRpcClient {
         await subscription.resume();
       } catch (error) {
         if (error instanceof WorkspaceRpcError) {
+          this.clearRetryTimer(subscription);
           this.subscriptions.delete(localId);
           throw error;
         }
+        this.keepResuming(localId, 1);
       }
     }
     return () => {
       const current = this.subscriptions.get(localId);
+      if (current) {
+        this.clearRetryTimer(current);
+        current.resumeGen = (current.resumeGen ?? 0) + 1;
+      }
       this.subscriptions.delete(localId);
-      const unsubscribe = spec.method === "pty.attach" ? "pty.detach" : spec.method === "fs.watch" ? "fs.unwatch" : "session.unsubscribe";
+      const unsubscribe = unsubscribeMethod(spec.method);
       if (current?.serverId && this.state.state === "connected") void this.rpc.request(unsubscribe, { subscriptionId: current.serverId }).catch(() => undefined);
     };
   }
@@ -3101,16 +3181,19 @@ export class WorkspaceRpcClient {
     this.state = state;
     if (wasConnected && state.state !== "connected") {
       this.unrouted = [];
+      for (const subscription of this.subscriptions.values()) this.clearRetryTimer(subscription);
       for (const dropped of [...this.dropWaiters]) dropped();
       this.dropWaiters.clear();
     }
     if (newLink) this.unrouted = [];
     if (state.state === "connected" && (!wasConnected || newLink)) {
+      this.linkEpoch++;
       // A new E2EE session: every server-side subscription is gone.
       for (const subscription of this.subscriptions.values()) {
+        this.clearRetryTimer(subscription);
         subscription.serverId = undefined;
-        void (subscription as Subscription & { resume: () => Promise<void> }).resume().catch(() => undefined);
       }
+      for (const localId of [...this.subscriptions.keys()]) this.keepResuming(localId, 0);
     }
     for (const listener of this.stateListeners) listener(state);
   }

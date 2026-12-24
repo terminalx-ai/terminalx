@@ -396,4 +396,71 @@ describe("cloudFileSource reactivation across StrictMode remounts", () => {
 
     source.dispose();
   });
+
+  it("retries transient initial watchFiles failures while listeners remain and cancels on dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      let onChange: ((paths: string[] | null) => void) | null = null;
+      const stop = vi.fn();
+      const fakeClient = {
+        connection: { state: "connected" },
+        call: vi.fn(async () => ({})),
+        watchFiles: vi.fn(async (_root: string, cb: (paths: string[] | null) => void) => {
+          attempts++;
+          if (attempts < 3) {
+            const err = Object.assign(new Error("temporarily unavailable"), { code: "unavailable" });
+            throw err;
+          }
+          onChange = cb;
+          return stop;
+        }),
+      };
+
+      const source = cloudFileSource("cloud:org-1:ws-watch-retry", fakeClient as never, false);
+      const seen: (string[] | null)[] = [];
+      const unwatch = source.watch!((paths) => seen.push(paths));
+
+      // First attempt fails transiently.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attempts).toBe(1);
+
+      // Exponential backoff retries until watchFiles succeeds.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(3);
+      expect(onChange).not.toBeNull();
+      onChange!(["src/recovered.ts"]);
+      expect(seen).toEqual([["src/recovered.ts"]]);
+
+      unwatch();
+      source.dispose();
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry permanent watchFiles refusals", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      const fakeClient = {
+        connection: { state: "connected" },
+        call: vi.fn(async () => ({})),
+        watchFiles: vi.fn(async () => {
+          attempts++;
+          throw Object.assign(new Error("not granted"), { code: "capability_not_granted" });
+        }),
+      };
+
+      const source = cloudFileSource("cloud:org-1:ws-watch-perm", fakeClient as never, false);
+      const unwatch = source.watch!(() => undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts).toBe(1);
+      unwatch();
+      source.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

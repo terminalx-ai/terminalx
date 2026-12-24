@@ -6,6 +6,7 @@ import { collabGranted } from "@terminalx/portable/workspaceCollab";
 import { RemoteGit, listRepositories, type RemoteRepository } from "@terminalx/portable/workspaceGit";
 import { createTerminal } from "@/components/terminal/TerminalView";
 import { useAccount } from "@/lib/account";
+import { onAppResume } from "@/lib/appResume";
 import { experimental, type CloudWorkspaceConnection, type CloudWorkspaceListItem } from "@/lib/api";
 import {
   closeCloudConnection,
@@ -326,6 +327,10 @@ export interface CloudSessionModel {
   client: CloudWorkspaceConnection["client"] | null;
   terminalBase: () => ReturnType<typeof createTerminal>;
   repositories: RemoteRepository[] | null;
+  /** Error message when repository discovery failed; null while loading or after success. */
+  repositoriesError: string | null;
+  /** Retry repository discovery immediately, cancelling any pending backoff timer. */
+  retryRepositories(): void;
   repository: string | null;
   selectRepository(repo: string | null): void;
   gitSource: GitSource | undefined;
@@ -378,6 +383,8 @@ const DEFAULT_AGENTS = [
 ];
 /** How long until the list is read again while a lock pane shows: 5 s, then up to 30 s. */
 export const ACCESS_POLL_MS = [5_000, 10_000, 20_000, 30_000] as const;
+const REPO_RETRY_INITIAL_MS = 250;
+const REPO_RETRY_MAX_MS = 10_000;
 const NO_TABS: TabEntry[] = [];
 /** Why a driver or a viewer has no close on a cloud session's tabs. */
 export const CLOSE_NEEDS_MANAGER = "Closing tabs and terminals needs a workspace admin.";
@@ -710,18 +717,66 @@ export function useCloudSession(key: string): CloudSessionModel | null {
 
   // Git: the workspace's repositories, one at a time; the session's worktree first.
   const [repositories, setRepositories] = useState<RemoteRepository[] | null>(null);
+  const [repositoriesError, setRepositoriesError] = useState<string | null>(null);
+  const [repoRetryNonce, setRepoRetryNonce] = useState(0);
+  const retryRepositories = useCallback(() => {
+    setRepoRetryNonce((n) => n + 1);
+  }, []);
   const [picked, setPicked] = useState<string | null>(null);
   useEffect(() => setPicked(null), [runtimeSessionId]);
   useEffect(() => {
-    if (!generation || !client) return;
+    if (!generation || !client) {
+      setRepositoriesError(null);
+      return;
+    }
     let cancelled = false;
-    listRepositories(client, checkout ?? undefined)
-      .then((found) => !cancelled && setRepositories(found))
-      .catch(() => !cancelled && setRepositories([]));
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      void listRepositories(client, checkout ?? undefined)
+        .then((found) => {
+          if (cancelled) return;
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          setRepositories(found);
+          setRepositoriesError(null);
+        })
+        .catch((e: unknown) => {
+          if (cancelled) return;
+          setRepositoriesError(e instanceof Error ? e.message : String(e));
+          if (client.connection.state !== "connected") return;
+          const delay = Math.min(REPO_RETRY_MAX_MS, REPO_RETRY_INITIAL_MS * 2 ** attempt);
+          attempt++;
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (!cancelled && client.connection.state === "connected") load();
+          }, delay);
+        });
+    };
+    load();
     return () => {
       cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, [generation, client, checkout]);
+  }, [generation, client, checkout, repoRetryNonce]);
+
+  // Re-check a connected cloud session when returning to the app or waking from sleep,
+  // without ever waking a disconnected or asleep VM.
+  useEffect(() => {
+    if (!generation || !client) return;
+    let cancelled = false;
+    const stop = onAppResume(() => {
+      if (cancelled || client.connection.state !== "connected") return;
+      void reconcileCloudAgents(scope, client).catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+      setRepoRetryNonce((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [generation, client, scope]);
   const repository = shownRepository(repositories, place, picked);
   // An older runtime names no worktree: what is shown is the workspace's own folder, which this session does not
   // work in, so nothing is changed there on its behalf.
@@ -1061,6 +1116,8 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     client,
     terminalBase,
     repositories,
+    repositoriesError,
+    retryRepositories,
     repository,
     selectRepository: setPicked,
     checkout: locked ? "workspace" : place.kind,

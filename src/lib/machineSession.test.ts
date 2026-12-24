@@ -1,10 +1,70 @@
-import { describe, expect, it, vi } from "vitest";
-import type { MachineProject, RuntimeSession } from "@terminalx/portable/workspace";
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MachineProject, RuntimeSession, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { RemoteRepository } from "@terminalx/portable/workspaceGit";
 
-vi.mock("@/components/terminal/TerminalView", () => ({ createTerminal: vi.fn() }));
+const machineMocks = vi.hoisted(() => ({
+  connectionState: {
+    state: "connected",
+    runtimeGeneration: 1,
+    runtimeEpoch: "ep-1",
+    runtimeVersion: "0.3.0",
+    capabilities: ["session/1", "session/2", "git/1", "fs/1"],
+    authority: "manage",
+  } as WorkspaceConnectionState,
+  projectCall: vi.fn(),
+  client: null as unknown as WorkspaceRpcClient,
+  stateListeners: new Set<(state: WorkspaceConnectionState) => void>(),
+}));
 
-const { machinePortsOffered, machineSendBlocked, resetMachinePortsGrants, sessionFilesBase, sessionRepository, worktreeInProject } = await import("./machineSession");
+vi.mock("@/components/terminal/TerminalView", () => ({ createTerminal: vi.fn() }));
+vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
+vi.mock("@/lib/cloudModels", () => ({ useRuntimeModels: () => null }));
+vi.mock("@/lib/cloudAgents", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/cloudAgents")>();
+  return {
+    ...actual,
+    closeCloudAgentTab: vi.fn(async () => undefined),
+    loadCloudAgents: vi.fn(async () => undefined),
+    markCloudAgentsOffline: vi.fn(),
+    reconcileCloudAgents: vi.fn(async () => undefined),
+    syncLiveTabs: vi.fn(async () => undefined),
+    useCloudAgents: () => ({ tabs: [], outbox: [], liveListed: true }),
+    watchLiveTabs: () => () => {},
+  };
+});
+vi.mock("@/lib/cloudTerminals", () => ({
+  closeCloudTerminal: vi.fn(async () => undefined),
+  createCloudTerminal: vi.fn(async () => ({ id: "term-1" })),
+  followCloudTerminals: () => () => {},
+  sessionTerminals: () => [],
+  syncCloudTerminals: vi.fn(async () => undefined),
+  useCloudTerminals: () => ({ terminals: [], listed: true }),
+}));
+vi.mock("@/lib/workspaceFiles", () => ({
+  cloudFileSource: vi.fn(() => ({ dispose: vi.fn() })),
+  registerFileSource: vi.fn(() => () => {}),
+}));
+vi.mock("@/lib/machineCatalog", () => ({
+  machineAgentScope: (machineId: string) => ({ organizationId: `machine:${machineId}`, workspaceId: machineId }),
+  useMachineProjects: () => ({
+    entry: {
+      projects: [{ projectId: "p1", name: "terminalx", path: "/Users/me/code/terminalx", kind: "git", defaultBranch: "main", archived: false }],
+      sessions: [{ id: "s1", projectId: "p1", cwd: "/Users/me/code/terminalx", title: "Session 1", tabs: [], activeTab: null }],
+    },
+  }),
+}));
+vi.mock("@/lib/machineConnections", () => ({
+  useMachineConnections: () => ({}),
+  machineConnection: () => ({
+    machine: { id: "m1", name: "Mac mini" },
+    state: { state: "direct" },
+    connection: { client: machineMocks.client, connectionId: () => "m-conn-1" },
+  }),
+}));
+
+const { machinePortsOffered, machineSendBlocked, resetMachinePortsGrants, sessionFilesBase, sessionRepository, useMachineSession, worktreeInProject } = await import("./machineSession");
 
 const project = { projectId: "p1", name: "terminalx", path: "/Users/me/code/terminalx", kind: "git", defaultBranch: "main", archived: false } as MachineProject;
 const session = (cwd: string) => ({ id: "s1", projectId: "p1", cwd }) as RuntimeSession;
@@ -133,5 +193,160 @@ describe("the Ports tab and forward chip of a machine session (PRO-355)", () => 
     // Updated, it grants ports/1 on its next connection; an update that drops it again hides them again.
     expect(machinePortsOffered("old", connected(["pty/1", "ports/1"]))).toBe(true);
     expect(machinePortsOffered("old", connected(["pty/1"]))).toBe(false);
+  });
+});
+
+describe("useMachineSession repository discovery retry (S13)", () => {
+  beforeEach(() => {
+    machineMocks.stateListeners.clear();
+    machineMocks.connectionState = {
+      state: "connected",
+      runtimeGeneration: 1,
+      runtimeEpoch: "ep-1",
+      runtimeVersion: "0.3.0",
+      capabilities: ["session/1", "session/2", "git/1", "fs/1"],
+      authority: "manage",
+    };
+    machineMocks.projectCall.mockReset();
+    const projectClient = {
+      get connection() {
+        return machineMocks.connectionState;
+      },
+      hasCapability: (cap: string) => machineMocks.connectionState.state === "connected" && machineMocks.connectionState.capabilities.includes(cap),
+      call: machineMocks.projectCall,
+    };
+    machineMocks.client = {
+      get connection() {
+        return machineMocks.connectionState;
+      },
+      hasCapability: (cap: string) => machineMocks.connectionState.state === "connected" && machineMocks.connectionState.capabilities.includes(cap),
+      onState: (cb: (state: WorkspaceConnectionState) => void) => {
+        machineMocks.stateListeners.add(cb);
+        cb(machineMocks.connectionState);
+        return () => machineMocks.stateListeners.delete(cb);
+      },
+      forProject: () => projectClient,
+    } as unknown as WorkspaceRpcClient;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("does not cache [] when listRepositories fails, surfaces repositoriesError, and recovers with exponential backoff", async () => {
+    vi.useFakeTimers();
+    const repo = repository(".");
+    let attempts = 0;
+    machineMocks.projectCall.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        if (attempts <= 2) throw new Error("machine_git_busy");
+        return { repositories: [repo] };
+      }
+      return {};
+    });
+
+    const { result } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(1);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("machine_git_busy");
+
+    // 1st backoff: 250ms -> 2nd attempt fails
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(attempts).toBe(2);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("machine_git_busy");
+
+    // 2nd backoff is 500ms: should not fire at 499ms
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499);
+    });
+    expect(attempts).toBe(2);
+
+    // At 500ms -> 3rd attempt succeeds and clears repositoriesError
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(attempts).toBe(3);
+    expect(result.current?.repositories).toEqual([repo]);
+    expect(result.current?.repositoriesError).toBeNull();
+  });
+
+  it("recovers immediately via retryRepositories and cancels pending backoff timers", async () => {
+    vi.useFakeTimers();
+    const repo = repository(".");
+    let attempts = 0;
+    machineMocks.projectCall.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        if (attempts === 1) throw new Error("rpc_unavailable");
+        return { repositories: [repo] };
+      }
+      return {};
+    });
+
+    const { result } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(1);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("rpc_unavailable");
+
+    await act(async () => {
+      result.current?.retryRepositories();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(2);
+    expect(result.current?.repositories).toEqual([repo]);
+    expect(result.current?.repositoriesError).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("cancels pending repository retry timers on disconnect and unmount", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    machineMocks.projectCall.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        throw new Error("offline");
+      }
+      return {};
+    });
+
+    const { result, unmount } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(attempts).toBe(1);
+    expect(result.current?.repositoriesError).toBe("offline");
+
+    // Simulate disconnect
+    await act(async () => {
+      machineMocks.connectionState = { state: "reconnecting", attempt: 1, reason: "closed", retryInMs: 1000 };
+      for (const cb of machineMocks.stateListeners) cb(machineMocks.connectionState);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current?.repositoriesError).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(attempts).toBe(1);
+
+    unmount();
   });
 });

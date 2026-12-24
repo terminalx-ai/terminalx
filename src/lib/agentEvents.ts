@@ -620,6 +620,35 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
   touch(k, true);
 }
 
+/**
+ * Atomically swap a tab's committed events after a reset/undo rewrite (#1326):
+ * callers keep showing the previous conversation until replacement history arrives,
+ * then swap in one update with no empty-chat flash.
+ */
+export function replaceTabEvents(sessionId: string, tabId: string, events: AgentEvent[]) {
+  const k = key(sessionId, tabId);
+  const log = getLog(k);
+  const committed = events.filter((ev) => ev.payload.type !== "delta");
+  const byId = new Map<string, AgentEvent>();
+  for (const ev of committed) byId.set(ev.id, ev);
+  const savedSeqs = new Set([...byId.values()].filter((ev) => !transient(ev)).map((ev) => ev.seq));
+  log.events = [...byId.values()]
+    .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
+    .sort((a, b) => a.seq - b.seq);
+  log.stream = [];
+  log.firstMessage = undefined;
+  log.firstTurnStartedAt = undefined;
+  log.lastProgressSeq = undefined;
+  for (let i = log.events.length - 1; i >= 0; i--) {
+    const ev = log.events[i];
+    if (ev.seq <= (log.lastProgressSeq ?? 0)) break;
+    noteProgress(log, sessionId, tabId, ev);
+  }
+  log.eventsDirty = true;
+  log.loaded = true;
+  touch(k, true);
+}
+
 /** Drop active streaming deltas (e.g. on cloud disconnect or replay catch-up) so stale blocks never freeze mid-turn. */
 export function clearStream(sessionId: string, tabId: string) {
   const k = key(sessionId, tabId);
