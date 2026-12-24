@@ -1808,6 +1808,18 @@ impl GrantStore {
         signal.done >= target
     }
 
+    /// [`Self::sync_now`], asked for again after `pause` while it ends in an
+    /// error. True once one went well.
+    fn sync_well(&self, within: Duration, pause: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            if !self.sync_now(until.saturating_duration_since(Instant::now())) { return false; }
+            if self.state().last_error.is_none() { return true; }
+            if until.saturating_duration_since(Instant::now()) <= pause { return false; }
+            std::thread::sleep(pause);
+        }
+    }
+
     /// The loop's sleep: `wait`, or less when a sync is asked for.
     fn sleep(&self, wait: Duration) {
         let signal = self.signal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2983,6 +2995,21 @@ pub fn login_for_launch(launch: &str) -> Option<&'static str> {
     installed()?.launch_login(launch)
 }
 
+/// How long a workspace that slept waits for its sign-ins before it goes on.
+const WOKE_SYNC_WAIT: Duration = Duration::from_secs(10);
+/// How soon they are asked for again meanwhile, as the network may not be back
+/// yet. Each error doubles the pause of the loop itself, so not at once.
+const WOKE_SYNC_RETRY: Duration = Duration::from_secs(2);
+
+/// The workspace slept with its memory. The clock its grants run out by may
+/// have stood still, so one that is long over still looks usable: they are
+/// fetched anew before anything is asked of an agent.
+pub fn woke() {
+    if installed().is_some_and(|store| !store.sync_well(WOKE_SYNC_WAIT, WOKE_SYNC_RETRY)) {
+        log::warn!("the agent grants were not fetched yet after the workspace slept");
+    }
+}
+
 /// [`sign_in_required`], waiting briefly for the first sync right after the
 /// runtime starts, as a launch from a first prompt does.
 pub fn sign_in_required_at_launch(harness: &str) -> Option<SignInRequired> {
@@ -4129,6 +4156,30 @@ mod tests {
         assert_eq!(store.status(t0)["credentials"][0]["providerRefused"], false);
         // Its own mark gone, the server's word still has a login signed in again fetched for early.
         assert!(store.awaits_sign_in(Some(Provider::Claude)));
+    }
+
+    #[test]
+    fn after_a_sleep_a_sync_that_ends_in_an_error_is_asked_for_again() {
+        let store = Arc::new(store(None));
+        let syncs = |store: &Arc<GrantStore>, errors: Vec<Option<String>>| {
+            let looping = store.clone();
+            std::thread::spawn(move || {
+                for error in errors {
+                    looping.sleep(Duration::from_secs(60));
+                    looping.state().last_error = error;
+                    looping.synced();
+                }
+            })
+        };
+        // The network is not back yet, twice.
+        let away = || Some("the network is unreachable".to_string());
+        let looping = syncs(&store, vec![away(), away(), None]);
+        assert!(store.sync_well(Duration::from_secs(30), Duration::from_millis(5)));
+        looping.join().unwrap();
+        // Nor within the time there is.
+        let looping = syncs(&store, vec![away()]);
+        assert!(!store.sync_well(Duration::from_secs(30), Duration::from_secs(60)));
+        looping.join().unwrap();
     }
 
     #[test]
