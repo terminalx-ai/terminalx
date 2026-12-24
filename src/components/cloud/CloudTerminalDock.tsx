@@ -1,14 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, PanelBottomClose, Plus, X } from "@/icons";
+import { ChevronDown, ChevronUp, PanelBottomClose, Plus, SquareTerminal } from "@/icons";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { Button } from "@/components/ui/button";
-import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { closeCloudTerminal, selectCloudTerminal, useCloudTerminals, type CloudTerminal } from "@/lib/cloudTerminals";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { dockTabClass } from "@/components/terminal/TerminalDock";
+import { DockAction, DockActions, DockShellTab, dockTabClass, dockTabIconClass } from "@/components/terminal/DockChrome";
 
 const MIN_HEIGHT = 120;
 const MAX_HEIGHT = 800;
@@ -105,7 +104,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
     <section
       aria-label="Terminal"
       data-testid="cloud-terminal-dock"
-      className="@container relative flex shrink-0 flex-col border-t border-hairline bg-card"
+      className="@container relative flex shrink-0 flex-col border-t border-hairline-strong bg-chat"
       style={open ? { height, maxHeight: "75%" } : undefined}
     >
       {open && (
@@ -125,14 +124,14 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && "border-b border-hairline")}>
+      <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
         <Button
           variant="ghost"
           size="icon-xs"
           aria-label={open ? "Hide terminal" : "Show terminal"}
           aria-expanded={open}
           onClick={toggle}
-          className="shrink-0 text-muted-foreground"
+          className="shrink-0 rounded-[6px] text-muted-foreground"
         >
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>
@@ -144,75 +143,34 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
               disabled={!cloud.connected && !cloud.canWakeForTerminal}
               className={cn(dockTabClass(false), "disabled:opacity-50")}
             >
-              Terminal
+              <SquareTerminal aria-hidden className={dockTabIconClass} />Terminal
             </button>
           )}
           {terminals.map((terminal) => {
             const on = open && terminal.id === current?.id;
             return (
-              <div
+              <DockShellTab
                 key={terminal.id}
-                className={cn(
-                  "group flex h-6 shrink-0 items-center rounded-full transition-colors",
-                  on ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  onClick={() => showTerminal(terminal.id)}
-                  className={cn(
-                    dockTabClass(on),
-                    "h-full bg-transparent text-inherit shadow-none hover:bg-transparent hover:text-inherit",
-                    cloud.manage && "pl-1 pr-0.5 @[340px]:pl-1.5 @[340px]:pr-0.5 @[440px]:pl-2 @[440px]:pr-0.5",
-                  )}
-                >
-                  {label(terminal)}
-                </button>
-                {cloud.manage && (
-                  <button
-                    type="button"
-                    aria-label={`Close ${label(terminal)}`}
-                    onClick={() => closeOne(terminal)}
-                    className={cn(
-                      "mr-0.5 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-                      on ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-                    )}
-                  >
-                    <X className="size-3" />
-                  </button>
-                )}
-              </div>
+                label={label(terminal)}
+                selected={on}
+                onSelect={() => showTerminal(terminal.id)}
+                onClose={cloud.manage ? () => closeOne(terminal) : undefined}
+              />
             );
           })}
         </div>
-        <div className="flex shrink-0 items-center">
-          <WithTooltip label={`New terminal in ${cloud.workspaceName}`}>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`New terminal in ${cloud.workspaceName}`}
-              disabled={!canCreate}
-              onClick={() => void add()}
-              className="text-muted-foreground"
-            >
-              <Plus />
-            </Button>
-          </WithTooltip>
-          <WithTooltip label="Hide bottom terminal dock">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              data-testid="terminal-dock-hide"
-              aria-label="Hide bottom terminal dock"
-              onClick={() => (onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false }))}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <PanelBottomClose className="size-3.5" />
-            </Button>
-          </WithTooltip>
-        </div>
+        <DockActions>
+          <DockAction label={`New terminal in ${cloud.workspaceName}`} disabled={!canCreate} onClick={() => void add()}>
+            <Plus />
+          </DockAction>
+          <DockAction
+            label="Hide bottom terminal dock"
+            data-testid="terminal-dock-hide"
+            onClick={() => (onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false }))}
+          >
+            <PanelBottomClose />
+          </DockAction>
+        </DockActions>
       </div>
       {open && (
         <div className="relative flex min-h-0 flex-1 flex-col">

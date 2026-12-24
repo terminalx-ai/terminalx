@@ -187,7 +187,9 @@ it("supports the split terminal toggle without duplicating Clear in the dock hea
   render(<TerminalDock sessionId="s1" cwd="/repo" />);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
   expect(screen.getByRole("tablist", { name: "Terminals" }).className).toContain("scrollbar-thin");
-  expect(screen.getByTestId("panel-terminal").className).toContain("bg-card");
+  // One opaque ground with the shell in it: glass makes --card a veil, which framed the canvas in grey.
+  expect(screen.getByTestId("panel-terminal").className).toContain("bg-chat");
+  expect(screen.getByTestId("panel-terminal").querySelector(":scope > .bg-card, [role=tablist] .bg-card")).toBeNull();
 
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split terminal" })));
   expect(shown()).toHaveLength(2);

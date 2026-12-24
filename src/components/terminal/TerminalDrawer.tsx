@@ -140,7 +140,7 @@ export function TerminalDrawer({ sessionId, cwd }: { sessionId: string; cwd: str
     >
       {/* Full height whatever the space, pinned to the bottom: the top edge leads as it slides. */}
       <div
-        className="absolute inset-x-0 bottom-0 flex flex-col bg-card shadow-[inset_0_1px_0_var(--hairline)]"
+        className="absolute inset-x-0 bottom-0 flex flex-col border-t border-hairline-strong bg-chat"
         style={{ height: shown }}
       >
         {open && (
