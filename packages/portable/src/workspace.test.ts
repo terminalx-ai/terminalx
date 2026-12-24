@@ -1737,4 +1737,140 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     expect(old.sent.some((frame) => frame.method.startsWith("swarm."))).toBe(false);
     before.close();
   });
+
+  it("paginates session.subscribe across multiple pages until hasMore is false (S4)", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    const requests: RpcWireRequest[] = [];
+    let subCount = 0;
+    const allEvents = [
+      { cursor: "7:e1:1", event: { id: "e1", seq: 1 } },
+      { cursor: "7:e1:2", event: { id: "e2", seq: 2 } },
+      { cursor: "7:e1:3", event: { id: "e3", seq: 3 } },
+      { cursor: "7:e1:4", event: { id: "e4", seq: 4 } },
+    ];
+    const transport: WorkspaceTransport = {
+      send: (frame) => {
+        requests.push(frame);
+        if (frame.method === "session.subscribe") {
+          const params = (frame.params ?? {}) as { sinceCursor?: string; maxBytes?: number };
+          const since = params.sinceCursor ? Number(params.sinceCursor.split(":")[2]) : 0;
+          const remaining = allEvents.filter((e) => e.event.seq > since);
+          const page = remaining.slice(0, 2);
+          const hasMore = remaining.length > 2;
+          const lastCursor = page.at(-1)?.cursor ?? params.sinceCursor ?? "7:e1:0";
+          const result = hasMore
+            ? { subscriptionId: null, sessionId: "s1", tabId: "t1", events: page, cursor: lastCursor, hasMore: true }
+            : { subscriptionId: `sub-${++subCount}`, sessionId: "s1", tabId: "t1", events: page, cursor: lastCursor, hasMore: false };
+          queueMicrotask(() => { for (const l of msgs) l({ id: frame.id, ok: true, result }); });
+        }
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    };
+    const client = new WorkspaceRpcClient(transport);
+    for (const l of states) l(connected());
+    const received: number[] = [];
+    const cursors: (string | undefined)[] = [];
+    let replayed = 0;
+    const stop = await client.subscribeSession("s1", "t1", (ev) => received.push((ev as { seq: number }).seq), {
+      onCursor: (c) => cursors.push(c),
+      onReplayed: () => { replayed++; },
+    });
+    expect(received).toEqual([1, 2, 3, 4]);
+    expect(replayed).toBe(1);
+    expect(cursors.at(-1)).toBe("7:e1:4");
+    expect(requests.filter((r) => r.method === "session.subscribe")).toHaveLength(2);
+    expect((requests[0]!.params as { maxBytes?: number }).maxBytes).toBeGreaterThan(0);
+    expect((requests[1]!.params as { sinceCursor?: string }).sinceCursor).toBe("7:e1:2");
+
+    // Live events stream normally after final page attaches.
+    for (const l of msgs) l({ event: "session.event", params: { subscriptionId: "sub-1", cursor: "7:e1:5", event: { id: "e5", seq: 5 } } });
+    expect(received).toEqual([1, 2, 3, 4, 5]);
+    stop();
+    client.close();
+  });
+
+  it("stops auto-resuming session.subscribe after 2 consecutive mid-flight drops on older VMs (S4 fallback)", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    let subscribes = 0;
+    let drops = 0;
+    let up = false;
+    const connect = () => {
+      up = true;
+      for (const l of states) l(connected());
+    };
+    const drop = () => {
+      drops++;
+      up = false;
+      for (const l of states) l({ state: "reconnecting", attempt: drops, reason: "1006", retryInMs: 10 });
+    };
+    const transport: WorkspaceTransport = {
+      send: (frame) => {
+        if (!up) return false;
+        if (frame.method === "session.subscribe") {
+          subscribes++;
+          // Simulate oversized frame killing the socket before a reply arrives.
+          queueMicrotask(() => drop());
+        }
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    };
+    const client = new WorkspaceRpcClient(transport);
+    connect();
+    let oversizedCalls = 0;
+    const stop = await client.subscribeSession("s1", "t1", () => {}, {
+      onOversized: () => { oversizedCalls++; },
+    });
+    // First drop already happened during initial subscribe; reconnect triggers attempt 2 -> drop 2 -> circuit opens.
+    await Promise.resolve();
+    connect();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // Third reconnect must NOT send another session.subscribe.
+    connect();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(subscribes).toBe(2);
+    expect(drops).toBe(2);
+    expect(oversizedCalls).toBe(1);
+    stop();
+    client.close();
+  });
+
+  it("does not regress session.subscribe cursor backwards on late out-of-order events (S5)", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    const transport: WorkspaceTransport = {
+      send: (frame) => {
+        if (frame.method === "session.subscribe") {
+          queueMicrotask(() => {
+            for (const l of msgs) l({ id: frame.id, ok: true, result: { subscriptionId: "sub-1", events: [], cursor: "7:e1:0" } });
+          });
+        }
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    };
+    const client = new WorkspaceRpcClient(transport);
+    for (const l of states) l(connected());
+    const received: number[] = [];
+    let latestCursor: string | undefined;
+    const stop = await client.subscribeSession("s1", "t1", (ev) => received.push((ev as { seq: number }).seq), {
+      onCursor: (c) => { latestCursor = c; },
+    });
+    // seq 2 arrives first, then late seq 1 arrives.
+    for (const l of msgs) l({ event: "session.event", params: { subscriptionId: "sub-1", cursor: "7:e1:2", event: { id: "e2", seq: 2 } } });
+    for (const l of msgs) l({ event: "session.event", params: { subscriptionId: "sub-1", cursor: "7:e1:1", event: { id: "e1", seq: 1 } } });
+    expect(received).toEqual([2, 1]);
+    expect(latestCursor).toBe("7:e1:2");
+    stop();
+    client.close();
+  });
 });

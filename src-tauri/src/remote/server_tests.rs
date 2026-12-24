@@ -2287,6 +2287,66 @@ async fn a_closed_chat_can_be_read_while_its_session_goes_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn session_subscribe_paginates_large_history_under_frame_limit() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    let (session, tab_id) = seed_chat(&f.root);
+    let log_path = crate::store::log_path(&session.id, &tab_id).unwrap();
+    // Append >3 MB of chat events (400 x 8.3 KB) so a single unpaginated base64 frame exceeds 4 MB.
+    let big_text = "x".repeat(8_300);
+    for seq in 4..=403u64 {
+        let ev = crate::events::AgentEvent {
+            id: format!("big-{seq}"),
+            session_id: session.id.clone(),
+            tab_id: tab_id.clone(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: crate::events::Payload::AssistantText { block: None, text: big_text.clone() },
+        };
+        crate::store::append_line(&log_path, &serde_json::to_string(&ev).unwrap()).unwrap();
+    }
+
+    let (peer, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let mut cursor: Option<String> = None;
+    let mut pages = 0usize;
+    let mut seqs: Vec<u64> = Vec::new();
+    let final_sub_id: Option<String>;
+    loop {
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 1_500_000 });
+        if let Some(c) = &cursor {
+            params["sinceCursor"] = json!(c);
+        }
+        let resp = call(&f.rpc, &peer, "session.subscribe", params).await.unwrap();
+        let encoded_wire_len = (serde_json::to_string(&resp).unwrap().len() * 4) / 3;
+        assert!(encoded_wire_len < 4 * super::MAX_FRAME_BYTES, "page {pages} exceeded 4 MB wire limit: {encoded_wire_len}");
+        pages += 1;
+        for entry in resp["events"].as_array().unwrap() {
+            seqs.push(entry["event"]["seq"].as_u64().unwrap());
+        }
+        cursor = resp["cursor"].as_str().map(String::from);
+        if resp["hasMore"].as_bool() == Some(true) {
+            assert!(resp["subscriptionId"].is_null(), "intermediate pages must not attach a live subscription");
+        } else {
+            final_sub_id = resp["subscriptionId"].as_str().map(String::from);
+            break;
+        }
+    }
+    assert!(pages >= 2, "expected multiple pages for >3 MB transcript, got {pages}");
+    assert!(final_sub_id.is_some(), "final page must attach a live subscription");
+    let expected: Vec<u64> = (1..=403).collect();
+    assert_eq!(seqs, expected, "paginated replay must deliver every event in order without gaps or duplicates");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_a_sessions_last_tab_with_remove_closes_its_terminals() {
     let _home = crate::store::temp_home();
     let f = fixture();

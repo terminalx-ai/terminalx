@@ -1718,3 +1718,169 @@ describe("cloud VM sync & state reliability (S2, S3, S6, S10)", () => {
     expect(expiredDecisionFor([expired, cancelled], "r1")).toBeUndefined();
   });
 });
+
+describe("S4 & S5: paginated long chats, older-VM fallback, and late events", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  class SimulatedVm {
+    msgs = new Set<(m: unknown) => void>();
+    states = new Set<(s: WorkspaceConnectionState) => void>();
+    up = false;
+    log: AgentEvent[] = [];
+    epoch = "e1";
+    subs = new Set<string>();
+    n = 0;
+    reads = 0;
+    drops = 0;
+    limit = 4 * 1024 * 1024;
+    autoReconnect = true;
+    supportsPagination = true;
+    transport = {
+      send: (f: { id: string; method: string; params?: Record<string, unknown> }) => {
+        if (!this.up) return false;
+        const answer = (result: unknown) => queueMicrotask(() => {
+          if (!this.up) return;
+          for (const l of [...this.msgs]) l({ id: f.id, ok: true, result });
+        });
+        if (f.method === "session.subscribe") {
+          this.reads++;
+          const sinceCursor = typeof f.params?.sinceCursor === "string" ? f.params.sinceCursor : undefined;
+          const since = sinceCursor ? Number(sinceCursor.split(":")[2]) : 0;
+          const maxBytes = this.supportsPagination && typeof f.params?.maxBytes === "number" ? f.params.maxBytes : Infinity;
+          const remaining = this.log.filter((e) => e.seq > since).map((e) => ({ cursor: this.cur(e.seq), event: e }));
+          const page: { cursor: string; event: AgentEvent }[] = [];
+          let bytes = 256;
+          for (const entry of remaining) {
+            const sz = JSON.stringify(entry).length + 1;
+            if (page.length > 0 && bytes + sz > maxBytes) break;
+            page.push(entry);
+            bytes += sz;
+          }
+          const hasMore = page.length < remaining.length;
+          const lastSeq = page.at(-1)?.event.seq ?? since;
+          const id = hasMore ? null : `sub-${++this.n}`;
+          const result = hasMore
+            ? { subscriptionId: null, sessionId: "s-1", tabId: "t-1", events: page, cursor: this.cur(lastSeq), hasMore: true }
+            : { subscriptionId: id, sessionId: "s-1", tabId: "t-1", events: page, cursor: this.cur(lastSeq), hasMore: false };
+          if ((JSON.stringify(result).length * 4) / 3 > this.limit) {
+            queueMicrotask(() => this.drop());
+            return true;
+          }
+          if (id) this.subs.add(id);
+          answer(result);
+        } else if (f.method === "session.unsubscribe") {
+          this.subs.delete(String(f.params?.subscriptionId ?? ""));
+          answer({});
+        } else {
+          answer({});
+        }
+        return true;
+      },
+      onMessage: (l: (m: unknown) => void) => { this.msgs.add(l); return () => this.msgs.delete(l); },
+      onState: (l: (s: WorkspaceConnectionState) => void) => { this.states.add(l); return () => this.states.delete(l); },
+      close: () => {},
+    };
+    client!: WorkspaceRpcClient;
+    cur = (s: number) => `7:${this.epoch}:${s}`;
+    connect() {
+      this.up = true;
+      for (const l of [...this.states]) {
+        l({ state: "connected", runtimeGeneration: 7, runtimeEpoch: this.epoch, runtimeVersion: "x", capabilities: ["session/1", "session/2", "session/3", "agents/1"], authority: "manage" });
+      }
+    }
+    drop() {
+      this.drops++;
+      this.up = false;
+      this.subs.clear();
+      for (const l of [...this.states]) l({ state: "reconnecting", attempt: this.drops, reason: "1006", retryInMs: 250 });
+      if (this.autoReconnect) setTimeout(() => this.connect(), 250);
+    }
+    emitLive(e: AgentEvent, cursorSeq = e.seq) {
+      for (const id of this.subs) {
+        for (const l of [...this.msgs]) l({ event: "session.event", params: { subscriptionId: id, cursor: this.cur(cursorSeq), event: e } });
+      }
+    }
+  }
+
+  it("S4: loads >3 MB chat across pages without dropping the connection", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const vm = new SimulatedVm();
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 400 })]);
+    vm.connect();
+    const stop = await followCloudAgentTab(scope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getTabLog("s-1", "t-1").events).toHaveLength(400);
+    expect(vm.drops).toBe(0);
+    expect(vm.reads).toBeGreaterThan(1);
+    stop();
+    vm.client.close();
+  });
+
+  it("S4 fallback: older non-paginated VM breaks reconnect loop after 2 oversized drops and shows saved copy", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const vm = new SimulatedVm();
+    vm.supportsPagination = false;
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    backend.checkpoints["t-1"] = {
+      epoch: 1,
+      version: 1,
+      projection: {
+        sessionId: "s-1",
+        tabId: "t-1",
+        status: "idle",
+        events: [ev(1, { type: "assistant_text", text: "saved copy" })],
+      },
+    } as unknown as Checkpoint;
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 400 })]);
+    vm.connect();
+    const stop = await followCloudAgentTab(scope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vm.drops).toBe(2);
+    expect(vm.reads).toBe(2);
+    const current = getCloudAgents(scope).tabs[0];
+    expect(current.live).toBe(false);
+    expect(current.historyRead).toBe(true);
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1]);
+    stop();
+    vm.client.close();
+  });
+
+  it("S4 fallback: sets historyError after 2 oversized drops when no saved copy exists", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const vm = new SimulatedVm();
+    vm.supportsPagination = false;
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 400 })]);
+    vm.connect();
+    const stop = await followCloudAgentTab(scope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vm.drops).toBe(2);
+    expect(vm.reads).toBe(2);
+    const current = getCloudAgents(scope).tabs[0];
+    expect(current.live).toBe(false);
+    expect(current.historyError).toBeTruthy();
+    stop();
+    vm.client.close();
+  });
+
+  it("S5: late turn_checkpoint event with lower seq merges in order without regressing cursor", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const vm = new SimulatedVm();
+    vm.client = new RealClient(vm.transport as never);
+    applyLiveTabs(scope, [tabInfo()]);
+    vm.connect();
+    const stop = await followCloudAgentTab(scope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(100);
+    vm.emitLive(ev(2, { type: "user_message", text: "next prompt", queued: false }), 2);
+    vm.emitLive(ev(1, { type: "turn_checkpoint", seq: 1, base: "abc", head: "def" } as Payload), 1);
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2]);
+    expect(getCloudAgents(scope).tabs[0].cursor).toBe("7:e1:2");
+    stop();
+    vm.client.close();
+  });
+});
