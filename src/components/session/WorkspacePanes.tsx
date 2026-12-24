@@ -1080,6 +1080,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             ) : leafTab ? (
               remote ? (
                 <TabView
+                  key={`${leafOwner.id}:${leafTab.id}`}
                   session={leafOwner}
                   tab={leafTab}
                   active
@@ -1095,6 +1096,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 <>
                   <EnvironmentNotice id={leafTab.pane ?? `tab:${leafTab.id}`} active={tabViewIn(views.views, leafTab) !== "terminal"} />
                   <TabView
+                    key={`${leafOwner.id}:${leafTab.id}`}
                     session={leafOwner}
                     tab={leafTab}
                     active

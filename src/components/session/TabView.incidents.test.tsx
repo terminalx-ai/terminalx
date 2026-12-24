@@ -25,7 +25,8 @@ vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, Racc
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getSessionStore, upsertSession, useSessionStore } from "@/lib/sessions";
-import { applyEvent, dropTabLog, mergeTabEvents, setTabStatus } from "@/lib/agentEvents";
+import { applyEvent, dropTabLog, mergeTabEvents, reconcileAgentEvents, setTabStatus } from "@/lib/agentEvents";
+import { localSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
 import { BUSY_NOTICE } from "@/lib/recovery";
 import type { UiReport } from "@/lib/recoveryReports";
 
@@ -355,6 +356,144 @@ describe("a send native Codex refuses while it works (#815)", () => {
     act(() => applyEvent(late));
     expect(status()).toBe("in_progress");
     expect(banner()).toBeNull();
+  });
+
+  it("shows a compact inline Retry row (not the generic agent error banner) when load_tab_events fails on a working tab", async () => {
+    let reads = 0;
+    const other = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "load_tab_events" && ++reads === 1) return Promise.reject(new Error("transient read failure"));
+      return other(cmd, args);
+    });
+    render(<Tab />);
+    const inline = await screen.findByTestId("chat-load-error-inline");
+    expect(inline.textContent).toContain("Couldn't load earlier messages.");
+    expect(inline.textContent).toContain("transient read failure");
+    expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
+    expect(banner()).toBeNull();
+    expect(status()).toBe("in_progress");
+
+    fireEvent.click(within(inline).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("chat-load-error-inline")).toBeNull());
+    expect(reads).toBe(2);
+  });
+
+  it("reports a failed interrupt on a working tab with its own message (not generic agent error), keeps it across task-list changes, and allows dismissing it", async () => {
+    const other = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "interrupt_turn" ? Promise.reject(new Error("transport refused interrupt")) : other(cmd, args));
+    render(<Tab />);
+    // Clear the returned draft so Stop is visible, then trigger a failed Stop on a read-only cloud tab.
+    fireEvent.change(field(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Couldn’t interrupt the turn. Try again.")).toBeTruthy();
+    expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
+
+    // An unrelated background-task list change must NOT hide the failed interrupt notice.
+    emit({ type: "background_tasks_changed", tasks: [{ id: "bg-1", label: "Scenario 5", kind: "background" }] });
+    expect(screen.getByText("Couldn’t interrupt the turn. Try again.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    await waitFor(() => expect(screen.queryByText("Couldn’t interrupt the turn. Try again.")).toBeNull());
+    expect(status()).toBe("in_progress");
+  });
+
+  it("clears a stale local composer error when a tab transitions into Working (e.g. swarm wake)", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    refuse = "agent error";
+    send("Check status");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+
+    showStatus("in_progress");
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  });
+
+  it("dismisses a late-delivery notice when clicking Dismiss notice", async () => {
+    let resolveSend!: (out: { queued: boolean; events: AgentEvent[] }) => void;
+    const other = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "send_message") {
+        return new Promise((resolve) => { resolveSend = resolve; });
+      }
+      return other(cmd, args);
+    });
+    render(<Tab />);
+    showStatus("completed");
+    send("Deploy branch");
+    fireEvent.click(await screen.findByTestId("sending-cancel"));
+    await act(async () => resolveSend({ queued: false, events: [event({ type: "user_message", text: "Deploy branch", queued: false })] }));
+    expect(await screen.findByText(/already reached the agent/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    await waitFor(() => expect(screen.queryByText(/already reached the agent/i)).toBeNull());
+  });
+
+  it("keeps cloud commandError notices across live progress and preserves notice precedence over readOnlyReason", async () => {
+    const base = localSessionBackend(session.id);
+    const cloudSend = vi.fn().mockRejectedValue(new Error("Connect to this workspace once"));
+    const cloudStop = vi.fn().mockRejectedValue(new Error("stop_failed"));
+    const remote: SessionBackend = {
+      ...base,
+      kind: "cloud",
+      key: "cloud:org-1:ws-1",
+      caps: { ...base.caps, local: false, recovery: false, interrupt: false },
+      changeHeldQueue: undefined,
+      openTab: () => undefined,
+      send: cloudSend,
+      stop: cloudStop,
+    };
+    function RemoteTab({ backend }: { backend: SessionBackend }) {
+      const current = useSessionStore().sessions.find((s) => s.id === session.id)!;
+      return <TooltipProvider><TabView session={current} tab={current.tabs[0]} active backend={backend} /></TooltipProvider>;
+    }
+
+    const view = render(<RemoteTab backend={remote} />);
+    send("Please do X");
+    const errText = await screen.findByText(/Could not queue the command \(Connect to this workspace once\)/);
+    expect(errText).toBeTruthy();
+
+    // Streaming delta and waiting -> in_progress must NOT hide a specific cloud commandError.
+    emit({ type: "delta", delta: "text_delta", block: { messageId: "m1", index: 0 }, text: "working..." });
+    showStatus("in_progress");
+    expect(screen.getByText(/Could not queue the command \(Connect to this workspace once\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    await waitFor(() => expect(screen.queryByText(/Could not queue the command/)).toBeNull());
+
+    // On a read-only cloud tab, an action error still takes precedence over readOnlyReason, and dismissing reveals readOnlyReason (without a dismiss button).
+    const readOnlyRemote: SessionBackend = { ...remote, readOnlyReason: "View only on this workspace." };
+    view.rerender(<RemoteTab backend={readOnlyRemote} />);
+    expect(screen.getByText("View only on this workspace.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Dismiss notice" })).toBeNull();
+    // Clear the returned draft so Stop is visible, then trigger a failed Stop on a read-only cloud tab.
+    fireEvent.change(field(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText(/Could not queue the command \(stop_failed\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    await waitFor(() => expect(screen.getByText("View only on this workspace.")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Dismiss notice" })).toBeNull();
+  });
+
+  it("clamps unpersisted delta progress seq on local_runtime_reattached so post-restart progress retires new errors", async () => {
+    const other = mocks.invoke.getMockImplementation()!;
+    const persisted = [event({ type: "assistant_text", text: "Persisted reply." })];
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "load_tab_events") return Promise.resolve(persisted);
+      if (cmd === "list_sessions") return Promise.resolve([session]);
+      return other(cmd, args);
+    });
+    render(<Tab />);
+    // Unpersisted delta jumps seq to 500 in memory.
+    act(() => applyEvent({ ...event({ type: "delta", delta: "text_delta", block: { messageId: "m1", index: 0 }, text: "hi" }), seq: 500 }));
+    await act(async () => reconcileAgentEvents({ runtimeRestarted: true }));
+    // After runtime restart, new error is captured at persisted seq (1), so seq 4 retires it.
+    refuse = "agent error";
+    send("Retry after restart");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    act(() => applyEvent({ ...event({ type: "reasoning", text: "Back online" }), seq: 4 }));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
   });
 });
 

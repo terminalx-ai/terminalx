@@ -4,6 +4,7 @@ import { agent, errorMessage, type HandoffInfo, type TabPtyEvent } from "@/lib/a
 import { defaultTabView, tabPaneId, tabViewIn, type TabViewMode } from "@/lib/tabFront";
 import { adoptPane, closeTerminal, ensureTerminalAttached, followShellToTab, openTerminal } from "@/lib/terminal";
 import { getSessionStore } from "@/lib/sessions";
+import { onTabProgress } from "@/lib/composerSends";
 import type { SessionEntry, TabEntry } from "@/types/session";
 import { getTheme } from "@/lib/theme";
 
@@ -90,6 +91,24 @@ function removedHere(tabId: string) {
   return false;
 }
 
+// Track the tab's progress seq when each view error was recorded so live progress retires
+// stale view errors in the store even while the tab's view is unmounted.
+const tabProgressSeq = new Map<string, number>();
+const errorAfterSeq = new Map<string, number>();
+
+function setTabViewError(tabId: string, message: string) {
+  errorAfterSeq.set(tabId, tabProgressSeq.get(tabId) ?? 0);
+  set({ errors: { ...state.errors, [tabId]: message } });
+}
+
+onTabProgress((_sessionId, tabId, seq) => {
+  const prev = tabProgressSeq.get(tabId) ?? 0;
+  if (seq > prev) tabProgressSeq.set(tabId, seq);
+  if (state.errors[tabId] != null && (errorAfterSeq.get(tabId) ?? 0) < seq) {
+    clearTabViewError(tabId);
+  }
+});
+
 /** Active tabs disappeared from the index; their on-disk history is untouched. */
 export function forgetClosedTabViews(tabIds: readonly string[]) {
   const views = { ...state.views }, info = { ...state.info };
@@ -100,6 +119,8 @@ export function forgetClosedTabViews(tabIds: readonly string[]) {
     cancelTerminalView(id);
     lifetimes.delete(id);
     starting.delete(id);
+    errorAfterSeq.delete(id);
+    tabProgressSeq.delete(id);
     delete views[id]; delete info[id]; delete errors[id]; delete switching[id]; delete waiting[id];
   }
   for (const oldest of removedTabs) {
@@ -131,6 +152,8 @@ export function forgetTabView(tabId: string) {
 }
 
 export function clearTabViewError(tabId: string) {
+  errorAfterSeq.delete(tabId);
+  if (state.errors[tabId] == null) return;
   set({ errors: { ...state.errors, [tabId]: null } });
 }
 
@@ -153,7 +176,11 @@ async function registerTabPty() {
       // A shell an agent was started in is that agent's tab from here on, not a shell tab beside it.
       followShellToTab(sessionId, paneId, tabId);
       void adoptPane({ id: paneId, sessionId, title: "Agent", hidden: true, owned: true }, () => current(tabId, token));
-      set({ info: { ...state.info, [tabId]: { command, harness } } });
+      errorAfterSeq.delete(tabId);
+      set({
+        info: { ...state.info, [tabId]: { command, harness } },
+        ...(state.errors[tabId] != null ? { errors: { ...state.errors, [tabId]: null } } : {}),
+      });
     });
   } catch {
     /* outside a webview */
@@ -197,7 +224,7 @@ export async function startTabAgent(session: SessionEntry, tab: TabEntry, how: {
       if (current(tab.id, token)) clearTabViewError(tab.id);
       return true;
     } catch (e) {
-      if (current(tab.id, token)) set({ errors: { ...state.errors, [tab.id]: errorMessage(e) } });
+      if (current(tab.id, token)) setTabViewError(tab.id, errorMessage(e));
       return false;
     }
   })().finally(() => { if (starting.get(key)?.run === run) starting.delete(key); });
@@ -250,6 +277,7 @@ export async function enterTerminalView(session: SessionEntry, tab: TabEntry, pl
   note("requested");
   terminalWaits.set(tab.id, wait);
   const valid = () => current(tab.id, token) && !wait.cancelled;
+  errorAfterSeq.delete(tab.id);
   set({ switching: { ...state.switching, [tab.id]: true }, errors: { ...state.errors, [tab.id]: null } });
   try {
     if (tab.transport === "experimentalCodexStdio") {
@@ -296,13 +324,14 @@ export async function enterTerminalView(session: SessionEntry, tab: TabEntry, pl
       }
     }
     if (valid()) {
+      errorAfterSeq.delete(tab.id);
       set({ views: { ...state.views, [tab.id]: "terminal" }, errors: { ...state.errors, [tab.id]: null } });
       note("opened");
     }
   } catch (e) {
     if (valid()) {
       note("failed", category);
-      set({ errors: { ...state.errors, [tab.id]: errorMessage(e) } });
+      setTabViewError(tab.id, errorMessage(e));
     }
   } finally {
     if (!valid()) note("cancelled");
@@ -351,6 +380,8 @@ export function resetTabViews() {
   lifetimes.clear();
   removedTabs.clear();
   starting.clear();
+  errorAfterSeq.clear();
+  tabProgressSeq.clear();
   set({ views: {}, info: {}, errors: {}, switching: {}, waiting: {} });
 }
 

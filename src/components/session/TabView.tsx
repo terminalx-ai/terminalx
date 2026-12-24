@@ -19,7 +19,7 @@ import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcr
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
-import { cancelComposerSend, clearComposerSendError, composerSendScope, hasArrived, useComposerSend } from "@/lib/composerSends";
+import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
 import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
@@ -268,6 +268,13 @@ export function TabView({
     moveAttachments(to);
   }, [moveAttachments, tab.id]);
   const safeError = (e: unknown) => RECOVERY_MESSAGES[classifyRecovery(String(e))];
+  // Local UI action failures (interrupt, model/effort/mode/fast-mode, etc.) keep known
+  // transport/account recovery text, but use an action-specific allowlisted sentence instead of
+  // generic `RECOVERY_MESSAGES.failed` ("The agent encountered an error...").
+  const actionFailure = (e: unknown, fallback: string) => {
+    const kind = classifyRecovery(String(e));
+    return kind === "failed" ? fallback : RECOVERY_MESSAGES[kind];
+  };
   // A cloud command's refusal says what happened to it (queued, view only, no key yet).
   const commandError = (e: unknown) => {
     const message = e instanceof Error ? e.message : null;
@@ -310,6 +317,18 @@ export function TabView({
   const viewError = views.errors[tab.id] ?? null;
   // Over the tab, whatever the composer already says (a lease, view only): the switch is in the header.
   const viewRefusal = viewError && (!local || isPtyFirst(tab.harness)) ? terminalViewRefusal(viewError) : null;
+  // On local tabs, transitioning into an active turn (e.g. swarm board wake or external send) supersedes
+  // stale composer notices. Cloud/machine `commandError` notices stay readable until the next send or dismiss.
+  const prevStatusRef = useRef<{ tabId: string; status: TabEntry["status"] }>({ tabId: tab.id, status: tab.status });
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = { tabId: tab.id, status: tab.status };
+    if (local && prev.tabId === tab.id && prev.status !== "in_progress" && tab.status === "in_progress") {
+      setLocalError(null);
+      clearComposerSendError(sendScope, { keepRefusal: true });
+      clearTabViewError(tab.id);
+    }
+  }, [local, tab.id, tab.status, sendScope]);
   const terms = useTerminals();
   const ptyFirst = local && isPtyFirst(tab.harness);
   const paneId = tabPaneId(tab);
@@ -467,7 +486,13 @@ export function TabView({
 
   const backendRef = useRef(backend);
   backendRef.current = backend;
-  useEffect(() => backendRef.current.openTab(tab.id, (e) => setError(safeError(e))) ?? undefined, [backend.key, backend.generation, tab.id]);
+  // History-load / live-subscribe failures are recorded on `log.loadError` / `backend.historyError`
+  // and surfaced by Chat with a Retry control; never map them into a generic "agent encountered an error"
+  // composer banner over a live or working session. Also reset stale `localError` on tab/backend changes.
+  useEffect(() => {
+    setLocalError(null);
+    return backendRef.current.openTab(tab.id, () => undefined) ?? undefined;
+  }, [backend.key, backend.generation, tab.id]);
   // Read again whenever what a tab attaches to changes, as the tab itself is.
   const readEarlierTab = useCallback((tabId: string) => backendRef.current.readTab?.(tabId), [backend.key, backend.generation]);
 
@@ -683,6 +708,8 @@ export function TabView({
       currentLogin.current.cancelled = true;
       setLoginPending(null);
       setError(null);
+      clearComposerSendError(sendScope);
+      clearTabViewError(tab.id);
       setBusyRefused(null);
       setStopped(false);
       const carried = carryHandoff(text, images.length > 0 || !!files?.length);
@@ -734,7 +761,7 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, ptyFirst, session, tab, followUps, setError, carryHandoff],
+    [backend, local, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff],
   );
 
   // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
@@ -756,6 +783,8 @@ export function TabView({
       currentLogin.current.cancelled = true;
       setLoginPending(null);
       setError(null);
+      clearComposerSendError(sendScope);
+      clearTabViewError(tab.id);
       setBusyRefused(null);
       setStopped(false);
 
@@ -808,7 +837,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, local, tab.id, tab.harness, tab.transport, send, setError, carryHandoff],
+    [backend, local, tab.id, tab.harness, tab.transport, send, sendScope, setError, carryHandoff],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
@@ -855,7 +884,7 @@ export function TabView({
         try {
           await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
         } catch (e) {
-          setError(safeError(e));
+          setError(actionFailure(e, "Couldn’t open a new tab. Try again."));
         }
         return true;
       }
@@ -885,7 +914,7 @@ export function TabView({
           await backend.send(tab.id, args.trim(), []);
         }
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t restart the session. Try again.") : commandError(e));
       }
       return true;
     }
@@ -894,7 +923,7 @@ export function TabView({
       try {
         await backend.setPermissionMode(tab.id, "plan");
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e));
       }
       return true;
     }
@@ -906,7 +935,7 @@ export function TabView({
       try {
         await backend.setFastMode(tab.id, next);
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e));
       }
       return true;
     }
@@ -984,7 +1013,7 @@ export function TabView({
   const sendQueuedNow = useCallback(
     (seq: number) => {
       setError(null);
-      backend.sendQueuedNow?.(tab.id, seq).catch((e) => setError(local ? safeError(e) : commandError(e)));
+      backend.sendQueuedNow?.(tab.id, seq).catch((e) => setError(local ? actionFailure(e, "Couldn’t send the queued message right now. Try again.") : commandError(e)));
     },
     [backend, local, tab.id],
   );
@@ -1016,7 +1045,7 @@ export function TabView({
     setInterruptedAt(events.length ? events[events.length - 1].seq : 0);
     const done = actions.start("interrupt", "chat");
     void backend.interrupt(tab.id).then(() => done("ok"), (e) => {
-      setError(local ? safeError(e) : commandError(e));
+      setError(local ? actionFailure(e, "Couldn’t interrupt the turn. Try again.") : commandError(e));
       done("failed", failure(e));
     });
   }, [backend, local, tab.id, gate?.mayStop, actions]);
@@ -1228,7 +1257,7 @@ export function TabView({
         holdHandoff(created.id, prompt);
         moveComposer(created.id);
         if (target.provider === "claude" && target.fast && backend.setFastMode) {
-          void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+          void backend.setFastMode(created.id, true).catch((e) => setError(actionFailure(e, "Couldn’t enable Fast mode. Try again.")));
         }
         return null;
       }
@@ -1288,7 +1317,7 @@ export function TabView({
           // Before the old tab is removed: what is held for a tab goes with it.
           if (carryHistory && created?.id) holdHandoff(created.id, carryHistory);
           if (target.provider === "claude" && target.fast && backend.setFastMode && created?.id) {
-            void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+            void backend.setFastMode(created.id, true).catch((e) => setError(actionFailure(e, "Couldn’t enable Fast mode. Try again.")));
           }
           if (replaceEmptyTab && created?.id) {
             moveComposer(created.id);
@@ -1308,7 +1337,7 @@ export function TabView({
           }
         }
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t switch agents. Try again.") : commandError(e));
       }
     },
     [backend, local, openRemoteAgentTab, rememberLocalLaunch, session.id, tab.id, tab.permissionMode],
@@ -1367,7 +1396,7 @@ export function TabView({
             modelUpdated = true;
           }
         } catch (e) {
-          setError(local ? safeError(e) : commandError(e));
+          setError(local ? actionFailure(e, "Couldn’t change the model. Try again.") : commandError(e));
           return;
         }
         const nextEffort = req.effort ?? null;
@@ -1376,7 +1405,7 @@ export function TabView({
             await backend.setEffort(tab.id, nextEffort);
           } catch (e) {
             if (!modelUpdated || !/no effort setting/i.test(String(e))) {
-              setError(local ? safeError(e) : commandError(e));
+              setError(local ? actionFailure(e, "Couldn’t change the reasoning effort. Try again.") : commandError(e));
             }
           }
         }
@@ -1389,7 +1418,7 @@ export function TabView({
           try {
             await backend.setFastMode(tab.id, req.fast);
           } catch (e) {
-            setError(local ? safeError(e) : commandError(e));
+            setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e));
           }
         }
         return;
@@ -1555,7 +1584,7 @@ export function TabView({
         }
         return outcome;
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t send your permission response. Try again.") : commandError(e));
         if (secretHandleId) {
           throw e;
         }
@@ -1571,7 +1600,7 @@ export function TabView({
       try {
         await backend.answerQuestions(tab.id, requestId, answers);
       } catch (e) {
-        setError(local ? safeError(e) : commandError(e));
+        setError(local ? actionFailure(e, "Couldn’t send your answers. Try again.") : commandError(e));
         throw e;
       } finally {
         setAnswering(false);
@@ -1603,7 +1632,7 @@ export function TabView({
     setError(null);
     void backend.send(tab.id, command, []).then((out) => {
       for (const ev of out.events) applyEvent(ev);
-    }, (e) => setError(local ? safeError(e) : commandError(e)));
+    }, (e) => setError(local ? actionFailure(e, "Couldn’t update the goal. Try again.") : commandError(e)));
   }, [backend, local, tab.id]);
   const editGoal = useCallback((objective: string) => {
     const put = () => {
@@ -1720,13 +1749,15 @@ export function TabView({
     const text = getDraft(tab.id).trim();
     if (!text || goalCommand(text) !== null) return;
     setError(null);
+    clearComposerSendError(sendScope);
+    clearTabViewError(tab.id);
     try {
       await sendWithTrack("steer", text, []);
       setDraft(tab.id, "");
     } catch (e) {
-      setError(commandError(e));
+      setError(local ? actionFailure(e, "Couldn’t send the follow-up. Try again.") : commandError(e));
     }
-  }, [sendWithTrack, tab.id]);
+  }, [local, sendScope, sendWithTrack, setError, tab.id]);
   const byHandNote = byHand
     ? `${agentLabel} was started by hand in this tab's terminal. ${handLock.model ? "Its model, effort and permission mode are" : "Its permission mode is"} changed there: TerminalX only restarts an agent it launched.`
     : null;
@@ -1909,7 +1940,7 @@ export function TabView({
     } catch (e) {
       incident.launched = false;
       setInlineSignIn((cur) => (cur?.incident === incident ? null : cur));
-      if (loginCurrent(incident)) setError(safeError(e));
+      if (loginCurrent(incident)) setError(actionFailure(e, "Couldn’t start sign-in. Try again."));
       done("failed", failure(e));
     } finally { incident.opening = false; }
   }
@@ -1948,7 +1979,7 @@ export function TabView({
       setContinueFor(shownFor);
       setContinueOpen(true);
     }).catch(e => {
-      setError(safeError(e));
+      setError(actionFailure(e, "Couldn’t prepare continuation in a new session. Try again."));
       restoreContinuationLogin();
       done("failed", failure(e));
     }).finally(() => {
@@ -2185,7 +2216,7 @@ export function TabView({
             try {
               await sendEditedMessage(request);
             } catch (e) {
-              setError(local ? safeError(e) : commandError(e));
+              setError(local ? actionFailure(e, "Couldn’t edit the message. Try again.") : commandError(e));
               if (!getDraft(tab.id).trim() && request.text) {
                 setDraft(tab.id, request.text);
                 notifyDraftInjected(tab.id);
@@ -2244,7 +2275,7 @@ export function TabView({
   }, [backend]);
   const handleLeavePlanMode = useCallback(() => {
     if (gate && !gate.mayConfigure) return;
-    void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? safeError(e) : commandError(e)));
+    void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
   }, [backend, gate, local, tab.id]);
   const handleFork = useCallback((endSeq: number, into: "tab" | "session") => {
     if (!turnActions) return;
@@ -2253,6 +2284,17 @@ export function TabView({
       showForkError,
     );
   }, [turnActions, tab.id]);
+  const readOnlyNotice = backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason;
+  const dismissComposerNotice = useCallback(() => {
+    setLocalError(null);
+    setBusyRefused(null);
+    dismissComposerSendNotice(sendScope);
+    clearTabViewError(tab.id);
+  }, [sendScope, tab.id]);
+  const composerDisabledReason = fencedForHandoff
+    ? "This session is being handed off to another device."
+    : (gate?.blocked ?? notice ?? readOnlyNotice);
+  const onDismissComposerNotice = !fencedForHandoff && !gate?.blocked && notice ? dismissComposerNotice : undefined;
   const onDraftChange = useCallback((v: string) => {
     if (viewError) clearTabViewError(tab.id);
     setDraft(tab.id, v);
@@ -2604,22 +2646,22 @@ export function TabView({
               if (recovery) { void retry(m, "chat"); return; }
               // Not patched in here: the tab's model is what the agent is running, and the
               // session's own update says when that has changed or is still on its way (#404).
-              void backend.setModel(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
+              void backend.setModel(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the model. Try again.") : commandError(e)));
             },
             onSetEffort: (e) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
               rememberLocalLaunch(tab.harness, { effort: e });
-              void backend.setEffort(tab.id, e).catch((err) => setError(local ? safeError(err) : commandError(err)));
+              void backend.setEffort(tab.id, e).catch((err) => setError(local ? actionFailure(err, "Couldn’t change the reasoning effort. Try again.") : commandError(err)));
             },
             onSetMode: (m) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
               // Not patched in here either: the tab's mode is the one the agent is in (#417).
-              void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
+              void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
             },
             onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode
               ? () => {
                   if ((gate && !gate.mayConfigure) || optimistic) return;
-                  void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
+                  void backend.cyclePermissionMode!(tab.id).catch((e) => setError(actionFailure(e, "Couldn’t change the permission mode. Try again.")));
                 }
               : !local
                 ? () => {
@@ -2633,10 +2675,10 @@ export function TabView({
                 : undefined,
             onSetFastMode: tab.harness === "claude" && backend.setFastMode ? (enabled) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
-              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? safeError(e) : commandError(e)));
+              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? actionFailure(e, "Couldn’t change Fast mode. Try again.") : commandError(e)));
             } : undefined,
             onDismissFastModeNotice: backend.dismissFastModeNotice ? () => {
-              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
+              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? actionFailure(e, "Couldn’t dismiss the Fast mode notice. Try again.") : commandError(e)));
             } : undefined,
             // Only an agent that takes permission modes enforces Plan (G23).
             planMode: harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
@@ -2658,9 +2700,8 @@ export function TabView({
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
-            disabledReason: fencedForHandoff
-              ? "This session is being handed off to another device."
-              : (gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason)),
+            disabledReason: composerDisabledReason,
+            onDismissDisabledReason: onDismissComposerNotice,
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
