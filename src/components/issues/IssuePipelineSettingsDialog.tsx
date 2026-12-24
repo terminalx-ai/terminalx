@@ -5,6 +5,8 @@ import { ChevronDown, ChevronRight } from "@/icons";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
+import { automationInput } from "@/lib/automationInput";
+import { updateAutomation, useAutomationStore } from "@/lib/automations";
 import { canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
@@ -12,6 +14,7 @@ import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { leaveMachineTrial, saveMachineAutopilot, useMachineAutomations } from "@/lib/machineAutomations";
 import { useMachineConnections } from "@/lib/machineConnections";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
+import type { Automation } from "@/types/automations";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
 import { isMachineKey, parseMachineKey, type CloudProject } from "@/types/target";
@@ -122,6 +125,43 @@ function lines(text: string, alsoCommas: boolean): string[] {
     .filter(Boolean);
 }
 
+/**
+ * An automation keeps the switches it was saved with, so one saved during the
+ * project's Trial goes on starting its runs in it. Whoever leaves Trial here
+ * may never open it, and would wait for merges that do not come. It is said,
+ * and switched over by their click alone.
+ */
+function StillInTrial({ automations }: { automations: Automation[] }) {
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const one = automations.length === 1;
+  const switchOver = async () => {
+    setSwitching(true);
+    setError(null);
+    try {
+      for (const automation of automations) {
+        await updateAutomation(automation.id, { ...automationInput(automation), pipeline: { ...automation.pipeline, resolveConflicts: !!automation.pipeline?.resolveConflicts, autoMerge: true, trial: false } }, automation.machine?.revision);
+      }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSwitching(false);
+    }
+  };
+  return (
+    <div className="py-2.5">
+      <div data-testid="automations-in-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+        <div className="min-w-0">
+          <div className="text-xs font-medium">{one ? "1 automation still starts its runs in Trial" : `${automations.length} automations still start their runs in Trial`}</div>
+          <p className="break-words text-xs leading-relaxed text-muted-foreground">{automations.map((automation) => automation.name).join(", ")}. Switched to Auto, new runs merge once reviewed, with their checks passed.</p>
+          {error && <p role="alert" className="text-xs leading-relaxed text-destructive">{error}</p>}
+        </div>
+        <Button size="sm" variant="secondary" className="shrink-0" disabled={switching} onClick={() => void switchOver()}>{one ? "Switch it to Auto" : "Switch them to Auto"}</Button>
+      </div>
+    </div>
+  );
+}
+
 async function store(projectPath: string, settings: IssuePipelineSettings): Promise<void> {
   await (isMachineKey(projectPath) ? saveMachineAutopilot(projectPath, settings) : updateProject(projectPath, { issuePipeline: settings }));
 }
@@ -203,6 +243,9 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   const fixChecks = fixChecksOf(settings);
   const localPipelines = useIssuePipelines();
   const pipelines = machineId ? machine?.pipelines ?? [] : localPipelines;
+  const localAutomations = useAutomationStore().automations;
+  // A bot's duty is changed on its bot's own page.
+  const stillInTrial = (machineId ? machine?.automations ?? [] : localAutomations).filter((automation) => automation.projectPath === project.path && automation.pipeline?.trial && !automation.bot);
   const [leaving, setLeaving] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
@@ -288,6 +331,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 </div>
               </div>
             )}
+            {mode !== "trial" && !off && !settings.requirePerson && stillInTrial.length > 0 && <StillInTrial automations={stillInTrial} />}
             <SettingRow
               disabled={off || settings.requirePerson || mode === "off"}
               label="Which new sessions start with it"

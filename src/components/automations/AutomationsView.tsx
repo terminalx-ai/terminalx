@@ -62,6 +62,7 @@ import {
   updateAutomation,
   useAutomationStore,
 } from "@/lib/automations";
+import { automationInput } from "@/lib/automationInput";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { machineTickets, setMachineAutomationEnabled, useMachineAutomations } from "@/lib/machineAutomations";
 import { useMachineConnections } from "@/lib/machineConnections";
@@ -72,7 +73,7 @@ import { PERMISSION_MODES } from "@/lib/models";
 import { ThisComputer } from "@/lib/platform";
 import { openNewSessionWithPrompt, selectSession, useSessionStore } from "@/lib/sessions";
 import { ago, formatDuration, relativeTime } from "@/lib/time";
-import type { Automation, AutomationInput, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
+import type { Automation, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
 
 type StatusFilter = "all" | "active" | "paused";
 type TriggerFilter = "all" | "schedule" | "issues" | "linear" | "pullRequests";
@@ -172,32 +173,6 @@ function triggerBadgeMeta(automation: Automation): { label: string; Icon: typeof
   if (kind === "pullRequests") return { label: "GitHub PR", Icon: GitPullRequest };
   if (automation.schedule.kind === "once") return { label: "One-time", Icon: CalendarClock };
   return { label: "Schedule", Icon: CalendarClock };
-}
-
-function toInput(automation: Automation): AutomationInput {
-  return {
-    name: automation.name,
-    enabled: automation.enabled,
-    projectPath: automation.projectPath,
-    harness: automation.harness,
-    model: automation.model,
-    effort: automation.effort ?? null,
-    mode: automation.mode,
-    prompt: automation.prompt,
-    workspace: automation.workspace,
-    sessionId: automation.sessionId ?? null,
-    reuseSession: automation.reuseSession,
-    archiveOnComplete: automation.archiveOnComplete,
-    keepLatestRunVisible: automation.keepLatestRunVisible,
-    baseRef: automation.baseRef ?? null,
-    schedule: automation.schedule,
-    precheck: automation.precheck ?? null,
-    missedRunGraceMinutes: automation.missedRunGraceMinutes,
-    runTimeoutMinutes: automation.runTimeoutMinutes ?? null,
-    issueTrigger: automation.issueTrigger ?? null,
-    eventTrigger: automation.eventTrigger ?? null,
-    pipeline: automation.pipeline,
-  };
 }
 
 function formatAutomationNext(automation: Automation, nowMs?: number): string {
@@ -553,7 +528,7 @@ export function AutomationsView({
     try {
       // Of a machine's, only the switch is sent, so nothing changed there meanwhile is undone.
       if (automation.machine) await setMachineAutomationEnabled(automation.id, enabled);
-      else await updateAutomation(automation.id, { ...toInput(automation), enabled });
+      else await updateAutomation(automation.id, { ...automationInput(automation), enabled });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {

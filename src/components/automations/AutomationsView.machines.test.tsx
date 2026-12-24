@@ -162,6 +162,28 @@ describe("choosing where an automation runs", () => {
     expect(leaked()).toEqual([]);
   });
 
+  it("switches over what was saved in Trial, by a click where the project left it", async () => {
+    await show((it) => {
+      it.autopilot = { P1: autopilotSettings({ autoMerge: false, trial: true, trialSessions: "issues" }) };
+      it.readiness = { ready: true, repository: "acme/api", items: [{ id: "trial", standing: "advice", text: "This project is in Trial." }] };
+      it.automations = [wireAutomation("a1", { pipeline: { autoMerge: false, resolveConflicts: true, trial: true, fixChecks: true } }), wireAutomation("a2", { name: "Other", projectId: "P2", pipeline: { autoMerge: false, resolveConflicts: true, trial: true } })];
+    });
+    await newOnTheBox();
+    fireEvent.click(within(await screen.findByTestId("automation-readiness", undefined, { timeout: 3000 })).getByRole("button", { name: "Autopilot settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Autopilot · api on build-box" });
+    expect(within(dialog).queryByTestId("automations-in-trial")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch to Auto" }));
+    const note = await within(dialog).findByTestId("automations-in-trial");
+    expect(note.textContent).toContain("1 automation still starts its runs in Trial");
+    expect(note.textContent).not.toContain("Other");
+    expect(machine.asked("automations.save")).toEqual([]);
+    fireEvent.click(within(note).getByRole("button", { name: "Switch it to Auto" }));
+    await waitFor(() => expect(within(dialog).queryByTestId("automations-in-trial")).toBeNull());
+    expect(machine.asked("automations.save")).toHaveLength(1);
+    expect(machine.asked("automations.save")[0]).toMatchObject({ automationId: "a1", revision: "a1-r1", input: { name: "Tickets", prompt: "Work on {{title}}.", projectId: "P1", pipeline: { autoMerge: true, resolveConflicts: true, trial: false, fixChecks: true } } });
+    expect(leaked()).toEqual([]);
+  });
+
   it("starts tickets in Trial while the machine's project is in it", async () => {
     await show((it) => { it.autopilot = { P1: autopilotSettings({ autoMerge: false, trial: true, trialSessions: "issues" }) }; });
     await newOnTheBox();
