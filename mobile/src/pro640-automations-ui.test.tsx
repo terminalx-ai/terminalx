@@ -1265,7 +1265,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
   });
 
   it("shows a VM that is on after its run ended, with Stop, and what the alarm is about", async () => {
-    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "refs/tags/v1.2", commit: "9c04be1aa77d0e55" } })], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "agent-exited", awake: true })] }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r1", { state: "failed", phase: "ended", awake: true })) };
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "v1.2", kind: "tag", commit: "9c04be1aa77d0e55" } })], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "agent-exited", awake: true })] }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r1", { state: "failed", phase: "ended", awake: true })) };
     mocks.cloudCatalog = { api: cloudApi };
     mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
     await render(<AutomationDetailScreen />);

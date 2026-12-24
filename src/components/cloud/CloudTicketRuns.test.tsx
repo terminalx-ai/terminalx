@@ -303,7 +303,7 @@ describe("the tickets", () => {
   });
 
   it("sends whoever finds the alarm to the commit, not to a pull request", async () => {
-    listed = ticketAutomation({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "refs/heads/main", commit: "9c04be1aa77d0e55", at: Date.UTC(2026, 11, 24, 12), url: "https://github.com/acme/app/commit/9c04be1aa77d0e55" } });
+    listed = ticketAutomation({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "main", kind: "branch", commit: "9c04be1aa77d0e55", at: Date.UTC(2026, 11, 24, 12), url: "https://github.com/acme/app/commit/9c04be1aa77d0e55" } });
     openDialog();
     const row = await screen.findByTestId(`cloud-schedule-${ID}`);
     expect(row.textContent).toContain("Something reached main (9c04be1aa7) that TerminalX did not decide. The automation is paused. Look at that commit before you resume.");

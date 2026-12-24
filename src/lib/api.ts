@@ -2167,7 +2167,7 @@ export interface CloudAutomationDto extends Omit<CloudSchedule, "schedule" | "ne
   tickets?: { working: number; asleep: number; needsYou: number; queued: number } | null;
   spend?: { currency: string; mixedCurrency?: boolean; last24hMicros: number; monthMicros: number; dailyCapMicros?: number | null } | null;
   /** With `merged-outside`: what reached the repository without a decision. Read through `outsideMerge`. */
-  pausedDetail?: { ref?: string; commit?: string; at?: number; by?: string; url?: string } | null;
+  pausedDetail?: { ref?: string; kind?: string; commit?: string; at?: number; by?: string; url?: string } | null;
   /** Whether GitHub protects the default branch; null: it could not be read. Said of one automation, never in the list. */
   defaultBranchProtected?: boolean | null;
 }

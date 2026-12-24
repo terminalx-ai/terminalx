@@ -190,7 +190,7 @@ export function outsideMerge(value: unknown): OutsideMerge | null {
   if (!isObject(value)) return null;
   const ref = text(value.ref);
   return {
-    place: ref ? (ref.startsWith("refs/tags/") ? `the tag ${ref.slice("refs/tags/".length)}` : ref.replace(/^refs\/heads\//, "")) : null,
+    place: ref ? (value.kind === "tag" ? `the tag ${ref}` : ref) : null,
     commit: text(value.commit)?.slice(0, 10) ?? null,
     at: amount(value.at),
     by: text(value.by),
@@ -201,6 +201,8 @@ export function outsideMerge(value: unknown): OutsideMerge | null {
 /** The alarm of an automation paused with `merged-outside`: what to look at, as far as the server says it. */
 export function outsideMergeText(value: unknown): string {
   const seen = outsideMerge(value);
+  // A ref without a commit is one that is gone: there is nothing to open, and nothing "reached" it.
+  if (seen?.place && !seen.commit) return `${seen.by ?? "Somebody"} deleted or moved ${seen.place}, which TerminalX did not decide. The automation is paused. Look at the repository before you resume.`;
   const what = `Something reached ${seen?.place ?? "the default branch or a tag"}${seen?.commit ? ` (${seen.commit})` : ""}${seen?.by ? `, pushed by ${seen.by},` : ""} that TerminalX did not decide.`;
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }

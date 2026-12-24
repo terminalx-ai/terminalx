@@ -147,9 +147,12 @@ describe("what can be done with a run", () => {
 
 describe("something nobody decided", () => {
   it("names the branch or tag, the commit and who, as far as the server says it", () => {
-    const detail = { ref: "refs/heads/main", commit: "9c04be1aa77d0e55c1f0", at: 1, by: "robin-vale", url: "https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0" };
+    const detail = { ref: "main", kind: "branch", commit: "9c04be1aa77d0e55c1f0", at: 1, by: "robin-vale", url: "https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0" };
     expect(outsideMergeText(detail)).toBe("Something reached main (9c04be1aa7), pushed by robin-vale, that TerminalX did not decide. The automation is paused. Look at that commit before you resume.");
-    expect(outsideMergeText({ ref: "refs/tags/v1.2", commit: "9c04be1aa77d" })).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    expect(outsideMergeText({ ref: "v1.2", kind: "tag", commit: "9c04be1aa77d" })).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    // Deleted: no commit to look at.
+    expect(outsideMergeText({ ref: "main", kind: "branch", at: 1, by: "robin-vale" })).toBe("robin-vale deleted or moved main, which TerminalX did not decide. The automation is paused. Look at the repository before you resume.");
+    expect(outsideMergeText({ ref: "v1.2", kind: "tag", at: 1 })).toContain("Somebody deleted or moved the tag v1.2, which");
     // It never points at a pull request: there may be none.
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();

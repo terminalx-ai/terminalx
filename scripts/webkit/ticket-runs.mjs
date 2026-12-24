@@ -41,7 +41,7 @@ const automation = {id:'schedule_1',defaultBranchProtected:false,workspaceId:'w1
   autopilot:{merge:'verified',mergeMethod:'squash',maxReviewRounds:3,acceptLocalChecks:false,protectedPaths:[],requiredChecks:['test']},
   ticketLimits:{maxParallel:2,maxRunsPerDay:12,maxAwakeMinutes:240,maxDailySpendMicros:5000000},
   tickets:{working:1,asleep:2,needsYou:2,queued:2},spend:{currency:'EUR',last24hMicros:capped?5120000:1870000,monthMicros:41200000,dailyCapMicros:5000000}};
-if (params.has('alarm')) Object.assign(automation,{state:'paused',pausedReason:'merged-outside',pausedDetail:{ref:'refs/heads/main',commit:'9c04be1aa77d0e55c1f0',at:1798100000000,by:'robin-vale',url:'https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0'}});
+if (params.has('alarm')) Object.assign(automation,{state:'paused',pausedReason:'merged-outside',pausedDetail:{ref:'main',kind:'branch',commit:'9c04be1aa77d0e55c1f0',at:1798100000000,by:'robin-vale',url:'https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0'}});
 const nightly = {...automation,id:'schedule_2',name:'Nightly dependency check',githubTrigger:null,workspaceMode:'existing',autopilot:undefined,ticketLimits:undefined,tickets:undefined,spend:undefined,
   schedule:{preset:'daily',hour:3,minute:0,weekdays:[],timezone:'UTC'},lastRun:{id:'n1',scheduledFor:1798000000000,trigger:'schedule',state:'completed'}};
 const issue = (number,title) => ({number,title,url:'https://github.com/acme/app/issues/'+number});
