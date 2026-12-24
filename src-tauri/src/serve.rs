@@ -1205,6 +1205,7 @@ fn start_launch(
         incarnation: agents.receipts.incarnation().to_string(),
         root: std::path::PathBuf::from(root),
         cancel_poll: crate::cloud_agents::launch::CANCEL_POLL,
+        clone_retry: crate::cloud_agents::launch::CLONE_RETRY.to_vec(),
     };
     let _ = std::thread::Builder::new().name("cloud-launch".into()).spawn(move || launcher.run());
 }

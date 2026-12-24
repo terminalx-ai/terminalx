@@ -179,6 +179,24 @@ fn a_ticket_whose_automation_leaves_the_merge_to_a_person_asks_nobody() {
 }
 
 #[test]
+fn a_suite_nothing_was_put_in_holds_up_no_ticket_but_a_pipeline_that_merges_by_itself() {
+    let silent = || vec![check("CI (check_suites #9)", "success"), PrCheck { silent: true, ..check("code-insight (check_suites #10)", "queued") }];
+    let run = ticket(verified(), 3);
+    run.to_review();
+    run.host.world().pr.as_mut().unwrap().validation = Some(silent());
+    let p = run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!((p.state, run.asks()), (State::Merged, 1), "{:?}", p.note);
+    drop(run);
+
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    run.host.world().pr.as_mut().unwrap().validation = Some(silent());
+    let p = run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!((p.state, p.note.as_deref()), (State::Waiting, Some("Waiting for checks on 1111111111: code-insight (check_suites #10).")));
+    assert!(run.merges().is_empty());
+}
+
+#[test]
 fn nothing_is_asked_for_while_any_rule_does_not_hold() {
     let review = |verdict: &'static str, findings: &'static str, security: &'static str| move |run: &Run| { run.reviewer(&reviewed_with(C1, verdict, findings, security)); };
     type Act = Box<dyn Fn(&Run)>;

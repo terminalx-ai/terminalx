@@ -255,6 +255,16 @@ pub fn checkout(root: &Path, job: &Job<'_>) -> anyhow::Result<PathBuf> {
     if !unlocked.is_empty() { log::info!("removed what a git command left locked in {}: {}", path.display(), unlocked.join(", ")); }
     // As a launch does it: the branch is switched to if it is there, else cut from where the checkout is.
     GitCheckout::default().prepare(&repository, job.work_branch)?;
+    // The workspace writes to the ticket's repository and to no other, a
+    // submodule's included. A commit made in one stays here, and a branch
+    // pointing at it would go out without a word: its checks could not even
+    // fetch it, and no fix in this repository would help. So git refuses such
+    // a push, whoever makes it, and the pipeline stops with the folder's name.
+    // Git asks the submodule's remote branches only: a release tag that is on
+    // none of them is refused as well, and a person sends that one.
+    if let Err(error) = crate::git::run(&path, &["config", "push.recurseSubmodules", "check"]) {
+        log::warn!("have pushes from {} look at its submodules: {error:#}", path.display());
+    }
     Ok(path)
 }
 
