@@ -1263,12 +1263,18 @@ export const SessionView = memo(function SessionView({
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
   const costChip = local && !optimistic ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} />
-    // A machine session's are the machine's: its list carries the totals, and it reads them again (PRO-408).
+    // A machine or cloud workspace session's usage (`machine/8` or `session-usage/1`, PRO-408, C5).
     : machine && cloud ? <SessionCost session={session} className={HEADER_TIGHT} machine={{
       name: machine.name,
       sessionId: cloud.backend.logSessionId,
       generation: cloud.backend.generation,
-      read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
+      read: cloud.client?.hasCapability("machine/8") || cloud.client?.hasCapability("session-usage/1") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
+    }} />
+    : cloud && cloud.client?.hasCapability("session-usage/1") ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} machine={{
+      name: cloud.workspaceName,
+      sessionId: cloud.backend.logSessionId,
+      generation: cloud.backend.generation,
+      read: () => cloud.client!.sessionUsage(cloud.backend.logSessionId),
     }} />
     : null;
   const securityProfilesSettings = useSecurityProfilesSettings(local && !cloud && !compact && !optimistic);

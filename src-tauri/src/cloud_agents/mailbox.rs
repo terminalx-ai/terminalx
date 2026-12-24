@@ -23,9 +23,10 @@ const MAX_TEXT: usize = 48 * 1024;
 pub const ATTACHMENT_MISSING: &str = "attachment-missing";
 /// Said when a file a message names did not reach the runtime in full (PRO-407).
 pub const FILE_MISSING_MESSAGE: &str = "Not sent: a file of this message did not arrive in full. Attach it and send again.";
-/// What a `follow-up` command does to a held follow-up (#1328): change its
-/// text, take it out of the queue, or send it next and interrupt the turn.
-pub const FOLLOW_UP_OPS: [&str; 3] = ["edit", "withdraw", "release"];
+/// What a `follow-up` command does to a held follow-up (#1328, `follow-ups/2`):
+/// change its text, take it out of the queue, send it next and interrupt the
+/// turn, reorder it before another held follow-up, or pause/resume the queue.
+pub const FOLLOW_UP_OPS: [&str; 5] = ["edit", "withdraw", "release", "move", "pause"];
 /// Receipt category of a `follow-up` command whose follow-up is no longer held.
 pub const FOLLOW_UP_GONE: &str = "follow-up-gone";
 pub const FOLLOW_UP_GONE_MESSAGE: &str = "That message is no longer held: it went to the agent, or was withdrawn.";
@@ -290,21 +291,30 @@ fn judge(agents: &CloudAgents, command: &Command, mark: impl FnOnce() -> anyhow:
     // its sender's message, under their policy, so its words stay theirs.
     // One that is no longer held has nothing to change.
     if command.kind == "follow-up" {
-        let op = command.plaintext.get("op").and_then(Value::as_str);
-        let id = command.plaintext.get("followUpId").and_then(Value::as_str).filter(|id| !id.is_empty());
-        let (Some(op), Some(id)) = (op, id) else { return refused("payload-invalid", json!({})) };
+        let Some(op) = command.plaintext.get("op").and_then(Value::as_str) else {
+            return refused("payload-invalid", json!({}));
+        };
         if !FOLLOW_UP_OPS.contains(&op) {
             return refused("payload-invalid", json!({}));
         }
-        let Some(held) = agents.follow_ups.get(command.tab_id, id) else {
-            return refused(FOLLOW_UP_GONE, json!({ "followUpId": id, "message": FOLLOW_UP_GONE_MESSAGE }));
-        };
-        if !held.actor_id.is_empty() && held.actor_id != command.actor_id {
-            if access.role != Role::Manager {
-                return refused("forbidden", json!({ "followUpId": id, "message": FOLLOW_UP_NOT_YOURS_MESSAGE }));
+        if op == "pause" {
+            if command.plaintext.get("paused").and_then(Value::as_bool).is_none() {
+                return refused("payload-invalid", json!({}));
             }
-            if op == "edit" {
-                return refused("forbidden", json!({ "followUpId": id, "message": FOLLOW_UP_EDIT_NOT_YOURS_MESSAGE }));
+        } else {
+            let Some(id) = command.plaintext.get("followUpId").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+                return refused("payload-invalid", json!({}));
+            };
+            let Some(held) = agents.follow_ups.get(command.tab_id, id) else {
+                return refused(FOLLOW_UP_GONE, json!({ "followUpId": id, "message": FOLLOW_UP_GONE_MESSAGE }));
+            };
+            if !held.actor_id.is_empty() && held.actor_id != command.actor_id {
+                if access.role != Role::Manager {
+                    return refused("forbidden", json!({ "followUpId": id, "message": FOLLOW_UP_NOT_YOURS_MESSAGE }));
+                }
+                if op == "edit" {
+                    return refused("forbidden", json!({ "followUpId": id, "message": FOLLOW_UP_EDIT_NOT_YOURS_MESSAGE }));
+                }
             }
         }
     }
@@ -499,8 +509,22 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
             }
         }
         "follow-up" => {
-            // Checked by `judge`: a known op, and a follow-up that was held then.
+            // Checked by `judge`: a known op, and (except for `pause`) a follow-up that was held then.
             let op = plaintext.get("op").and_then(Value::as_str).unwrap_or("");
+            if op == "pause" {
+                let Some(paused) = plaintext.get("paused").and_then(Value::as_bool) else {
+                    return ("rejected", Some("payload-invalid"), json!({}));
+                };
+                return match agents.follow_ups.set_paused(tab_id, paused) {
+                    Ok(paused) => {
+                        if !paused {
+                            agents.nudge_follow_ups(tab_id);
+                        }
+                        ("applied", None, json!({ "paused": paused }))
+                    }
+                    Err(error) => failed(error),
+                };
+            }
             let id = plaintext.get("followUpId").and_then(Value::as_str).unwrap_or("");
             let gone = || ("rejected", Some(FOLLOW_UP_GONE), json!({ "followUpId": id, "message": FOLLOW_UP_GONE_MESSAGE }));
             let Some(held) = agents.follow_ups.get(tab_id, id) else { return gone() };
@@ -528,6 +552,8 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     // (Escape, #427): the queue sends it once the turn has
                     // settled, as it sends any follow-up. An idle tab sends it now.
                     Ok(true) => {
+                        // Explicitly releasing a held message resumes a paused queue so it can go out.
+                        let _ = agents.follow_ups.set_paused(tab_id, false);
                         let interrupted = if ops.busy(session_id, tab_id) {
                             match ops.interrupt(session_id, tab_id) {
                                 Ok(interrupted) => interrupted,
@@ -542,6 +568,14 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     Ok(false) => gone(),
                     Err(error) => failed(error),
                 },
+                "move" => {
+                    let before_id = plaintext.get("beforeId").and_then(Value::as_str).filter(|s| !s.is_empty());
+                    match agents.follow_ups.move_before(tab_id, id, before_id) {
+                        Ok(true) => ("applied", None, json!({ "followUpId": id, "beforeId": before_id })),
+                        Ok(false) => gone(),
+                        Err(error) => failed(error),
+                    }
+                }
                 _ => ("rejected", Some("payload-invalid"), json!({})),
             }
         }

@@ -1934,4 +1934,117 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     stop();
     client.close();
   });
+
+  it("supports session/5 (resendMessage, setFastMode, dismissFastModeNotice) and session-usage/1 with older-runtime gating (C1, C2, C5)", async () => {
+    const runtime = new FakeRuntime();
+    const send = runtime.send.bind(runtime);
+    runtime.send = (frame) => {
+      if (frame.method === "session.resendMessage") {
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: {} }));
+        return true;
+      }
+      if (frame.method === "session.setFastMode" || frame.method === "session.dismissFastModeNotice") {
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { tab: { sessionId: "s1", tabId: "t1", fastMode: frame.method === "session.setFastMode" ? Boolean((frame.params as { enabled?: boolean }).enabled) : false } } }));
+        return true;
+      }
+      if (frame.method === "session.usage") {
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { usage: { sessionId: "s1", title: "Fix login", tabs: [] }, windows: [] } }));
+        return true;
+      }
+      return send(frame);
+    };
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(["session/1", "session/5", "session-usage/1"]);
+
+    await client.resendAgentMessage("s1", "t1", 7);
+    const fast = await client.setAgentFastMode("s1", "t1", true);
+    expect(fast?.fastMode).toBe(true);
+    await client.dismissAgentFastModeNotice("s1", "t1");
+    const usage = await client.sessionUsage("s1");
+    expect(usage.usage.sessionId).toBe("s1");
+    for (const method of ["session.resendMessage", "session.setFastMode", "session.dismissFastModeNotice"]) {
+      expect(MUTATING_METHODS.has(method), method).toBe(true);
+      const sent = runtime.sent.find((f) => f.method === method);
+      expect(sent).toBeDefined();
+    }
+    client.close();
+
+    // Older runtime without session/5 or session-usage/1 rejects before sending.
+    const old = new FakeRuntime();
+    const older = new WorkspaceRpcClient(old, ids);
+    old.connect(["session/1", "session/4"]);
+    await expect(older.resendAgentMessage("s1", "t1", 7)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.setAgentFastMode("s1", "t1", true)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.dismissAgentFastModeNotice("s1", "t1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.sessionUsage("s1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(old.sent).toHaveLength(0);
+    older.close();
+  });
+
+  it("supports session/6, ai-assist/1, and mcp-status/1 with older-runtime gating (C3, C6, C7, C8)", async () => {
+    const runtime = new FakeRuntime();
+    const send = runtime.send.bind(runtime);
+    runtime.send = (frame) => {
+      switch (frame.method) {
+        case "session.answerTerminalPrompt":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { ok: true } }));
+          return true;
+        case "session.setUnread":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { ok: true, unread: Boolean((frame.params as { unread?: boolean }).unread) } }));
+          return true;
+        case "session.askSideQuestion":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { answer: "VM answer", harness: "claude", model: "haiku", durationMs: 12 } }));
+          return true;
+        case "session.cancelSideQuestion":
+        case "session.aiEditCancel":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { ok: true } }));
+          return true;
+        case "session.aiEdit":
+        case "session.aiEditDraft":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { text: "Polished on VM" } }));
+          return true;
+        case "session.mcpStatus":
+          runtime.sent.push(frame);
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { harness: "claude", cwd: "/w", servers: [], checkedAt: "2026-12-24T00:00:00Z" } }));
+          return true;
+        default:
+          return send(frame);
+      }
+    };
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(["session/1", "session/6", "ai-assist/1", "mcp-status/1"]);
+
+    await expect(client.answerTerminalPrompt("s1", "t1", "p-1", 0)).resolves.toEqual({ ok: true });
+    await expect(client.setAgentTabUnread("s1", "t1", true)).resolves.toEqual({ ok: true, unread: true });
+    await expect(client.askSideQuestion({ sessionId: "s1", tabId: "t1", question: "Why?" })).resolves.toMatchObject({ answer: "VM answer" });
+    await expect(client.cancelSideQuestion("sq-1")).resolves.toEqual({ ok: true });
+    await expect(client.aiEdit({ sessionId: "s1", tabId: "t1", requestId: "e-1", edit: { kind: "fix" }, text: "hi" })).resolves.toEqual({ text: "Polished on VM" });
+    await expect(client.aiEditDraft({ sessionId: "s1", requestId: "e-2", edit: { kind: "fix" }, text: "hi" })).resolves.toEqual({ text: "Polished on VM" });
+    await expect(client.aiEditCancel("e-1")).resolves.toEqual({ ok: true });
+    await expect(client.mcpStatus({ sessionId: "s1", tabId: "t1" })).resolves.toMatchObject({ harness: "claude", servers: [] });
+    client.close();
+
+    // Older runtime without session/6, ai-assist/1, or mcp-status/1 rejects before sending.
+    const old = new FakeRuntime();
+    const older = new WorkspaceRpcClient(old, ids);
+    old.connect(["session/1", "session/5"]);
+    await expect(older.answerTerminalPrompt("s1", "t1", "p-1", 0)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.setAgentTabUnread("s1", "t1", true)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.askSideQuestion({ sessionId: "s1", tabId: "t1", question: "Why?" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.cancelSideQuestion("sq-1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.aiEdit({ sessionId: "s1", tabId: "t1", requestId: "e-1", edit: { kind: "fix" }, text: "hi" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.aiEditDraft({ sessionId: "s1", requestId: "e-2", edit: { kind: "fix" }, text: "hi" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.aiEditCancel("e-1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.mcpStatus({ sessionId: "s1", tabId: "t1" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(old.sent).toHaveLength(0);
+    older.close();
+  });
 });

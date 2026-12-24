@@ -25,6 +25,23 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   `session.setMode`, live model/effort/permission-mode switching for an
 ///   agent tab. Participate attachments require driver access, approval rights,
 ///   and the tab's driver lease, and are strictly refused Bypass mode.
+/// - `session/5`: `session.resendMessage` (replays a prior message by `seq`
+///   with its stored images and files on the runtime), `session.setFastMode`
+///   and `session.dismissFastModeNotice` (Claude Fast mode toggle and notice
+///   dismissal on remote runtimes).
+/// - `session/6`: `session.answerTerminalPrompt` (answer a CLI terminal prompt
+///   from chat) and `session.setUnread` (toggle unread state on a remote tab).
+/// - `ai-assist/1`: ephemeral read-only side questions (`session.askSideQuestion`,
+///   `session.cancelSideQuestion`) and composer AI Editor (`session.aiEdit`,
+///   `session.aiEditDraft`, `session.aiEditCancel`) executed strictly on the
+///   workspace runtime itself.
+/// - `mcp-status/1`: `session.mcpStatus`, reading MCP server status from the
+///   workspace runtime's own session checkout and configuration.
+/// - `session-usage/1`: `session.usage` on cloud workspaces as well as paired
+///   machines (`machine/8` remains accepted for older machine clients).
+/// - `follow-ups/2`: extends `follow-ups/1` with `move` (reorder held
+///   follow-ups) and `pause` (pause/resume a tab's held follow-up queue,
+///   surfaced as `followUpsPaused`).
 /// - `session-repository/1`: `session.create.repository` carries the selected
 ///   identity and advertised directory; mismatch/missing checkout fails closed.
 /// - `session-base/1` (PRO-348): `session.create.baseRef` names the branch a
@@ -130,8 +147,8 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
-    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
+    "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
 
 /// Semantic PR review analysis and inline PR review comments.
@@ -158,8 +175,17 @@ pub const WORKSPACE_SSH: &str = "ssh/1";
 
 /// The runtime edits, withdraws and releases its held follow-ups (#1328; spelled out in [`CAPABILITIES`]).
 pub const FOLLOW_UPS: &str = "follow-ups/1";
+/// Extends `follow-ups/1` with `move` (reorder) and `pause` (pause/resume queue).
+pub const FOLLOW_UPS_2: &str = "follow-ups/2";
 /// Its live call, on a runtime with no mailbox.
 pub const FOLLOW_UP_METHOD: &str = "session.followUp";
+
+/// Session usage (`session.usage`) on cloud workspaces as well as paired machines.
+pub const SESSION_USAGE: &str = "session-usage/1";
+/// VM-side ephemeral side questions and composer AI Editor (`ai-assist/1`).
+pub const AI_ASSIST: &str = "ai-assist/1";
+/// VM-side MCP status inspection (`mcp-status/1`).
+pub const MCP_STATUS: &str = "mcp-status/1";
 
 /// A tab's turn checkpoints, Reset and Fork (#1326; spelled out in [`CAPABILITIES`]).
 pub const CHECKPOINTS: &str = "checkpoints/1";
@@ -285,6 +311,21 @@ pub const METHODS: &[Method] = &[
     method("session.setModel", "session/4", Participate, true, Served),
     method("session.setEffort", "session/4", Participate, true, Served),
     method("session.setMode", "session/4", Participate, true, Served),
+    // Remote resend with attachments + Claude Fast mode parity (`session/5`).
+    method("session.resendMessage", "session/5", Participate, true, Served),
+    method("session.setFastMode", "session/5", Participate, true, Served),
+    method("session.dismissFastModeNotice", "session/5", Participate, true, Served),
+    // Terminal prompt answering + mark unread (`session/6`).
+    method("session.answerTerminalPrompt", "session/6", Participate, false, Served),
+    method("session.setUnread", "session/6", Participate, false, Served),
+    // VM-side ephemeral side questions and AI Editor (`ai-assist/1`).
+    method("session.askSideQuestion", "ai-assist/1", Participate, false, Served),
+    method("session.cancelSideQuestion", "ai-assist/1", Participate, false, Served),
+    method("session.aiEdit", "ai-assist/1", Participate, false, Served),
+    method("session.aiEditDraft", "ai-assist/1", Participate, false, Served),
+    method("session.aiEditCancel", "ai-assist/1", Participate, false, Served),
+    // VM-side MCP server status (`mcp-status/1`).
+    method("session.mcpStatus", "mcp-status/1", Participate, false, Served),
     // #1326: what a finished turn changed is the conversation's to read;
     // reviewing it, resetting the chat or forking it changes the workspace's
     // files and sessions, which is a manager's, as `session.configure` is.
@@ -569,7 +610,10 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "pty/1" | "pty/2" => &["pty."],
         "fs/1" => &["fs."],
         "git/1" | GIT_PR_TARGET => &["git."],
-        "session/1" | "session/2" | "session/3" | "session/4" | "session-repository/1" | "session-base/1" | "session-cwd/1" => &["session."],
+        "session/1" | "session/2" | "session/3" | "session/4" | "session/5" | "session/6" | "session-repository/1" | "session-base/1" | "session-cwd/1" => &["session."],
+        SESSION_USAGE => &["session.usage"],
+        AI_ASSIST => &["session.askSideQuestion", "session.cancelSideQuestion", "session.aiEdit", "session.aiEditDraft", "session.aiEditCancel"],
+        MCP_STATUS => &["session.mcpStatus"],
         // `agents/1` describes the runtime's agents: `runtime.agents`.
         "agents/1" => &["runtime.agents"],
         ANTIGRAVITY_LOGIN => &["antigravity."],
@@ -605,7 +649,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "machine/8" => &["session.usage", "session.prepareContinuation", "session.checkFailures"],
         "machine/9" => &["machine.setListen"],
         "agent-commands/1" => &["session.steer", "session.stop", "session.decide"],
-        FOLLOW_UPS => &[FOLLOW_UP_METHOD],
+        FOLLOW_UPS | FOLLOW_UPS_2 => &[FOLLOW_UP_METHOD],
         SWARM => &["swarm."],
         SEMANTIC_REVIEW => &["semanticReview."],
         VERIFY_PR => &["verifyPr."],
@@ -1294,5 +1338,50 @@ mod tests {
         assert!(!older.iter().any(|cap| cap == SWARM));
         let granted = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", SWARM]}), &workspace).unwrap();
         assert_eq!(granted, vec!["session/1", SWARM]);
+    }
+
+    #[test]
+    fn phase1a_cloud_parity_capabilities_and_methods_are_classified_and_negotiated() {
+        let workspace = served(false);
+        let machine = served(true);
+        for cap in ["session/5", FOLLOW_UPS_2, SESSION_USAGE] {
+            assert!(workspace.contains(&cap), "workspace must offer {cap}");
+            assert!(machine.contains(&cap), "machine must offer {cap}");
+        }
+        for name in ["session.resendMessage", "session.setFastMode", "session.dismissFastModeNotice"] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!((method.capability, method.authority, method.idempotent, method.machine), ("session/5", Participate, true, Served), "{name}");
+            assert!(namespace_prefixes("session/5").iter().any(|prefix| name.starts_with(prefix)));
+        }
+        assert!(namespace_prefixes(SESSION_USAGE).contains(&"session.usage"));
+        assert!(namespace_prefixes(FOLLOW_UPS_2).contains(&FOLLOW_UP_METHOD));
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "session/4", FOLLOW_UPS]}), &workspace).unwrap();
+        assert!(!older.iter().any(|cap| cap == "session/5" || cap == FOLLOW_UPS_2 || cap == SESSION_USAGE));
+    }
+
+    #[test]
+    fn phase1b_cloud_parity_capabilities_and_methods_are_classified_and_negotiated() {
+        let workspace = served(false);
+        let machine = served(true);
+        for cap in ["session/6", AI_ASSIST, MCP_STATUS] {
+            assert!(workspace.contains(&cap), "workspace must offer {cap}");
+            assert!(machine.contains(&cap), "machine must offer {cap}");
+        }
+        for (name, cap) in [
+            ("session.answerTerminalPrompt", "session/6"),
+            ("session.setUnread", "session/6"),
+            ("session.askSideQuestion", AI_ASSIST),
+            ("session.cancelSideQuestion", AI_ASSIST),
+            ("session.aiEdit", AI_ASSIST),
+            ("session.aiEditDraft", AI_ASSIST),
+            ("session.aiEditCancel", AI_ASSIST),
+            ("session.mcpStatus", MCP_STATUS),
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!((method.capability, method.authority, method.idempotent, method.machine), (cap, Participate, false, Served), "{name}");
+            assert!(namespace_prefixes(cap).iter().any(|prefix| name.starts_with(prefix)));
+        }
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "session/5"]}), &workspace).unwrap();
+        assert!(!older.iter().any(|cap| cap == "session/6" || cap == AI_ASSIST || cap == MCP_STATUS));
     }
 }

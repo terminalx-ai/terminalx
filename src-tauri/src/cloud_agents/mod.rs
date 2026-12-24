@@ -84,12 +84,24 @@ pub struct AgentTabInfo {
     pub permission_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_permission_mode: Option<String>,
+    /// Effective Claude Fast mode state (`session/5`, PRO-216).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
+    /// Requested Claude Fast mode awaiting CLI confirmation (`session/5`, PRO-216).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_fast_mode: Option<bool>,
+    /// Fast mode credit/availability warning notice (`session/5`, PRO-216).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode_notice: Option<String>,
     pub status: TabStatus,
     /// `running`, `exited` (it ran and its process is gone; the saved
     /// conversation resumes on the next send) or `not-started`.
     pub process: &'static str,
     pub pending_permissions: Vec<PendingRequest>,
     pub follow_ups: Vec<FollowUpView>,
+    /// Whether this tab's held follow-up queue is paused (`follow-ups/2`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_ups_paused: bool,
     /// Who is driving the tab (contract §21.5), if anyone.
     pub lease: Option<crate::remote::collab::TabLease>,
     /// Set when the tab's agent has no way to sign in (PRO-78): the
@@ -360,6 +372,9 @@ impl AgentOps for ManagerOps {
                     requested_effort: tab.requested_effort.clone(),
                     permission_mode: tab.permission_mode.clone(),
                     requested_permission_mode: tab.requested_permission_mode.clone(),
+                    fast_mode: tab.fast_mode(),
+                    requested_fast_mode: tab.requested_fast_mode(),
+                    fast_mode_notice: tab.fast_mode_notice(),
                     status: tab.status,
                     process: if running {
                         "running"
@@ -379,6 +394,7 @@ impl AgentOps for ManagerOps {
                         })
                         .collect(),
                     follow_ups: Vec::new(),
+                    follow_ups_paused: false,
                     lease: None,
                     sign_in,
                     login,
@@ -838,6 +854,7 @@ impl CloudAgents {
                     actor_id: follow_up.actor_id,
                 })
                 .collect();
+            tab.follow_ups_paused = self.follow_ups.is_paused(&tab.tab_id);
             if let Some(collab) = self.collab.get() {
                 // Busy as the mailbox and the workspace RPC judge a lease.
                 let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
@@ -914,6 +931,9 @@ impl CloudAgents {
         let mut sent = 0;
         for tab_id in tabs {
             let _admission = self.collab.get().map(|collab| collab.enter_admission());
+            if self.follow_ups.is_paused(&tab_id) {
+                continue;
+            }
             let Some(next) = self.follow_ups.list(&tab_id).into_iter().next() else { continue };
             if self.ops.busy(&next.session_id, &tab_id) {
                 continue;
