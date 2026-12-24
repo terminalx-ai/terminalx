@@ -263,6 +263,8 @@ export interface AutomationRun {
   precheck?: AutomationPrecheckResult | null;
   error?: string | null;
   reported?: AutomationReported | null;
+  /** What to know about its ticket and the other computers and cloud machines that watch it. */
+  ticketNote?: string | null;
   repeatCount: number;
   lastRepeatAt?: string | null;
   /** A duty's run: what its reply reported, and to whom (PRO-471). */
