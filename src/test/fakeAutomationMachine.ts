@@ -21,6 +21,13 @@ export function wirePipeline(id: string, state: string, modified: string, change
   };
 }
 
+export function autopilotSettings(change: Record<string, unknown> = {}) {
+  return {
+    enabled: true, maxResolutions: 3, requirePerson: false, maxRounds: 3, mergeMethod: "merge",
+    protected: { migrations: true, deploy: true, security: true, paths: [] }, ignoredChecks: [], fixChecks: { enabled: true, maxRounds: 3, rerunFirst: true }, ...change,
+  };
+}
+
 export const EVERY_CAPABILITY = ["machine/1", "session/2", "agents/1", "pipeline/1", "automations/1"];
 
 /** A paired machine that keeps automations, as its runtime answers for them. */
@@ -30,6 +37,8 @@ export class FakeAutomationMachine {
   runs: Record<string, unknown>[] = [];
   pipelines: Record<string, unknown>[] = [];
   readiness: Record<string, unknown> = { ready: true, repository: "acme/api", items: [] };
+  /** By project id. A project no test speaks of has left its Trial. */
+  autopilot: Record<string, Record<string, unknown>> = { P1: autopilotSettings() };
   calls: { method: string; params: Record<string, unknown> }[] = [];
   refuse: Record<string, Error> = {};
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
@@ -63,8 +72,8 @@ export class FakeAutomationMachine {
   onSessions() {
     return () => {};
   }
-  onMachineChanged() {
-    return () => {};
+  onMachineChanged(listener: (change: { projects: unknown[] | null }) => void) {
+    return this.onNotification((notification) => notification.event === "machine.changed" && listener({ projects: ((notification.params as { projects?: unknown[] }).projects) ?? null }));
   }
   async listSessions() {
     return [];
@@ -78,7 +87,7 @@ export class FakeAutomationMachine {
   async call(method: string, params: Record<string, unknown> = {}) {
     this.calls.push({ method, params });
     if (this.refuse[method]) throw this.refuse[method];
-    if (method === "automations.list") return { automations: this.automations, issueStates: [] };
+    if (method === "automations.list") return { automations: this.automations, issueStates: [], autopilot: this.autopilot };
     if (method === "automations.runs") return { automationId: params.automationId, runs: this.runs.filter((run) => run.automationId === params.automationId) };
     if (method === "automations.readiness") return { readiness: this.readiness };
     if (method === "automations.save") {
@@ -88,6 +97,13 @@ export class FakeAutomationMachine {
       return { automation: saved };
     }
     if (method === "automations.setEnabled") return { automation: { ...this.automations.find((each) => each.id === params.automationId), enabled: params.enabled } };
+    if (method === "automations.saveAutopilot" || method === "automations.leaveTrial") {
+      const id = params.projectId as string;
+      const { trial, ...left } = this.autopilot[id]!;
+      // As the runtime keeps them: a save leaves a Trial as it is, and leaving it switches nothing on.
+      this.autopilot = { ...this.autopilot, [id]: method === "automations.leaveTrial" ? { ...left, autoMerge: false } : { ...(params.settings as object), ...(trial ? { trial } : {}) } };
+      return { projectId: id, settings: this.autopilot[id] };
+    }
     return {};
   }
   asked(method: string) {

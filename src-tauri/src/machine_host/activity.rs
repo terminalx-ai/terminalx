@@ -42,7 +42,7 @@ pub enum Kind {
     ProjectRemoved,
     /// `machine.update`. `detail`: the version asked for.
     Update,
-    /// `automations.save`, `.setEnabled` or `.delete`. `detail`: the project's name.
+    /// `automations.save`, `.setEnabled`, `.delete`, `.saveAutopilot` or `.leaveTrial`. `detail`: the project's name.
     AutomationChanged,
     /// `automations.runNow`. `detail`: the project's name.
     AutomationRun,

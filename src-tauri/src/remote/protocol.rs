@@ -127,7 +127,8 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   `automations.pendingReviews.reject`).
 /// - `automations/1`: a machine's automations, listed, changed, switched and
 ///   run from another computer that operates it, what that machine still needs
-///   for one (`automations.readiness`), and the notifications
+///   for one (`automations.readiness`), how Autopilot treats a project there
+///   (`automations.saveAutopilot`, `automations.leaveTrial`), and the notifications
 ///   `automations.changed`, `automations.run`, `automations.runRemoved` and
 ///   `automations.issueState` (`super::automations_rpc`). Offered as
 ///   `machine/1` is, by a machine only: a cloud workspace's automations are
@@ -576,6 +577,9 @@ pub const METHODS: &[Method] = &[
     method("automations.setEnabled", "automations/1", Manage, true, Served),
     method("automations.delete", "automations/1", Manage, true, Served),
     method("automations.runNow", "automations/1", Manage, true, Served),
+    method("automations.saveAutopilot", "automations/1", Manage, true, Served),
+    // A person's, as on the machine itself: no save of the settings ends a Trial.
+    method("automations.leaveTrial", "automations/1", Manage, true, Served),
 ];
 
 /// Method prefixes of a namespace: `collab/1` spans presence, notes and
@@ -629,7 +633,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         SEMANTIC_REVIEW => &["semanticReview."],
         VERIFY_PR => &["verifyPr."],
         AUTOMATION_REVIEWS => &["automations.pendingReviews."],
-        AUTOMATIONS => &["automations.list", "automations.runs", "automations.readiness", "automations.save", "automations.setEnabled", "automations.delete", "automations.runNow"],
+        AUTOMATIONS => &["automations.list", "automations.runs", "automations.readiness", "automations.save", "automations.setEnabled", "automations.delete", "automations.runNow", "automations.saveAutopilot", "automations.leaveTrial"],
         _ => &[],
     }
 }
@@ -1112,7 +1116,7 @@ mod tests {
         let (workspace, machine) = (served(false), served(true));
         assert!(machine.contains(&AUTOMATIONS) && !workspace.contains(&AUTOMATIONS));
         let methods: Vec<_> = METHODS.iter().filter(|method| method.capability == AUTOMATIONS).collect();
-        assert_eq!(methods.len(), 7);
+        assert_eq!(methods.len(), 9);
         for method in methods {
             assert_eq!(method.authority, Manage, "{}", method.name);
             assert_eq!(method.idempotent, super::super::automations_rpc::is_configuration_method(method.name), "{}", method.name);

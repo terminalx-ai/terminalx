@@ -266,6 +266,11 @@ one of its projects, *GitHub issues* as the trigger, the search (for example
 the server whether everything above is there and names what is missing, with the
 command. Until then the automation can be saved, but not switched on.
 
+A project you add starts in **Trial**: Autopilot opens the pull request and has
+it reviewed, then stops at *Ready to merge*. To let it merge by itself, open
+*Autopilot settings* in the automation and choose *Switch to Auto*. The command
+that checks a change on the server before its merge is set there too.
+
 What to know about it:
 
 - **It starts on every issue that matches, whoever opened it.** Match on a

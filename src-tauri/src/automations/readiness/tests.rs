@@ -1,11 +1,11 @@
 use super::*;
 
 fn need(harness: &str, mode: &str, github: bool) -> Need {
-    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github }
+    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, autopilot: github }
 }
 
 fn all_there() -> Facts {
-    Facts { agent: Agent::Ready, root: false, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
+    Facts { agent: Agent::Ready, root: false, merges: Merges::ByItself, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
 }
 
 fn with(change: impl FnOnce(&mut Facts)) -> Facts {
@@ -70,6 +70,29 @@ fn root_holds_back_claude_code_without_questions_and_nothing_else() {
     }
     assert!(judge(&need("claude", "auto", true), &root).ready);
     assert!(judge(&need("codex", "bypass", true), &root).ready);
+}
+
+#[test]
+fn a_project_that_leaves_merges_to_a_person_says_so_and_holds_nothing_back() {
+    for (merges, id) in [(Merges::InTrial, "trial"), (Merges::ByAPerson, "personMerges")] {
+        let facts = with(|its| its.merges = merges);
+        let report = judge(&need("claude", "auto", true), &facts);
+        assert!(report.ready && of(&report, id).standing == Standing::Advice && of(&report, id).text.contains("Ready to merge"));
+        let alone = Need { autopilot: false, ..need("claude", "auto", true) };
+        assert!(judge(&alone, &facts).items.iter().all(|item| item.id != id), "without Autopilot nothing would be merged anyway");
+    }
+}
+
+/// As a project is on the day it is added, on a server as here.
+#[test]
+fn a_new_project_is_in_trial_until_a_person_ends_it() {
+    let _home = crate::store::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let project = crate::store::projects::add(&dir.path().to_string_lossy()).unwrap().path;
+    assert_eq!(merges(Path::new(&project)), Merges::InTrial);
+    crate::store::projects::leave_trial(&project).unwrap();
+    assert_eq!(merges(Path::new(&project)), Merges::ByItself);
+    assert_eq!(merges(Path::new("/not/attached")), Merges::ByAPerson);
 }
 
 #[test]

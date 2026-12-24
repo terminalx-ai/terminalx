@@ -87,7 +87,7 @@ async fn only_who_manages_the_machine_may_and_only_in_its_projects() {
     // One from before asks for less, and is told so.
     let (older, _older_events) = Peer::new("older-1".into(), Authority::Manage);
     call(&m.rpc, &older, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["machine/1", "automation-reviews/1"] })).await.unwrap();
-    for method in ["list", "runs", "readiness", "save", "setEnabled", "delete", "runNow"].map(|name| format!("automations.{name}")) {
+    for method in ["list", "runs", "readiness", "save", "setEnabled", "delete", "runNow", "saveAutopilot", "leaveTrial"].map(|name| format!("automations.{name}")) {
         assert_eq!(code(call(&m.rpc, &viewer, &method, write(named.clone())).await), "forbidden", "{method}");
         assert_eq!(code(call(&m.rpc, &older, &method, write(named.clone())).await), "capability_not_granted", "{method}");
     }
@@ -118,4 +118,33 @@ async fn a_runs_progress_reaches_who_manages_the_machine() {
     assert!(told["run"]["finalMessage"].as_str().unwrap().chars().count() < 5_000, "the whole message is in its session");
     let runs = call(&m.rpc, &peer, "automations.runs", json!({ "automationId": automation, "limit": 5 })).await.unwrap();
     assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+}
+
+/// A project that is new on a machine is in Trial, where nothing merges by
+/// itself. With no window there, a person ends it from another computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_ends_a_machines_trial_and_sets_its_autopilot_from_another_computer() {
+    let m = machine_rpc();
+    let (path, id) = project(&m.path("code"), "api");
+    let (peer, mut events, _) = computer(&m.rpc).await;
+    let shown = call(&m.rpc, &peer, "automations.list", json!({})).await.unwrap()["autopilot"][&id].clone();
+    assert_eq!((&shown["trial"], &shown["autoMerge"]), (&json!(true), &json!(false)));
+    let readiness = call(&m.rpc, &peer, "automations.readiness", json!({ "input": input(&id, json!({})) })).await.unwrap()["readiness"].clone();
+    assert!(readiness["ready"] == true && readiness["items"].as_array().unwrap().iter().any(|item| item["id"] == "trial" && item["standing"] == "advice"), "{readiness}");
+
+    // No save ends it, whatever it says.
+    let mut merges = shown.clone();
+    merges["autoMerge"] = json!(true);
+    assert_eq!(code(call(&m.rpc, &peer, "automations.saveAutopilot", write(json!({ "projectId": id, "settings": merges }))).await), "invalid_params");
+    let left = call(&m.rpc, &peer, "automations.leaveTrial", write(json!({ "projectId": id }))).await.unwrap()["settings"].clone();
+    next_event(&mut events, "automations.changed").await;
+    assert!(left["trial"].is_null() && left["autoMerge"] == false, "leaving it switches nothing on: {left}");
+    let mut chosen = left;
+    chosen["autoMerge"] = json!(true);
+    chosen["localCheckCommand"] = json!("make check");
+    let saved = call(&m.rpc, &peer, "automations.saveAutopilot", write(json!({ "projectId": id, "settings": chosen }))).await.unwrap();
+    assert_eq!(saved["settings"]["autoMerge"], true);
+    let kept = crate::store::projects::issue_pipeline_settings(&path.to_string_lossy()).unwrap();
+    assert!(kept.auto_merge == Some(true) && !kept.in_trial() && kept.local_check_command.as_deref() == Some("make check"));
+    assert_eq!(code(call(&m.rpc, &peer, "automations.leaveTrial", write(json!({ "projectId": "another-machines" }))).await), "not_found");
 }

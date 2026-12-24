@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
-import { AUTOMATIONS_CAPABILITY } from "@/lib/machineAutomations";
+import { AUTOMATIONS_CAPABILITY, useMachineAutomations } from "@/lib/machineAutomations";
 import { useMachineAgents } from "@/lib/machineAgents";
 import { useMachineCatalog } from "@/lib/machineCatalog";
 import { useMachineConnections, type MachineConnectionsState } from "@/lib/machineConnections";
@@ -9,6 +9,7 @@ import { machineFeature, machineFeatureMessage } from "@/lib/machineFeatures";
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useSessionStore } from "@/lib/sessions";
 import { machineProjectKey, machineSessionKey, parseMachineKey } from "@/types/target";
+import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { HarnessInfo } from "@/types/session";
 
 /** Where an automation runs: this computer, or a paired machine. */
@@ -28,7 +29,8 @@ export interface AutomationPlace {
   /** As a label, and inside a sentence. */
   name: string;
   inSentence: string;
-  projects: { path: string; name: string; folder: boolean }[];
+  /** `issuePipeline`: how Autopilot treats it. A machine's project has none until the machine has said. */
+  projects: { path: string; name: string; folder: boolean; issuePipeline?: IssuePipelineSettings | null }[];
   sessions: { id: string; title: string; projectPath: string }[];
   harnesses: HarnessInfo[];
   /** The machine's connection, for its own models; null for this computer. */
@@ -75,6 +77,7 @@ export function useAutomationPlace(id: string): AutomationPlace {
   const local = useSessionStore();
   const store = useMachineConnections();
   const catalog = useMachineCatalog();
+  const autopilot = useMachineAutomations().machines[id]?.autopilot;
   const here = id === HERE;
   const machine = store.machines.find((each) => each.machineId === id);
   const unavailable = here ? null : (machineUnavailable(store, id)?.why ?? null);
@@ -84,7 +87,7 @@ export function useAutomationPlace(id: string): AutomationPlace {
     if (here) {
       return {
         id, name: ThisComputer, inSentence: thisComputer, client: null, loading: false, unavailable: null,
-        projects: local.projects.map((project) => ({ path: project.path, name: project.name, folder: project.kind === "folder" })),
+        projects: local.projects.map((project) => ({ path: project.path, name: project.name, folder: project.kind === "folder", issuePipeline: project.issuePipeline })),
         sessions: local.sessions.filter((session) => !session.archived),
         harnesses: local.harnesses,
       };
@@ -94,9 +97,9 @@ export function useAutomationPlace(id: string): AutomationPlace {
     return {
       id, name, inSentence: name, client, unavailable,
       loading: !!client && !agents.report,
-      projects: (entry?.projects ?? []).filter((project) => !project.archived).map((project) => ({ path: machineProjectKey(id, project.projectId), name: project.name, folder: project.kind === "folder" })),
+      projects: (entry?.projects ?? []).filter((project) => !project.archived).map((project) => ({ path: machineProjectKey(id, project.projectId), name: project.name, folder: project.kind === "folder", issuePipeline: autopilot?.[project.projectId] })),
       sessions: (entry?.sessions ?? []).flatMap((session) => (session.archived || !session.projectId ? [] : [{ id: machineSessionKey(id, session.projectId, session.id), title: session.title, projectPath: machineProjectKey(id, session.projectId) }])),
       harnesses: agents.report ? cloudInstalledHarnesses(local.harnesses, agents.report.agents) : [],
     };
-  }, [here, id, local.projects, local.sessions, local.harnesses, catalog.machines, machine?.name, client, unavailable, agents.report]);
+  }, [here, id, local.projects, local.sessions, local.harnesses, catalog.machines, machine?.name, client, unavailable, agents.report, autopilot]);
 }

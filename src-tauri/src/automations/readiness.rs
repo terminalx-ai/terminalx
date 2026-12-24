@@ -26,13 +26,15 @@ pub(crate) struct Need {
     pub mode: String,
     /// It reads GitHub, or Autopilot carries its work to a pull request there.
     pub github: bool,
+    /// Autopilot carries its work on.
+    pub autopilot: bool,
 }
 
 impl Need {
     pub fn of(input: &AutomationInput) -> Self {
         let event = input.event_trigger.as_ref().and_then(Option::as_ref).is_some_and(|trigger| matches!(trigger.source, AutomationEventSource::GithubIssue(_) | AutomationEventSource::GithubPullRequest(_)));
         let autopilot = input.pipeline.as_ref().is_some_and(|options| options.automates());
-        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: input.issue_trigger.is_some() || event || autopilot }
+        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: input.issue_trigger.is_some() || event || autopilot, autopilot }
     }
 }
 
@@ -51,7 +53,7 @@ pub(crate) enum Standing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Item {
-    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `root` or `account`.
+    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `root`, `account`, `trial` or `personMerges`.
     pub id: &'static str,
     pub standing: Standing,
     /// For a person, one or two sentences.
@@ -89,11 +91,16 @@ pub(super) enum Push { Allowed, Refused, NoRemote, Unknown }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Agent { Ready, NotInstalled, SignedOut, Unknown }
 
+/// What the project's own settings make of a run that could be merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Merges { ByItself, InTrial, ByAPerson }
+
 /// What was found, apart from what is said of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Facts {
     pub agent: Agent,
     pub root: bool,
+    pub merges: Merges,
     /// Only looked for where GitHub is needed.
     pub github: Option<GithubFacts>,
 }
@@ -128,6 +135,12 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
         items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));
     }
+    // No fault, and it holds nothing back. Unsaid, a merge would be waited for that never comes.
+    match facts.merges {
+        Merges::InTrial if need.autopilot => items.push(item("trial", Standing::Advice, "This project is in Trial: Autopilot opens a pull request and has it reviewed, then stops at Ready to merge for you.", &[])),
+        Merges::ByAPerson if need.autopilot => items.push(item("personMerges", Standing::Advice, "This project keeps its merges for a person: Autopilot stops at Ready to merge.", &[])),
+        _ => {}
+    }
     if let Some(github) = &facts.github {
         items.push(match github.gh {
             Gh::Connected => item("gh", ready, "The GitHub CLI is signed in.", &[]),
@@ -150,6 +163,15 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
             else { item("account", Standing::Advice, "Not signed in to TerminalX, so another computer or cloud machine may start the same ticket.", &["terminalx-serve login"]) });
     }
     Report { repository: None, ready: items.iter().all(|item| item.standing != Standing::Missing), items }
+}
+
+/// Settings that cannot be read are taken for a person's: nothing merges then either.
+fn merges(project: &Path) -> Merges {
+    match crate::store::projects::issue_pipeline_settings(&project.to_string_lossy()) {
+        Ok(settings) if settings.in_trial() => Merges::InTrial,
+        Ok(settings) if !settings.require_person => Merges::ByItself,
+        _ => Merges::ByAPerson,
+    }
 }
 
 fn agent_name(harness: &str) -> String {
@@ -176,7 +198,7 @@ pub(crate) mod stand_in {
     pub(super) fn facts(need: &Need) -> Facts {
         let out = SAID.lock().unwrap_or_else(|error| error.into_inner()).get(&need.project).copied().unwrap_or(false);
         let github = GithubFacts { gh: if out { Gh::SignedOut } else { Gh::Connected }, push: Push::Allowed, name: true, email: true, account: true };
-        Facts { agent: Agent::Ready, root: false, github: need.github.then_some(github) }
+        Facts { agent: Agent::Ready, root: false, merges: super::merges(&need.project), github: need.github.then_some(github) }
     }
 }
 
@@ -201,6 +223,7 @@ fn look(need: &Need) -> Facts {
         let set = |key: &str| crate::git::run(&need.project, &["config", "--get", key]).is_ok_and(|value| !value.trim().is_empty());
         Facts {
             root: crate::listen::current_user().1,
+            merges: merges(&need.project),
             github: github.map(|(gh, push)| GithubFacts {
                 gh: gh.join().unwrap_or(Gh::Unknown),
                 push: push.join().unwrap_or(Push::Unknown),

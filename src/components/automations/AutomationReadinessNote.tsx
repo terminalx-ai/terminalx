@@ -89,8 +89,16 @@ function Command({ text }: { text: string }) {
   );
 }
 
+/** Said of the project's Autopilot settings, and mended there. */
+const AUTOPILOT_ITEMS = ["trial", "personMerges"];
+
+/** The note leads to the Autopilot settings itself, so they need no second button. */
+export function leadsToAutopilot(state: ReadinessState): boolean {
+  return !!state.report?.items.some((item) => AUTOPILOT_ITEMS.includes(item.id));
+}
+
 /** What is missing on the computer an automation runs on, and what mends it. Nothing while all is there. */
-export function AutomationReadinessNote({ state, place }: { state: ReadinessState; place: string }) {
+export function AutomationReadinessNote({ state, place, onAutopilot }: { state: ReadinessState; place: string; onAutopilot?: () => void }) {
   const items = (state.report?.items ?? []).filter((item) => item.standing !== "ready");
   if (state.checking && !state.report) {
     return (
@@ -127,6 +135,7 @@ export function AutomationReadinessNote({ state, place }: { state: ReadinessStat
         {items.map((item) => (
           <li key={item.id} className="min-w-0 leading-relaxed text-muted-foreground">
             <span className={cn(item.standing === "missing" && "text-foreground")}>{item.text}</span>
+            {onAutopilot && AUTOPILOT_ITEMS.includes(item.id) && <Button type="button" variant="outline" size="xs" className="mt-1.5 flex" onClick={onAutopilot}>Autopilot settings</Button>}
             {item.commands?.map((command) => <Command key={command} text={command} />)}
           </li>
         ))}

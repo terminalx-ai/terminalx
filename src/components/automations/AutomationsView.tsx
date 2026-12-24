@@ -743,7 +743,7 @@ export function AutomationsView({
           {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mt-3" />}
           {place && away && (
             <p role="note" className="mt-3 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-muted-foreground">
-              {place.name} is not connected. {heard(place)}. The automation goes on there; its instructions and runs show, and can be changed, once it is back.
+              {place.name} is not connected. {heard(place)}. The automation goes on there. {selected.prompt ? `What shows here is from the last connection; it can be changed once ${place.name} is back.` : `Its instructions show, and it can be changed, once ${place.name} is back.`}
             </p>
           )}
 
@@ -788,7 +788,7 @@ export function AutomationsView({
                 </button>
               </summary>
               <p className="mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-words pr-2 text-sm leading-relaxed text-foreground scrollbar-thin">
-                {selected.prompt}
+                {selected.prompt || (place && away ? `Shows once ${place.name} is connected.` : null)}
               </p>
             </details>
 

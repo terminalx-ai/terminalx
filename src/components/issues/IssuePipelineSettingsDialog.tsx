@@ -9,10 +9,12 @@ import { canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelin
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
+import { leaveMachineTrial, saveMachineAutopilot, useMachineAutomations } from "@/lib/machineAutomations";
+import { useMachineConnections } from "@/lib/machineConnections";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
-import type { CloudProject } from "@/types/target";
+import { isMachineKey, parseMachineKey, type CloudProject } from "@/types/target";
 
 const ROUNDS = ["1", "2", "3", "4", "5"] as const;
 
@@ -120,13 +122,22 @@ function lines(text: string, alsoCommas: boolean): string[] {
     .filter(Boolean);
 }
 
+async function store(projectPath: string, settings: IssuePipelineSettings): Promise<void> {
+  await (isMachineKey(projectPath) ? saveMachineAutopilot(projectPath, settings) : updateProject(projectPath, { issuePipeline: settings }));
+}
+
 /**
  * How one project carries a session started from an issue on to a pull
  * request, a review and a merge. Each change is saved as it is made, like
- * the rest of the project menu.
+ * the rest of the project menu. A project under a `machine:` key is another
+ * computer's: it is read, saved and taken out of Trial there.
  */
-export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { project: Project; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const reviewerChoice = useExperimentalSettings()?.orchestratorRuns ?? false;
+export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { project: Pick<Project, "path" | "name" | "issuePipeline">; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const machineId = parseMachineKey(project.path)?.machineId;
+  const machineName = useMachineConnections().machines.find((machine) => machine.machineId === machineId)?.name ?? "the machine";
+  const machine = useMachineAutomations().machines[machineId ?? ""];
+  // The models listed here are this computer's.
+  const reviewerChoice = (useExperimentalSettings()?.orchestratorRuns ?? false) && !machineId;
   const stored = pipelineSettings(project);
   // What was last asked for, until the project says the same. Two changes
   // made before the first is saved build on each other rather than on what
@@ -168,7 +179,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
       setDraft(null);
     };
     try {
-      await updateProject(project.path, { issuePipeline: next });
+      await store(project.path, next);
       settled();
       return true;
     } catch (cause) {
@@ -190,7 +201,8 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   const off = !settings.enabled;
   const mode = pipelineMode(settings);
   const fixChecks = fixChecksOf(settings);
-  const pipelines = useIssuePipelines();
+  const localPipelines = useIssuePipelines();
+  const pipelines = machineId ? machine?.pipelines ?? [] : localPipelines;
   const [leaving, setLeaving] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
@@ -201,10 +213,10 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
       // box saves it first. One that could not be saved is said, and the project stays as it is.
       while (saves.current.size) if (!(await Promise.all(saves.current)).every(Boolean)) return;
       setError(null);
-      const left = pipelineSettings(await leaveProjectTrial(project.path));
+      const left = pipelineSettings(isMachineKey(project.path) ? { issuePipeline: await leaveMachineTrial(project.path) } : await leaveProjectTrial(project.path));
       // Built on what the project holds after it left: the settings shown here are still Trial's.
       // Trial kept which sessions Auto starts on; "Off" there is no Auto at all, so that one starts at the default.
-      if (toAuto) await updateProject(project.path, { issuePipeline: { ...left, ...pipelineModePatch(left, "auto"), ...(trialSessionsOf(left) === "all" ? { autoMerge: true } : {}) } });
+      if (toAuto) await store(project.path, { ...left, ...pipelineModePatch(left, "auto"), ...(trialSessionsOf(left) === "all" ? { autoMerge: true } : {}) });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -237,9 +249,9 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     >
       <DialogContent width="max-w-[40rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            What happens after a session reports its work done: a pull request, a review by a second session, and a merge.
+            What happens after a session reports its work done: a pull request, a review by a second session, and a merge.{machineId && ` All of it on ${machineName}, where these settings are kept.`}
           </DialogDescription>
         </DialogHeader>
 

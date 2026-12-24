@@ -5,7 +5,7 @@ import { getMachineConnections, subscribeMachineConnections } from "@/lib/machin
 import { noteMachineAutomationFailure, noteMachinePipeline } from "@/lib/notify";
 import { machineProjectKey, machineSessionKey, parseMachineKey } from "@/types/target";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationReadiness, AutomationRun } from "@/types/automations";
-import type { IssuePipeline } from "@/types/issuePipeline";
+import type { IssuePipeline, IssuePipelineSettings } from "@/types/issuePipeline";
 
 /**
  * The automations of paired machines (`automations/1`). They run in the
@@ -26,6 +26,8 @@ export interface MachineAutomationsEntry {
   issueStates: Record<string, AutomationIssueState>;
   runs: Record<string, AutomationRun[]>;
   pipelines: IssuePipeline[];
+  /** How Autopilot treats each project there, by the project's id. Empty until the machine has answered. */
+  autopilot: Record<string, IssuePipelineSettings>;
   /** `live` while the machine is connected and has answered; else what it last said. */
   source: "live" | "cache";
   /** When it last answered, ms since the epoch. */
@@ -46,7 +48,7 @@ const RECENT_RUNS = 20;
 /** The most notices one connect raises: a week away is not a hundred banners. */
 const NEWS_AT_ONCE = 5;
 
-const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], source: "cache", syncedAt: null, error: null };
+const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], autopilot: {}, source: "cache", syncedAt: null, error: null };
 
 const PREFIX = "machine-automation:";
 
@@ -196,7 +198,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
   const current = (mine: number) => mine === generation && following.get(machineId)?.connection === connection;
 
   const readList = async (mine: number) => {
-    const list = await client.call<{ automations: Wire[]; issueStates: AutomationIssueState[] }>("automations.list");
+    const list = await client.call<{ automations: Wire[]; issueStates: AutomationIssueState[]; autopilot: Record<string, IssuePipelineSettings> }>("automations.list");
     if (!current(mine)) return;
     const automations = list.automations.map((wire) => fromWire(machineId, wire));
     const known = new Set(automations.map((automation) => automation.id));
@@ -207,6 +209,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
         return [id, { ...each, automationId: id }];
       })),
       runs: Object.fromEntries(Object.entries(before.runs).filter(([id]) => known.has(id))),
+      autopilot: list.autopilot,
       source: "live",
       syncedAt: Date.now(),
       error: null,
@@ -279,6 +282,10 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
     setEntry(machineId, (before) => ({ pipelines: [pipeline, ...before.pipelines.filter((each) => each.id !== pipeline.id)], syncedAt: Date.now() }));
     if (previous?.state !== pipeline.state) noteMachinePipeline(pipeline, previous, machineName(machineId));
   });
+  // A project added there comes with its own Autopilot settings, and a removed one takes its automations along.
+  const offProjects = client.onMachineChanged(({ projects }) => {
+    if (projects && client.hasCapability(AUTOMATIONS_CAPABILITY)) void readList(generation).catch(() => undefined);
+  });
   const offEvents = client.onNotification((notification) => {
     if (!notification.event.startsWith("automations.")) return;
     const params = notification.params as Record<string, unknown>;
@@ -309,6 +316,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
       offState();
       offPipelines();
       offEvents();
+      offProjects();
       if (state.machines[machineId]?.source === "live") setEntry(machineId, () => ({ source: "cache" }));
     },
   };
@@ -421,6 +429,24 @@ export async function machineAutomationReadiness(input: AutomationInput): Promis
   const machineId = parseMachineKey(input.projectPath)?.machineId ?? "";
   const answer = await clientOf(machineId).call<{ readiness: AutomationReadiness }>("automations.readiness", { input: inputForMachine(input) });
   return answer.readiness;
+}
+
+async function changeAutopilot(projectPath: string, method: string, params: Record<string, unknown>): Promise<IssuePipelineSettings> {
+  const project = parseMachineKey(projectPath);
+  if (!project?.projectId) throw new Error("Choose a project on that machine.");
+  const { machineId, projectId } = project;
+  const { settings } = await clientOf(machineId).call<{ settings: IssuePipelineSettings }>(method, { projectId, ...params });
+  setEntry(machineId, (before) => ({ autopilot: { ...before.autopilot, [projectId]: settings } }));
+  return settings;
+}
+
+/** How Autopilot treats a machine's project from now on. As on this computer, a save does not end a Trial. */
+export function saveMachineAutopilot(projectPath: string, settings: IssuePipelineSettings): Promise<IssuePipelineSettings> {
+  return changeAutopilot(projectPath, "automations.saveAutopilot", { settings });
+}
+
+export function leaveMachineTrial(projectPath: string): Promise<IssuePipelineSettings> {
+  return changeAutopilot(projectPath, "automations.leaveTrial", {});
 }
 
 /** How the tickets of a machine's automation stand with Autopilot, which goes on after a run's first turn ended. */

@@ -20,7 +20,7 @@ use super::{machine, protocol};
 use crate::automations::manage::{self, Refused};
 use crate::automations::readiness::{self, Need};
 use crate::automations::{Automation, AutomationInput, AutomationRun};
-use crate::store::automations as automation_store;
+use crate::store::{automations as automation_store, projects};
 
 /// The most runs one answer holds, newest first.
 const MAX_RUNS: usize = 100;
@@ -33,7 +33,7 @@ pub(super) fn handles_method(method: &str) -> bool {
 
 /// The methods that write, or start work.
 pub(super) fn is_configuration_method(method: &str) -> bool {
-    matches!(method, "automations.save" | "automations.setEnabled" | "automations.delete" | "automations.runNow")
+    matches!(method, "automations.save" | "automations.setEnabled" | "automations.delete" | "automations.runNow" | "automations.saveAutopilot" | "automations.leaveTrial")
 }
 
 /// The runtime's own events, and what each is called on the wire.
@@ -119,7 +119,9 @@ impl WorkspaceRpc {
                 // One whose project was removed from the machine is listed nowhere a paired computer could name it.
                 let automations: Vec<_> = manage::list().map_err(RpcError::internal)?.into_iter().filter(|automation| ids.contains_key(&automation.project_path)).collect();
                 let states: Vec<_> = crate::automations::issue_states().map_err(RpcError::internal)?.into_iter().filter(|state| automations.iter().any(|automation| automation.id == state.automation_id)).collect();
-                Ok(json!({ "automations": automations.iter().map(wire).collect::<Result<Vec<_>, _>>()?, "issueStates": states }))
+                // How Autopilot treats each project, so that no switch is shown as one that merges where the project does not.
+                let autopilot: serde_json::Map<String, Value> = ids.iter().filter_map(|(path, id)| Some((id.clone(), json!(projects::shown_settings(projects::issue_pipeline_settings(path).ok()?))))).collect();
+                Ok(json!({ "automations": automations.iter().map(wire).collect::<Result<Vec<_>, _>>()?, "issueStates": states, "autopilot": autopilot }))
             }
             "automations.runs" => {
                 let automation = self.machine_automation(&params)?;
@@ -157,8 +159,27 @@ impl WorkspaceRpc {
                 let run = manage::run_now(&self.automation_host()?, &automation.id).map_err(refused)?;
                 Ok(json!({ "run": run_wire(&run), "projectId": machine::project_id(&automation.project_path) }))
             }
+            "automations.saveAutopilot" => {
+                let project = self.project_for_parity(peer, &params)?;
+                let settings = serde_json::from_value(params.get("settings").filter(|settings| settings.is_object()).cloned().ok_or_else(|| RpcError::invalid("settings are required"))?)
+                    .map_err(|error| RpcError::invalid(format!("these settings cannot be read: {error}")))?;
+                let patch = projects::ProjectPatch { issue_pipeline: Some(settings), ..Default::default() };
+                self.autopilot_changed(projects::update(&project.root.to_string_lossy(), patch))
+            }
+            "automations.leaveTrial" => {
+                let project = self.project_for_parity(peer, &params)?;
+                self.autopilot_changed(projects::leave_trial(&project.root.to_string_lossy()))
+            }
             _ => Err(RpcError::new("method_not_found", format!("{method} is not a workspace method"))),
         }
+    }
+
+    /// Other computers that show this project read it again.
+    fn autopilot_changed(&self, saved: anyhow::Result<projects::Project>) -> Result<Value, RpcError> {
+        let project = saved.map_err(|error| RpcError::invalid(format!("{error:#}")))?;
+        crate::automations::emit_definitions(&self.automation_host()?);
+        let id = machine::project_id(&project.path);
+        Ok(json!({ "projectId": id, "settings": projects::shown_settings(project.issue_pipeline.unwrap_or_default()) }))
     }
 
     fn automation_host(&self) -> Result<crate::automations::RuntimeHost, RpcError> {

@@ -1,10 +1,10 @@
 import "@testing-library/dom";
 import type { ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineConnectionsState } from "@/lib/machineConnections";
 import { pairedMachine } from "@/components/machines/machineFixtures.test-utils";
-import { FakeAutomationMachine, wireAutomation, wirePipeline } from "@/test/fakeAutomationMachine";
+import { autopilotSettings, FakeAutomationMachine, wireAutomation, wirePipeline } from "@/test/fakeAutomationMachine";
 
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
@@ -99,6 +99,7 @@ describe("a machine's automations on the page", () => {
     fireEvent.click(screen.getByText("Tickets"));
     expect(screen.getByText(/build-box is not connected\./)).toBeTruthy();
     expect(screen.getByText("Its runs show once build-box is connected.")).toBeTruthy();
+    expect(screen.getByText(/What shows here is from the last connection/)).toBeTruthy();
     expect((screen.getByRole("switch", { name: "Disable automation" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -133,6 +134,61 @@ describe("choosing where an automation runs", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(machine.asked("automations.save")[0]?.input).toMatchObject({ enabled: false }));
+  });
+
+  it("shows a project in Trial as that, and leaves it there from here", async () => {
+    await show((it) => {
+      it.autopilot = { P1: autopilotSettings({ autoMerge: false, trial: true, trialSessions: "issues" }) };
+      it.readiness = { ready: true, repository: "acme/api", items: [{ id: "trial", standing: "advice", text: "This project is in Trial: it stops at Ready to merge." }] };
+    });
+    await newOnTheBox();
+    const note = await screen.findByTestId("automation-readiness", undefined, { timeout: 3000 });
+    expect(screen.getAllByRole("button", { name: "Autopilot settings" })).toHaveLength(1);
+    fireEvent.click(within(note).getByRole("button", { name: "Autopilot settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Autopilot · api on build-box" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch to Auto" }));
+    await waitFor(() => expect(within(dialog).queryByTestId("project-trial")).toBeNull());
+    expect(machine.asked("automations.leaveTrial")).toEqual([{ projectId: "P1" }]);
+    const command = within(dialog).getByRole("textbox", { name: "Local check command" });
+    fireEvent.change(command, { target: { value: "make check" } });
+    fireEvent.blur(command);
+    await waitFor(() => expect(machine.autopilot.P1).toMatchObject({ localCheckCommand: "make check" }));
+    expect(machine.autopilot.P1!.trial).toBeUndefined();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(machine.asked("automations.save")[0]?.input).toMatchObject({ enabled: true, pipeline: { autoMerge: true } }));
+    expect((machine.asked("automations.save")[0]!.input as { pipeline: { trial?: boolean } }).pipeline.trial).toBeFalsy();
+    expect(leaked()).toEqual([]);
+  });
+
+  it("starts tickets in Trial while the machine's project is in it", async () => {
+    await show((it) => { it.autopilot = { P1: autopilotSettings({ autoMerge: false, trial: true, trialSessions: "issues" }) }; });
+    await newOnTheBox();
+    await waitFor(() => expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false), { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(machine.asked("automations.save")[0]?.input).toMatchObject({ pipeline: { autoMerge: false, trial: true } }));
+  });
+
+  it("does not save before the machine has said how Autopilot treats the project", async () => {
+    await show((it) => { it.autopilot = {}; });
+    await newOnTheBox();
+    await waitFor(() => expect(screen.getByTestId("automation-validation-hint").textContent).toBe("build-box has not said yet how Autopilot treats this project"), { timeout: 3000 });
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
+    machine.autopilot = { P1: autopilotSettings() };
+    act(() => machine.tell("machine.changed", { projects: [] }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("lets one that was saved in Trial merge once its project has left, by a person's click", async () => {
+    await show((it) => { it.automations = [wireAutomation("a1", { pipeline: { autoMerge: false, resolveConflicts: true, trial: true } })]; });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const note = screen.getByRole("note", { name: "Saved in Trial" });
+    fireEvent.click(within(note).getByRole("button", { name: "Merge when green" }));
+    expect(screen.queryByRole("note", { name: "Saved in Trial" })).toBeNull();
+    await waitFor(() => expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(machine.asked("automations.save")[0]?.input).toMatchObject({ pipeline: { autoMerge: true, resolveConflicts: true, trial: false } }));
   });
 
   it("offers a machine that is away or older with the reason, and not to be chosen", async () => {

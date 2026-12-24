@@ -3,6 +3,7 @@ import { overlayOrPopoverOpen } from "@/lib/hotkeys";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, Clock3, FolderGit2, Monitor, Sparkles, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { defaultLaunchForAgent, launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
@@ -43,9 +44,8 @@ import { showError } from "@/lib/errorToasts";
 import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, modeLabel, useModels } from "@/lib/models";
 import { usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { AutomationReadinessNote, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
+import { AutomationReadinessNote, leadsToAutopilot, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
 import { HERE, placeIdOf, useAutomationPlace, useAutomationPlaces } from "@/lib/automationPlace";
-import { useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import type { Automation, AutomationInput, AutomationIssueReport, AutomationIssueTrigger, AutomationSchedule, SchedulePreset } from "@/types/automations";
 
@@ -353,7 +353,6 @@ export function AutomationEditor({
   /** The cloud, where the page offers it: each opens the cloud's own editor instead of this one. */
   cloudPlaces?: { id: string; name: string; open: () => void }[];
 }) {
-  const store = useSessionStore();
   // Where it runs. A saved one stays where it is.
   const [placeId, setPlaceId] = useState(() => placeIdOf((automation ?? duplicateFrom)?.projectPath ?? draft?.input.projectPath ?? prefill?.projectPath));
   const place = useAutomationPlace(placeId);
@@ -474,7 +473,10 @@ export function AutomationEditor({
   };
   const markTouched = (field: string) => setTouched((current) => (current[field] ? current : { ...current, [field]: true }));
 
-  const pipelineProject = store.projects.find((project) => project.path === input.projectPath);
+  const pipelineProject = place.projects.find((project) => project.path === input.projectPath);
+  // Nothing is shown or saved as merging by itself before the machine has said how its project is set.
+  const autopilotUnread = !here && !!pipelineProject && !pipelineProject.folder && !pipelineProject.issuePipeline;
+  const [autopilotOpen, setAutopilotOpen] = useState(false);
   const defaults = pipelineSettings(pipelineProject);
   const ticketSource = input.issueTrigger ? "githubIssue" : input.eventTrigger?.source.kind;
   // Autopilot carries a GitHub or a Linear issue; a Jira one has no run to start.
@@ -486,11 +488,14 @@ export function AutomationEditor({
     undefined,
     ticket ? "issue" : "session",
   );
+  // Saved while its project was in Trial: its runs still start in it, until a person says here that they merge.
+  const savedInTrial = !!input.pipeline?.trial && !pipelineChoice.trial && !autopilotUnread;
+  const chosen = input.pipeline && savedInTrial ? { ...input.pipeline, trial: false } : input.pipeline;
   const pipelineLaunch = {
     ...pipelineChoice,
     // Saved before its project went into Trial, an automation that merged now starts its runs in Trial.
-    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
-    change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(input.pipeline ?? pipelineChoice.value), ...value } }),
+    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : chosen ?? pipelineChoice.value,
+    change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(chosen ?? pipelineChoice.value), ...value } }),
   };
   const selection = useSessionAgent(place.harnesses, here, place.client, {
     value: { harness: input.harness, model: input.model, effort: input.effort ?? null, permissionMode: input.mode },
@@ -683,6 +688,7 @@ export function AutomationEditor({
     if (!input.name.trim()) issues.push("Enter a name");
     if (!input.prompt.trim()) issues.push("Enter instructions");
     if (!input.projectPath) issues.push("Choose a project");
+    if (autopilotUnread) issues.push(`${place.name} has not said yet how Autopilot treats this project`);
     if (!input.harness || selection.harness?.id !== input.harness) issues.push("Choose an available agent");
     if (selection.unavailableModel) issues.push("Pick an available model");
     if (!polled && input.workspace === "session" && !input.sessionId) issues.push("Choose a session");
@@ -711,7 +717,7 @@ export function AutomationEditor({
       );
     }
     return issues;
-  }, [input, place.unavailable, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
+  }, [input, place.unavailable, place.name, autopilotUnread, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
 
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
@@ -958,11 +964,19 @@ export function AutomationEditor({
           options={projectOptions}
         />
         <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
+        {/* This computer's projects have it in their own menu. */}
+        {!here && isGit && pipelineProject?.issuePipeline && !leadsToAutopilot(readiness) && <Button type="button" variant="ghost" size="sm" disabled={!!place.unavailable} onClick={() => setAutopilotOpen(true)}>Autopilot settings</Button>}
       </div>
       {place.unavailable && (
         <div role="alert" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>{place.unavailable}</div>
       )}
-      {!place.unavailable && <AutomationReadinessNote state={readiness} place={place.name} />}
+      {!place.unavailable && <AutomationReadinessNote state={readiness} place={place.name} onAutopilot={pipelineProject && !autopilotUnread ? () => setAutopilotOpen(true) : undefined} />}
+      {ticket && savedInTrial && !pipelineLaunch.value.autoMerge && (
+        <div role="note" aria-label="Saved in Trial" className={`${AUTOMATION_WARNING_NOTE} mt-2 flex flex-wrap items-center justify-between gap-2`}>
+          <span className="min-w-0 flex-1">This automation was saved in Trial and keeps to it, though its project has left. Its runs stop at Ready to merge.</span>
+          <Button type="button" variant="outline" size="xs" onClick={() => pipelineLaunch.change({ autoMerge: true })}>Merge when green</Button>
+        </div>
+      )}
       {ticket && !automates(pipelineLaunch.value) && (
         <div role="note" aria-label="Autopilot is off" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>
           <span className="font-medium text-foreground">Autopilot is off for these tickets.</span> Each one gets code in its own worktree, but no pull request, review or merge.
@@ -1588,8 +1602,18 @@ export function AutomationEditor({
     </div>
   );
 
+  // Beside the editor, not in it: a key pressed in the one does not save the other.
+  const autopilotDialog = autopilotOpen && pipelineProject && (
+    <IssuePipelineSettingsDialog project={pipelineProject} open onOpenChange={(next) => {
+      setAutopilotOpen(next);
+      if (!next) readiness.check();
+    }} />
+  );
+
   if (presentation === "inline") {
     return (
+      <>
+      {autopilotDialog}
       <div
         className="automation-workspace flex h-full min-h-0 min-w-0 flex-col bg-background"
         data-testid="automation-editor-canvas"
@@ -1601,10 +1625,13 @@ export function AutomationEditor({
           </div>
         </form>
       </div>
+      </>
     );
   }
 
   return (
+    <>
+    {autopilotDialog}
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
@@ -1663,5 +1690,6 @@ export function AutomationEditor({
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }
