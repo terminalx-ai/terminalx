@@ -279,6 +279,9 @@ describe("what is said", () => {
     expect(branchProtectionNote(null)).toContain("could not read");
     // It is not about who merges: the agent can push either way.
     for (const known of [false, null]) expect(branchProtectionNote(known)).toMatch(/the agent can push.*, whoever merges.*only GitHub can prevent it/);
+    // Whoever is told to protect it also hears where that is not to be had.
+    const plan = "For a private repository GitHub offers branch protection only on a paid plan.";
+    for (const text of [branchProtectionNote(false), branchProtectionNote(null), verifiedMergeConfirm({ acceptLocalChecks: false }).body]) expect(text).toContain(plan);
     // Asked for in general until the server has said how this branch stands, and never said twice.
     expect(ticketReachLines(undefined).join(" ")).toContain("Only branch protection on GitHub prevents that");
     for (const known of [true, false, null]) expect(ticketReachLines(known).join(" ")).not.toContain("default branch");

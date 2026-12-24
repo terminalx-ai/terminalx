@@ -189,6 +189,9 @@ export function verifiedRules({ acceptLocalChecks, requiredChecks = [] }: Pick<C
   ];
 }
 
+/** Without it people look on GitHub for a setting they cannot find there. */
+const PROTECTION_PLAN = "For a private repository GitHub offers branch protection only on a paid plan.";
+
 /**
  * What stands behind every ticket automation on GitHub, whoever merges. The VM
  * can push, and no check of ours can keep it from the default branch; only
@@ -196,8 +199,8 @@ export function verifiedRules({ acceptLocalChecks, requiredChecks = [] }: Pick<C
  */
 export function branchProtectionNote(isProtected: boolean | null | undefined): string | null {
   if (isProtected === undefined) return null;
-  if (isProtected === null) return "TerminalX could not read whether GitHub protects the default branch. Protect it: the agent can push, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it.";
-  return isProtected ? null : "GitHub does not protect the default branch of this repository. Protect it: the agent can push to it, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it.";
+  if (isProtected === null) return `TerminalX could not read whether GitHub protects the default branch. Protect it: the agent can push, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it. ${PROTECTION_PLAN}`;
+  return isProtected ? null : `GitHub does not protect the default branch of this repository. Protect it: the agent can push to it, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it. ${PROTECTION_PLAN}`;
 }
 
 type Billing = { label: string; offering?: { suspendedBilling?: string } } | null | undefined;
@@ -252,7 +255,7 @@ export function verifiedMergeConfirm({ acceptLocalChecks, mergeChangedTests = fa
       acceptLocalChecks
         ? "The review and your check command both run in the VM that wrote the change. With no GitHub check, nothing outside that VM has tested it."
         : "The review runs in the VM that wrote the change. That is why a GitHub check has to pass as well.",
-      `Protect the default branch on GitHub. Only that prevents a push past these rules; TerminalX can only notice it. ${WORKFLOW_TOKEN_NOTE}`,
+      `Protect the default branch on GitHub. Only that prevents a push past these rules; TerminalX can only notice it. ${PROTECTION_PLAN} ${WORKFLOW_TOKEN_NOTE}`,
       "It counts for tickets that start from now on. Going back to “I merge” holds for every ticket at once.",
     ].join("\n\n"),
     action: "Merge when verified",
