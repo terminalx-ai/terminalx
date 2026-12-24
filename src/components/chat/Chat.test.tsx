@@ -1049,7 +1049,7 @@ describe("an empty chat", () => {
       expect(onRetryLoad).toHaveBeenCalledOnce();
     });
 
-    it("shows Catching up… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
+    it("shows Loading the conversation… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
       vi.useFakeTimers();
       const onRetryLoad = vi.fn();
       const { rerender } = render(
@@ -1068,13 +1068,12 @@ describe("an empty chat", () => {
           footer={null}
         />,
       );
-      expect(screen.getByRole("status").textContent).toContain("Catching up…");
-      expect(screen.queryByText(/Loading the conversation…/)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("Loading the conversation…");
       expect(screen.queryByTestId("empty-chat-state")).toBeNull();
 
       act(() => { vi.advanceTimersByTime(8_100); });
       const slowStatus = screen.getByTestId("chat-load-slow");
-      expect(slowStatus.textContent).toContain("Still catching up…");
+      expect(slowStatus.textContent).toContain("Still loading the conversation…");
       expect(slowStatus.textContent).toContain("Reconnecting to the cloud workspace and loading history…");
       fireEvent.click(within(slowStatus).getByRole("button", { name: "Retry" }));
       expect(onRetryLoad).toHaveBeenCalledTimes(1);

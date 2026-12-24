@@ -1267,7 +1267,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
     return (
       <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
         <ProcessingMark tone="current" decorative className="size-3" />
-        {remote ? "Catching up…" : "Loading the conversation…"}
+        Loading the conversation…
       </p>
     );
   }
@@ -1275,7 +1275,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
     <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3" />
-        {remote ? "Still catching up…" : "Still loading the conversation…"}
+        Still loading the conversation…
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
       <p className="max-w-80 text-xs text-faint">
