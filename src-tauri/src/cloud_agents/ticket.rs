@@ -28,7 +28,7 @@ use serde_json::Value;
 use super::api::{CallError, HttpMailboxApi};
 use super::launch::{valid_branch, Checkout, GitCheckout, Repository};
 use crate::issue_pipeline::host::LocalHost;
-use crate::issue_pipeline::ticket::{MergeAnswer, MergeAsk, Needs, Status, TicketRun, FOR_SERVER};
+use crate::issue_pipeline::ticket::{asks_again, MergeAnswer, MergeAsk, Needs, Status, TicketRun, FOR_SERVER};
 use crate::issue_pipeline::{awake, engine, store, Pipeline};
 use crate::session::SessionManager;
 use crate::store::index::IssueRef;
@@ -658,6 +658,12 @@ impl Keeper {
             // The server is told at once where the ticket stands, as after a restart.
             (watch.wakes, watch.told, watch.not_before) = (wakes, None, None);
         }
+        // The server counts how long a workspace waits from when it was first
+        // told. Told of every question in between, it would start again each
+        // time and never stop the workspace. A question that hangs is told of
+        // when the next word is due.
+        let waits = watch.told.as_ref().is_some_and(|told| told.needs == Needs::Checks) && watch.told_at.is_some_and(|at| now.saturating_duration_since(at) < self.timing.waiting_heartbeat);
+        if waits && asks_again(&pipeline) { return; }
         let every = if status.needs == Needs::Nothing { self.timing.heartbeat } else { self.timing.waiting_heartbeat };
         let beat = watch.told_at.is_none_or(|at| now.saturating_duration_since(at) >= every);
         if (!beat && watch.told.as_ref() == Some(&status)) || watch.not_before.is_some_and(|at| now < at) {

@@ -163,6 +163,15 @@ pub fn waits_on_checks(pipeline: &Pipeline) -> bool {
         || pipeline.ci_fix.as_ref().is_some_and(|fix| fix.is(ci_fix::RERUN) || fix.is(ci_fix::SETTLING))
 }
 
+/// Whether a ticket is only asking the server again about a commit it was told
+/// to wait for checks with. Most often the answer is the same.
+pub fn asks_again(pipeline: &Pipeline) -> bool {
+    let Some(ticket) = &pipeline.ticket_run else { return false };
+    pipeline.state == State::Working
+        && pipeline.stage == Stage::Merge
+        && ticket.merge_asked.as_ref().zip(ticket.merge_wait.as_ref()).is_some_and(|(asked, wait)| wait.what == FOR_CHECKS && same_commit(asked, &wait.commit))
+}
+
 /// Whether a ticket waits for something its workspace may sleep through: the
 /// checks, or an automation that is paused or at a limit. The server knows of
 /// both and wakes it. Counted as work, the second would keep the machine on

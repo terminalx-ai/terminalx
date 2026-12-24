@@ -423,6 +423,7 @@ fn two_looks_at_once_ask_for_one_merge() {
         let p = run.pipeline();
         assert_eq!((p.state, p.ticket_run.unwrap().merge_asked.as_deref()), (State::Working, Some(C1)));
         assert_eq!(run.needs(), Needs::Nothing);
+        assert!(super::super::ticket::asks_again(&run.pipeline()), "the wait it was told of goes on until there is an answer");
         // The poller passes a pipeline that is busy; a person's look waits for it.
         poll(&run.host);
         let second = scope.spawn(|| act(&run.host, &run.id, Action::Refresh));
