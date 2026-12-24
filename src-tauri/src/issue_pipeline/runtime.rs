@@ -92,6 +92,15 @@ impl SessionObserver for RuntimeObserver {
     }
 
     fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+        awake::beat();
+        // The computer slept since it started: the turn may be taken up again,
+        // which is known only once the pipeline has looked at it.
+        if let Some(app) = self.local_automations.get().filter(|_| awake::wakes() > 0 && self.host.get().is_some() && store::takes_part(session_id, tab_id)).cloned() {
+            let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
+            return self.off_thread(session_id, tab_id, move |host| {
+                crate::automations::taken_up::turn_failed(&app, &session, &tab, &detail, || engine::turn_failed(host, &session, &tab, &detail));
+            });
+        }
         if let Some(host) = self.local_automations.get() {
             crate::automations::fail_from_hook(host, session_id, tab_id, message);
         }
@@ -191,6 +200,12 @@ pub(crate) fn start_local(host: Arc<LocalHost>, handed_over: bool, taken_up: &st
         super::locks::began();
         engine::recover_except(&*host, taken_up);
     }
+    awake::begin_on_a_computer();
+    let watched = std::thread::Builder::new().name("local-awake".into()).spawn(|| loop {
+        std::thread::sleep(BEAT_EVERY);
+        awake::beat();
+    });
+    if let Err(error) = watched { log::warn!("watch whether this computer sleeps: {error}"); }
     let spawned = std::thread::Builder::new().name("local-issue-pipeline-poll".into()).spawn(move || loop {
         std::thread::sleep(engine::POLL_EVERY);
         engine::poll(&*host);

@@ -162,6 +162,8 @@ struct World {
     holding: BTreeSet<String>,
     /// Those whose turn began with a message not known to be a person's.
     by_agent: BTreeSet<String>,
+    /// Asks the store whether a ticket's run goes on by itself, as a computer does.
+    asks_the_store: bool,
     /// Agents TerminalX stopped, with the note left in each transcript.
     stopped_agents: Vec<(String, String)>,
     /// What each conversation's agent left running, by [`key`]: it goes
@@ -259,6 +261,7 @@ impl FakeHost {
             busy: BTreeSet::new(),
             holding: BTreeSet::new(),
             by_agent: BTreeSet::new(),
+            asks_the_store: false,
             stopped_agents: Vec::new(),
             background: BTreeMap::new(),
             carry: None,
@@ -340,6 +343,10 @@ impl Host for FakeHost {
 
     fn holds_message(&self, who: &SessionRef) -> bool {
         self.world().holding.contains(&key(who))
+    }
+
+    fn unattended(&self, pipeline: &Pipeline) -> bool {
+        self.world().asks_the_store && crate::automations::taken_up::is_unattended(pipeline)
     }
 
     fn asked_by_person(&self, who: &SessionRef) -> bool {

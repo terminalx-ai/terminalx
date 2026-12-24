@@ -494,6 +494,10 @@ impl Host for LocalHost {
         self.manager.turn_by_person(&who.session_id, &who.tab_id)
     }
 
+    fn unattended(&self, pipeline: &Pipeline) -> bool {
+        !self.cloud() && crate::automations::taken_up::is_unattended(pipeline)
+    }
+
     fn unpushed(&self, cwd: &Path, commit: &str) -> bool {
         unpushed(cwd, commit)
     }

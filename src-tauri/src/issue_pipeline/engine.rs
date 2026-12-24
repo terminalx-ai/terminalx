@@ -138,6 +138,9 @@ pub trait Host: Send + Sync {
     fn holds_message(&self, _who: &SessionRef) -> bool { false }
     /// Whether the turn a conversation is in began with a message known to be a person's.
     fn asked_by_person(&self, _who: &SessionRef) -> bool { false }
+    /// Whether nobody but its automation had a hand in this pipeline of a
+    /// ticket on a computer, so that it goes on by itself after a sleep.
+    fn unattended(&self, _pipeline: &Pipeline) -> bool { false }
     /// Whether `commit` is on no remote branch the checkout knows of.
     fn unpushed(&self, _cwd: &Path, _commit: &str) -> bool { false }
     /// Stop a conversation's agent, and whatever it left running in the

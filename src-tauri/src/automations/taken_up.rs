@@ -48,6 +48,20 @@ fn unattended(pipeline: &Pipeline, entry: &index::SessionEntry) -> Option<Automa
     (!run.person_wrote && matches!(run.status, AutomationRunStatus::Running | AutomationRunStatus::Completed)).then_some(run)
 }
 
+/// [`unattended`], for a pipeline whose sessions are not at hand.
+pub(crate) fn is_unattended(pipeline: &Pipeline) -> bool {
+    index::get(&pipeline.author.session_id).is_ok_and(|entry| unattended(pipeline, &entry).is_some())
+}
+
+/// A turn of a pipeline's tab ended on an error, and `step` is what the
+/// pipeline makes of it. Where the computer slept in that turn, it is taken up
+/// again and the run stays open. Else the run ends as any other does.
+pub(crate) fn turn_failed(app: &impl AutomationHost, session_id: &str, tab_id: &str, message: &str, step: impl FnOnce()) {
+    step();
+    let goes_on = pipelines::for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.state == State::Working && pipeline.role_of(session_id, tab_id).is_some());
+    if !goes_on { super::fail_from_hook(app, session_id, tab_id, message); }
+}
+
 /// A person wrote in this conversation, or answered a question in it.
 pub(crate) fn person_wrote(session_id: &str, tab_id: &str) {
     let Ok(Some(pipeline)) = pipelines::for_session(session_id) else { return };

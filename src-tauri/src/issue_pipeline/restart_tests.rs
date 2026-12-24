@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::super::awake::{self, Sleep};
 use super::super::engine::{recover_except, take_up};
 use super::*;
 use crate::automations::{taken_up, AutomationHost, AutomationRun, AutomationRunStatus};
@@ -279,4 +280,51 @@ fn a_restart_parks_every_other_pipeline_as_before() {
     assert_eq!(taken_up::after_restart(), []);
     recover_except(&ticket.run.host, &HashSet::new());
     assert_eq!(ticket.run.pipeline().reason, Some(StopReason::SessionStopped { role: "author".into(), detail: "TerminalX was closed before it finished.".into() }));
+}
+
+// ---- the computer slept --------------------------------------------------------
+
+impl Restarted {
+    /// The author's turn, which began now, ends on an error after a night with
+    /// the lid closed, or without one.
+    fn breaks(&self, asleep: bool) -> Pipeline {
+        self.run.host.world().asks_the_store = true;
+        let began = self.run.host.world().now;
+        self.run.host.world().now += TimeDelta::hours(8);
+        if asleep { awake::record(Sleep { from: began + TimeDelta::minutes(5), to: self.run.host.world().now }); }
+        self.run.host.world().server.broken.insert(key(&tab("author")), began);
+        let detail = "API Error: Connection error.";
+        taken_up::turn_failed(&app(), "author", "t1", detail, || turn_failed(&self.run.host, "author", "t1", detail));
+        self.run.pipeline()
+    }
+}
+
+#[test]
+fn a_turn_that_broke_because_the_computer_slept_in_it_goes_on() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let p = ticket.breaks(true);
+    assert_eq!((p.stage, p.state, p.continued), (Stage::Work, State::Working, 1), "{:?}", p.note);
+    assert!(ticket.run.host.prompts_to("author")[0].contains("go on from where you stopped"));
+    assert_eq!(ticket.row().status, AutomationRunStatus::Running, "the run goes on with it");
+    // Night after night without an end to any turn, it is a person's.
+    for _ in 0..2 { assert_eq!(ticket.breaks(true).state, State::Working); }
+    assert_eq!((ticket.breaks(true).state, ticket.run.host.prompts_to("author").len()), (State::NeedsYou, 3));
+    assert_eq!(ticket.row().status, AutomationRunStatus::Failed);
+}
+
+#[test]
+fn a_turn_that_broke_awake_or_that_a_person_had_a_hand_in_is_theirs() {
+    let person = |change: Value, asleep: bool, wrote: bool, what: &str| {
+        let ticket = Restarted::new();
+        ticket.left(&[("author", "in_progress")], change);
+        if wrote { taken_up::person_wrote("author", "t1"); }
+        assert_eq!(ticket.breaks(asleep).state, State::NeedsYou, "{what}");
+        assert!(ticket.run.host.prompts_to("author").is_empty(), "{what}");
+        ticket.row().status
+    };
+    assert_eq!(person(json!({}), false, false, "awake all the while"), AutomationRunStatus::Failed);
+    assert_eq!(person(json!({}), true, true, "a person wrote in it"), AutomationRunStatus::Failed);
+    person(json!({"automation": null}), true, false, "started by hand");
+    person(json!({"cwd": "/", "worktreeName": null}), true, false, "not in its own worktree");
 }

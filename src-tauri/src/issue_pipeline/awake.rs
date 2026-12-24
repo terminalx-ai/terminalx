@@ -58,6 +58,8 @@ struct Sign {
 }
 
 struct Beat {
+    /// Signs of life are written, for the process after this one.
+    signs: bool,
     wall: DateTime<Utc>,
     mono: Instant,
     written: Instant,
@@ -123,11 +125,24 @@ pub fn begin(holding: Holding) {
     }
     sign(now);
     let mono = Instant::now();
-    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { wall: now, mono, written: mono });
+    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: true, wall: now, mono, written: mono });
+}
+
+/// Begin to watch on a computer. It is asked only whether it slept while a
+/// turn went on, in this process. What a restart cut off is known by other
+/// means (`automations::taken_up`), so nothing is written every few seconds.
+pub fn begin_on_a_computer() {
+    let mono = Instant::now();
+    *BEAT.lock().unwrap_or_else(|error| error.into_inner()) = Some(Beat { signs: false, wall: Utc::now(), mono, written: mono });
+}
+
+/// Whether the machine slept at any time between two moments.
+pub fn slept(from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+    elapsed(from, to) < to - from
 }
 
 /// Notice a sleep that has just ended, and give a sign of life. Nothing
-/// before [`begin`], which only a cloud workspace's runtime calls.
+/// before [`begin`] or [`begin_on_a_computer`].
 pub fn beat() {
     // Whoever beats asks: a gap that is let pass here is gone for the next.
     let least = if holding() { STOPPED_AFTER } else { SLEPT_AFTER };
@@ -136,7 +151,7 @@ pub fn beat() {
     let (wall, mono) = (Utc::now(), Instant::now());
     let slept = gap(beat.wall, wall, mono.duration_since(beat.mono), least);
     (beat.wall, beat.mono) = (wall, mono);
-    if slept.is_some() || mono.duration_since(beat.written) >= WRITE_EVERY {
+    if beat.signs && (slept.is_some() || mono.duration_since(beat.written) >= WRITE_EVERY) {
         beat.written = mono;
         sign(wall);
     }
