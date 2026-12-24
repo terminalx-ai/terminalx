@@ -84,6 +84,11 @@ pub struct PrCheck {
     /// a commit status's description. Untrusted text, shown as such.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// A check suite an App other than Actions opened and put nothing in.
+    /// GitHub opens one for every App that may write checks, also for one
+    /// that never does: it then stays `queued` for good.
+    #[serde(skip)]
+    pub silent: bool,
 }
 
 /// A time GitHub gave, unless it is its stand-in for none (`0001-01-01…`).
@@ -176,7 +181,7 @@ pub(crate) fn parse_pr(v: &Value) -> PullRequest {
                     // A commit status's time is when its latest state was posted, not when it ran.
                     let timed = c["__typename"] != "StatusContext";
                     let time = |key: &str| timed.then(|| github_time(&c[key])).flatten();
-                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None }
+                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None, silent: false }
                 })
                 .collect()
         })
@@ -838,6 +843,17 @@ pub struct PrSnapshot {
     pub validation: Option<Vec<PrCheck>>,
 }
 
+impl PrSnapshot {
+    /// Forget the suites nothing was put in ([`PrCheck::silent`]). Only for a
+    /// reader that does not merge on what is left: one may also belong to a CI
+    /// that has not begun yet.
+    pub fn leave_out_silent_suites(&mut self) {
+        if let Some(validation) = self.validation.as_mut() {
+            validation.retain(|check| !check.silent);
+        }
+    }
+}
+
 const SNAPSHOT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,additions,deletions,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,body,author,headRepository,headRepositoryOwner";
 
 pub(crate) fn parse_snapshot(v: &Value) -> PrSnapshot {
@@ -1157,6 +1173,7 @@ fn assemble_validation_checks(
             started_at: github_time(&child["started_at"]),
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
+            silent: false,
         });
     }
     for status in statuses {
@@ -1169,6 +1186,7 @@ fn assemble_validation_checks(
             started_at: None,
             completed_at: None,
             summary: check_summary(&status["description"]),
+            silent: false,
         });
     }
     let mut validation = Vec::new();
@@ -1179,11 +1197,13 @@ fn assemble_validation_checks(
             if item["head_sha"].as_str() != Some(&pr.head_sha) { bail!("GitHub returned validation for a different commit"); }
             let id = item["id"].as_u64().context("GitHub omitted validation identity")?;
             let mut state = validation_state(&item)?;
+            let mut silent = false;
             let suite = if key == "check_suites" { Some(id) } else { item["check_suite_id"].as_u64() };
             if key == "check_suites" {
                 suites.insert(id);
                 let expected = item["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
                 let observed = children.iter().filter(|child| child["check_suite"]["id"].as_u64() == Some(id)).count() as u64;
+                silent = observed == 0 && silent_suite(&item);
                 if observed != expected { state = "pending"; }
             } else {
                 workflow_suites.push(suite.context("GitHub omitted the workflow's check suite")?);
@@ -1193,7 +1213,7 @@ fn assemble_validation_checks(
                 state = "success";
             }
             let name = item["name"].as_str().or_else(|| item["app"]["slug"].as_str()).unwrap_or(key);
-            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, ..Default::default() });
+            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, silent, ..Default::default() });
         }
     }
     for suite in workflow_suites.into_iter().chain(children.iter().map(|child| child["check_suite"]["id"].as_u64().unwrap_or(0))) {
@@ -1362,6 +1382,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             started_at: github_time(&child["started_at"]),
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
+            silent: false,
         });
     }
     for status in statuses {
@@ -1376,6 +1397,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             started_at: None,
             completed_at: None,
             summary: check_summary(&status["description"]),
+            silent: false,
         });
     }
     let mut validation = Vec::new();
@@ -1386,11 +1408,13 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             if item["head_sha"].as_str() != Some(&pr.head_sha) { bail!("GitHub returned validation for a different commit"); }
             let id = item["id"].as_u64().context("GitHub omitted validation identity")?;
             let mut state = validation_state(&item)?;
+            let mut silent = false;
             let suite = if key == "check_suites" { Some(id) } else { item["check_suite_id"].as_u64() };
             if key == "check_suites" {
                 suites.insert(id);
                 let expected = item["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
                 let observed = children.iter().filter(|child| child["check_suite"]["id"].as_u64() == Some(id)).count() as u64;
+                silent = observed == 0 && silent_suite(&item);
                 if observed != expected { state = "pending"; }
             } else {
                 workflow_suites.push(suite.context("GitHub omitted the workflow's check suite")?);
@@ -1404,7 +1428,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
                 state = "success";
             }
             let name = item["name"].as_str().or_else(|| item["app"]["slug"].as_str()).unwrap_or(key);
-            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, ..Default::default() });
+            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, silent, ..Default::default() });
         }
     }
     // Missing suites are incomplete evidence even when another producer has
@@ -1415,6 +1439,13 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
         }
     }
     Ok((validation, checks))
+}
+
+/// Whether this check suite is one [`PrCheck::silent`] speaks of. Actions'
+/// own is not, since its runs are about to come, nor is one GitHub does not
+/// name the App of.
+fn silent_suite(suite: &Value) -> bool {
+    suite["latest_check_runs_count"].as_u64() == Some(0) && suite["app"]["slug"].as_str().is_some_and(|slug| slug != "github-actions")
 }
 
 fn validation_state(item: &Value) -> Result<&str> {
@@ -3074,6 +3105,48 @@ mod tests {
             let result = gate::decide(&Facts { auto_merge:true, require_person:false, cloud:false, verdict:Some(&verdict), pr:&pr,
                 security_areas:&[], protected:&[], ignored_checks:&patterns, allow_no_ci:false, checks_vouched:false });
             assert_eq!(matches!(result, Gate::Merge { .. }), passes, "{status} {conclusion} {child_states:?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn a_suite_an_app_opened_and_put_nothing_in_is_waited_for_until_it_is_left_out() {
+        use crate::issue_pipeline::gate::{self, tests::merge_verdict, Facts, Gate, Wait};
+        let suite = |id: u64, app: Value, runs: u64| serde_json::json!({"id":id,"head_sha":"1111111111111111111111111111111111111111","app":app,
+            "status":if runs == 0 { "queued" } else { "completed" },"conclusion":if runs == 0 { "" } else { "success" },"latest_check_runs_count":runs});
+        let named = |slug: &str| serde_json::json!({"slug":slug});
+        for (other, waits_still) in [
+            (suite(11, named("code-insight"), 0), false),
+            // Its runs are about to come.
+            (suite(11, named("github-actions"), 0), true),
+            // Whose it is was not said, or its run is not listed yet.
+            (suite(11, Value::Null, 0), true),
+            (suite(11, named("other-ci"), 1), true),
+        ] {
+            let answer = |args: &[&str]| -> Result<String> {
+                if args[0] != "api" { return Ok(OPEN_PR.into()); }
+                let key = validation_key(args[1]);
+                let records = match key {
+                    "check_suites" => vec![suite(10, named("github-actions"), 1), other.clone()],
+                    "check_runs" => vec![serde_json::json!({"id":1,"name":"build","head_sha":"1111111111111111111111111111111111111111",
+                        "status":"completed","conclusion":"success","check_suite":{"id":10}})],
+                    _ => vec![],
+                };
+                Ok(serde_json::json!([{"total_count":records.len(),key:records}]).to_string())
+            };
+            let waits = |pr: &PrSnapshot| match gate::decide(&Facts { auto_merge:true, require_person:false, cloud:false, verdict:Some(&merge_verdict(&pr.head_sha)), pr,
+                security_areas:&[], protected:&[], ignored_checks:&[], allow_no_ci:false, checks_vouched:false }) {
+                Gate::Wait(Wait::Checks(names)) => names.iter().any(|name| name.ends_with("(check_suites #11)")),
+                Gate::Merge { .. } => false,
+                decision => panic!("{decision:?}"),
+            };
+            for mut pr in [
+                pr_snapshot_with(Path::new("/repo"), 7, |_, args| answer(args), |_, _| Ok(output(true, "[]", ""))).unwrap(),
+                pr_snapshot_concurrent(Path::new("/repo"), 7, |_, args| answer(args), |_, _| Ok(output(true, "[]", ""))).unwrap(),
+            ] {
+                assert!(waits(&pr), "{other}");
+                pr.leave_out_silent_suites();
+                assert_eq!(waits(&pr), waits_still, "{other}");
+            }
         }
     }
 
