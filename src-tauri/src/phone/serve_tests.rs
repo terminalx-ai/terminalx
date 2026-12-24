@@ -252,22 +252,31 @@ fn agent_event(seq: u64) -> Value {
 async fn a_phone_stays_connected_to_a_busy_mac_through_a_slow_request() {
     let Served { mut phone, sink, server, _home, .. } = served(Duration::from_secs(2)).await;
     phone.request("slow", "slow").await;
+    // Never more than a quarter of the queue ahead of the phone: a pause of a
+    // slow machine must not overflow it, which rightly closes the connection.
+    let (was_read, reads) = std::sync::mpsc::channel();
     let emitter = std::thread::spawn(move || {
         for seq in 0..1500 {
-            sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
-            if seq % 3 == 0 {
-                std::thread::sleep(Duration::from_millis(2));
+            if seq >= OUTBOUND_QUEUE as u64 / 4 && reads.recv().is_err() {
+                return;
             }
+            sink.emit_raw("agent_event", serde_json::value::to_raw_value(&agent_event(seq)).unwrap());
         }
     });
     let (mut events, mut changed, mut answered) = (0, 0, false);
     while events < 1500 || !answered {
-        let message = phone.read().await.expect("the Mac kept the phone connected");
+        let Some(message) = phone.read().await else {
+            panic!("the Mac closed the phone's connection: {:?}", server.await);
+        };
         match message["method"].as_str() {
-            Some("session.event") => events += 1,
+            Some("session.event") => {
+                events += 1;
+                let _ = was_read.send(());
+            }
             Some("sessions.changed") => changed += 1,
             _ if message["id"] == "slow" => {
                 assert_eq!(message["ok"], true);
+                assert!(events > OUTBOUND_QUEUE, "the queue drained while the request was answered, {events} read");
                 answered = true;
             }
             _ => {}
