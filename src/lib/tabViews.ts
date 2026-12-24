@@ -131,6 +131,7 @@ export function forgetTabView(tabId: string) {
 }
 
 export function clearTabViewError(tabId: string) {
+  if (state.errors[tabId] == null) return;
   set({ errors: { ...state.errors, [tabId]: null } });
 }
 
@@ -153,7 +154,10 @@ async function registerTabPty() {
       // A shell an agent was started in is that agent's tab from here on, not a shell tab beside it.
       followShellToTab(sessionId, paneId, tabId);
       void adoptPane({ id: paneId, sessionId, title: "Agent", hidden: true, owned: true }, () => current(tabId, token));
-      set({ info: { ...state.info, [tabId]: { command, harness } } });
+      set({
+        info: { ...state.info, [tabId]: { command, harness } },
+        ...(state.errors[tabId] != null ? { errors: { ...state.errors, [tabId]: null } } : {}),
+      });
     });
   } catch {
     /* outside a webview */

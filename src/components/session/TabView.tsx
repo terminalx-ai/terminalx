@@ -292,9 +292,9 @@ export function TabView({
   } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
   const [editingHeldIndex, setEditingHeldIndex] = useState<number | null>(null);
-  const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
+  const progressSeq = log.lastProgressSeq ?? 0;
   const sentAfter = useCallback(() => Math.max(lastSeq(backend.logSessionId, tab.id),
-    local ? getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0 : 0), [backend.logSessionId, tab.id, local]);
+    getTabLog(backend.logSessionId, tab.id).lastProgressSeq ?? 0), [backend.logSessionId, tab.id]);
   const [localError, setLocalError] = useState<{ message: string; afterSeq: number; recovery: RecoveryKind | null } | null>(null);
   const setError = useCallback((message: string | null, recovery: RecoveryKind | null = null) =>
     setLocalError(message ? { message, recovery, afterSeq: sentAfter() } : null), [sentAfter]);
@@ -310,6 +310,32 @@ export function TabView({
   const viewError = views.errors[tab.id] ?? null;
   // Over the tab, whatever the composer already says (a lease, view only): the switch is in the header.
   const viewRefusal = viewError && (!local || isPtyFirst(tab.harness)) ? terminalViewRefusal(viewError) : null;
+  // Retire a non-refusal view error (local non-PTY-first tabs) once live progress moves past it.
+  const viewErrorAtRef = useRef<{ tabId: string; error: string; afterSeq: number } | null>(null);
+  if (local && viewError && !viewRefusal) {
+    if (viewErrorAtRef.current?.tabId !== tab.id || viewErrorAtRef.current.error !== viewError) {
+      viewErrorAtRef.current = { tabId: tab.id, error: viewError, afterSeq: sentAfter() };
+    }
+  } else {
+    viewErrorAtRef.current = null;
+  }
+  useEffect(() => {
+    const tracked = viewErrorAtRef.current;
+    if (tracked && tracked.tabId === tab.id && progressSeq > tracked.afterSeq) {
+      clearTabViewError(tab.id);
+    }
+  }, [progressSeq, tab.id, viewError]);
+  // Transitioning into an active turn (e.g. swarm board wake or external send) supersedes stale composer notices.
+  const prevStatusRef = useRef<{ tabId: string; status: TabEntry["status"] }>({ tabId: tab.id, status: tab.status });
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = { tabId: tab.id, status: tab.status };
+    if (prev.tabId === tab.id && prev.status !== "in_progress" && tab.status === "in_progress") {
+      setLocalError(null);
+      clearComposerSendError(sendScope, { keepRefusal: true });
+      clearTabViewError(tab.id);
+    }
+  }, [tab.id, tab.status, sendScope]);
   const terms = useTerminals();
   const ptyFirst = local && isPtyFirst(tab.harness);
   const paneId = tabPaneId(tab);
@@ -467,7 +493,13 @@ export function TabView({
 
   const backendRef = useRef(backend);
   backendRef.current = backend;
-  useEffect(() => backendRef.current.openTab(tab.id, (e) => setError(safeError(e))) ?? undefined, [backend.key, backend.generation, tab.id]);
+  // History-load / live-subscribe failures are recorded on `log.loadError` / `backend.historyError`
+  // and surfaced by Chat with a Retry control; never map them into a generic "agent encountered an error"
+  // composer banner over a live or working session. Also reset stale `localError` on tab/backend changes.
+  useEffect(() => {
+    setLocalError(null);
+    return backendRef.current.openTab(tab.id, () => undefined) ?? undefined;
+  }, [backend.key, backend.generation, tab.id]);
   // Read again whenever what a tab attaches to changes, as the tab itself is.
   const readEarlierTab = useCallback((tabId: string) => backendRef.current.readTab?.(tabId), [backend.key, backend.generation]);
 
@@ -683,6 +715,8 @@ export function TabView({
       currentLogin.current.cancelled = true;
       setLoginPending(null);
       setError(null);
+      clearComposerSendError(sendScope);
+      clearTabViewError(tab.id);
       setBusyRefused(null);
       setStopped(false);
       const carried = carryHandoff(text, images.length > 0 || !!files?.length);
@@ -734,7 +768,7 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, ptyFirst, session, tab, followUps, setError, carryHandoff],
+    [backend, local, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff],
   );
 
   // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
@@ -756,6 +790,8 @@ export function TabView({
       currentLogin.current.cancelled = true;
       setLoginPending(null);
       setError(null);
+      clearComposerSendError(sendScope);
+      clearTabViewError(tab.id);
       setBusyRefused(null);
       setStopped(false);
 
@@ -808,7 +844,7 @@ export function TabView({
 
       await send(text, images, track === "interrupt", files);
     },
-    [backend, local, tab.id, tab.harness, tab.transport, send, setError, carryHandoff],
+    [backend, local, tab.id, tab.harness, tab.transport, send, sendScope, setError, carryHandoff],
   );
 
   const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string; replaceTabId?: string }): Promise<boolean> => {
@@ -1720,13 +1756,15 @@ export function TabView({
     const text = getDraft(tab.id).trim();
     if (!text || goalCommand(text) !== null) return;
     setError(null);
+    clearComposerSendError(sendScope);
+    clearTabViewError(tab.id);
     try {
       await sendWithTrack("steer", text, []);
       setDraft(tab.id, "");
     } catch (e) {
-      setError(commandError(e));
+      setError(local ? safeError(e) : commandError(e));
     }
-  }, [sendWithTrack, tab.id]);
+  }, [local, sendScope, sendWithTrack, setError, tab.id]);
   const byHandNote = byHand
     ? `${agentLabel} was started by hand in this tab's terminal. ${handLock.model ? "Its model, effort and permission mode are" : "Its permission mode is"} changed there: TerminalX only restarts an agent it launched.`
     : null;
@@ -2253,6 +2291,17 @@ export function TabView({
       showForkError,
     );
   }, [turnActions, tab.id]);
+  const hardDisabledReason = fencedForHandoff
+    ? "This session is being handed off to another device."
+    : (gate?.blocked ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason));
+  const dismissComposerNotice = useCallback(() => {
+    setLocalError(null);
+    setBusyRefused(null);
+    clearComposerSendError(sendScope);
+    clearTabViewError(tab.id);
+  }, [sendScope, tab.id]);
+  const composerDisabledReason = hardDisabledReason ?? notice;
+  const onDismissComposerNotice = !hardDisabledReason && notice ? dismissComposerNotice : undefined;
   const onDraftChange = useCallback((v: string) => {
     if (viewError) clearTabViewError(tab.id);
     setDraft(tab.id, v);
@@ -2658,9 +2707,8 @@ export function TabView({
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,
-            disabledReason: fencedForHandoff
-              ? "This session is being handed off to another device."
-              : (gate?.blocked ?? notice ?? (backend.sendHeldReason && backend.readOnlyReason === backend.sendHeldReason ? null : backend.readOnlyReason)),
+            disabledReason: composerDisabledReason,
+            onDismissDisabledReason: onDismissComposerNotice,
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")

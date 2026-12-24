@@ -312,6 +312,8 @@ function resumesWork(ev: AgentEvent): boolean {
   switch (p.type) {
     case "recovery": return !ev.subagent && p.kind === null;
     case "turn_completed": return !ev.subagent && p.status === "ok";
+    case "prompt_absorbed": return !ev.subagent;
+    case "background_tasks_changed": return p.tasks.length > 0;
     case "context_compaction_lifecycle": return p.evidence.type === "item_started" || p.evidence.type === "item_completed";
     case "turn_started": case "model_request_started": case "assistant_text": case "reasoning": case "delta":
     case "tool_call_started": case "tool_call_completed": case "file_edits": case "subagent_started": case "subagent_completed":
@@ -320,17 +322,18 @@ function resumesWork(ev: AgentEvent): boolean {
   }
 }
 
-function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent) {
-  if (ev.seq <= (log.lastProgressSeq ?? 0) || !resumesWork(ev)) return;
+function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: AgentEvent): boolean {
+  if (ev.seq <= (log.lastProgressSeq ?? 0) || !resumesWork(ev)) return false;
   log.lastProgressSeq = ev.seq;
   noteLocalComposerProgress(sessionId, tabId, ev.seq);
+  return true;
 }
 
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
   const p = ev.payload;
-  noteProgress(log, ev.sessionId, ev.tabId, ev);
+  const progressed = noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (
     p.type === "background_tasks_changed" ||
     p.type === "background_task_cancelled" ||
@@ -343,7 +346,10 @@ export function applyEvent(ev: AgentEvent) {
     refreshSessionRowSoon(ev.sessionId);
   }
   if (p.type === "delta") {
-    if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
+    if (ev.subagent) {
+      if (progressed) touch(k);
+      return; // one preview per tab; subagent output is drawn from committed events
+    }
     const hadVisibleStream = log.stream.some((s) => s.text.length > 0);
     const fresh = (kind: StreamBlock["kind"]): StreamBlock => ({
       ref: p.block,

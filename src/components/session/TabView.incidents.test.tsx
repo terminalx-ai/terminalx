@@ -356,6 +356,49 @@ describe("a send native Codex refuses while it works (#815)", () => {
     expect(status()).toBe("in_progress");
     expect(banner()).toBeNull();
   });
+
+  it("does not show the generic agent error banner above a working composer when load_tab_events fails", async () => {
+    const other = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "load_tab_events" ? Promise.reject(new Error("transient read failure")) : other(cmd, args));
+    render(<Tab />);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events", expect.anything()));
+    await act(async () => {});
+    expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
+    expect(banner()).toBeNull();
+    expect(status()).toBe("in_progress");
+  });
+
+  it("clears a stale composer error when a tab transitions into Working (e.g. swarm wake) or reports running background tasks", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    refuse = "agent error";
+    send("Check status");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+
+    // A new turn starts from outside the composer (e.g., swarm board wake) and transitions to in_progress.
+    showStatus("in_progress");
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+
+    // While already working, a mid-turn action error retires once background tasks report running work.
+    refuse = "agent error";
+    send("Follow-up while working");
+    expect(await screen.findByText(message)).toBeTruthy();
+    emit({ type: "background_tasks_changed", tasks: [{ id: "bg-1", label: "Scenario 5", kind: "background" }] });
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  });
+
+  it("lets the user dismiss a transient composer error notice while the session is working", async () => {
+    render(<Tab />);
+    refuse = "agent error";
+    send("Steer while parked on background tasks");
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(status()).toBe("in_progress");
+  });
 });
 
 describe("what of a warning was seen, and what was pressed (#815)", () => {
