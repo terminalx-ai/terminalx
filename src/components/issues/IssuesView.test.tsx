@@ -542,7 +542,7 @@ describe("the pipeline an issue session starts", () => {
     setPrefs({ issueProvider: provider });
     const onCreated = await open();
     expect(launchSwitches()).toEqual(["true", "true"]);
-    expect(screen.getByText("With automation enabled, TerminalX opens a pull request and reviews it. With merge off, it stops at Ready to merge.")).toBeTruthy();
+    expect(screen.getByText("TerminalX opens a pull request, reviews it, and merges it once its checks pass.")).toBeTruthy();
     await start();
     expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: true }]);

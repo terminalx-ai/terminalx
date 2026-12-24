@@ -309,8 +309,9 @@ struct PhoneAutomationInput {
     issue_trigger: Option<AutomationIssueTrigger>,
     #[serde(default, deserialize_with = "given")]
     event_trigger: Option<Option<AutomationEventTrigger>>,
-    #[serde(default)]
-    pipeline: Option<crate::issue_pipeline::LaunchOptions>,
+    /// Absent where the phone has no say in it, which leaves a saved automation's switches as they are.
+    #[serde(default, deserialize_with = "given")]
+    pipeline: Option<Option<crate::issue_pipeline::LaunchOptions>>,
 }
 
 impl PhoneAutomationInput {
@@ -336,7 +337,7 @@ impl PhoneAutomationInput {
             run_timeout_minutes: self.run_timeout_minutes,
             issue_trigger: self.issue_trigger,
             event_trigger: self.event_trigger,
-            pipeline: self.pipeline,
+            pipeline: self.pipeline.flatten(),
         }
     }
 }
@@ -484,7 +485,11 @@ pub(super) fn automations_update(connection: &MobileConnection, params: Value) -
         p.input.session_id.as_deref(),
         Some(&existing.project_path),
     )?;
-    let input = p.input.into_automation_input(project_path);
+    let mut input = p.input;
+    if input.pipeline.is_none() {
+        input.pipeline = Some(existing.pipeline.clone());
+    }
+    let input = input.into_automation_input(project_path);
     call_runtime(
         connection,
         "save",

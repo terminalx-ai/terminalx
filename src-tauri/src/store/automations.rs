@@ -320,7 +320,8 @@ fn maybe_compact_unlocked(path: &std::path::Path, mut latest: Vec<AutomationRun>
     if terminal_count > RUN_COMPACT_THRESHOLD {
         let mut kept_terminal = 0;
         latest.retain(|value| {
-            if !value.status.is_terminal() {
+            // One whose issue Autopilot still carries has its report to make.
+            if !value.status.is_terminal() || value.awaits_pipeline.is_some() {
                 return true;
             }
             kept_terminal += 1;
@@ -513,6 +514,8 @@ mod tests {
             precheck: None,
             error: None,
             reported: None,
+            awaits_pipeline: None,
+            issue_left_at: None,
             repeat_count: 1,
             last_repeat_at: None,
             unknown: BTreeMap::new(),

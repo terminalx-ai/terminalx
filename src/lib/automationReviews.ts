@@ -556,6 +556,46 @@ export function formatTriggerSourceKind(sourceKind: string): string {
   return words.map((word) => word[0]!.toUpperCase() + word.slice(1)).join(" ");
 }
 
+/** What a held event is about, in the words its tracker has for it. */
+export interface PendingReviewSubject {
+  title: string;
+  /** Its own page, where the reader can see all of it before deciding. */
+  url: string | null;
+}
+
+const SUBJECT_KINDS: Record<string, string> = { ghissue: "GitHub issue #", pr: "Pull request #", jira: "Jira issue " };
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * "#12 Add due dates to tasks", read from the event itself: the engine's own
+ * subject is a key such as `ghissue:12`. That key, spelled out, is left where
+ * the event cannot be read (cut short, or of another kind).
+ */
+export function pendingReviewSubject(review: Pick<PendingReviewEvent, "subject" | "reviewId" | "payloadSummary">): PendingReviewSubject {
+  const text = (value: unknown) => (typeof value === "string" ? sanitizeInlineText(value) : null);
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload = record(JSON.parse(review.payloadSummary));
+  } catch {
+    /* cut short by the engine, or not JSON */
+  }
+  const about = record(payload?.pull_request) ?? record(payload?.issue);
+  const title = text(about?.title);
+  const url = text(about?.url);
+  const link = url && /^https:\/\//i.test(url) ? url : null;
+  if (about && title) {
+    const name = text(about.identifier) ?? (typeof about.number === "number" ? `#${about.number}` : null);
+    return { title: name ? `${name} ${title}` : title, url: link };
+  }
+  const subject = sanitizeInlineText(review.subject) ?? sanitizeInlineText(review.reviewId) ?? "Event";
+  const key = /^([a-z]+):([\w-]+)$/i.exec(subject);
+  const kind = key ? SUBJECT_KINDS[key[1].toLowerCase()] : undefined;
+  return { title: kind ? `${kind}${key![2]}` : subject, url: link };
+}
+
 /** Format a `TriggerTrust` value for UI badges. */
 export function formatTriggerTrust(trust: TriggerTrust): string {
   return trust === "owner" ? "Owner" : "Untrusted";
@@ -563,7 +603,7 @@ export function formatTriggerTrust(trust: TriggerTrust): string {
 
 /** Format an `ExecutionGate` value for UI badges. */
 export function formatExecutionGate(gate: ExecutionGate): string {
-  if (gate === "reviewBeforeSend") return "Review before send";
+  if (gate === "reviewBeforeSend") return "Waiting for you";
   if (gate === "deny") return "Denied";
   return "Auto execute";
 }

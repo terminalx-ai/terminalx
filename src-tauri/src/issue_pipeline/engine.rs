@@ -408,6 +408,17 @@ fn ending_of(pipeline: &Pipeline) -> Option<Ending> {
     ending_at(pipeline.state, pipeline.reason.as_ref())
 }
 
+/// How a pipeline came out for the issue it carries: `Some(true)` merged,
+/// `Some(false)` its pull request closed without a merge, `None` while it may
+/// still merge. One a person stopped may be resumed, so it has not come out.
+pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
+    match ending_of(pipeline) {
+        Some(Ending::Merged) => Some(true),
+        Some(Ending::Closed) => Some(false),
+        Some(Ending::Stopped) | None => None,
+    }
+}
+
 /// Whether a pipeline still waits on its pull request: it has not merged
 /// and was not closed. One stopped is over, but the pull request it opened
 /// may still be open, so it waits as long as it has one; stopped before it

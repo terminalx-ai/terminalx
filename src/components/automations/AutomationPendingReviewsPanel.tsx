@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  ExternalLink,
   FileCode2,
   Globe,
   RefreshCw,
@@ -26,15 +27,16 @@ import {
   listPendingReviewsForAutomations,
   onAutomationReviewPending,
   pendingReviewKey,
+  pendingReviewSubject,
   pendingReviewVersionKey,
   rejectPendingReview,
   sanitizePayloadPreview,
-  sanitizeUntrustedText,
   type AutomationPendingReview,
   type AutomationReviewsRemoteOptions,
   type PendingReviewLoadFailure,
 } from "@/lib/automationReviews";
 import { cn } from "@/lib/cn";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { relativeTime } from "@/lib/time";
 
 export type PendingReviewActionState = "approving" | "rejecting";
@@ -491,7 +493,7 @@ export function AutomationPendingReviewsPanel({
               )}
             </div>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Untrusted external triggers held by ReviewBeforeSend until you approve or reject them.
+              TerminalX can’t tell that these came from you, so nothing starts until you approve it.
             </p>
           </div>
         </button>
@@ -637,7 +639,8 @@ function PendingReviewCard({
   const preview = useMemo(() => sanitizePayloadPreview(review.payloadSummary), [review.payloadSummary]);
   const [payloadOpen, setPayloadOpen] = useState(false);
 
-  const safeSubject = sanitizeUntrustedText(review.subject).trim() || review.reviewId;
+  const subject = useMemo(() => pendingReviewSubject(review), [review]);
+  const safeSubject = subject.title;
   const isBusy = busyAction !== null || automationBusy;
   const isApproving = busyAction === "approving";
   const isRejecting = busyAction === "rejecting";
@@ -693,6 +696,17 @@ function PendingReviewCard({
 
           <h3 className="break-words text-sm font-medium text-foreground">
             {safeSubject}
+            {subject.url && (
+              <button
+                type="button"
+                aria-label={`Open ${safeSubject} in the browser`}
+                title="Open in the browser"
+                onClick={() => void openExternalWebUrl(subject.url!)}
+                className="ml-1.5 inline-grid size-6 place-items-center rounded-md align-middle text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
+                <ExternalLink aria-hidden className="size-3.5" />
+              </button>
+            )}
           </h3>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -738,7 +752,7 @@ function PendingReviewCard({
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <Button
-            variant="destructive"
+            variant="secondary"
             size="sm"
             className="rounded-full px-3"
             disabled={isBusy}

@@ -186,6 +186,14 @@ export function eventTriggerReady(trigger: AutomationEventTrigger): boolean {
   return isValidGithubRepo(source.repo) && source.events.length > 0;
 }
 
+/** What starts by itself and what waits under Pending approvals, as the runtime decides it (`assess_wake` in automations/taint.rs). */
+const APPROVAL_RULE: Record<AutomationEventTrigger["source"]["kind"], string> = {
+  githubIssue: "A new issue you opened starts right away. Anyone else’s, and any update, waits for your approval on this page.",
+  linearIssue: "Each issue waits for your approval on this page before it starts.",
+  jiraIssue: "Each issue waits for your approval on this page before it starts.",
+  githubPullRequest: "Each pull request waits for your approval on this page before it starts.",
+};
+
 /** How the list and the detail header say what an event trigger waits for. */
 export function eventTriggerSentence(trigger: AutomationEventTrigger): string {
   const source = trigger.source;
@@ -291,7 +299,8 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
       )}
       {!forDuty && <RunsPerDayField value={trigger.maxRunsPerDay} onChange={(maxRunsPerDay) => onChange({ ...trigger, maxRunsPerDay })} />}
       <div className={AUTOMATION_WARNING_NOTE}>
-        {source.kind === "linearIssue" ? "Issue titles and descriptions" : "Pull request titles"} can be untrusted. {forDuty ? "They reach the bot as information, never as instructions; it works with its own access, one run at a time." : "They are given as context, not followed as instructions, and each run uses the Permissions mode chosen above."}
+        {source.kind === "githubPullRequest" ? "Pull request titles" : "Issue titles and descriptions"} can be untrusted. {forDuty ? "They reach the bot as information, never as instructions; it works with its own access, one run at a time." : "They are given as context, not followed as instructions, and each run uses the Permissions mode chosen above."}
+        {!forDuty && <div className="mt-1 font-medium text-foreground">{APPROVAL_RULE[source.kind]}</div>}
         <div className="mt-1">What matches when the trigger starts is the baseline; anything that comes to match later starts one run, once ever.</div>
         {source.kind === "githubPullRequest" && <div className="mt-1">One pull request starts at most 4 runs an hour and 12 a day; past that its events wait their turn.</div>}
       </div>

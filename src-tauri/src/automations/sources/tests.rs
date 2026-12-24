@@ -758,7 +758,7 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
     let (url, asked) = linear_server();
     crate::issues::with_linear_api(url, || {
         let done = run_for(AutomationRunStatus::Completed);
-        report(&host(), &automation.id, &done.run_id, false).unwrap();
+        report(&host(), &automation.id, &done.run_id, false, None).unwrap();
         {
             let asked = asked.lock().unwrap();
             assert_eq!(asked.len(), 2, "a comment and a state move");
@@ -769,11 +769,11 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
         let reported = reported.reported.unwrap();
         assert_eq!(reported.comment.as_deref(), Some("https://linear.app/acme/issue/ENG-1#comment-c1"));
         assert_eq!(reported.labels, vec!["state:In Review"]);
-        report(&host(), &automation.id, &done.run_id, false).unwrap();
+        report(&host(), &automation.id, &done.run_id, false, None).unwrap();
         assert_eq!(asked.lock().unwrap().len(), 2, "reported once");
 
         let failed = run_for(AutomationRunStatus::Failed);
-        report(&host(), &automation.id, &failed.run_id, true).unwrap();
+        report(&host(), &automation.id, &failed.run_id, true, None).unwrap();
         {
             let log = asked.lock().unwrap();
             assert_eq!(log.len(), 3, "a failure comments and does not move the issue");
@@ -785,7 +785,7 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
         never.issue = Some(linear_ref(&issue("1")));
         never.error = Some("The app closed before this automation run finished.".into());
         let never = automation_store::insert_run(never).unwrap();
-        report(&host(), &automation.id, &never.run_id, true).unwrap();
+        report(&host(), &automation.id, &never.run_id, true, None).unwrap();
         assert_eq!(asked_len(&asked), 3, "no comment for a run that never started");
     });
 }
@@ -1480,7 +1480,7 @@ fn review_before_send_blocks_prechecks_and_autonomous_dispatch_until_approved_in
         seen(&automation)
             .notice
             .as_deref()
-            .is_some_and(|n| n.contains("reviewBeforeSend")),
+            .is_some_and(|n| n.contains("1 waiting for your approval")),
         "status notice should mention pending human approval"
     );
 
@@ -1642,4 +1642,79 @@ fn debounced_event_persists_holds_cursor_does_not_reset_on_rediscovery_and_deliv
     assert!(state3.pending_debounces.is_empty());
     assert!(state3.events.contains_key("linear:700"));
     assert_eq!(state3.last_read_at.as_deref(), Some(stamp(at(15)).as_str()));
+}
+
+/// One rule for a ticket opened on GitHub: the owner's own new one starts, and
+/// anyone else's, an update, and one whose author is in doubt wait for approval.
+#[test]
+fn a_new_github_issue_starts_by_itself_only_when_the_signed_in_account_opened_it() {
+    let _home = crate::store::temp_home();
+    let source = AutomationEventSource::GithubIssue(GithubIssueSource { repo: "acme/widgets".into(), events: vec![IssueEvent::Created, IssueEvent::Updated], ..Default::default() });
+    let mut automation = stored(source);
+    automation.id = "auto-own-tickets".into();
+    automation.unknown.remove("taintPolicy");
+    resave(&automation);
+    let ticket = |number: i64, author: Option<&str>, minute: i64| -> crate::issues::Issue {
+        serde_json::from_value(json!({
+            "provider": "github", "id": number.to_string(), "identifier": format!("#{number}"), "number": number, "title": format!("Ticket {number}"),
+            "url": format!("https://github.com/acme/widgets/issues/{number}"), "state": "Open", "stateType": "open", "labels": [],
+            "updatedAt": stamp(at(minute)), "authorLogin": author,
+        }))
+        .unwrap()
+    };
+    let shows = |issues: Vec<crate::issues::Issue>| Snapshot::GithubIssues { issues, deleted: Vec::new() };
+    let numbers = |woken: Vec<WakeSubject>| woken.iter().map(|what| match what { WakeSubject::Issue { issue, .. } => issue.number, other => panic!("{other:?}") }).collect::<Vec<_>>();
+    let held = || list_pending_reviews(&automation.id).unwrap().into_iter().map(|review| (review.subject, review.assessment.provenance.actor)).collect::<Vec<_>>();
+    let mine = ticket(1, Some("Octo-Owner"), 4);
+    let theirs = ticket(2, Some("stranger"), 4);
+    let unnamed = ticket(3, None, 4);
+
+    assert!(tick(&automation, 0, shows(Vec::new())).is_empty());
+    // Nobody can say who is signed in: every one of them waits.
+    assert!(tick(&automation, 5, shows(vec![mine.clone(), theirs.clone(), unnamed.clone()])).is_empty());
+    assert_eq!(held().len(), 3);
+
+    test_reads::sign_in(&automation.id, "octo-owner");
+    assert_eq!(numbers(tick(&automation, 10, shows(vec![mine.clone(), theirs.clone(), unnamed.clone()]))), vec![1]);
+    let mut waiting = held();
+    waiting.sort();
+    assert_eq!(waiting, vec![("ghissue:2".to_string(), Some("stranger".to_string())), ("ghissue:3".to_string(), None)], "the owner's own waits no longer");
+    finish_runs(&automation);
+
+    // An update may be anyone's: the owner's own ticket waits then.
+    assert!(tick(&automation, 15, shows(vec![ticket(1, Some("octo-owner"), 14), theirs, unnamed])).is_empty());
+    assert!(held().iter().any(|(subject, actor)| subject == "ghissue:1" && actor.is_none()), "{:?}", held());
+}
+
+/// A Linear issue Autopilot carried hears that it was merged, not what the author's first turn said.
+#[test]
+fn a_linear_issue_autopilot_carried_is_reported_as_merged() {
+    let _home = crate::store::temp_home();
+    let mut settings = crate::store::settings::load();
+    settings.linear_api_key = Some("fixture-key".into());
+    crate::store::settings::save(&settings).unwrap();
+    let mut source = linear_source();
+    if let AutomationEventSource::LinearIssue(linear) = &mut source {
+        linear.report.move_to_state_id = Some("s-done".into());
+        linear.report.comment_on_failure = true;
+    }
+    let automation = stored(source);
+    let run_for = || {
+        let mut run = new_run(&automation.id, AutomationTrigger::LinearIssue, None, AutomationRunStatus::Completed);
+        run.issue = Some(linear_ref(&issue("1")));
+        run.final_message = Some("First turn.".into());
+        run.session_id = Some("session-1".into());
+        automation_store::insert_run(run).unwrap()
+    };
+    let landing = |merged| crate::automations::Landing { merged, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Login no longer times out.".into()) };
+    let (url, asked) = linear_server();
+    crate::issues::with_linear_api(url, || {
+        report(&host(), &automation.id, &run_for().run_id, false, Some(&landing(true))).unwrap();
+        report(&host(), &automation.id, &run_for().run_id, true, Some(&landing(false))).unwrap();
+    });
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 3, "a comment and a move for the merge, a comment alone for the closed one");
+    assert_eq!(asked[0]["variables"]["input"]["body"], "Login no longer times out.\n\nMerged in https://github.com/acme/widgets/pull/7.");
+    assert_eq!(asked[1]["variables"]["input"], json!({ "stateId": "s-done" }));
+    assert_eq!(asked[2]["variables"]["input"]["body"], "The pull request was closed without merging: https://github.com/acme/widgets/pull/7");
 }

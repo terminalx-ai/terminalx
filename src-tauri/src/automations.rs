@@ -563,6 +563,15 @@ pub struct AutomationRun {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<AutomationReported>,
+    /// The Autopilot run that carries this run's issue on once the author's
+    /// first turn ended, however it ended. The issue is reported on when that
+    /// run comes out, and starts nothing until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaits_pipeline: Option<String>,
+    /// The issue's `updatedAt` after this run's report: a change up to then is
+    /// the run's own (its comment, its labels, the merge), and starts nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_left_at: Option<String>,
     #[serde(default = "one")]
     pub repeat_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -858,6 +867,8 @@ fn new_run(
         precheck: None,
         error: None,
         reported: None,
+        awaits_pipeline: None,
+        issue_left_at: None,
         repeat_count: 1,
         last_repeat_at: None,
         unknown: BTreeMap::new(),
@@ -1475,6 +1486,47 @@ enum IssueSelection {
     Dispatch(Vec<crate::issues::Issue>),
 }
 
+fn run_issue_key(trigger: &AutomationIssueTrigger, run: &AutomationRun) -> Option<String> {
+    run.issue.as_ref().map(|issue| format!("{}#{}", trigger.repo, issue.id))
+}
+
+/// How long an ended run's report may take. One the app's end cut off is never made, and holds its issue no longer.
+const REPORT_WITHIN: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
+/// Whether a run that ended has its report still to make: what it writes on the issue is not a change to act on.
+fn report_under_way(run: &AutomationRun, now: DateTime<Utc>) -> bool {
+    run.status.is_terminal()
+        && run.reported.is_none()
+        && run.ended_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now.signed_duration_since(at) < REPORT_WITHIN)
+}
+
+/// The issues that start nothing now: those with a run going or its report
+/// under way, and those Autopilot still carries.
+fn busy_issues(trigger: &AutomationIssueTrigger, runs: &[AutomationRun], now: DateTime<Utc>) -> BTreeSet<String> {
+    runs.iter()
+        .filter(|run| !run.status.is_terminal() || run.awaits_pipeline.is_some() || report_under_way(run, now))
+        .filter_map(|run| run_issue_key(trigger, run))
+        .collect()
+}
+
+/// Take what a run's report changed on its issue as seen: it is the run's own
+/// doing, and starts nothing, so a ticket whose run failed waits until
+/// somebody changes it. Kept with what the search has seen, which outlives
+/// the run's row.
+fn note_own_changes(trigger: &AutomationIssueTrigger, issues: &[crate::issues::Issue], runs: &[AutomationRun], seen: &mut automation_store::SeenState) {
+    for issue in issues {
+        let key = issue_key(trigger, issue);
+        let own = runs
+            .iter()
+            .filter(|run| run_issue_key(trigger, run).as_ref() == Some(&key))
+            .filter_map(|run| run.issue_left_at.as_deref())
+            .any(|left| !issue_was_updated(&issue.updated_at, left));
+        if let (true, Some(entry)) = (own, seen.issues.get_mut(&key)) {
+            entry.last_updated_at = issue.updated_at.clone();
+        }
+    }
+}
+
 fn select_issue_candidates(
     trigger: &AutomationIssueTrigger,
     issues: &[crate::issues::Issue],
@@ -1614,12 +1666,89 @@ fn has_commits(cwd: &Path) -> bool {
         .is_some_and(|count| count > 0)
 }
 
+/// How the Autopilot run that carried an issue came out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Landing {
+    pub merged: bool,
+    pub pr_url: Option<String>,
+    /// The author's own account of the work, without its status block.
+    pub summary: Option<String>,
+}
+
+impl Landing {
+    fn of(pipeline: &crate::issue_pipeline::Pipeline) -> Option<Self> {
+        Some(Self {
+            merged: crate::issue_pipeline::engine::landed(pipeline)?,
+            pr_url: pipeline.pr.as_ref().map(|pr| pr.url.clone()),
+            summary: pipeline.summary.clone().filter(|summary| !summary.trim().is_empty()),
+        })
+    }
+
+    /// What is said on the issue.
+    pub(crate) fn comment(&self) -> String {
+        let link = self.pr_url.as_deref().unwrap_or("its pull request");
+        if !self.merged {
+            return format!("The pull request was closed without merging: {link}");
+        }
+        match self.summary.as_deref().map(str::trim) {
+            Some(summary) => format!("{summary}\n\nMerged in {link}."),
+            None => format!("Merged in {link}."),
+        }
+    }
+}
+
+/// What a run's end writes on its GitHub issue.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct IssueNote {
+    comment: Option<String>,
+    add_labels: Vec<String>,
+    remove_labels: Vec<String>,
+    open_pr: bool,
+}
+
+fn issue_note(report: &AutomationIssueReport, run: &AutomationRun, failed: bool, landing: Option<&Landing>) -> IssueNote {
+    let failure = &report.on_failure;
+    if failed {
+        return IssueNote {
+            comment: failure.comment.then(|| match landing {
+                Some(landing) => landing.comment(),
+                None => format!("Automation run failed: {}", run.error.as_deref().unwrap_or("The agent run did not complete.")),
+            }),
+            add_labels: failure.add_labels.clone(),
+            ..IssueNote::default()
+        };
+    }
+    let mut remove_labels = report.remove_labels.clone();
+    if run.reported.is_some() {
+        // Its first turn failed, and was said to; Autopilot has merged it since.
+        remove_labels.extend(failure.add_labels.iter().filter(|label| !report.add_labels.contains(label)).cloned());
+    }
+    IssueNote {
+        comment: report.comment.then(|| match landing {
+            Some(landing) => landing.comment(),
+            None => {
+                let files = run.changed_files.unwrap_or(0);
+                format!(
+                    "{}\n\n{files} changed file{}.",
+                    run.final_message.as_deref().unwrap_or("Automation run completed without a final assistant message."),
+                    if files == 1 { "" } else { "s" }
+                )
+            }
+        }),
+        add_labels: report.add_labels.clone(),
+        remove_labels,
+        // Autopilot opened its own.
+        open_pr: report.open_pr && landing.is_none(),
+    }
+}
+
 fn report_issue_run(
     app: &impl AutomationHost,
     entry: Option<&index::SessionEntry>,
     automation_id: &str,
     run_id: &str,
     failed: bool,
+    landing: Option<&Landing>,
 ) -> Result<()> {
     let _request = crate::github_process::scope();
     let automation = automation_store::get(automation_id)?;
@@ -1631,101 +1760,59 @@ fn report_issue_run(
         .into_iter()
         .find(|value| value.run_id == run_id)
         .context("automation run missing")?;
-    if run.reported.is_some() {
+    if reported_already(&run, landing) {
         return Ok(());
     }
     let issue = run.issue.as_ref().context("issue reference missing")?;
     let number = issue_number(issue)?;
+    // Once its pull request has merged, the session's workspace may be gone.
     let cwd = entry
+        .filter(|_| landing.is_none())
         .map(|value| Path::new(&value.cwd))
         .unwrap_or_else(|| Path::new(&automation.project_path));
-    let mut reported = AutomationReported::default();
+    let note = issue_note(&trigger.report, &run, failed, landing);
+    let mut reported = AutomationReported { pr_url: landing.and_then(|landing| landing.pr_url.clone()), ..AutomationReported::default() };
     let mut errors = Vec::new();
 
-    if failed {
-        let failure = &trigger.report.on_failure;
-        if failure.comment {
-            let body = format!(
-                "Automation run failed: {}",
-                run.error
-                    .as_deref()
-                    .unwrap_or("The agent run did not complete.")
-            );
-            match crate::issues::github_comment(cwd, &trigger.repo, number, &body) {
-                Ok(url) => reported.comment = Some(url),
-                Err(error) => errors.push(format!("comment: {error:#}")),
-            }
-        }
-        if !failure.add_labels.is_empty() {
-            match edit_issue_labels(
-                cwd,
-                &trigger.repo,
-                number,
-                &failure.add_labels,
-                &[],
-            ) {
-                Ok(()) => reported.labels.extend(failure.add_labels.clone()),
-                Err(error) => errors.push(format!("labels: {error:#}")),
-            }
-        }
-    } else {
-        let report = &trigger.report;
-        if report.open_pr && has_commits(cwd) {
-            if let Err(error) = crate::git::push(cwd) {
-                errors.push(format!("push: {error:#}"));
-            } else {
-                let mut body = run
-                    .final_message
-                    .clone()
-                    .unwrap_or_else(|| "Automated issue run completed.".into());
-                body.push_str(&format!("\n\nCloses #{}", number));
-                let base = crate::git::default_branch(cwd);
-                match crate::github::create_pr(cwd, &issue.title, &body, base.as_deref(), false) {
-                    Ok(url) => reported.pr_url = Some(url),
-                    Err(error) => errors.push(format!("pull request: {error:#}")),
-                }
-            }
-        }
-        if report.comment {
-            let files = run.changed_files.unwrap_or(0);
-            let summary = format!(
-                "{} changed file{}.",
-                files,
-                if files == 1 { "" } else { "s" }
-            );
-            let body = format!(
-                "{}\n\n{}",
-                run.final_message
-                    .as_deref()
-                    .unwrap_or("Automation run completed without a final assistant message."),
-                summary
-            );
-            match crate::issues::github_comment(cwd, &trigger.repo, number, &body) {
-                Ok(url) => reported.comment = Some(url),
-                Err(error) => errors.push(format!("comment: {error:#}")),
-            }
-        }
-        if !report.add_labels.is_empty() || !report.remove_labels.is_empty() {
-            match edit_issue_labels(
-                cwd,
-                &trigger.repo,
-                number,
-                &report.add_labels,
-                &report.remove_labels,
-            ) {
-                Ok(()) => {
-                    reported.labels.extend(report.add_labels.clone());
-                    reported
-                        .labels
-                        .extend(report.remove_labels.iter().map(|label| format!("-{label}")));
-                }
-                Err(error) => errors.push(format!("labels: {error:#}")),
+    if note.open_pr && has_commits(cwd) {
+        if let Err(error) = crate::git::push(cwd) {
+            errors.push(format!("push: {error:#}"));
+        } else {
+            let mut body = run
+                .final_message
+                .clone()
+                .unwrap_or_else(|| "Automated issue run completed.".into());
+            body.push_str(&format!("\n\nCloses #{}", number));
+            let base = crate::git::default_branch(cwd);
+            match crate::github::create_pr(cwd, &issue.title, &body, base.as_deref(), false) {
+                Ok(url) => reported.pr_url = Some(url),
+                Err(error) => errors.push(format!("pull request: {error:#}")),
             }
         }
     }
+    if let Some(body) = &note.comment {
+        match crate::issues::github_comment(cwd, &trigger.repo, number, body) {
+            Ok(url) => reported.comment = Some(url),
+            Err(error) => errors.push(format!("comment: {error:#}")),
+        }
+    }
+    if !note.add_labels.is_empty() || !note.remove_labels.is_empty() {
+        match edit_issue_labels(cwd, &trigger.repo, number, &note.add_labels, &note.remove_labels) {
+            Ok(()) => {
+                reported.labels.extend(note.add_labels.clone());
+                reported.labels.extend(note.remove_labels.iter().map(|label| format!("-{label}")));
+            }
+            Err(error) => errors.push(format!("labels: {error:#}")),
+        }
+    }
+    let left_at = issue_updated_at(cwd, &trigger.repo, number).unwrap_or_else(index::now);
 
     let run = automation_store::replace_run(automation_id, run_id, |value| {
         value.reported = Some(reported);
+        if landing.is_some() {
+            value.awaits_pipeline = None;
+        }
+        value.issue_left_at = Some(left_at);
         if !errors.is_empty() {
             value.error = Some(format!("Reporting failed: {}", errors.join("; ")));
         }
@@ -1735,6 +1822,18 @@ fn report_issue_run(
     Ok(())
 }
 
+/// Whether this end of a run has been told. A first turn that failed is told
+/// at once, and how Autopilot came out with the issue later is news again.
+pub(crate) fn reported_already(run: &AutomationRun, landing: Option<&Landing>) -> bool {
+    run.reported.is_some() && (landing.is_none() || run.awaits_pipeline.is_none())
+}
+
+/// When GitHub says the issue last changed.
+fn issue_updated_at(cwd: &Path, repo: &str, number: i64) -> Option<String> {
+    let target = crate::issue_ops::Target::Github { cwd: cwd.to_path_buf(), repo: repo.to_string() };
+    crate::issue_ops::details(&target, &number.to_string()).ok().map(|details| details.issue.updated_at).filter(|at| !at.is_empty())
+}
+
 fn spawn_issue_report(
     app: &impl AutomationHost,
     entry: Option<index::SessionEntry>,
@@ -1742,20 +1841,136 @@ fn spawn_issue_report(
     run_id: String,
     failed: bool,
 ) {
+    spawn_landing_report(app, entry, automation_id, run_id, failed, None);
+}
+
+fn spawn_landing_report(
+    app: &impl AutomationHost,
+    entry: Option<index::SessionEntry>,
+    automation_id: String,
+    run_id: String,
+    failed: bool,
+    landing: Option<Landing>,
+) {
     // Routed by the run, not the automation's trigger now: that may have changed since the run started.
     if sources::is_linear_run(&automation_id, &run_id) {
-        return sources::spawn_report(app, automation_id, run_id, failed);
+        return sources::spawn_report(app, automation_id, run_id, failed, landing);
     }
     let app = app.clone();
     let _ = std::thread::Builder::new()
         .name("automation-issue-report".into())
         .spawn(crate::github_process::queued(move || {
             if let Err(error) =
-                report_issue_run(&app, entry.as_ref(), &automation_id, &run_id, failed)
+                report_issue_run(&app, entry.as_ref(), &automation_id, &run_id, failed, landing.as_ref())
             {
                 log::warn!("automation issue report: {error:#}");
+                if landing.is_some() {
+                    forget_carried(&automation_id, &run_id);
+                }
             }
         }));
+}
+
+/// [`carried_by`], for a run that ends without its turn having finished.
+fn carried_after(automation_id: &str, run_id: &str) -> Option<String> {
+    let run = automation_store::list_runs(automation_id).ok()?.into_iter().find(|run| run.run_id == run_id)?;
+    run.issue.as_ref()?;
+    carried_by(automation_id, run.session_id.as_deref()?, run.tab_id.as_deref()?)
+}
+
+/// The Autopilot run that takes a run's issue on from here, if the ticket is
+/// to hear of it: one its author's conversation still has under way. One a
+/// person stopped before this turn ended is not, and the turn is all there is.
+fn carried_by(automation_id: &str, session_id: &str, tab_id: &str) -> Option<String> {
+    let automation = automation_store::get(automation_id).ok()?;
+    if automation.issue_trigger.is_none() && !sources::reads_linear(&automation) {
+        return None;
+    }
+    let pipeline = crate::issue_pipeline::store::for_session(session_id).ok().flatten()?;
+    let author = pipeline.role_of(session_id, tab_id) == Some(crate::issue_pipeline::Role::Author);
+    (author && !pipeline.stopped && crate::issue_pipeline::engine::landed(&pipeline).is_none()).then_some(pipeline.id)
+}
+
+/// The runs whose issue Autopilot carries, read from disk once and then kept,
+/// so that looking for one that came out costs nothing while there is none.
+#[derive(Default)]
+struct CarriedRuns {
+    root: Option<PathBuf>,
+    runs: BTreeSet<(String, String)>,
+}
+
+static CARRIED: std::sync::LazyLock<std::sync::Mutex<CarriedRuns>> = std::sync::LazyLock::new(Default::default);
+
+fn carried_runs() -> Result<Vec<(String, String)>> {
+    let root = crate::store::root()?;
+    let mut carried = CARRIED.lock().unwrap_or_else(|error| error.into_inner());
+    if carried.root.as_ref() != Some(&root) {
+        let mut runs = BTreeSet::new();
+        for automation in automation_store::list()? {
+            runs.extend(automation_store::list_runs(&automation.id)?.into_iter().filter(|run| run.awaits_pipeline.is_some()).map(|run| (automation.id.clone(), run.run_id)));
+        }
+        *carried = CarriedRuns { root: Some(root), runs };
+    }
+    Ok(carried.runs.iter().cloned().collect())
+}
+
+fn track_carried(automation_id: &str, run_id: &str) {
+    let Ok(root) = crate::store::root() else { return };
+    let mut carried = CARRIED.lock().unwrap_or_else(|error| error.into_inner());
+    // Not read yet: the first read finds this one on disk.
+    if carried.root.as_ref() == Some(&root) {
+        carried.runs.insert((automation_id.to_owned(), run_id.to_owned()));
+    }
+}
+
+fn untrack_carried(automation_id: &str, run_id: &str) {
+    CARRIED.lock().unwrap_or_else(|error| error.into_inner()).runs.remove(&(automation_id.to_owned(), run_id.to_owned()));
+}
+
+/// Nobody goes on with this run's issue, and there is nothing to say on it.
+fn forget_carried(automation_id: &str, run_id: &str) {
+    untrack_carried(automation_id, run_id);
+    let _ = automation_store::replace_run(automation_id, run_id, |run| {
+        run.awaits_pipeline = None;
+        Ok(())
+    });
+}
+
+/// Report on the issues whose Autopilot run came out since the last look:
+/// merged is the run's success, a pull request closed unmerged its failure.
+fn settle_carried_runs(app: &impl AutomationHost) -> Result<()> {
+    for (automation_id, run_id, landing) in landed_runs()? {
+        let failed = !landing.merged;
+        spawn_landing_report(app, None, automation_id, run_id, failed, Some(landing));
+    }
+    Ok(())
+}
+
+/// The carried runs that came out, each given once. One whose session or
+/// Autopilot run was deleted is let go in silence.
+fn landed_runs() -> Result<Vec<(String, String, Landing)>> {
+    let carried = carried_runs()?;
+    if carried.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut landed = Vec::new();
+    let pipelines = crate::issue_pipeline::store::list()?;
+    for (automation_id, run_id) in carried {
+        let run = automation_store::list_runs(&automation_id)?.into_iter().find(|run| run.run_id == run_id);
+        let Some((run, awaited)) = run.and_then(|run| run.awaits_pipeline.clone().map(|id| (run, id))) else {
+            untrack_carried(&automation_id, &run_id);
+            continue;
+        };
+        let pipeline = pipelines.iter().find(|pipeline| pipeline.id == awaited);
+        if let Some(landing) = pipeline.and_then(Landing::of) {
+            // Its report clears the wait on disk: a report the app's end cut off is made after a restart.
+            untrack_carried(&automation_id, &run_id);
+            landed.push((automation_id, run_id, landing));
+        } else if pipeline.is_none() || run.session_id.as_deref().is_none_or(|id| index::get(id).is_err()) {
+            forget_carried(&automation_id, &run_id);
+        }
+    }
+    Ok(landed)
 }
 
 #[cfg(test)]
@@ -1785,6 +2000,7 @@ fn finish_from_hook(
     };
     let changed_files = changed_file_count(&entry);
     let head = sources::left_head(&stamp.id, &stamp.run_id, Some(Path::new(&entry.cwd)));
+    let carried = carried_by(&stamp.id, session_id, tab_id);
     let mut transitioned = false;
     // The tab lock holds turn admission through the durable transition. A
     // check made before taking it is not enough: another turn can open then.
@@ -1798,6 +2014,7 @@ fn finish_from_hook(
             run.ended_at = Some(expected.and_then(|candidate| candidate.quiet_since.clone()).unwrap_or_else(index::now));
             run.final_message = final_message.clone();
             run.deferred_completion = None;
+            run.awaits_pipeline = run.issue.as_ref().and(carried.clone());
             run.changed_files = changed_files;
             sources::keep_left_head(run, head.as_deref());
         }
@@ -1829,7 +2046,10 @@ fn finish_from_hook(
         update_summary_for_run(app, &stamp.id, &run, &ended_at);
         archive_finished_run(app, &run);
         crate::bots::duties::ended(app, &run);
-        if run.issue.is_some() {
+        if run.awaits_pipeline.is_some() {
+            // The first turn is not the end of the work: its issue hears when Autopilot is done with it.
+            track_carried(&stamp.id, &stamp.run_id);
+        } else if run.issue.is_some() {
             spawn_issue_report(app, Some(entry), stamp.id, stamp.run_id, false);
         }
     }
@@ -2038,6 +2258,7 @@ fn end_unsuccessfully(app: &impl AutomationHost, session_id: &str, tab_id: &str,
 pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &str, entry: Option<index::SessionEntry>, message: &str, status: AutomationRunStatus) {
     let message = message.to_string();
     let head = sources::left_head(automation_id, run_id, entry.as_ref().map(|entry| Path::new(&entry.cwd)));
+    let carried = carried_after(automation_id, run_id);
     let mut transitioned = false;
     let Ok(run) = automation_store::replace_run(automation_id, run_id, |run| {
         if matches!(
@@ -2049,6 +2270,7 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
             run.deferred_completion = None;
             run.ended_at = Some(index::now());
             run.error = Some(message);
+            run.awaits_pipeline = carried.clone();
             sources::keep_left_head(run, head.as_deref());
         }
         Ok(())
@@ -2061,6 +2283,10 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
         update_summary_for_run(app, automation_id, &run, &ended_at);
         crate::bots::duties::ended(app, &run);
+        if run.awaits_pipeline.is_some() {
+            // Its Autopilot run is there to be taken up again: no second one starts beside it.
+            track_carried(automation_id, run_id);
+        }
         if run.issue.is_some() {
             spawn_issue_report(app, entry, automation_id.to_string(), run_id.to_string(), true);
         }
@@ -2251,14 +2477,9 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
     };
     state.last_poll_error = None;
 
-    let active = automation_store::list_runs(&automation.id)?
-        .into_iter()
-        .filter(|run| !run.status.is_terminal())
-        .filter_map(|run| {
-            run.issue
-                .map(|issue| format!("{}#{}", trigger.repo, issue.id))
-        })
-        .collect::<BTreeSet<_>>();
+    let runs = automation_store::list_runs(&automation.id)?;
+    let active = busy_issues(trigger, &runs, now);
+    note_own_changes(trigger, &issues, &runs, &mut state);
     let initialized = state.initialized;
     match select_issue_candidates(trigger, &issues, initialized.then_some(&state), &active) {
         IssueSelection::Backfill => {
@@ -2434,6 +2655,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             // The head its pull request run left, from its session's folder, written with the ending (PRO-490).
             let folder = open.session_id.as_deref().and_then(|id| index::get(id).ok()).map(|entry| PathBuf::from(entry.cwd));
             let head = sources::left_head(&automation.id, &open.run_id, folder.as_deref());
+            let carried = carried_after(&automation.id, &open.run_id);
             let Ok(run) = automation_store::replace_run(&automation.id, &open.run_id, |run| {
                 if run.status.is_terminal() { return Ok(()); }
                 transitioned = true;
@@ -2441,6 +2663,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
                 run.deferred_completion = None;
                 run.ended_at = Some(index::now());
                 run.error = Some("The app closed before this automation run finished.".into());
+                run.awaits_pipeline = carried.clone();
                 sources::keep_left_head(run, head.as_deref());
                 Ok(())
             }) else {
@@ -2452,6 +2675,9 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
             update_summary_for_run(app, &automation.id, &run, &ended_at);
             crate::bots::duties::ended(app, &run);
+            if run.awaits_pipeline.is_some() {
+                track_carried(&automation.id, &open.run_id);
+            }
             if run.issue.is_some() {
                 let entry = run.session_id.as_deref().and_then(|id| index::get(id).ok());
                 spawn_issue_report(
@@ -2529,6 +2755,9 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
             let mut ticks = 0u8;
             loop {
                 if ticks == 0 {
+                    if let Err(error) = settle_carried_runs(&app) {
+                        log::warn!("automation reports on Autopilot runs: {error:#}");
+                    }
                     if let Err(error) = evaluate(&app) {
                         log::warn!("automation scheduler: {error:#}");
                     }
@@ -3573,6 +3802,195 @@ mod tests {
 
         automation.pipeline = Some(crate::issue_pipeline::LaunchOptions { auto_merge: true, ..Default::default() });
         assert!(sessions_to_archive(&automation, &[], &finished).is_empty());
+    }
+
+    /// The author's first turn ends long before its ticket is done: a review,
+    /// fixes and a merge follow. The ticket hears of the merge, and is not
+    /// started a second time meanwhile, whatever is written on it.
+    #[test]
+    fn a_ticket_autopilot_carries_is_reported_on_when_its_run_comes_out() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let mut worker = automation();
+        worker.id = "auto-tickets".into();
+        worker.issue_trigger = Some(issue_trigger(true, 3));
+        automation_store::save(std::slice::from_ref(&worker)).unwrap();
+        let ticket = |updated_at: &str| crate::issues::Issue { updated_at: updated_at.into(), ..fixture_issues().remove(0) };
+        let begun = ticket("2026-12-24T09:00:00Z");
+        let start = |id: &str, state: &str| {
+            let (run, session, tab) = running_run(&worker);
+            automation_store::replace_run(&worker.id, &run.run_id, |value| {
+                value.issue = Some(issue_ref(&begun));
+                Ok(())
+            })
+            .unwrap();
+            let pipeline: crate::issue_pipeline::Pipeline = serde_json::from_value(serde_json::json!({
+                "id": id, "projectPath": "/nonexistent-project", "branch": id, "author": { "sessionId": session, "tabId": tab },
+                "stage": "work", "state": state, "stopped": state == "stopped", "maxRounds": 3, "created": index::now(), "modified": index::now(),
+                "summary": "Tasks have a due date.", "pr": { "number": 7, "url": "https://github.com/acme/widgets/pull/7", "base": "main" },
+            }))
+            .unwrap();
+            crate::issue_pipeline::store::insert(&pipeline).unwrap();
+            (run.run_id, session, tab)
+        };
+        let becomes = |id: &str, state: serde_json::Value| {
+            let mut value = serde_json::to_value(crate::issue_pipeline::store::get(id).unwrap()).unwrap();
+            value.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+            crate::issue_pipeline::store::commit(&mut serde_json::from_value(value).unwrap()).unwrap();
+        };
+        let stored = |run_id: &str| automation_store::list_runs(&worker.id).unwrap().into_iter().find(|run| run.run_id == run_id).unwrap();
+        let trigger = worker.issue_trigger.as_ref().unwrap();
+        // As a poll that finds the ticket decides, with what the search had seen of it when the first run started.
+        let mut seen = automation_store::SeenState { initialized: true, ..Default::default() };
+        seen.issues.insert(issue_key(trigger, &begun), automation_store::SeenIssue { last_updated_at: begun.updated_at.clone(), ..Default::default() });
+        let later = || Utc::now() + REPORT_WITHIN;
+        let mut starts = |issue: &crate::issues::Issue| {
+            let runs = automation_store::list_runs(&worker.id).unwrap();
+            let issues = std::slice::from_ref(issue);
+            note_own_changes(trigger, issues, &runs, &mut seen);
+            match select_issue_candidates(trigger, issues, Some(&seen), &busy_issues(trigger, &runs, later())) {
+                IssueSelection::Dispatch(found) => !found.is_empty(),
+                IssueSelection::Backfill => panic!("a search that has begun"),
+            }
+        };
+
+        let (merged, session, tab) = start("merges", "working");
+        assert!(landed_runs().unwrap().is_empty());
+        complete_from_hook(&host, &session, &tab, Some("First turn.".into()));
+        assert_eq!(stored(&merged).status, AutomationRunStatus::Completed);
+        assert_eq!(stored(&merged).awaits_pipeline.as_deref(), Some("merges"));
+        assert!(stored(&merged).reported.is_none(), "nothing is said of a first turn");
+        // Labels, comments and the pull request's own link change the ticket all along.
+        assert!(!starts(&ticket("2026-12-24T09:30:00Z")));
+        for state in [serde_json::json!({ "state": "readyToMerge", "stage": "merge" }), serde_json::json!({ "state": "needsYou" }), serde_json::json!({ "state": "stopped" })] {
+            becomes("merges", state);
+            assert!(landed_runs().unwrap().is_empty(), "it may still merge");
+        }
+        becomes("merges", serde_json::json!({ "state": "merged" }));
+        let landed = landed_runs().unwrap();
+        assert_eq!(landed.len(), 1);
+        assert_eq!(landed[0].1, merged);
+        assert_eq!(landed[0].2, Landing { merged: true, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Tasks have a due date.".into()) });
+        assert!(landed_runs().unwrap().is_empty(), "each is given once");
+
+        // Its report is the ticket's last change until somebody makes another.
+        automation_store::replace_run(&worker.id, &merged, |run| {
+            run.awaits_pipeline = None;
+            run.issue_left_at = Some("2026-12-24T10:00:00Z".into());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!starts(&ticket("2026-12-24T10:00:00Z")));
+        // Known for good, also once the run's row is trimmed from the history.
+        automation_store::replace_run(&worker.id, &merged, |run| {
+            run.issue_left_at = None;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!starts(&ticket("2026-12-24T10:00:00Z")));
+        assert!(starts(&ticket("2026-12-24T10:05:00Z")), "a person's later change starts it again");
+
+        // Closed unmerged is told as such; a run whose session was deleted is let go.
+        let (closed, session, tab) = start("closes", "working");
+        complete_from_hook(&host, &session, &tab, None);
+        becomes("closes", serde_json::json!({ "state": "needsYou", "reason": { "kind": "pullRequestClosed" } }));
+        let landed = landed_runs().unwrap();
+        assert_eq!((landed.len(), landed[0].1.as_str(), landed[0].2.merged), (1, closed.as_str(), false));
+        let (gone, session, tab) = start("goes", "working");
+        complete_from_hook(&host, &session, &tab, None);
+        index::update(|sessions| {
+            sessions.retain(|entry| entry.id != session);
+            Ok(())
+        })
+        .unwrap();
+        assert!(landed_runs().unwrap().is_empty());
+        assert!(stored(&gone).awaits_pipeline.is_none());
+
+        // The app closed in the middle of a first turn: that is told, and its Autopilot run stays the ticket's only one.
+        let (cut_off, _, _) = start("cut-off", "working");
+        let failed = carried_after(&worker.id, &cut_off);
+        assert_eq!(failed.as_deref(), Some("cut-off"));
+        automation_store::replace_run(&worker.id, &cut_off, |run| {
+            run.status = AutomationRunStatus::Failed;
+            run.awaits_pipeline = failed;
+            run.reported = Some(AutomationReported::default());
+            Ok(())
+        })
+        .unwrap();
+        track_carried(&worker.id, &cut_off);
+        assert!(!starts(&ticket("2026-12-24T11:00:00Z")), "a comment starts no second run beside it");
+        becomes("cut-off", serde_json::json!({ "state": "merged" }));
+        let landed = landed_runs().unwrap();
+        assert_eq!(landed.len(), 1);
+        assert!(!reported_already(&stored(&cut_off), Some(&landed[0].2)), "the merge is news, though the failure was told");
+        assert!(reported_already(&stored(&cut_off), None));
+
+        // Stopped by a person before the turn ended, Autopilot carries nothing on.
+        let (_, session, tab) = start("stopped-early", "stopped");
+        assert_eq!(carried_by(&worker.id, &session, &tab), None);
+        assert_eq!(carried_by(&worker.id, "no-such-session", "tab"), None);
+    }
+
+    /// A failed run leaves its ticket open and labelled, and its own comment
+    /// is the ticket's last change: that must not start it again, and again.
+    #[test]
+    fn a_ticket_whose_run_failed_waits_until_somebody_changes_it() {
+        let trigger = issue_trigger(true, 3);
+        let ticket = |updated_at: &str| crate::issues::Issue { updated_at: updated_at.into(), ..fixture_issues().remove(0) };
+        let begun = ticket("2026-12-24T09:00:00Z");
+        let mut seen = automation_store::SeenState { initialized: true, ..Default::default() };
+        seen.issues.insert(issue_key(&trigger, &begun), automation_store::SeenIssue { last_updated_at: begun.updated_at.clone(), ..Default::default() });
+        let mut starts = |issue: &crate::issues::Issue, run: &AutomationRun, now: &str| {
+            let (issues, runs) = (std::slice::from_ref(issue), std::slice::from_ref(run));
+            note_own_changes(&trigger, issues, runs, &mut seen);
+            matches!(select_issue_candidates(&trigger, issues, Some(&seen), &busy_issues(&trigger, runs, at(now))), IssueSelection::Dispatch(found) if !found.is_empty())
+        };
+        let failed = AutomationRun {
+            issue: Some(issue_ref(&begun)),
+            status: AutomationRunStatus::Failed,
+            ended_at: Some("2026-12-24T09:20:00Z".into()),
+            ..run_fixture()
+        };
+        // Its comment is on the ticket, and the report not finished.
+        assert!(!starts(&ticket("2026-12-24T09:20:02Z"), &failed, "2026-12-24T09:20:03Z"));
+        let told = AutomationRun { reported: Some(AutomationReported::default()), issue_left_at: Some("2026-12-24T09:20:04Z".into()), ..failed.clone() };
+        for now in ["2026-12-24T09:25:00Z", "2026-12-24T12:00:00Z", "2026-12-26T09:00:00Z"] {
+            assert!(!starts(&ticket("2026-12-24T09:20:04Z"), &told, now), "{now}");
+        }
+        assert!(starts(&ticket("2026-12-24T13:00:00Z"), &told, "2026-12-24T13:01:00Z"), "somebody answered on it");
+        // A report the app's end cut off holds the ticket for a while, not for good.
+        assert!(starts(&ticket("2026-12-24T14:00:00Z"), &failed, "2026-12-24T14:01:00Z"));
+    }
+
+    #[test]
+    fn what_a_run_writes_on_its_ticket() {
+        let mut report = issue_trigger(false, 3).report;
+        report.add_labels = vec!["raccoon-done".into()];
+        report.remove_labels = vec!["raccoon".into()];
+        report.open_pr = true;
+        let run = AutomationRun { final_message: Some("Fixed it.".into()), changed_files: Some(1), error: Some("It broke.".into()), ..run_fixture() };
+        let landing = |merged, summary: Option<&str>| Landing { merged, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: summary.map(String::from) };
+
+        let plain = issue_note(&report, &run, false, None);
+        assert_eq!(plain.comment.as_deref(), Some("Fixed it.\n\n1 changed file."));
+        assert!(plain.open_pr);
+        let merged = issue_note(&report, &run, false, Some(&landing(true, Some("Tasks have a due date.\n"))));
+        assert_eq!(merged.comment.as_deref(), Some("Tasks have a due date.\n\nMerged in https://github.com/acme/widgets/pull/7."));
+        assert_eq!((merged.add_labels, merged.remove_labels), (vec!["raccoon-done".to_string()], vec!["raccoon".to_string()]));
+        assert!(!merged.open_pr, "Autopilot opened its own");
+        assert_eq!(issue_note(&report, &run, false, Some(&landing(true, None))).comment.as_deref(), Some("Merged in https://github.com/acme/widgets/pull/7."));
+
+        let told = AutomationRun { reported: Some(AutomationReported::default()), ..run.clone() };
+        let recovered = issue_note(&report, &told, false, Some(&landing(true, None)));
+        assert_eq!(recovered.remove_labels, vec!["raccoon".to_string(), "raccoon-failed".to_string()], "merged after all, it is not failed any more");
+
+        let failed = issue_note(&report, &run, true, None);
+        assert_eq!(failed.comment.as_deref(), Some("Automation run failed: It broke."));
+        assert_eq!((failed.add_labels, failed.remove_labels), (vec!["raccoon-failed".to_string()], Vec::new()));
+        let closed = issue_note(&report, &run, true, Some(&landing(false, Some("Tasks have a due date."))));
+        assert_eq!(closed.comment.as_deref(), Some("The pull request was closed without merging: https://github.com/acme/widgets/pull/7"));
+        report.comment = false;
+        assert_eq!(issue_note(&report, &run, false, Some(&landing(true, None))).comment, None);
     }
 
     fn run_fixture() -> AutomationRun {

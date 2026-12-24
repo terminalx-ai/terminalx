@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::automations::{
-    sources::{AutomationEventSource, Wake, WakeSubject},
+    sources::{AutomationEventSource, IssueEvent, Wake, WakeSubject},
     Automation, AutomationTrigger,
 };
 
@@ -78,6 +78,12 @@ pub struct TaintPolicy {
     /// Whether fork pull requests may ever be classified as `Owner` (default: `false`).
     #[serde(default)]
     pub trust_fork_prs: bool,
+    /// The GitHub login this computer is signed in as, read when a new GitHub
+    /// issue is judged. It vouches for a new issue that login opened and for
+    /// nothing else: not an update, which may be anyone's doing, nor a pull
+    /// request. Never stored with the policy, so none can claim to be it.
+    #[serde(skip)]
+    pub viewer: Option<String>,
 }
 
 fn default_untrusted_gate() -> ExecutionGate {
@@ -95,6 +101,7 @@ impl Default for TaintPolicy {
             untrusted_gate: ExecutionGate::ReviewBeforeSend,
             owner_gate: ExecutionGate::AutoExecute,
             trust_fork_prs: false,
+            viewer: None,
         }
     }
 }
@@ -199,9 +206,10 @@ pub fn classify_trigger_origin(
                 format!("origin:{kind_lower}"),
                 "actor:external_or_unverified".into(),
             ],
-            format!(
-                "External {kind_lower} trigger from non-owner or unverified actor defaults to Untrusted."
-            ),
+            match actor_clean.as_deref() {
+                Some(actor) => format!("TerminalX cannot confirm that {actor} is you."),
+                None => "TerminalX cannot confirm who this came from.".into(),
+            },
         ),
     };
 
@@ -358,7 +366,7 @@ pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -
                 policy,
             )
         }
-        WakeSubject::Issue { provider, .. } => {
+        WakeSubject::Issue { provider, issue, event } => {
             let source_kind = match provider.as_str() {
                 "jira" => "jira_issue",
                 "linear" => "linear_issue",
@@ -366,16 +374,30 @@ pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -
             };
             // NEVER trust issue `assignee` or display name as the originating author.
             // Without an authenticated author/creator/reporter ID, fail closed to `Untrusted`.
-            classify_trigger_origin(
+            // GitHub names who opened an issue, which vouches for a new one only: an
+            // update may be anyone's. A bot's duty keeps to its own rules.
+            let author = (source_kind == "github_issue" && *event == IssueEvent::Created && !crate::bots::duties::is_duty(automation))
+                .then_some(issue.author_login.as_deref())
+                .flatten();
+            let own = author.zip(policy.viewer.as_deref()).is_some_and(|(author, viewer)| author.eq_ignore_ascii_case(viewer));
+            let mut vouched = policy.clone();
+            if own {
+                vouched.trusted_owners.extend(author.map(str::to_string));
+            }
+            let mut assessed = classify_trigger_origin(
                 &TriggerOrigin {
                     source_kind,
-                    actor: None,
+                    actor: author,
                     origin: repo_origin,
                     from_fork: false,
                     external_webhook: false,
                 },
-                policy,
-            )
+                &vouched,
+            );
+            if own {
+                assessed.provenance.reason = "Opened by the GitHub account this computer is signed in to.".into();
+            }
+            assessed
         }
         WakeSubject::IssueDeleted(del) => {
             let source_kind = match del.provider.as_str() {
@@ -734,6 +756,60 @@ mod tests {
             extract_verified_actor_from_payload(&json!({ "sender": { "login": "alice" } })),
             Some("alice")
         );
+    }
+
+    /// The signed-in login vouches for a new issue it opened, and for nothing else.
+    #[test]
+    fn the_signed_in_login_vouches_only_for_a_new_github_issue_it_opened() {
+        use serde_json::json;
+        let automation = |source: serde_json::Value, bot: serde_json::Value| -> Automation {
+            let mut value = json!({
+                "id": "a1", "name": "Tickets", "enabled": true, "projectPath": "/tmp/project", "harness": "claude", "prompt": "Work.", "workspace": "newWorktree",
+                "schedule": { "kind": "preset", "preset": "daily", "timezone": "UTC", "dtstart": "2026-01-01T00:00:00Z" },
+                "nextRunAt": "9999-01-01T00:00:00Z", "eventTrigger": { "source": source, "pollIntervalMinutes": 5, "maxRunsPerTick": 1 },
+                "created": "2026-12-22T00:00:00Z", "modified": "2026-12-22T00:00:00Z"
+            });
+            if !bot.is_null() {
+                value["bot"] = bot;
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let github = json!({ "kind": "githubIssue", "repo": "acme/widgets", "labels": [] });
+        let worker = automation(github, serde_json::Value::Null);
+        let wake = |provider: &str, author: Option<&str>, event: IssueEvent| Wake {
+            subject: "ghissue:1".into(),
+            record: vec![("ghissue:1".into(), String::new())],
+            what: WakeSubject::Issue {
+                provider: provider.into(),
+                issue: Box::new(serde_json::from_value(json!({
+                    "provider": provider, "id": "1", "identifier": "#1", "number": 1, "title": "Ticket", "url": "https://github.com/acme/widgets/issues/1",
+                    "state": "Open", "stateType": "open", "labels": [], "updatedAt": "2026-12-22T00:00:00Z", "authorLogin": author,
+                })).unwrap()),
+                event,
+            },
+        };
+        let signed_in = TaintPolicy { viewer: Some("Alice".into()), ..TaintPolicy::default() };
+
+        let own = assess_wake(&worker, &wake("github", Some("alice"), IssueEvent::Created), &signed_in);
+        assert_eq!((own.trust, own.gate), (TriggerTrust::Owner, ExecutionGate::AutoExecute));
+        assert_eq!(own.provenance.actor.as_deref(), Some("alice"));
+
+        for (what, wake, policy) in [
+            ("somebody else's", wake("github", Some("mallory"), IssueEvent::Created), signed_in.clone()),
+            ("an update, which may be anyone's", wake("github", Some("alice"), IssueEvent::Updated), signed_in.clone()),
+            ("one without an author", wake("github", None, IssueEvent::Created), signed_in.clone()),
+            ("another tracker's", wake("jira", Some("alice"), IssueEvent::Created), signed_in.clone()),
+            ("while nobody is known to be signed in", wake("github", Some("alice"), IssueEvent::Created), TaintPolicy::default()),
+        ] {
+            let assessed = assess_wake(&worker, &wake, &policy);
+            assert_eq!((assessed.trust, assessed.gate), (TriggerTrust::Untrusted, ExecutionGate::ReviewBeforeSend), "{what}");
+        }
+        // An owner who wants to look at their own first still does.
+        let careful = TaintPolicy { owner_gate: ExecutionGate::ReviewBeforeSend, ..signed_in };
+        assert!(assess_wake(&worker, &wake("github", Some("alice"), IssueEvent::Created), &careful).requires_review);
+        // A stored policy cannot name the login.
+        let stored: TaintPolicy = serde_json::from_value(json!({ "viewer": "mallory" })).unwrap();
+        assert_eq!(stored.viewer, None);
     }
 
     #[test]

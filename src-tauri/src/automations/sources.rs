@@ -1166,6 +1166,30 @@ fn read_pull_requests(cwd: &Path, source: &PullRequestSource, since: Option<Date
     Ok(pull_request_read(source, parse_pull_requests(&value), since, limit))
 }
 
+/// The GitHub login this computer is signed in as now; `None` when it cannot be read.
+#[cfg(not(test))]
+fn signed_in_login(automation: &Automation) -> Option<String> {
+    read_viewer(Path::new(&automation.project_path))
+        .map_err(|error| log::warn!("automation {}: read the GitHub login: {}", automation.id, error.message))
+        .ok()
+        .filter(|login| !login.is_empty())
+}
+
+#[cfg(test)]
+fn signed_in_login(automation: &Automation) -> Option<String> {
+    test_reads::login(&automation.id)
+}
+
+/// An automation's policy, with the login that vouches for tickets its owner opened.
+fn policy_with(automation: &Automation, viewer: Option<String>) -> Result<super::precheck::taint::TaintPolicy> {
+    Ok(super::precheck::taint::TaintPolicy { viewer, ..super::precheck::taint::taint_policy_from_automation(automation)? })
+}
+
+/// [`policy_with`] the login the last read found, for a wake already on its way.
+fn policy_as_read(automation: &Automation) -> Result<super::precheck::taint::TaintPolicy> {
+    policy_with(automation, load_seen(&automation.id).ok().flatten().and_then(|state| state.viewer))
+}
+
 fn read_viewer(cwd: &Path) -> Result<String, SourceError> {
     let _request = crate::github_process::scope();
     let out = crate::issues::run_gh(cwd, &["api", "user", "--jq", ".login"]).map_err(|error| gh_error(&error))?;
@@ -1729,10 +1753,7 @@ pub(crate) fn day_hold_notice(resume: &str, cap: u32) -> String {
 fn review_notice(pending: &BTreeMap<String, PendingReviewEvent>) -> Option<String> {
     let awaiting = pending.values().filter(|item| !item.approved).count();
     (awaiting > 0).then(|| {
-        format!(
-            "{awaiting} untrusted event{} awaiting human approval before execution (reviewBeforeSend).",
-            if awaiting == 1 { "" } else { "s" }
-        )
+        format!("{awaiting} waiting for your approval on the Automations page.")
     })
 }
 
@@ -2051,6 +2072,11 @@ fn poll<G: Into<Gated>>(
         state.viewer = Some(viewer.clone());
     }
     let mut plan = plan(&trigger.source, &snapshot, &state, &context(&automation.id, trigger.max_runs_per_tick as usize, now)?);
+    if plan.wakes.iter().any(|wake| matches!(&wake.what, WakeSubject::Issue { event: IssueEvent::Created, issue, .. } if issue.author_login.is_some())) {
+        // Whose tickets start by themselves is read afresh for each new one: another account may be signed in by
+        // now. A login that cannot be read vouches for nobody, and the ticket waits for approval.
+        state.viewer = signed_in_login(automation);
+    }
     if let Err(policy_err) = apply_deterministic_filters_with_state(
         automation,
         &mut plan,
@@ -2499,7 +2525,7 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
         }
     };
     pending.unknown.insert(SUBJECT.into(), json!(wake.subject));
-    let policy = super::precheck::taint::taint_policy_from_automation(automation)?;
+    let policy = policy_as_read(automation)?;
     let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
     if let Ok(taint_val) = serde_json::to_value(&assessment) {
         pending.unknown.insert("taint".into(), taint_val);
@@ -2694,12 +2720,11 @@ pub(crate) fn apply_deterministic_filters_with_state(
                 "Invalid automation `throttle` configuration; autonomous dispatch paused until fixed."
             )
         })?;
-    let taint_policy =
-        super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
-            anyhow::anyhow!(
-                "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
-            )
-        })?;
+    let taint_policy = policy_with(automation, state.viewer.clone()).map_err(|_| {
+        anyhow::anyhow!(
+            "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
+        )
+    })?;
 
     if plan.wakes.is_empty() {
         return Ok(());
@@ -2771,7 +2796,10 @@ pub(crate) fn apply_deterministic_filters_with_state(
                 }
                 human_approved = true;
             }
-            super::precheck::taint::ExecutionGate::AutoExecute => {}
+            super::precheck::taint::ExecutionGate::AutoExecute => {
+                // Held at an earlier read (the login could not be read then), it waits for nobody now.
+                state.pending_reviews.remove(&wake_review_id(&wake));
+            }
         }
 
         if let Some(ref cfg) = throttle_cfg {
@@ -2859,7 +2887,7 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
     // Defense in depth: enforce resolved default OR explicit taint policy BEFORE
     // ANY `start_run` dispatch — including bot duties — so `ReviewBeforeSend`
     // and `Deny` can never be bypassed.
-    let policy = super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
+    let policy = policy_as_read(automation).map_err(|_| {
         anyhow::anyhow!(
             "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
         )
@@ -2984,7 +3012,7 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
         WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
-        spawn_report(app, automation.id.clone(), run.run_id.clone(), true);
+        spawn_report(app, automation.id.clone(), run.run_id.clone(), true, None);
     }
     Ok(run)
 }
@@ -3099,23 +3127,33 @@ pub(super) fn is_linear_run(automation_id: &str, run_id: &str) -> bool {
         .is_some_and(|run| run.issue.is_some_and(|issue| issue.provider == "linear"))
 }
 
-/// Report a Linear run's end on its issue, off the calling thread.
-pub(super) fn spawn_report(app: &impl AutomationHost, automation_id: String, run_id: String, failed: bool) {
+/// Whether an automation wakes on Linear issues, and so may report on them.
+pub(super) fn reads_linear(automation: &Automation) -> bool {
+    matches!(automation.event_trigger.as_ref().map(|trigger| &trigger.source), Some(AutomationEventSource::LinearIssue(_)))
+}
+
+/// Report a Linear run's end on its issue, off the calling thread. `landing`
+/// is how the Autopilot run that carried the issue came out, where one did.
+pub(super) fn spawn_report(app: &impl AutomationHost, automation_id: String, run_id: String, failed: bool, landing: Option<super::Landing>) {
     let app = app.clone();
     let _ = std::thread::Builder::new().name("automation-linear-report".into()).spawn(move || {
-        if let Err(error) = report(&app, &automation_id, &run_id, failed) {
+        if let Err(error) = report(&app, &automation_id, &run_id, failed, landing.as_ref()) {
             log::warn!("automation linear report: {error:#}");
+        }
+        // Also where there was nothing to say: its report has been made.
+        if landing.is_some() {
+            super::forget_carried(&automation_id, &run_id);
         }
     });
 }
 
-fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: bool) -> Result<()> {
+fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: bool, landing: Option<&super::Landing>) -> Result<()> {
     let automation = automation_store::get(automation_id)?;
     let Some(AutomationEventSource::LinearIssue(source)) = automation.event_trigger.as_ref().map(|trigger| &trigger.source) else {
         return Ok(());
     };
     let run = automation_store::list_runs(automation_id)?.into_iter().find(|value| value.run_id == run_id).context("automation run missing")?;
-    if run.reported.is_some() {
+    if super::reported_already(&run, landing) {
         return Ok(());
     }
     if failed && run.session_id.is_none() {
@@ -3134,10 +3172,11 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
     match linear_key() {
         Err(error) => errors.push(error.message),
         Ok(key) => {
-            let body = if failed {
-                report.comment_on_failure.then(|| format!("Automation run failed: {}", run.error.as_deref().unwrap_or("The agent run did not complete.")))
-            } else {
-                report.comment.then(|| run.final_message.clone().unwrap_or_else(|| "Automation run completed without a final assistant message.".into()))
+            let body = match (failed, landing) {
+                (true, Some(landing)) => report.comment_on_failure.then(|| landing.comment()),
+                (false, Some(landing)) => report.comment.then(|| landing.comment()),
+                (true, None) => report.comment_on_failure.then(|| format!("Automation run failed: {}", run.error.as_deref().unwrap_or("The agent run did not complete."))),
+                (false, None) => report.comment.then(|| run.final_message.clone().unwrap_or_else(|| "Automation run completed without a final assistant message.".into())),
             };
             if let Some(body) = body {
                 match crate::issue_ops::linear::comment_add(&key, &issue.id, &body) {
@@ -3266,6 +3305,18 @@ pub(crate) mod test_reads {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn during_next_read(automation_id: &str, happen: impl FnOnce() + Send + 'static) {
         DURING.lock().unwrap_or_else(|error| error.into_inner()).insert(automation_id.to_owned(), Box::new(happen));
+    }
+
+    static LOGINS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+    /// The GitHub login `gh` is signed in as, for one automation's reads. Without one, it cannot be read.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn sign_in(automation_id: &str, login: &str) {
+        LOGINS.lock().unwrap_or_else(|error| error.into_inner()).insert(automation_id.to_owned(), login.to_owned());
+    }
+
+    pub(super) fn login(automation_id: &str) -> Option<String> {
+        LOGINS.lock().unwrap_or_else(|error| error.into_inner()).get(automation_id).cloned()
     }
 
     pub(super) fn take(automation_id: &str) -> Option<Queued> {

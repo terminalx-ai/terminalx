@@ -129,6 +129,10 @@ pub struct Issue {
     /// Jira's priority by its name (`High`); the other trackers leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_name: Option<String>,
+    /// The GitHub login that opened the issue, as GitHub names it. Never an
+    /// assignee or a display name, and absent where the tracker was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -387,6 +391,7 @@ pub fn parse_github_issue(v: &Value) -> Issue {
         body: v["body"].as_str().map(String::from),
         team: None,
         priority_name: None,
+        author_login: v["author"]["login"].as_str().filter(|login| !login.is_empty()).map(String::from),
     }
 }
 
@@ -498,6 +503,7 @@ pub fn parse_github_rest_issue(v: &Value) -> Option<Issue> {
         body: None,
         team: None,
         priority_name: None,
+        author_login: None,
     })
 }
 
@@ -557,7 +563,7 @@ const GH_AUTOMATION_FIELDS: &str = "number,id,title,body,updatedAt,labels,url,st
 /// Minimal field projection for polling GitHub issues: omits `body` so idle or
 /// baseline polls never transfer large Markdown payloads; full body + comments
 /// are hydrated via `github_details_in` only when an event actually wakes a run.
-const GH_POLL_FIELDS: &str = "number,id,title,updatedAt,labels,url,state";
+const GH_POLL_FIELDS: &str = "number,id,title,updatedAt,labels,url,state,author";
 
 /// Run an automation's raw GitHub search through the same `gh` authority and
 /// error surface as the Issues view.
@@ -768,6 +774,7 @@ pub(crate) fn parse_linear_issue(n: &Value) -> Option<Issue> {
         body: n["description"].as_str().map(String::from),
         team,
         priority_name: None,
+        author_login: None,
     })
 }
 
