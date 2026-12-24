@@ -114,6 +114,16 @@ describe("a question Claude Code drew in its own terminal (PRO-460)", () => {
     expect(mocks.enterTerminalView).toHaveBeenCalledTimes(1);
   });
 
+  it("names what the terminal waits on where it has no choices to show", async () => {
+    render(<Tab />);
+    emit({ type: "terminal_prompt", prompt: { id: "unread", title: "We're changing auto mode.", text: "Enter to continue · Esc to cancel", options: [] } });
+    showStatus("waiting");
+    const shown = await screen.findByTestId("terminal-prompt");
+    expect(within(shown).getByText("We're changing auto mode.")).toBeTruthy();
+    expect(within(shown).getByText(/cannot show here/)).toBeTruthy();
+    expect(within(shown).queryByRole("button", { name: /Choose/ })).toBeNull();
+  });
+
   it("is only shown while the tab waits on it, and a refusal is said in the runtime's words", async () => {
     render(<Tab />);
     emit({ type: "terminal_prompt", prompt: OFFER });

@@ -1124,7 +1124,7 @@ export function TerminalPromptCard({
       )}
     </>
   );
-  const heading = readable ? prompt.title ?? `${agent} is asking in its terminal` : `${agent} is waiting on a decision in its terminal`;
+  const heading = prompt.title ?? (readable ? `${agent} is asking in its terminal` : `${agent} is waiting on a decision in its terminal`);
   return (
     <form
       data-testid="terminal-prompt"
