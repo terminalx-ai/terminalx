@@ -21,12 +21,14 @@ use serde_json::Value;
 use super::client::{Installation, Outcome};
 use super::{parse, stamp, Ticket, LEASE};
 use crate::automations::{carrying, claim_of, report_under_way, AutomationRun, AutomationRunStatus, Carriers, Claim};
-use crate::issue_pipeline::{engine, Pipeline};
+use crate::issue_pipeline::{engine, Pipeline, State};
 use crate::store::{automations as automation_store, index};
 
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// A claim whose run or session does not appear within this was cut off by a crash.
 const STARTS_WITHIN: TimeDelta = TimeDelta::minutes(15);
+/// An agent at work this long has done something, whatever becomes of its run.
+const WORKED_FOR: TimeDelta = TimeDelta::minutes(10);
 /// A session by hand left alone this long is not working on its ticket, as
 /// far as anyone else can tell (`work_claims::claims::FORGET_AFTER_SECONDS`).
 const LEFT_ALONE_AFTER: TimeDelta = TimeDelta::hours(24);
@@ -76,8 +78,10 @@ pub(super) struct Entry {
     /// Taken by a person, for a session on this ticket.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
-    /// A session on this ticket was seen since it was taken by hand. Kept,
-    /// since a deleted session leaves nothing that says there was one.
+    /// Work was done on the ticket here: a session came, where it was taken by
+    /// hand, or an automation's agent got somewhere ([`worked`]). Kept, since
+    /// neither can be told afterwards: a deleted session leaves nothing, and a
+    /// run cut off by a crash ends only when the app starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub begun: bool,
     pub taken_at: String,
@@ -252,6 +256,14 @@ fn came_for(entry: &Entry, session: &index::SessionEntry) -> bool {
     session.issue.as_ref().and_then(Ticket::of).is_some_and(|ticket| ticket == entry.ticket) && (!session.archived || since())
 }
 
+/// Whether an automation's agent got somewhere: its first turn is done and
+/// only what it left running goes on, or it has been in it for a while. One
+/// that waits for a sign-in is not in a turn, however long its run lasts.
+fn worked(run: &AutomationRun, now: DateTime<Utc>) -> bool {
+    let long = parse(run.started_at.as_deref()).is_some_and(|at| now - at >= WORKED_FOR);
+    run.deferred_completion.is_some() || (run.status == AutomationRunStatus::Running && long)
+}
+
 /// How the work an entry is for stands now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
@@ -288,7 +300,7 @@ impl View {
         }
         let fresh = parse(Some(&entry.taken_at)).is_some_and(|at| now - at < STARTS_WITHIN);
         match &entry.run {
-            Some(run) => self.run(run, now),
+            Some(run) => self.run(entry, run, now),
             None if entry.by_hand => self.by_hand(entry, fresh, now),
             None if fresh => Standing::Open,
             None => Standing::Over(Outcome::Failed),
@@ -305,7 +317,7 @@ impl View {
         self.runs.entry(run.automation_id.clone()).or_insert_with(read).as_ref()
     }
 
-    fn run(&mut self, run: &RunRef, now: DateTime<Utc>) -> Standing {
+    fn run(&mut self, entry: &Entry, run: &RunRef, now: DateTime<Utc>) -> Standing {
         let Some(Log { runs, carriers, reports }) = self.log(run) else { return Standing::Open };
         // Its automation was deleted, and its history with it.
         let Some(run) = runs.iter().find(|value| value.run_id == run.run_id) else { return Standing::Over(Outcome::Stopped) };
@@ -320,22 +332,39 @@ impl View {
         if *reports && report_under_way(run, now) {
             return Standing::Open;
         }
+        // `failed` leaves the ticket to the next one at once, so it is only for
+        // a computer that could not work on it: no session, a worktree that
+        // fails, an agent that is not signed in. What an agent did here is not
+        // done again elsewhere before somebody changes the ticket. The run
+        // itself still says that it failed.
+        let badly = if entry.begun { Outcome::Stopped } else { Outcome::Failed };
         match (claim_of(run, carriers), &run.awaits_pipeline) {
             (Claim::Held, _) => Standing::Open,
             (_, Some(awaited)) => {
-                let stopped = carriers.pipelines.iter().any(|pipeline| pipeline.id == *awaited && pipeline.stopped);
-                Standing::LetGo(if stopped { Outcome::Stopped } else { Outcome::Failed })
+                // Parked on a question, or stopped by a person: work was done,
+                // and an answer here takes it up again. So it waits elsewhere
+                // too until the ticket changes, or it would be done a second time beside this.
+                let with_a_person = carriers.pipelines.iter().any(|pipeline| pipeline.id == *awaited && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou)));
+                Standing::LetGo(if with_a_person { Outcome::Stopped } else { badly })
             }
             (_, None) => Standing::Over(match run.status {
                 AutomationRunStatus::Completed => Outcome::Done,
                 AutomationRunStatus::Cancelled => Outcome::Stopped,
-                _ => Outcome::Failed,
+                _ => badly,
             }),
         }
     }
 
+    /// Whether work on the ticket can be seen now, to be kept as [`Entry::begun`].
+    pub fn has_begun(&mut self, entry: &Entry, now: DateTime<Utc>) -> bool {
+        match &entry.run {
+            Some(run) => self.log(run).and_then(|log| log.runs.iter().find(|value| value.run_id == run.run_id)).is_some_and(|run| worked(run, now)),
+            None => entry.by_hand && self.has_session(entry),
+        }
+    }
+
     /// Whether a session on the ticket is there now that this claim was taken for.
-    pub fn has_session(&mut self, entry: &Entry) -> bool {
+    fn has_session(&mut self, entry: &Entry) -> bool {
         let sessions = self.sessions.get_or_insert_with(|| index::load().ok());
         sessions.iter().flatten().any(|session| came_for(entry, session))
     }
