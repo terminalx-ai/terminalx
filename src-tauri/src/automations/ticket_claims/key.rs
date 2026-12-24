@@ -97,13 +97,19 @@ impl Access for KeyFile {
         load().filter(|saved| !saved.expired(Utc::now())).map(|saved| saved.key)
     }
 
-    /// Dropped: whoever keeps the key makes a new one when it next looks, and
-    /// until then the runtime goes on as one that is not signed in.
+    /// Dropped, unless the window has put a new one there meanwhile: that is
+    /// the one to go on with. Else whoever keeps the key makes another when it
+    /// next looks, and until then the runtime goes on as one that is not
+    /// signed in, and says so on what it starts.
     fn refused(&self, token: &str) -> Option<String> {
         if let Err(error) = remove(Some(token)) {
             log::warn!("ticket claims: drop a key the service refused: {error:#}");
         }
-        None
+        let next = self.token().filter(|next| next != token);
+        if let Err(error) = super::ledger::note_key_refused(next.is_none()) {
+            log::warn!("ticket claims: note that the key was refused: {error:#}");
+        }
+        next
     }
 }
 
@@ -163,7 +169,7 @@ impl Keeper {
                     made_at: super::stamp(now),
                     expires_at: made.expires_at.map(super::stamp),
                 };
-                if let Err(error) = save(&saved).and_then(|()| super::ledger::forget_not_connected()) {
+                if let Err(error) = save(&saved).and_then(|()| super::ledger::forget_not_connected()).and_then(|()| super::ledger::note_key_refused(false)) {
                     log::warn!("ticket claims: keep the key: {error:#}");
                 }
             }
@@ -181,6 +187,10 @@ impl Keeper {
 /// Let go of the key: here in any case, and at the service when there is a
 /// session to say so with. The service ends it with the session anyway.
 pub(crate) fn forget(session: Option<&str>, timeout: Duration) {
+    // Signed out by a person, or no longer of use: nothing ran out.
+    if let Err(error) = super::ledger::note_key_refused(false) {
+        log::warn!("ticket claims: forget that a key was refused: {error:#}");
+    }
     let Some(saved) = load() else { return };
     if let Err(error) = remove(None) {
         log::warn!("ticket claims: remove the key: {error:#}");

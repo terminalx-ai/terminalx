@@ -70,6 +70,7 @@ const TAKEN: &str = "Another computer or cloud machine is working on this";
 /// A trigger's status says this long that somebody else was done with a ticket.
 const TELL_FINISHED_FOR: TimeDelta = TimeDelta::days(1);
 const UNANSWERED: &str = "TerminalX could not ask whether another computer or cloud machine has this ticket, so it started without knowing.";
+const SIGN_IN_RAN_OUT: &str = "The sign-in on this computer has run out, so this started without asking whether another computer or cloud machine has the ticket. Open TerminalX and sign in again.";
 
 /// A ticket as the service knows one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -431,9 +432,15 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
             waits.told_finished(key, found, released_at, now);
             return Taking::Finished;
         }
-        Answer::NotShared { .. } | Answer::SignedOut => {
+        Answer::NotShared { .. } => {
             waits.answered(key);
             return Taking::Start(Leave::default());
+        }
+        Answer::SignedOut => {
+            waits.answered(key);
+            // Somebody who signed out knows it. One whose sign-in ran out, with
+            // the window closed perhaps, learns it from the run.
+            return Taking::Start(Leave { entry: None, note: ledger::key_refused().then_some(SIGN_IN_RAN_OUT) });
         }
         Answer::Silent { .. } => {
             asking.silent = true;
@@ -505,6 +512,11 @@ pub(crate) fn look_after(access: &dyn Access, whose: Whose, now: DateTime<Utc>, 
         };
         if !theirs || parse(entry.retry_at.as_deref()).is_some_and(|at| now < at) {
             continue;
+        }
+        if entry.by_hand && !entry.begun && view.has_session(entry) {
+            if let Err(error) = ledger::edit(&entry.id, |entry| entry.begun = true) {
+                log::warn!("ticket claims: note that a session came: {error:#}");
+            }
         }
         // The service gives one installation one claim on a ticket, whatever
         // it is for here: it goes back with the last work that needs it.

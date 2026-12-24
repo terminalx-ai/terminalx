@@ -564,7 +564,7 @@ fn a_service_that_shares_nothing_here_changes_nothing() {
         search(&automation, &[ticket(7)], Utc::now());
         let started = runs(&automation);
         assert_eq!(started.len(), 1, "{status} {body}");
-        assert!(started[0].ticket_note.is_none());
+        assert_eq!(started[0].ticket_note.as_deref(), (status == 401).then_some(SIGN_IN_RAN_OUT), "{status} {body}");
         assert!(ledger::entries().is_empty());
         assert_eq!(key_path().exists(), status != 401, "a key the service refuses is dropped");
     }
@@ -584,12 +584,12 @@ fn a_repository_nobody_connected_is_not_named_for_every_ticket() {
     };
     service.instead(404, "", r#"{"error":"ticket_repository_unknown"}"#);
     assert_eq!(asked_at(now), 1);
-    assert_eq!(asked_at(now + TimeDelta::minutes(5 * 60 + 59)), 0, "it starts, and nothing is sent");
-    assert_eq!(asked_at(now + TimeDelta::hours(6)), 1, "it may be connected by now");
+    assert_eq!(asked_at(now + TimeDelta::minutes(14)), 0, "it starts, and nothing is sent");
+    assert_eq!(asked_at(now + TimeDelta::minutes(15)), 1, "M6: it may be connected by now");
     // Somebody else's organizations may have it.
     service.works_again();
-    Keeper::default().look(Some("user-2"), || Some("session-2".into()), now + TimeDelta::hours(6));
-    assert_eq!(asked_at(now + TimeDelta::hours(7)), 1);
+    Keeper::default().look(Some("user-2"), || Some("session-2".into()), now + TimeDelta::minutes(16));
+    assert_eq!(asked_at(now + TimeDelta::minutes(17)), 1);
     assert!(service.holds(7));
     service.freed(7);
     // Another refusal says nothing of the repository, and is no reason to stop asking.
@@ -1081,7 +1081,7 @@ fn a_ticket_taken_by_hand_is_held_while_a_session_works_on_it() {
     look(now + TimeDelta::minutes(5));
     assert!(service.holds(7), "its session is being made");
     look(now + TimeDelta::minutes(16));
-    assert_eq!(service.outcomes(), ["stopped"], "no session came");
+    assert_eq!(service.outcomes(), ["failed"], "M1: no session came, so others may have it");
 
     taken();
     session("by-hand", now + TimeDelta::minutes(20));
@@ -1105,7 +1105,103 @@ fn a_ticket_taken_by_hand_is_held_while_a_session_works_on_it() {
     assert!(ledger::entries().is_empty());
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn m1_a_session_put_away_was_stopped_and_one_that_never_came_has_failed() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    searching("claims-hand-m1");
+    sign_in();
+    let reference = crate::automations::issue_ref(&ticket(7));
+    let ends = |away: &dyn Fn()| {
+        assert_eq!(take_by_hand(&key::KeyFile, &reference, now), None);
+        session("m1", now);
+        look(now + TimeDelta::minutes(1));
+        assert!(service.holds(7));
+        away();
+        look(now + TimeDelta::minutes(16));
+        service.outcomes().pop().unwrap()
+    };
+    let archived = ends(&|| {
+        index::update(|sessions| {
+            sessions[0].archived = true;
+            Ok(())
+        })
+        .unwrap()
+    });
+    let forget_all = || {
+        index::update(|sessions| {
+            sessions.clear();
+            Ok(())
+        })
+        .unwrap()
+    };
+    forget_all();
+    // Nothing on the disk says any more that there was one.
+    let deleted = ends(&forget_all);
+    assert_eq!((archived.as_str(), deleted.as_str()), ("stopped", "stopped"));
+
+    // One put away before the ticket was taken again is not the one that should have come.
+    session("m1-before", now - TimeDelta::hours(1));
+    index::update(|sessions| {
+        sessions[0].archived = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(take_by_hand(&key::KeyFile, &reference, now), None);
+    look(now + TimeDelta::minutes(16));
+    assert_eq!(service.outcomes().pop().unwrap(), "failed");
+}
+
 // ------------------------------------------------------------------ the key
+
+#[test]
+fn l1_a_key_that_came_while_the_old_one_was_refused_is_used_at_once() {
+    let _home = crate::store::temp_home();
+    let _service = Service::start();
+    searching("claims-key-l1");
+    sign_in();
+    let old = key::load().unwrap().key;
+    Keeper::default().look(Some("user-2"), || Some("session-2".into()), Utc::now());
+    let new = key::load().unwrap().key;
+    assert_ne!(old, new);
+    assert_eq!(key::KeyFile.refused(&old).as_deref(), Some(new.as_str()));
+    assert!(!ledger::key_refused());
+    assert_eq!(key::KeyFile.refused(&new), None);
+    assert!(ledger::key_refused() && !key_path().exists());
+}
+
+#[test]
+fn l2_a_sign_in_that_ran_out_is_said_on_every_run_until_there_is_a_key_again() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    searching("claims-key-l2");
+    sign_in();
+    let note = || match ask_for_it(&mut Waits::default(), now) {
+        Taking::Start(leave) => leave.note,
+        other => panic!("it starts: {other:?}"),
+    };
+    service.instead(401, "", r#"{"error":"unauthorized"}"#);
+    // The second one has no key to ask with any more.
+    assert_eq!((note(), note()), (Some(SIGN_IN_RAN_OUT), Some(SIGN_IN_RAN_OUT)));
+    service.works_again();
+    sign_in();
+    assert_eq!(note(), None);
+    // Signing out is no surprise to whoever does it.
+    forget_after_refusal(&service);
+    assert_eq!(note(), None);
+}
+
+/// The key is refused, and then the person signs out.
+fn forget_after_refusal(service: &Service) {
+    service.instead(401, "", r#"{"error":"unauthorized"}"#);
+    let refused = key::load().unwrap().key;
+    assert_eq!(key::KeyFile.refused(&refused), None);
+    service.works_again();
+    key::forget(None, Duration::from_secs(1));
+}
 
 #[test]
 fn the_key_is_there_while_it_is_of_use_and_only_then() {

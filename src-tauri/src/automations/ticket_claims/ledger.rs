@@ -30,8 +30,10 @@ const STARTS_WITHIN: TimeDelta = TimeDelta::minutes(15);
 /// A session by hand left alone this long is not working on its ticket, as
 /// far as anyone else can tell (`work_claims::claims::FORGET_AFTER_SECONDS`).
 const LEFT_ALONE_AFTER: TimeDelta = TimeDelta::hours(24);
-/// How long a repository nobody connected is not asked about again.
-const NOT_CONNECTED_FOR: TimeDelta = TimeDelta::hours(6);
+/// How long a repository nobody connected is not asked about again. Short:
+/// until then its tickets start here without asking, and once somebody did
+/// connect it, a cloud machine may take the same ones.
+const NOT_CONNECTED_FOR: TimeDelta = TimeDelta::minutes(15);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -43,6 +45,10 @@ struct File {
     /// The repositories the service knew nothing of, in lower case, and when it said so.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     not_connected: BTreeMap<String, String>,
+    /// The service refused the key, and there is no new one yet: whoever was
+    /// signed in is not any more, without having signed out here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    key_refused: bool,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
 }
@@ -70,6 +76,10 @@ pub(super) struct Entry {
     /// Taken by a person, for a session on this ticket.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// A session on this ticket was seen since it was taken by hand. Kept,
+    /// since a deleted session leaves nothing that says there was one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub begun: bool,
     pub taken_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed_at: Option<String>,
@@ -167,6 +177,18 @@ pub(super) fn note_connected(repository: &str, connected: bool, now: DateTime<Ut
     })
 }
 
+/// Whether the key was refused and none has come since.
+pub(super) fn key_refused() -> bool {
+    path().and_then(|path| crate::store::read_json::<File>(&path)).ok().flatten().is_some_and(|file| file.key_refused)
+}
+
+pub(super) fn note_key_refused(refused: bool) -> Result<()> {
+    if key_refused() == refused {
+        return Ok(());
+    }
+    change(|file| file.key_refused = refused)
+}
+
 /// Somebody signed in, whose organizations may have connected other repositories.
 pub(super) fn forget_not_connected() -> Result<()> {
     change(|file| file.not_connected.clear())
@@ -181,6 +203,7 @@ pub(super) fn add(ticket: &Ticket, claim_id: Option<String>, by_hand: bool, now:
         claim_id,
         run: None,
         by_hand,
+        begun: false,
         taken_at: stamp(now),
         over: None,
         refused: false,
@@ -220,6 +243,13 @@ pub(super) fn over(automation_id: &str, run_id: &str, outcome: Outcome) -> Resul
             entry.retry_at = None;
         }
     })
+}
+
+/// Whether `session` works on the entry's ticket since it was taken. One put
+/// away before that is earlier work, and says nothing of this.
+fn came_for(entry: &Entry, session: &index::SessionEntry) -> bool {
+    let since = || parse(Some(&session.created)).zip(parse(Some(&entry.taken_at))).is_some_and(|(created, taken)| created >= taken);
+    session.issue.as_ref().and_then(Ticket::of).is_some_and(|ticket| ticket == entry.ticket) && (!session.archived || since())
 }
 
 /// How the work an entry is for stands now.
@@ -303,6 +333,12 @@ impl View {
         }
     }
 
+    /// Whether a session on the ticket is there now that this claim was taken for.
+    pub fn has_session(&mut self, entry: &Entry) -> bool {
+        let sessions = self.sessions.get_or_insert_with(|| index::load().ok());
+        sessions.iter().flatten().any(|session| came_for(entry, session))
+    }
+
     fn by_hand(&mut self, entry: &Entry, fresh: bool, now: DateTime<Utc>) -> Standing {
         let sessions = self.sessions.get_or_insert_with(|| index::load().ok());
         let pipelines = self.pipelines.get_or_insert_with(|| crate::issue_pipeline::store::list().ok());
@@ -320,7 +356,14 @@ impl View {
         }
         let here: Vec<_> = sessions.iter().filter(|session| !session.archived && its(&session.issue)).collect();
         if here.is_empty() {
-            return if fresh { Standing::Open } else { Standing::Over(Outcome::Stopped) };
+            return match (entry.begun || sessions.iter().any(|session| came_for(entry, session)), fresh) {
+                (_, true) => Standing::Open,
+                // A person put the work away.
+                (true, _) => Standing::Over(Outcome::Stopped),
+                // The session was never made. Nobody worked on the ticket, so
+                // it must stay open to others: `stopped` would close it to them.
+                (false, _) => Standing::Over(Outcome::Failed),
+            };
         }
         let at_work = here.iter().any(|session| {
             session.tabs.iter().any(|tab| matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting))
