@@ -16,7 +16,7 @@ await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.ses
 await page.locator("[data-chat-scroller]").waitFor();
 await page.waitForTimeout(800);
 const waiting = {
-  loading: await page.getByText("Loading the conversation…").isVisible(),
+  loading: await page.getByText("Catching up…").isVisible(),
   empty: await page.getByText("Nothing here yet. Ask for something below.").isVisible(),
 };
 if (shots) await page.screenshot({ path: `${shots}/history-loading.png` });
@@ -25,7 +25,7 @@ const failed = report("a shared session opened for the first time", {
   "says it is loading while the replay is on its way": waiting.loading,
   "never says nothing is here meanwhile": !waiting.empty,
   "shows the history once it comes": arrived,
-  "no longer says it is loading": arrived && !(await page.getByText("Loading the conversation…").isVisible()),
+  "no longer says it is loading": arrived && !(await page.getByText("Catching up…").isVisible()),
 }, waiting);
 await browser.close();
 server.close();

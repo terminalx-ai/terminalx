@@ -19,6 +19,7 @@ import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
 import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { EXPIRED_DECISION_NOTE } from "@/lib/cloudAgents";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -134,6 +135,7 @@ export const Chat = memo(function Chat({
   onLeavePlanMode,
   answering,
   answerBlockedReason,
+  expiredDecisionIds,
   askDetail = false,
   askMeta = null,
   takesKeys = active,
@@ -205,6 +207,8 @@ export const Chat = memo(function Chat({
   answering: boolean;
   /** Set when this reader may not answer permission requests or questions (a shared workspace's viewer). */
   answerBlockedReason?: string | null;
+  /** Still-pending ask requestIds whose previous answer expired before reaching the workspace (S10). */
+  expiredDecisionIds?: ReadonlySet<string>;
   /** Quote the command, file or tool a permission request is about (a shared cloud workspace). */
   askDetail?: boolean;
   /** At the end of a permission card's header: the session's permission mode and project. */
@@ -1040,50 +1044,59 @@ export const Chat = memo(function Chat({
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>
           )}
-          {transcript.pendingAsks.map((ask) => (
+          {transcript.pendingAsks.map((ask) => {
+            const expiredNote = expiredDecisionIds?.has(ask.requestId) ? EXPIRED_DECISION_NOTE : null;
+            return (
             <div key={ask.requestId} className="mb-3.5">
               {ask.kind === "permission" && ask.toolName === "ExitPlanMode" ? (
-                <PlanCard
-                  ask={ask}
-                  busy={answering}
-                  blockedReason={answerBlockedReason}
-                  meta={askMeta}
-                  takesKeys={takesKeys}
-                  linkContext={
-                    cwd || fileSourceKey || gitSourceKey
-                      ? {
-                          sessionId: linkSessionId ?? sessionId,
-                          cwd: cwd ?? fileRoot ?? "",
-                          fileSourceKey,
-                          fileRoot,
-                          gitSourceKey,
-                        }
-                      : undefined
-                  }
-                  onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
-                  onHandOff={onHandOffPlan}
-                  onSavePlan={onSavePlan}
-                  onLeavePlanMode={onLeavePlanMode}
-                />
+                <>
+                  <PlanCard
+                    ask={ask}
+                    busy={answering}
+                    blockedReason={answerBlockedReason}
+                    meta={askMeta}
+                    takesKeys={takesKeys}
+                    linkContext={
+                      cwd || fileSourceKey || gitSourceKey
+                        ? {
+                            sessionId: linkSessionId ?? sessionId,
+                            cwd: cwd ?? fileRoot ?? "",
+                            fileSourceKey,
+                            fileRoot,
+                            gitSourceKey,
+                          }
+                        : undefined
+                    }
+                    onAnswer={(o, msg) => onAnswerPermission(ask.requestId, o, msg)}
+                    onHandOff={onHandOffPlan}
+                    onSavePlan={onSavePlan}
+                    onLeavePlanMode={onLeavePlanMode}
+                  />
+                  {expiredNote && <ExpiredDecisionNotice note={expiredNote} />}
+                </>
               ) : isSecretRequestAsk(ask) ? (
-                <SecretRequestApproval
-                  ask={ask}
-                  busy={answering}
-                  blockedReason={answerBlockedReason}
-                  meta={askMeta}
-                  onAnswer={(o, secretHandleId) =>
-                    secretHandleId !== undefined
-                      ? onAnswerPermission(ask.requestId, o, undefined, secretHandleId)
-                      : onAnswerPermission(ask.requestId, o)
-                  }
-                />
+                <>
+                  <SecretRequestApproval
+                    ask={ask}
+                    busy={answering}
+                    blockedReason={answerBlockedReason}
+                    meta={askMeta}
+                    onAnswer={(o, secretHandleId) =>
+                      secretHandleId !== undefined
+                        ? onAnswerPermission(ask.requestId, o, undefined, secretHandleId)
+                        : onAnswerPermission(ask.requestId, o)
+                    }
+                  />
+                  {expiredNote && <ExpiredDecisionNotice note={expiredNote} />}
+                </>
               ) : ask.kind === "permission" ? (
-                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />
+                <PermissionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} expiredNote={expiredNote} showDetail={askDetail} meta={askMeta} takesKeys={takesKeys} onAnswer={(o) => void onAnswerPermission(ask.requestId, o)} />
               ) : (
-                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} takesKeys={takesKeys} onCancel={onCancelAsk} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
+                <QuestionCard ask={ask} busy={answering} blockedReason={answerBlockedReason} expiredNote={expiredNote} takesKeys={takesKeys} onCancel={onCancelAsk} onAnswer={(a) => onAnswerQuestions(ask.requestId, a)} />
               )}
             </div>
-          ))}
+            );
+          })}
           {/* Room to scroll the last of the transcript clear of the footer and its top fade. Inside the content, so growing it re-pins. */}
           <div aria-hidden style={{ height: footerHeight > 0 ? footerHeight + FOOTER_FADE_PX : 0 }} />
           </SearchDisclosures>
@@ -1224,6 +1237,19 @@ function elapsedLabel(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function ExpiredDecisionNotice({ note }: { note: string }) {
+  return (
+    <p
+      role="status"
+      data-testid="expired-decision-note"
+      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+    >
+      <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+      <span>{note}</span>
+    </p>
+  );
+}
+
 /**
  * The saved conversation on its way. A label alone at first; after a few seconds the wait is counted, with a
  * hint why it can be slow and a Retry that reads it again.
@@ -1241,7 +1267,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
     return (
       <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
         <ProcessingMark tone="current" decorative className="size-3" />
-        Loading the conversation…
+        {remote ? "Catching up…" : "Loading the conversation…"}
       </p>
     );
   }
@@ -1249,7 +1275,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
     <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3" />
-        Still loading the conversation…
+        {remote ? "Still catching up…" : "Still loading the conversation…"}
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
       <p className="max-w-80 text-xs text-faint">

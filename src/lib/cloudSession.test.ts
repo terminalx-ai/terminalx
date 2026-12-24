@@ -1,10 +1,11 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTabInfo, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  wakeCloudConnection: vi.fn(async () => ({ release: vi.fn() })),
   connectionState: {
     state: "connected",
     runtimeGeneration: 3,
@@ -87,7 +88,7 @@ vi.mock("@/lib/cloudConnections", () => ({
     connectionId: () => "conn-1",
   }),
   waitCloudConnected: vi.fn(async () => mocks.client),
-  wakeCloudConnection: vi.fn(async () => ({ release: vi.fn() })),
+  wakeCloudConnection: mocks.wakeCloudConnection,
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({
   createTerminal: vi.fn(),
@@ -142,8 +143,18 @@ function makeClient() {
 }
 
 beforeEach(() => {
+  mocks.connectionState = {
+    state: "connected",
+    runtimeGeneration: 3,
+    runtimeEpoch: "ep-1",
+    runtimeVersion: "0.3.0",
+    capabilities: ["session/1", "session/2", "session/3", "keys/1", "composer/3", "composer/4", "checkpoints/1"],
+    authority: "manage",
+  };
   mocks.client = makeClient();
   mocks.connection = { client: mocks.client, connectionId: () => "conn-1" };
+  mocks.wakeCloudConnection.mockReset();
+  mocks.wakeCloudConnection.mockResolvedValue({ release: vi.fn() });
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
@@ -186,6 +197,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
   resetCloudAgents();
   resetCloudWakes();
 });
@@ -298,5 +311,181 @@ describe("useCloudSession & cloudSessionBackend (P0-7, P0-8, P1-3, P2)", () => {
       expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "cloud_agent_checkpoint").length).toBeGreaterThan(callsBefore),
     );
     stop?.();
+  });
+});
+
+describe("useCloudSession focus/wake recovery (S1) and repository discovery retry (S13)", () => {
+  it("re-checks a connected cloud session on app resume and unsubscribes on unmount", async () => {
+    vi.useFakeTimers();
+    const listAgentTabs = mocks.client.listAgentTabs as ReturnType<typeof vi.fn>;
+    const call = mocks.client.call as ReturnType<typeof vi.fn>;
+
+    const { unmount } = renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const tabsBefore = listAgentTabs.mock.calls.length;
+    const reposBefore = call.mock.calls.filter(([m]) => m === "git.repositories").length;
+    expect(tabsBefore).toBeGreaterThanOrEqual(1);
+    expect(reposBefore).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(150);
+    });
+
+    expect(listAgentTabs.mock.calls.length).toBeGreaterThan(tabsBefore);
+    expect(call.mock.calls.filter(([m]) => m === "git.repositories").length).toBeGreaterThan(reposBefore);
+    expect(mocks.wakeCloudConnection).not.toHaveBeenCalled();
+
+    const tabsAfterResume = listAgentTabs.mock.calls.length;
+    const reposAfterResume = call.mock.calls.filter(([m]) => m === "git.repositories").length;
+
+    unmount();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(150);
+    });
+
+    expect(listAgentTabs.mock.calls.length).toBe(tabsAfterResume);
+    expect(call.mock.calls.filter(([m]) => m === "git.repositories").length).toBe(reposAfterResume);
+  });
+
+  it("does not wake or query a disconnected/asleep VM on app resume", async () => {
+    vi.useFakeTimers();
+    mocks.connectionState = { state: "suspended" };
+    const listAgentTabs = mocks.client.listAgentTabs as ReturnType<typeof vi.fn>;
+    const call = mocks.client.call as ReturnType<typeof vi.fn>;
+
+    renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    mocks.wakeCloudConnection.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("pageshow"));
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    expect(mocks.wakeCloudConnection).not.toHaveBeenCalled();
+    expect(listAgentTabs).not.toHaveBeenCalled();
+    expect(call.mock.calls.filter(([m]) => m === "git.repositories")).toHaveLength(0);
+  });
+
+  it("does not cache [] when listRepositories fails, surfaces repositoriesError, and recovers with exponential backoff", async () => {
+    vi.useFakeTimers();
+    const repo = { repo: "app", branch: "main", head: "abc123", remote: null, defaultBranch: "main" };
+    let attempts = 0;
+    const call = mocks.client.call as ReturnType<typeof vi.fn>;
+    call.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        if (attempts <= 2) throw new Error("rpc_timeout");
+        return { repositories: [repo] };
+      }
+      return {};
+    });
+
+    const { result } = renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(1);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("rpc_timeout");
+
+    // 1st backoff: 250ms -> 2nd attempt fails
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(attempts).toBe(2);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("rpc_timeout");
+
+    // 2nd backoff is 500ms: should not fire at 499ms
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499);
+    });
+    expect(attempts).toBe(2);
+
+    // At 500ms -> 3rd attempt succeeds and clears repositoriesError
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(attempts).toBe(3);
+    expect(result.current?.repositories).toEqual([repo]);
+    expect(result.current?.repositoriesError).toBeNull();
+  });
+
+  it("recovers immediately via retryRepositories and cancels pending backoff timers", async () => {
+    vi.useFakeTimers();
+    const repo = { repo: "app", branch: "main", head: "abc123", remote: null, defaultBranch: "main" };
+    let attempts = 0;
+    const call = mocks.client.call as ReturnType<typeof vi.fn>;
+    call.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        if (attempts === 1) throw new Error("transient_error");
+        return { repositories: [repo] };
+      }
+      return {};
+    });
+
+    const { result } = renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(1);
+    expect(result.current?.repositories).toBeNull();
+    expect(result.current?.repositoriesError).toBe("transient_error");
+
+    await act(async () => {
+      result.current?.retryRepositories();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(attempts).toBe(2);
+    expect(result.current?.repositories).toEqual([repo]);
+    expect(result.current?.repositoriesError).toBeNull();
+
+    // Pending timer must have been cancelled
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("cancels pending repository retry timers on unmount", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const call = mocks.client.call as ReturnType<typeof vi.fn>;
+    call.mockImplementation(async (method: string) => {
+      if (method === "git.repositories") {
+        attempts++;
+        throw new Error("offline");
+      }
+      return {};
+    });
+
+    const { unmount } = renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(attempts).toBe(1);
+
+    unmount();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(attempts).toBe(1);
   });
 });

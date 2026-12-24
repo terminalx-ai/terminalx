@@ -459,21 +459,30 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
     return (
       <CloudPanelPlaceholder testId="cloud-panel-offline">
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground">
-          <span>
-            {cloud.machine
-              ? cloud.connected
-                ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
-                : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
-              : cloud.connected && cloud.checkout === "gone"
-              ? "This session’s worktree is no longer in the workspace."
-              : cloud.locked === "deleted"
-              ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
-              : cloud.locked
-                ? "Changes, Files and Git are only shown to people this workspace is shared with."
-                : cloud.asleep
-                  ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
-                  : "Changes, Files and Git appear once the workspace is connected."}
-          </span>
+          {cloud.connected && !cloud.gitSource && cloud.repositoriesError ? (
+            <div role="alert" className="flex flex-col items-center gap-2" data-testid="panel-repositories-error">
+              <span className="text-foreground">Couldn't read the repository</span>
+              <Button size="xs" variant="outline" onClick={cloud.retryRepositories}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <span>
+              {cloud.machine
+                ? cloud.connected
+                  ? cloud.repositories ? "This session’s checkout is unavailable." : "Finding this session’s checkout…"
+                  : `Changes, Files and Git appear once ${cloud.machine.name} is connected.`
+                : cloud.connected && cloud.checkout === "gone"
+                ? "This session’s worktree is no longer in the workspace."
+                : cloud.locked === "deleted"
+                ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
+                : cloud.locked
+                  ? "Changes, Files and Git are only shown to people this workspace is shared with."
+                  : cloud.asleep
+                    ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
+                    : "Changes, Files and Git appear once the workspace is connected."}
+            </span>
+          )}
         </div>
         {/* A machine's Ports stay while it reconnects: its forwards wait, and return with it (PRO-355). */}
         {ports && cloud.machine && (
@@ -513,6 +522,8 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         fixBusy={checkFix?.busy}
         machineWorkspace={cloud.machine ? cloud.removableWorkspace : undefined}
         repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
+        repositoriesError={!cloud.gitSource ? cloud.repositoriesError : null}
+        onRetryRepositories={cloud.retryRepositories}
         readOnlyReason={cloud.checkout === "unnamed" ? "This is the workspace’s own folder, not this session’s worktree, so it is view only here." : cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
         ports={ports ? () => ports(true) : undefined}
         portsCount={portsCount}

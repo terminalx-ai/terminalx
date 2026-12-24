@@ -1772,6 +1772,17 @@ export function TabView({
     void outbox.dismiss(entry).catch((e) => setError(commandError(e)));
   }, [outbox]);
   const deciding = transcript.pendingAsks.some(ask => log.permissionResponses?.get(ask.requestId) === "sending" || outbox?.deciding(ask.requestId));
+  const expiredDecisionIds = useMemo(() => {
+    if (!outbox?.expiredDecision || transcript.pendingAsks.length === 0) return undefined;
+    let expired: Set<string> | undefined;
+    for (const ask of transcript.pendingAsks) {
+      if (outbox.expiredDecision(ask.requestId)) {
+        expired ??= new Set();
+        expired.add(ask.requestId);
+      }
+    }
+    return expired;
+  }, [outbox, outboxEntries, deciding, transcript.pendingAsks]);
 
   // Signed out of the agent itself (PRO-610): launch native headless browser /
   // device-code OAuth with inline copyable URL + live status instead of
@@ -2414,6 +2425,7 @@ export function TabView({
       askDetail
       askMeta={askMeta}
       answerBlockedReason={backend.approveBlockedReason ?? null}
+      expiredDecisionIds={expiredDecisionIds}
       stream={log.stream}
       cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
       remote={!local}

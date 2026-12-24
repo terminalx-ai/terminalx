@@ -44,6 +44,8 @@ import type { SessionEntry, TabEntry } from "@/types/session";
  */
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
 const NO_TABS: TabEntry[] = [];
+const REPO_RETRY_INITIAL_MS = 250;
+const REPO_RETRY_MAX_MS = 10_000;
 const DEFAULT_AGENTS = [
   { id: "claude", name: cloudAgentLabel("claude") },
   { id: "codex", name: cloudAgentLabel("codex") },
@@ -241,23 +243,61 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     if (!generation || !projectClient || !hasSession) return undefined;
     // Changes and Files share discovery for this connection, independent of the file source's root.
     let request: Promise<RemoteRepository[]> | undefined;
-    return () => request ??= listRepositories(projectClient, preferredRepo ?? undefined).catch((error: unknown) => {
+    const run = () =>
+      (request ??= listRepositories(projectClient, preferredRepo ?? undefined).catch((error: unknown) => {
+        request = undefined;
+        throw error;
+      }));
+    run.reset = () => {
       request = undefined;
-      throw error;
-    });
+    };
+    return run;
   }, [generation, projectClient, hasSession, preferredRepo]);
   const [discovery, setDiscovery] = useState<{ load: NonNullable<typeof discoverRepositories>; repositories: RemoteRepository[] } | null>(null);
+  const [repositoriesError, setRepositoriesError] = useState<string | null>(null);
+  const [repoRetryNonce, setRepoRetryNonce] = useState(0);
+  const retryRepositories = useCallback(() => {
+    discoverRepositories?.reset();
+    setRepoRetryNonce((n) => n + 1);
+  }, [discoverRepositories]);
   const repositories = discovery?.load === discoverRepositories ? discovery?.repositories ?? null : null;
   useEffect(() => {
-    if (!discoverRepositories) return;
+    if (!discoverRepositories) {
+      setRepositoriesError(null);
+      return;
+    }
     let cancelled = false;
-    discoverRepositories()
-      .then((found) => !cancelled && setDiscovery({ load: discoverRepositories, repositories: found }))
-      .catch(() => !cancelled && setDiscovery({ load: discoverRepositories, repositories: [] }));
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      void discoverRepositories()
+        .then((found) => {
+          if (cancelled) return;
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          setDiscovery({ load: discoverRepositories, repositories: found });
+          setRepositoriesError(null);
+        })
+        .catch((e: unknown) => {
+          if (cancelled) return;
+          setRepositoriesError(e instanceof Error ? e.message : String(e));
+          if (client?.connection.state !== "connected") return;
+          const delay = Math.min(REPO_RETRY_MAX_MS, REPO_RETRY_INITIAL_MS * 2 ** attempt);
+          attempt++;
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (!cancelled && client?.connection.state === "connected") load();
+          }, delay);
+        });
+    };
+    load();
     return () => {
       cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, [discoverRepositories]);
+  }, [discoverRepositories, client, repoRetryNonce]);
   const checkoutRepository = sessionCheckoutRepository(repositories, project, ownSession);
   const defaultRepository = sessionRepository(repositories, project, ownSession);
   const repository = picked && repositories?.some((repo) => repo.repo === picked) ? picked : defaultRepository;
@@ -475,6 +515,8 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     client: connected ? client : null,
     terminalBase,
     repositories,
+    repositoriesError,
+    retryRepositories,
     repository,
     selectRepository: setPicked,
     gitSource,

@@ -258,9 +258,26 @@ export function cloudFileSource(
   let disposed = false;
   let epoch = 0;
   const controllers = new Set<AbortController>();
+  const PERMANENT_WATCH_REFUSALS = new Set([
+    "permission_denied",
+    "forbidden",
+    "not_found",
+    "capability_not_granted",
+    "invalid_params",
+    "method_not_found",
+  ]);
   const listeners = new Set<(paths: string[] | null) => void>();
   let stopWatch: (() => void) | null = null;
   let watching: Promise<void> | null = null;
+  let watchRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let watchAttempt = 0;
+
+  const clearWatchRetry = () => {
+    if (watchRetryTimer !== null) {
+      clearTimeout(watchRetryTimer);
+      watchRetryTimer = null;
+    }
+  };
 
   const live = <T>(request: Promise<T>): Promise<T> => {
     const requestEpoch = epoch;
@@ -276,7 +293,8 @@ export function cloudFileSource(
   };
 
   const ensureWatch = () => {
-    if (watching || disposed) return;
+    if (watching || stopWatch || disposed || listeners.size === 0) return;
+    clearWatchRetry();
     const watchEpoch = epoch;
     const pending = client
       .watchFiles(root, (paths) => {
@@ -286,12 +304,22 @@ export function cloudFileSource(
         for (const listener of listeners) listener(ours);
       })
       .then((stop) => {
+        watchAttempt = 0;
         if (disposed || epoch !== watchEpoch) stop();
         else stopWatch = stop;
       })
-      .catch(() => {
-        // Not granted, or refused: callers fall back to explicit refreshes.
+      .catch((error: unknown) => {
         if (watching === pending) watching = null;
+        if (disposed || epoch !== watchEpoch || listeners.size === 0) return;
+        const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : null;
+        if (code && PERMANENT_WATCH_REFUSALS.has(code)) return;
+        const connState = (client as { connection?: { state?: string } }).connection?.state;
+        if (connState && connState !== "connected") return;
+        const delay = Math.min(10_000, 250 * 2 ** watchAttempt++);
+        watchRetryTimer = setTimeout(() => {
+          watchRetryTimer = null;
+          if (!disposed && epoch === watchEpoch && listeners.size > 0) ensureWatch();
+        }, delay);
       });
     watching = pending;
   };
@@ -432,7 +460,10 @@ export function cloudFileSource(
     watch: (listener) => {
       listeners.add(listener);
       ensureWatch();
-      return () => listeners.delete(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) clearWatchRetry();
+      };
     },
     changes: async () => {
       type Status = { repository: boolean; repo?: string; files?: { path: string; index: string; worktree: string }[] };
@@ -517,6 +548,8 @@ export function cloudFileSource(
       epoch++;
       for (const controller of controllers) controller.abort();
       controllers.clear();
+      clearWatchRetry();
+      watchAttempt = 0;
       listeners.clear();
       stopWatch?.();
       stopWatch = null;

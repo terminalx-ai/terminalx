@@ -717,6 +717,140 @@ describe("workspace RPC client", () => {
     client.close();
   });
 
+  it("recovers a terminal stream when the first re-attach after reconnect goes unanswered", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids, 20);
+    let seen = "";
+    runtime.connect();
+    await client.attachPty("p1", { onData: (b) => (seen += new TextDecoder().decode(b)) });
+    runtime.typeOutput("a");
+    const send = runtime.send.bind(runtime);
+    let mute = true;
+    runtime.send = (f) => (mute && f.method === "pty.attach" ? (runtime.sent.push(f), true) : send(f));
+    runtime.drop();
+    runtime.connect();
+    await new Promise((r) => setTimeout(r, 60));
+    mute = false;
+    await new Promise((r) => setTimeout(r, 600));
+    runtime.typeOutput("b");
+    expect(seen).toBe("ab");
+    client.close();
+  });
+
+  it("recovers a session subscription when re-subscribe after reconnect times out or is transiently refused", async () => {
+    for (const mode of ["timeout", "refuse"] as const) {
+      const runtime = new FakeRuntime();
+      const client = new WorkspaceRpcClient(runtime, ids, 20);
+      runtime.connect();
+      const seen: number[] = [];
+      await client.subscribeSession("s1", "t1", (event) => seen.push((event as { seq: number }).seq));
+      runtime.agentEvents.push({ seq: 1, id: "e1" });
+      runtime.deliver({ event: "session.event", params: { subscriptionId: "sub-1", cursor: "7:1", event: { seq: 1, id: "e1" } } });
+      expect(seen).toEqual([1]);
+
+      const send = runtime.send.bind(runtime);
+      let failOnce = true;
+      runtime.send = (frame) => {
+        if (failOnce && frame.method === "session.subscribe") {
+          runtime.sent.push(frame);
+          if (mode === "refuse") {
+            queueMicrotask(() => runtime.deliver({ id: frame.id, ok: false, error: { code: "unavailable", message: "busy" } }));
+          }
+          return true;
+        }
+        return send(frame);
+      };
+
+      runtime.drop();
+      runtime.connect();
+      await new Promise((r) => setTimeout(r, 60));
+      failOnce = false;
+      runtime.agentEvents.push({ seq: 2, id: "e2" });
+      await new Promise((r) => setTimeout(r, 600));
+      expect(seen).toEqual([1, 2]);
+      client.close();
+    }
+  });
+
+  it("recovers a session subscription whose initial subscribe timed out while connected", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids, 20);
+    runtime.connect();
+    const send = runtime.send.bind(runtime);
+    let mute = true;
+    runtime.send = (frame) => (mute && frame.method === "session.subscribe" ? (runtime.sent.push(frame), true) : send(frame));
+
+    const seen: number[] = [];
+    await client.subscribeSession("s1", "t1", (event) => seen.push((event as { seq: number }).seq));
+    mute = false;
+    runtime.agentEvents.push({ seq: 1, id: "e1" });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(seen).toEqual([1]);
+    client.close();
+  });
+
+  it("recovers file watching when the first re-watch after reconnect goes unanswered", async () => {
+    const runtime = new FakeRuntime();
+    const send = runtime.send.bind(runtime);
+    let watchSub = 0;
+    let mute = false;
+    let watchCalls = 0;
+    runtime.send = (frame) => {
+      if (frame.method === "fs.watch") {
+        watchCalls++;
+        runtime.sent.push(frame);
+        if (!mute) {
+          const id = `watch-${++watchSub}`;
+          queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { subscriptionId: id } }));
+        }
+        return true;
+      }
+      return send(frame);
+    };
+    const client = new WorkspaceRpcClient(runtime, ids, 20);
+    runtime.connect();
+    const changes: (string[] | null)[] = [];
+    await client.watchFiles(".", (paths) => changes.push(paths));
+    expect(watchCalls).toBe(1);
+
+    runtime.drop();
+    mute = true;
+    runtime.connect();
+    await new Promise((r) => setTimeout(r, 60));
+    mute = false;
+    await new Promise((r) => setTimeout(r, 600));
+    expect(watchCalls).toBeGreaterThanOrEqual(3);
+    expect(changes).toContain(null);
+    runtime.deliver({ event: "fs.changed", params: { subscriptionId: `watch-${watchSub}`, paths: ["src/a.ts"] } });
+    expect(changes.at(-1)).toEqual(["src/a.ts"]);
+    client.close();
+  });
+
+  it("stops retrying reconnect resubscribe on permanent refusals and cancels retry timers on close or unsubscribe", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids, 20);
+    runtime.connect();
+    await client.subscribeSession("s1", "t1", () => undefined);
+
+    const send = runtime.send.bind(runtime);
+    let subscribeCalls = 0;
+    runtime.send = (frame) => {
+      if (frame.method === "session.subscribe") {
+        subscribeCalls++;
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: false, error: { code: "permission_denied", message: "denied" } }));
+        return true;
+      }
+      return send(frame);
+    };
+
+    runtime.drop();
+    runtime.connect();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(subscribeCalls).toBe(1);
+    client.close();
+  });
+
   it("never re-attaches or types into a terminal whose runtime restarted", async () => {
     const runtime = new FakeRuntime();
     const client = new WorkspaceRpcClient(runtime, ids);

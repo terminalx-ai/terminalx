@@ -6,7 +6,7 @@ import type { TerminalInstance } from "@/lib/terminal";
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
-const { TERMINAL_POLL_MS, cloudTerminalsOf, createCloudTerminal, followCloudTerminals, resetCloudTerminals, sessionTerminals, syncCloudTerminals } = await import("./cloudTerminals");
+const { TERMINAL_POLL_MS, attachAgentTerminal, cloudTerminalsOf, createCloudTerminal, detachAgentTerminal, followCloudTerminals, resetCloudTerminals, sessionTerminals, syncCloudTerminals } = await import("./cloudTerminals");
 
 const WS = "cloud:org-a:w1";
 
@@ -47,7 +47,7 @@ function runtime(listed: PtyInfo[]) {
 }
 
 const xterm = (): TerminalInstance =>
-  ({ el: document.createElement("div"), term: { write: vi.fn(), onData: vi.fn(), onBinary: vi.fn(), onResize: vi.fn(), dispose: vi.fn(), cols: 80, rows: 24, resize: vi.fn() }, fit: {} }) as unknown as TerminalInstance;
+  ({ el: document.createElement("div"), term: { write: vi.fn(), reset: vi.fn(), onData: vi.fn(), onBinary: vi.fn(), onResize: vi.fn(), dispose: vi.fn(), cols: 80, rows: 24, resize: vi.fn() }, fit: {} }) as unknown as TerminalInstance;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -209,5 +209,41 @@ describe("cursor preservation and live flag on attach", () => {
       expect.objectContaining({ since: savedCursor }),
     );
     expect(cloudTerminalsOf(WS).terminals[0]?.live).toBe(true);
+  });
+
+  it("retries failed agent terminal re-attach after runtime-restarted while wanted and connected", async () => {
+    let onGone: ((reason: "closed" | "runtime-restarted") => void) | undefined;
+    let attempts = 0;
+    const state = { connected: true };
+    const client = {
+      get connection() {
+        return state.connected ? { state: "connected" } : { state: "reconnecting" };
+      },
+      attachPty: vi.fn(async (_ptyId: string, handlers: { onGone?: (reason: "closed" | "runtime-restarted") => void }) => {
+        attempts++;
+        if (attempts === 2 || attempts === 3) {
+          throw new Error("temporarily unavailable");
+        }
+        onGone = handlers.onGone;
+        return { cursor: () => undefined, detach: vi.fn() };
+      }),
+    } as unknown as WorkspaceRpcClient;
+
+    await attachAgentTerminal(WS, client, "tab-1", xterm);
+    expect(attempts).toBe(1);
+    expect(cloudTerminalsOf(WS).agents?.[0]?.live).toBe(true);
+
+    // Runtime restarts: immediate re-attach fails twice, then succeeds on retry.
+    onGone?.("runtime-restarted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toBe(2);
+    expect(cloudTerminalsOf(WS).agents?.[0]?.live).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(attempts).toBe(4);
+    expect(cloudTerminalsOf(WS).agents?.[0]?.live).toBe(true);
+
+    // Detaching cancels any subsequent retry.
+    detachAgentTerminal(WS, "tab-1");
   });
 });

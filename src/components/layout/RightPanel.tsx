@@ -323,6 +323,8 @@ export const RightPanel = memo(function RightPanel({
   gitSource,
   fileSource,
   repositories,
+  repositoriesError,
+  onRetryRepositories,
   readOnlyReason,
   ports,
   portsCount = 0,
@@ -375,6 +377,10 @@ export const RightPanel = memo(function RightPanel({
   fileSource?: FileSource;
   /** A cloud workspace with several repositories: which one Branch and Changes show. */
   repositories?: { list: string[]; selected: string | null; onSelect: (repo: string | null) => void };
+  /** Error message when remote repository discovery failed (S13). */
+  repositoriesError?: string | null;
+  /** Retry remote repository discovery (S13). */
+  onRetryRepositories?: () => void;
   /** Shown above the panels when this attachment may read but not change the workspace. */
   readOnlyReason?: string | null;
   /** A cloud workspace's Ports tab (PRO-28), drawn only while it is the tab shown; absent for anyone who may not use previews. */
@@ -2482,6 +2488,23 @@ export const RightPanel = memo(function RightPanel({
               options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
               className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-2xs"
             />
+          </div>
+        )}
+        {!isGit && repositoriesError && (
+          <div
+            role="alert"
+            data-testid="panel-repositories-error"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-warning/10 px-3 py-1.5 text-xs text-foreground"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+              <span className="truncate">Couldn't read the repository</span>
+            </span>
+            {onRetryRepositories && (
+              <Button size="xs" variant="outline" onClick={onRetryRepositories} className="shrink-0">
+                Retry
+              </Button>
+            )}
           </div>
         )}
         {!isGit && gitNote && (

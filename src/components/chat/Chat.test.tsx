@@ -1048,6 +1048,114 @@ describe("an empty chat", () => {
       fireEvent.click(within(failure).getByRole("button", { name: "Retry" }));
       expect(onRetryLoad).toHaveBeenCalledOnce();
     });
+
+    it("shows Catching up… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
+      vi.useFakeTimers();
+      const onRetryLoad = vi.fn();
+      const { rerender } = render(
+        <Chat
+          sessionId="s"
+          transcript={buildTranscript([], false)}
+          stream={[]}
+          remote
+          live={false}
+          loading
+          loadError={null}
+          onRetryLoad={onRetryLoad}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+        />,
+      );
+      expect(screen.getByRole("status").textContent).toContain("Catching up…");
+      expect(screen.queryByText(/Loading the conversation…/)).toBeNull();
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+
+      act(() => { vi.advanceTimersByTime(8_100); });
+      const slowStatus = screen.getByTestId("chat-load-slow");
+      expect(slowStatus.textContent).toContain("Still catching up…");
+      expect(slowStatus.textContent).toContain("Reconnecting to the cloud workspace and loading history…");
+      fireEvent.click(within(slowStatus).getByRole("button", { name: "Retry" }));
+      expect(onRetryLoad).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={buildTranscript([], false)}
+          stream={[]}
+          remote
+          live={false}
+          loading={false}
+          loadError="Timed out loading conversation history"
+          onRetryLoad={onRetryLoad}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+        />,
+      );
+      const failure = screen.getByTestId("chat-load-error");
+      expect(within(failure).getByTestId("chat-load-error-detail").textContent).toBe("Timed out loading conversation history");
+      fireEvent.click(within(failure).getByRole("button", { name: "Retry" }));
+      expect(onRetryLoad).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("shows a non-blocking expired-decision note on pending ask cards and clears it when re-sent (S10)", () => {
+    const onAnswerPermission = vi.fn();
+    const transcript = {
+      ...buildTranscript([], false),
+      pendingAsks: [
+        {
+          kind: "permission" as const,
+          requestId: "req-plan",
+          toolUseId: "tu-plan",
+          seq: 1,
+          toolName: "ExitPlanMode",
+          input: { plan: "# Plan\n\n- Step 1" },
+          options: [
+            { id: "allow", label: "Allow", kind: "allow_once" as const },
+            { id: "deny", label: "Deny", kind: "deny" as const },
+          ],
+        },
+      ],
+    };
+    const { rerender } = render(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        stream={[]}
+        live={false}
+        answering={false}
+        expiredDecisionIds={new Set(["req-plan"])}
+        onAnswerPermission={onAnswerPermission}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+      { wrapper: TooltipProvider },
+    );
+    const note = screen.getByTestId("expired-decision-note");
+    expect(note.textContent).toContain("Your answer didn't reach the workspace");
+    const approve = screen.getByTestId("plan-approve") as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
+    expect(onAnswerPermission).toHaveBeenCalledWith("req-plan", "allow", undefined);
+
+    rerender(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        stream={[]}
+        live={false}
+        answering={false}
+        expiredDecisionIds={undefined}
+        onAnswerPermission={onAnswerPermission}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+    expect(screen.queryByTestId("expired-decision-note")).toBeNull();
   });
 });
 
