@@ -4353,6 +4353,29 @@ fn a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat()
     assert_eq!(rig.status(), TabStatus::Idle, "back to what it was");
 }
 
+/// Whoever ends a turn nobody answers asks here for its question. One from
+/// before the message was typed is none of a turn's: the Escape that ends a
+/// turn would answer it.
+fn a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message() {
+    let Some((rig, _dir, chosen)) = offer_rig() else { return };
+    rig.pane_draws();
+    rig.advance(Duration::from_secs(1));
+    rig.tick();
+    let asked = || rig.manager.question_in_turn(SESSION, TAB).and_then(|prompt| prompt.title);
+    assert_eq!(asked(), None, "no turn is open");
+
+    rig.rt.lock().unwrap().turn_open = true;
+    assert_eq!(asked().as_deref(), Some("We recommend compacting earlier"));
+    let awaits = |seq: Option<u64>| if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine { p.awaiting_delivery = seq };
+    awaits(Some(1));
+    assert_eq!(asked(), None, "its message is not in the agent's hands yet");
+    awaits(None);
+    // A request a hook told of is asked under its own name.
+    rig.rt.lock().unwrap().pending.insert("ask-1".into(), PendingAsk { tool_use_id: "tool-1".into(), tool_name: "Bash".into(), input: json!({}), suggestions: Vec::new() });
+    assert_eq!(asked(), None);
+    assert!(!chosen.exists(), "looking presses no key");
+}
+
 /// A CLI that keeps redrawing something around the dialog (a timer) never
 /// goes quiet: the same question read on two passes is shown all the same.
 fn a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing() {
@@ -5088,6 +5111,7 @@ fn session_watch_batch_12() {
     a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
     a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
     a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
+    a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message();
 }
 
 #[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]

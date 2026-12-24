@@ -63,9 +63,11 @@
 //!   so a profile that exports `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`
 //!   or `CURSOR_API_KEY` itself overrides the grant. Unset names are removed
 //!   after the profile (`env -u`), so those cannot shadow it.
-//! - Claude Code may ask once whether to use an `ANTHROPIC_API_KEY` it finds
-//!   in the environment, which would take the first prompt; and an
-//!   `apiKeyHelper` in settings outranks `CLAUDE_CODE_OAUTH_TOKEN`, so a
+//! - Claude Code asks before it uses an `ANTHROPIC_API_KEY` it finds in the
+//!   environment (2.1.285 and 2.1.358), which holds the first prompt. A
+//!   ticket's agent, with nobody there to answer, has that answered for a key
+//!   granted here (`harness::claude::trust::prepare_for_ticket`).
+//! - An `apiKeyHelper` in settings outranks `CLAUDE_CODE_OAUTH_TOKEN`, so a
 //!   helper configured on the VM wins over an OAuth grant.
 //!
 //! **A grant the provider refuses** (#667). An agent launched on a grant can
@@ -2306,6 +2308,14 @@ impl LaunchGrant {
         Self { env, route, ..Default::default() }
     }
 
+    /// The API key a cloud workspace's organization signs Claude Code in with,
+    /// where this launch runs on one. `None` on somebody's own computer: a
+    /// key there is theirs, and so is the CLI's question about it.
+    pub(crate) fn organization_key(&self) -> Option<&str> {
+        self.launched.as_ref()?;
+        self.env.iter().find(|(name, _)| name == CLAUDE_API_KEY_ENV).and_then(|(_, key)| key.as_deref())
+    }
+
     /// The same grant, on agent account `id` (#980).
     pub(crate) fn on_account(mut self, id: &str, after_profile: Vec<(String, String)>) -> Self {
         self.account = Some(id.to_string());
@@ -3619,6 +3629,10 @@ mod tests {
         );
         assert_eq!(store.agent_env(Provider::Cursor, t0), vec![(CURSOR_API_KEY_ENV.into(), Some("fake-cursor".into()))]);
         assert_eq!(store.agent_env(Provider::Codex, t0), vec![(CODEX_API_KEY_ENV.into(), Some("fake-openai".into()))]);
+        // The key the CLI is told to use without asking is the one granted here, and never one from a person's computer.
+        assert_eq!(store.launch_grant(Provider::Claude, Path::new("/work"), t0).organization_key(), Some("fake-anthropic"));
+        assert_eq!(store.launch_grant(Provider::Codex, Path::new("/work"), t0).organization_key(), None);
+        assert_eq!(LaunchGrant::local(store.agent_env(Provider::Claude, t0), None).organization_key(), None);
         assert!(store.codex_auth_file(t0).is_none());
         // ChatGPT tokens need the file, so without tmpfs there is nothing.
         server.grant("codex", "cred_x", 1, codex_chatgpt("fake-chatgpt"));

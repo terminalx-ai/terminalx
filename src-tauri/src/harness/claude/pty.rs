@@ -315,10 +315,19 @@ const BLOCKING_SCREENS: &[(&str, &str)] = &[
 /// output shows one. Only meaningful before the CLI has said it is ready:
 /// once a dialog is answered its text stays in the scrollback.
 pub fn blocking_screen(output: &[u8]) -> Option<&'static str> {
+    first_run_screen(output).map(|(_, message)| message)
+}
+
+/// What such a screen says itself, for whoever is not looking at it.
+pub fn blocking_words(output: &[u8]) -> Option<&'static str> {
+    first_run_screen(output).map(|(words, _)| words)
+}
+
+fn first_run_screen(output: &[u8]) -> Option<(&'static str, &'static str)> {
     let text = crate::harness::tui::screen_text(output);
-    BLOCKING_SCREENS.iter().find_map(|(needle, message)| {
-        let needle: String = needle.chars().filter(|c| !c.is_whitespace()).collect();
-        text.contains(&needle).then_some(*message)
+    BLOCKING_SCREENS.iter().copied().find(|(words, _)| {
+        let words: String = words.chars().filter(|c| !c.is_whitespace()).collect();
+        text.contains(&words)
     })
 }
 

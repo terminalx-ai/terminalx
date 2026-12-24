@@ -143,7 +143,7 @@ impl<'a> Job<'a> {
     /// The first prompt: the automation's instruction with the ticket quoted
     /// in it, as a computer's automation quotes one, what the ticket may not
     /// decide, and how the work is handed over.
-    pub fn prompt(&self, instruction: &str, project: &Path) -> String {
+    pub fn prompt(&self, agent: &str, instruction: &str, project: &Path) -> String {
         use crate::automations::precheck::taint;
         let issue = self.ticket.issue(project);
         // The automation may place the parts itself. Whatever it leaves out, the text is there.
@@ -158,7 +158,7 @@ impl<'a> Job<'a> {
         // The taint's note has an agent ask before it acts, which here would
         // ask nobody: the ticket's brief says what was approved already.
         use crate::issue_pipeline::prompts::{author_brief, for_ticket, ticket_brief};
-        format!("{quoted}\n\n{}\n\n{}", ticket_brief(), for_ticket(&author_brief()))
+        format!("{quoted}\n\n{}\n\n{}", ticket_brief(agent), for_ticket(&author_brief()))
     }
 }
 
@@ -490,13 +490,18 @@ impl Pipelines for EnginePipelines {
         });
         let fallen_back = fallen_back.map(|who| Asked { session_id: who.session_id.clone(), tab_id: who.tab_id.clone(), request_id: "mode".into(), why: CANNOT_WORK_ALONE.into(), at_once: true });
         let pending = self.manager.pending_permissions_now().into_iter().filter(|pending| pipeline.role_of(&pending.session_id, &pending.tab_id).is_some()).map(|pending| Asked {
-            why: format!("It asked something nobody was there to answer, so its turn was interrupted. The question: {}", question(&pending.tool_name, &pending.input)),
+            why: nobody_answered(&question(&pending.tool_name, &pending.input)),
             session_id: pending.session_id,
             tab_id: pending.tab_id,
             request_id: pending.request_id,
             at_once: false,
         });
-        fallen_back.chain(pending).collect()
+        // What the CLI asks in its terminal by itself, which no hook tells.
+        let on_screen = [Some(&pipeline.author), pipeline.reviewer.as_ref(), pipeline.resolver.as_ref()].into_iter().flatten().filter_map(|who| {
+            let prompt = self.manager.question_in_turn(&who.session_id, &who.tab_id)?;
+            Some(Asked { session_id: who.session_id.clone(), tab_id: who.tab_id.clone(), why: nobody_answered(&screen_question(&prompt)), request_id: prompt.id, at_once: false })
+        });
+        fallen_back.chain(pending).chain(on_screen).collect()
     }
 
     fn unanswered(&self, asked: &Asked) {
@@ -531,6 +536,16 @@ pub fn asks_about_everything(mode: &str) -> bool {
     matches!(mode, "manual" | "default" | "ask")
 }
 
+fn nobody_answered(question: &str) -> String {
+    format!("It asked something nobody was there to answer, so its turn was interrupted. The question: {question}")
+}
+
+/// What the agent's terminal asked. Its title says it, as the CLI draws it.
+fn screen_question(prompt: &crate::harness::tui::ScreenPrompt) -> String {
+    let said = [&prompt.title, &prompt.text].into_iter().flatten().map(|said| one_line(said)).find(|said| !said.is_empty());
+    said.unwrap_or_else(|| "one in its terminal that could not be read".into())
+}
+
 /// What an agent asked, in a line a person can answer.
 fn question(tool: &str, input: &Value) -> String {
     let field = |name: &str| input.get(name).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
@@ -542,6 +557,10 @@ fn question(tool: &str, input: &Value) -> String {
             None => format!("may it use {tool}?"),
         },
     };
+    one_line(&text)
+}
+
+fn one_line(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > MAX_QUESTION { format!("{}…", line.chars().take(MAX_QUESTION - 1).collect::<String>()) } else { line }
 }

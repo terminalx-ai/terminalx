@@ -216,6 +216,13 @@ pub fn takes_part(session_id: &str, tab_id: &str) -> bool {
     for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.role_of(session_id, tab_id).is_some())
 }
 
+/// Whether a tab is the author, the reviewer or the conflict resolver of a
+/// ticket this cloud workspace was made for: nobody sits in front of it. Not
+/// a tab a person opened beside them.
+pub fn works_on_a_ticket(session_id: &str, tab_id: &str) -> bool {
+    for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.ticket_run.is_some() && pipeline.role_of(session_id, tab_id).is_some())
+}
+
 /// Reviewers never own issue work, including after their pipeline stops.
 pub fn reviewer_sessions() -> Result<HashSet<String>> {
     Ok(crate::store::read_json::<PipelineFile>(&file_path()?)?.unwrap_or_default().reviewer_sessions().into_iter().collect())

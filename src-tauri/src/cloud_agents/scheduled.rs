@@ -1051,7 +1051,7 @@ impl Agent for ManagerAgent {
     fn start_ticket(&self, run: &Run, job: &Job<'_>, place: &Path) -> Result<StartedTicket, StartError> {
         let not_started = |error: anyhow::Error| StartError::NotStarted(error);
         let host = self.host.as_deref().ok_or_else(|| not_started(anyhow!("this runtime has no pipelines")))?;
-        let prompt = job.prompt(&run.prompt, place);
+        let prompt = job.prompt(&run.agent, &run.prompt, place);
         // The ticket's text went through this already. Nothing is sent on trust.
         if let Err(refusal) = super::slash::check(&prompt, &run.agent, Some(place)) {
             return Err(not_started(anyhow!("the prompt would do something by itself ({})", refusal.category())));
