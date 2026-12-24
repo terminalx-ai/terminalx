@@ -83,8 +83,8 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
   const phase = ticketPhase(ticket.phase);
   const question = stopTicketQuestion(ticket);
   const why = ticketWhy(ticket) ?? (ticket.over ? runEndText(run.category) : null);
-  // Opening the workspace of a sleeping VM starts it, and its meter.
-  const wakes = onOpen && (ticket.vmAsleep || ticket.phase === "asleep") ? "Opening it wakes the VM, machine time counts again." : null;
+  // A stopped workspace opens as it is, with a button to start it; the meter runs from there on.
+  const wakes = onOpen && (ticket.vmAsleep || ticket.phase === "asleep") ? "After opening, Start workspace wakes the VM; machine time counts again." : null;
   const used = [ticketUse(ticket, spend), wakes].filter(Boolean).join(" · ");
   const pullRequest = ticket.phase === "ready" ? ticket.pr?.url ?? null : null;
   const answers = !ticket.over && (ticket.phase === "needs-you" || (ticket.needs === "person" && ticket.phase !== "ready"));

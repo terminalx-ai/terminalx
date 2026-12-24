@@ -207,7 +207,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
-    expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true });
+    expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true }, { signal: expect.any(AbortSignal), onConnected: expect.any(Function), select: expect.any(Function) });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
     // No workspace command runs on this computer. The app's own plugin list is read app-wide (and read again after
     // a failed read), which is not a command for the draft.
@@ -243,6 +243,70 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
+  });
+
+  describe("while a stopped workspace resumes", () => {
+    /** The wait, held open: `options` is what the form gave it. */
+    const wait = () => {
+      const held = { reject: (_: Error) => undefined as void, options: {} as { signal: AbortSignal; onConnected: () => void; select: () => boolean } };
+      flow.planCloudStart.mockReturnValue({ kind: "wake", node });
+      flow.startInWorkspace.mockImplementation((_plan, _request, options) => new Promise((_, reject) => {
+        Object.assign(held, { reject, options });
+        options.signal.addEventListener("abort", () => reject(new Error("cloud_wait_stopped")));
+      }));
+      return held;
+    };
+    const resumed = (ago: number) => ({ orgs: { "org-a": { workspaces: [{ workspace: { ...node.item.workspace, state: "suspended" },
+      latestOperation: { id: "op", workspaceId: node.item.workspace.id, type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: Date.now() - ago } }] } } });
+    const start = async (ago: number) => {
+      catalog.value = resumed(ago) as never;
+      render(form());
+      type("Fix the login redirect");
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+      return screen.findByTestId("cloud-start-status");
+    };
+
+    it("says how long it has been and what it waits for", async () => {
+      wait();
+      const line = await start(12_000);
+      expect(line.textContent).toMatch(/^Resuming .+…1[23]sThe machine is on\. Waiting for TerminalX on it to connect\.$/);
+      expect(within(line).queryByRole("button", { name: "Stop waiting" })).toBeNull();
+    });
+
+    it("says a long wait is long, and stops waiting with the message kept and no error", async () => {
+      const held = wait();
+      const line = await start(252_000);
+      expect(line.textContent).toContain("4m 1");
+      expect(line.textContent).toContain("This is taking longer than usual.");
+      fireEvent.click(within(line).getByRole("button", { name: "Stop waiting" }));
+      expect(held.options.signal.aborted).toBe(true);
+      await waitFor(() => expect(screen.queryByTestId("cloud-start-status")).toBeNull());
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Fix the login redirect");
+    });
+
+    it("moves on to the session once the workspace is connected", async () => {
+      const held = wait();
+      await start(12_000);
+      act(() => held.options.onConnected());
+      expect(screen.getByTestId("cloud-start-status").textContent?.trim()).toBe("Starting the session…");
+    });
+
+    it("opens the session only while the form is still there: whoever left is not pulled back", async () => {
+      const held = wait();
+      await start(12_000);
+      expect(held.options.select()).toBe(true);
+      cleanup();
+      expect(held.options.select()).toBe(false);
+    });
+
+    it("says it is still starting, with the message kept, when it waited as long as it does", async () => {
+      const held = wait();
+      await start(252_000);
+      await act(async () => held.reject(new Error("cloud_workspace_still_starting")));
+      expect((await screen.findByRole("alert")).textContent).toContain("is still starting. Your message is kept here: send it again when the workspace is ready.");
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Fix the login redirect");
+    });
   });
 
   /** The catalog with the workspace Create just made, at this point of its start. */

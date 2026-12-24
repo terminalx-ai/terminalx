@@ -107,7 +107,9 @@ export const DialogContent = React.forwardRef<
           : "fixed inset-0 z-(--z-dialog) m-auto h-fit w-[calc(100%-2rem)] rounded-dialog bg-popover p-5 text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out",
         // Should the header and footer alone be taller than the window, the dialog still scrolls as a whole.
         placement === "right" ? "max-h-dvh overflow-y-auto scrollbar-thin" : "max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin",
-        layout === "pinned" && "flex flex-col",
+        // Parts that take the free height (`flex-1`) start from their content, not from 0%: Safari takes that for
+        // zero in a box as tall as its content (seen in 26.5.2, not in 26.6), and only a strip of the dialog was left.
+        layout === "pinned" && "flex flex-col *:basis-auto",
         width,
         className,
       )}

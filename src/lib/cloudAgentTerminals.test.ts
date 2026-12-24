@@ -470,7 +470,9 @@ describe("the terminal view capability of a session backend", () => {
     const stopped = { state: { state: "suspended" } as const, workspaceState: "suspended" };
     const unknown = cloudSessionBackend(context(stopped));
     expect(terminalViewOf(unknown, claude).available).toBe(true);
-    expect(unknown.agentTerminal).toMatchObject({ client: null, asleep: true });
+    expect(unknown.agentTerminal).toMatchObject({ client: null, asleep: true, comingUp: false });
+    expect(cloudSessionBackend(context({ ...stopped, comingUp: false })).agentTerminal).toMatchObject({ asleep: true, comingUp: false });
+    expect(cloudSessionBackend(context({ ...stopped, comingUp: true })).agentTerminal).toMatchObject({ asleep: true, comingUp: true });
     expect(terminalViewOf(cloudSessionBackend(context({ ...stopped, agentPty: true })), claude).available).toBe(true);
     expect(terminalViewOf(cloudSessionBackend(context({ ...stopped, agentPty: false })), claude)).toEqual({ available: false, reason: TERMINAL_VIEW_OLD_RUNTIME });
   });

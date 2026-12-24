@@ -141,6 +141,7 @@ pub(crate) fn try_write_pipe_nowait_cancellable(
     is_cancelled: impl Fn() -> bool,
 ) -> std::io::Result<usize> {
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
     use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
     let handle = stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
     if bytes.is_empty() {
@@ -149,7 +150,12 @@ pub(crate) fn try_write_pipe_nowait_cancellable(
     let mode = PIPE_NOWAIT;
     // SAFETY: a live pipe handle the caller owns; only the wait mode is changed.
     if unsafe { SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) } == 0 {
-        return Err(std::io::Error::last_os_error());
+        let error = std::io::Error::last_os_error();
+        // A pipe in wait mode cannot change while the child has input it has not read: not now, rather than never.
+        if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "child input pipe has unread input"));
+        }
+        return Err(error);
     }
     let mut size = bytes.len().min(STDIN_CHUNK);
     loop {

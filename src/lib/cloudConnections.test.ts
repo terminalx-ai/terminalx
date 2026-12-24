@@ -197,6 +197,87 @@ describe("connected listeners", () => {
   });
 });
 
+describe("waiting for a workspace that is slow to start", () => {
+  const MINUTE = 60_000;
+  const listed = (starting: boolean, running = false) => manager.noteCloudWorkspaceListed(target("w1"), { running, starting, reachable: true, at: Date.now() });
+  /** The wait's outcome so far: "waiting" until it settles. */
+  const follow = (wait: Promise<unknown>) => {
+    const seen = { outcome: "waiting" };
+    wait.then(() => { seen.outcome = "connected"; }, (error: Error) => { seen.outcome = error.message; });
+    return seen;
+  };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("goes on past its limit while the list says the machine is starting", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    listed(true);
+    const seen = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+    await vi.advanceTimersByTimeAsync(7 * MINUTE);
+    expect(seen.outcome).toBe("waiting");
+    opened.get("w1")!.emit(connected);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen.outcome).toBe("connected");
+  });
+
+  it("gives a machine that has just finished starting a minute to connect, then says it can't be reached", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    listed(true);
+    const seen = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+    // Whenever in the wait it finishes: before the limit is up, or just short of a minute after a look at the list.
+    await vi.advanceTimersByTimeAsync(5 * MINUTE + 50_000);
+    listed(false, true);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(seen.outcome).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(seen.outcome).toBe("cloud_workspace_unreachable");
+  });
+
+  it("gives that minute to one that finished just before the limit, too", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    listed(true);
+    const seen = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 10_000);
+    listed(false, true);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(seen.outcome).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(seen.outcome).toBe("cloud_workspace_unreachable");
+  });
+
+  it("stops at fifteen minutes and says the machine is still starting", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    listed(true);
+    const seen = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+    await vi.advanceTimersByTimeAsync(15 * MINUTE - 1000);
+    expect(seen.outcome).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(seen.outcome).toBe("cloud_workspace_still_starting");
+  });
+
+  it("keeps its limit when nothing says the machine is starting, or the caller did not ask to go on", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    const plain = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(plain.outcome).toBe("cloud_workspace_unreachable");
+    listed(true);
+    const short = follow(manager.waitCloudConnected(lease, 15_000));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(short.outcome).toBe("cloud_workspace_unreachable");
+  });
+
+  it("ends when the person stops waiting", async () => {
+    const lease = await manager.retainCloudConnection(target("w1"));
+    listed(true);
+    const stop = new AbortController();
+    const seen = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true, signal: stop.signal }));
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen.outcome).toBe("cloud_wait_stopped");
+    await expect(manager.waitCloudConnected(lease, MINUTE, { signal: stop.signal })).rejects.toThrow("cloud_wait_stopped");
+  });
+});
+
 describe("every organization live (CS-18)", () => {
   it("holds sessions from two organizations open at the same time", async () => {
     const a = await manager.retainCloudConnection({ orgId: "org-a", workspaceId: "wa" });

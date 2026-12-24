@@ -41,7 +41,8 @@ import {
   type AutomationForm,
   type BeforeTickets,
 } from "@/lib/cloudSchedules";
-import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, providerHold, providerUnknown, ticketAgentLimits, ticketCleanupLines, ticketLimitsShown } from "@/lib/cloudTicketRuns";
+import { useTicketRefresh } from "@/lib/ticketRefresh";
+import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, knowsChangedTests, providerHold, providerUnknown, ticketAgentLimits, ticketCleanupLines, ticketLimitsShown } from "@/lib/cloudTicketRuns";
 import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
@@ -52,7 +53,7 @@ import { CloudAutomationTriggerPicker } from "./CloudAutomationTriggerPicker";
 import { TicketTriggerEditor } from "./TicketTriggerEditor";
 import { TicketAutopilotSettings, TicketLimitFields, TicketReach } from "./TicketRunSettings";
 import { TicketAutomationSummary, TicketRunRow, WebLink } from "./TicketRuns";
-import { COMPUTE_ONLY, deleteTicketsWarning, outsideMerge, pausedTicketsNotice, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst, withheldText } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, deleteTicketsWarning, outsideMerge, pausedTicketsNotice, ticketActive, ticketCounts, ticketRun, ticketSpend, ticketsMayChange, waitingFirst, withheldText } from "@terminalx/portable/ticketRuns";
 import { retireAutomationTargetScope, useAutomationFence, useAutomationScope } from "./CloudAutomationScope";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -148,7 +149,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
   const [busy, setBusy] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [creating, setCreating] = useState(false);
-  const reload = useCallback(async () => {
+  const load = useCallback(async (quiet: boolean) => {
     const current = capture();
     const request = ++listRequest.current;
     try {
@@ -157,11 +158,16 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
       setSchedules(result.schedules);
       setLoadError(null);
     } catch (e) {
-      if (!current() || request !== listRequest.current) return;
+      // Nobody asked for a quiet look: what was read last stays, and the next one tries again.
+      if (quiet || !current() || request !== listRequest.current) return;
       setLoadError(scheduleFailureMessage(e));
     }
   }, [orgId, workspaceId, capture]);
+  const reload = useCallback(() => load(false), [load]);
+  const lookAgain = useCallback(() => load(true), [load]);
   useEffect(() => { void reload(); }, [reload]);
+  // Not while a change is on its way: its own answer reads the list again.
+  useTicketRefresh(busy === null && (schedules?.some(ticketsMayChange) ?? false), lookAgain);
 
   /** One change at a time; the list is read again after it, whatever became of it. */
   const act = async (key: string, work: () => Promise<string | null>) => {
@@ -368,6 +374,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                     onDelete={() => void remove(schedule)}
                     onCancel={() => setConfirming(null)}
                     onChanged={() => void reload()}
+                    onLeave={requestClose}
                   />
                 ))}
               </ul>
@@ -397,6 +404,7 @@ function ScheduleRow({
   onDelete,
   onCancel,
   onChanged,
+  onLeave,
 }: {
   orgId: string;
   schedule: CloudAutomationDto;
@@ -413,6 +421,8 @@ function ScheduleRow({
   onCancel: () => void;
   /** A run was stopped or started: the counts beside it are old. */
   onChanged: () => void;
+  /** A run's workspace was opened, which happens behind this dialog. */
+  onLeave: () => void;
 }) {
   const [showRuns, setShowRuns] = useState(false);
   const paused = pausedText(schedule);
@@ -525,7 +535,7 @@ function ScheduleRow({
       {webhook && showWebhook && latestWebhook && (
         <WebhookDetails trigger={latestWebhook} orgId={orgId} scheduleId={schedule.id} disabled={busy} onRotated={setRotatedTrigger} />
       )}
-      {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} />}
+      {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} onLeave={onLeave} />}
 
       {confirming === "resume" && !blocked && (
         <p className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="cloud-schedule-resume-confirm">
@@ -576,10 +586,7 @@ function allocatedRunWorkspaceId(schedule: CloudAutomationDto, run: CloudSchedul
   return run.workspaceId || null;
 }
 
-/** How often the tickets on screen are read again: their phases change without anybody here doing anything. Exported for its test. */
-export const TICKETS_REFRESH_MS = 30_000;
-
-function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: { schedule: CloudAutomationDto; orgId: string; webhookAvailable: boolean; onChanged: () => void }) {
+function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onLeave }: { schedule: CloudAutomationDto; orgId: string; webhookAvailable: boolean; onChanged: () => void; onLeave: () => void }) {
   const capture = useAutomationFence();
   const [acting, setActing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -612,20 +619,20 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
   }, [schedule.id, orgId, capture]);
 
   const live = detail?.runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); }) ?? false;
+  // Two looks may cross, a slow one and the next: only the newest counts, so nobody sees a ticket go back a step.
+  const looks = useRef(0);
   const readAgain = useCallback(async () => {
     const current = capture();
+    const look = ++looks.current;
     try {
       const answer = await api.cloudAutomation(schedule.id, orgId);
-      if (current()) setDetail(answer);
+      if (current() && look === looks.current) setDetail(answer);
     } catch {
       /* what was read last stays; the next look tries again */
     }
   }, [schedule.id, orgId, capture]);
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => { if (!document.hidden) void readAgain(); }, TICKETS_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [live, readAgain]);
+  // Also before the first ticket: "No ticket has started yet" must not stand there while one is at work.
+  useTicketRefresh(live || ticketsMayChange(schedule), readAgain);
 
   /** Stop or start one ticket, then read the rows again: the answer is about one run, and a free place starts another. */
   const act = async (work: () => Promise<CloudScheduleRun>) => {
@@ -684,7 +691,10 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
           : webhookAvailable && run.trigger === "manual" ? "Manual" : run.trigger;
         const ticket = ticketRun(run);
         const open = workspaceId
-          ? () => openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId)
+          ? () => {
+            openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId);
+            onLeave();
+          }
           : null;
         const place = (
           <>
@@ -1175,7 +1185,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
         <>
           <TicketTriggerEditor value={form.githubTrigger} repositories={repositories} error={shown.githubTrigger ?? null} onChange={(value) => update("githubTrigger", value)} />
           <TicketReach isProtected={sameRepository ? initialDraft?.schedule.defaultBranchProtected : undefined} withheld={withheldText(initialDraft?.schedule.withheld)} />
-          <TicketAutopilotSettings value={form.autopilot} errors={errors} onChange={(value) => update("autopilot", value)} />
+          <TicketAutopilotSettings value={form.autopilot} changedTestsKnown={knowsChangedTests(initialDraft?.configuration.autopilot)} errors={errors} onChange={(value) => update("autopilot", value)} />
           <TicketLimitFields
             value={form.ticketLimits}
             spendCap={form.ticketSpendCap}

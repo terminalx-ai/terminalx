@@ -47,7 +47,8 @@ vi.mock("@/lib/cloudCatalog", async (original) => ({ ...(await original<typeof i
 import { rememberCloudProviders } from "@/lib/cloudProviders";
 import type { CloudProviderSummary } from "@/lib/api";
 import { describedAs } from "@/test/cloudProviderDescriptors";
-import { CloudSchedulesDialog, ESTIMATE_DELAY_MS, OrganizationAutomationEditor, TICKETS_REFRESH_MS } from "./CloudSchedulesDialog";
+import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
+import { CloudSchedulesDialog, ESTIMATE_DELAY_MS, OrganizationAutomationEditor } from "./CloudSchedulesDialog";
 
 const OLD_SERVER = ["cloud.automations.organization.v1", "cloud.automations.fresh-workspace.v1", "cloud.automations.github-trigger.v1"];
 const NEW_SERVER = [...OLD_SERVER, "cloud.automations.tickets.v1"];
@@ -72,9 +73,9 @@ const run = (id: string, fields: Partial<CloudScheduleRun> = {}): CloudScheduleR
 
 let listed: CloudAutomationDto;
 let runs: CloudScheduleRun[];
-const openDialog = () => render(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
-const showTickets = async () => {
-  openDialog();
+const openDialog = (onClose: () => void = () => undefined) => render(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={onClose} />);
+const showTickets = async (onClose?: () => void) => {
+  openDialog(onClose);
   fireEvent.click(await screen.findByRole("button", { name: "Show tickets" }));
   return screen.findByRole("list", { name: "Tickets" });
 };
@@ -175,6 +176,23 @@ describe("an automation that tickets start", () => {
 });
 
 describe("the tickets", () => {
+  it("makes way for the workspace it opens, but not for the price of a form half filled in", async () => {
+    runs = [run("asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" })];
+    const onClose = vi.fn();
+    await showTickets(onClose);
+    fireEvent.click(screen.getByRole("button", { name: /Open and answer/ }));
+    // It opens behind this dialog: left open, nothing seems to have happened.
+    expect(mocks.openRun).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+
+    onClose.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Half filled in" } });
+    fireEvent.click(screen.getByRole("button", { name: /Open and answer/ }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId("cloud-schedules-discard-confirm")).getByRole("button", { name: "Discard & close" })).toBeTruthy();
+  });
+
   it("shows each with its phase, why it waits, its pull request, awake time and cost; what needs a person first, what is over last", async () => {
     runs = [
       run("over", { state: "completed", phase: "merged", issue: { number: 7, title: "Old one", url: "https://github.com/acme/app/issues/7" } }),
@@ -190,8 +208,8 @@ describe("the tickets", () => {
     expect(asks.textContent).toContain("Needs youVM asleep#12 Fix the build");
     expect(asks.textContent).toContain("Which port should it use?");
     expect(asks.textContent).toContain("Awake 45 min · €0.09");
-    // The next step for each phase, and that a look costs machine time where the VM sleeps.
-    expect(asks.textContent).toContain("Opening it wakes the VM, machine time counts again.");
+    // The next step for each phase. A sleeping VM is not woken by a look: the workspace opens stopped.
+    expect(asks.textContent).toContain("After opening, Start workspace wakes the VM; machine time counts again.");
     expect(list.textContent).not.toContain("Workspace ID");
     fireEvent.click(within(asks).getByRole("button", { name: /Open and answer/ }));
     expect(mocks.openRun).toHaveBeenCalledOnce();
@@ -322,15 +340,51 @@ describe("the tickets", () => {
     expect(document.body.textContent).not.toContain("scheduled tasks as allowed");
   });
 
-  it("reads the tickets again while some are at work, and rests once all are over", async () => {
+  it("shows the first ticket to whoever has looked since before it came, and what the automation counts", async () => {
+    runs = [];
+    listed = ticketAutomation({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } });
+    openDialog();
+    const row = await screen.findByTestId(`cloud-schedule-${ID}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Show tickets" }));
+    expect(await screen.findByText("No ticket has started yet.")).toBeTruthy();
+    expect(row.textContent).toContain("No tickets at work");
+    runs = [run("r1")];
+    listed = ticketAutomation({ tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(await screen.findByTestId("automation-run-r1")).toBeTruthy();
+    expect(screen.getByTestId(`cloud-schedule-${ID}`).textContent).toContain("1 working");
+    // A look that fails says nothing and takes nothing away.
+    mocks.list.mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
+    mocks.detail.mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(screen.getByTestId("automation-run-r1")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("could not be reached");
+  });
+
+  it("does not let a slow look put an older state back", async () => {
     await showTickets();
-    expect(mocks.detail).toHaveBeenCalledTimes(1);
+    let late: (answer: unknown) => void = () => {};
+    mocks.detail.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    const old = { schedule: listed, runs };
     runs = [run("r1", { state: "completed", phase: "merged" })];
     await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
     expect(await screen.findByText("Merged")).toBeTruthy();
-    const reads = mocks.detail.mock.calls.length;
+    await act(async () => { late(old); });
+    expect(screen.getByText("Merged")).toBeTruthy();
+  });
+
+  it("reads the tickets again while some are at work, and rests once it is paused and all are over", async () => {
+    listed = ticketAutomation({ state: "paused", pausedReason: "by-user", tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } });
+    await showTickets();
+    expect(mocks.detail).toHaveBeenCalledTimes(1);
+    runs = [run("r1", { state: "completed", phase: "merged" })];
+    listed = ticketAutomation({ state: "paused", pausedReason: "by-user", tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(await screen.findByText("Merged")).toBeTruthy();
+    const reads = [mocks.detail.mock.calls.length, mocks.list.mock.calls.length];
     await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS * 3); });
-    expect(mocks.detail).toHaveBeenCalledTimes(reads);
+    expect([mocks.detail.mock.calls.length, mocks.list.mock.calls.length]).toEqual(reads);
   });
 });
 
@@ -578,10 +632,55 @@ describe("setting one up", () => {
     expect(screen.getByTestId("branch-protection-note").textContent).toContain("could not read");
   });
 
+  it("lets changed tests through only beside merging without a person, and only after asking", async () => {
+    const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], mergeChangedTests: false };
+    const name = "Also merge when existing tests were changed";
+    edit(configuration({ autopilot }));
+    const rules = await screen.findByTestId("ticket-verified-rules");
+    expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("false");
+    expect(rules.textContent).toContain("Off: such a ticket waits for you. On: an agent could change a test until it passes. Turning it on applies to tickets that start from now on, turning it off at once.");
+    // Asked and refused: it stays off.
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).toContain("An agent could change a test until it passes");
+    expect(screen.getByText("It merges once verified. A ticket that changes an existing test is merged too.")).toBeTruthy();
+    // Hidden while a person merges; choosing it again names it in the question.
+    fireEvent.click(screen.getByRole("radio", { name: "I merge" }));
+    expect(screen.queryByRole("switch", { name })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Merge when verified" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(3));
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).toContain("You also let it merge tickets that change existing tests");
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]![2].autopilot).toEqual({ ...autopilot, mergeChangedTests: true });
+  });
+
+  it("does not show the switch for changed tests where the server does not have it, and sends nothing about it", async () => {
+    const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] };
+    edit(configuration({ autopilot }));
+    await screen.findByTestId("ticket-verified-rules");
+    expect(screen.queryByRole("switch", { name: /existing tests were changed/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]![2].autopilot).toEqual(autopilot);
+  });
+
   it("copies an automation with a person merging, whatever the original does", async () => {
-    edit(configuration({ autopilot: { merge: "verified", mergeMethod: "squash", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] } }), "duplicate");
+    edit(configuration({ autopilot: { merge: "verified", mergeMethod: "squash", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], mergeChangedTests: true } }), "duplicate");
     expect(await screen.findByRole("radio", { name: "I merge", checked: true })).toBeTruthy();
     expect(screen.getByTestId("ticket-more-options").textContent).toContain("Squash");
+    // Nor does the copy take over that changed tests go through.
+    fireEvent.click(screen.getByRole("radio", { name: "Merge when verified" }));
+    await screen.findByTestId("ticket-verified-rules");
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).not.toContain("You also let it merge tickets that change existing tests");
+    expect(screen.getByRole("switch", { name: "Also merge when existing tests were changed" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("holds an edit with the reason while the server has ticket runs turned off", async () => {

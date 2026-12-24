@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   awakeText,
   canStartTicketNow,
+  changedTestsText,
   canStopTicket,
   deleteTicketsWarning,
   mergesWhenVerified,
@@ -23,6 +24,7 @@ import {
   ticketSpendText,
   ticketUse,
   ticketWhy,
+  ticketsMayChange,
   waitingFirst,
   withheldText,
 } from "./ticketRuns";
@@ -66,6 +68,12 @@ describe("a run that a ticket started", () => {
 });
 
 describe("why a run waits", () => {
+  it("says it as well when the server has given no reason yet, and keeps to the server's own words when it has some", () => {
+    expect(ticketWhy(run({ phase: "queued" }))).toBe("Not looked at yet, or GitHub has not answered. The server looks once a minute.");
+    expect(ticketWhy(run({ phase: "queued", note: "Its workspace is being made." }))).toBe("Its workspace is being made.");
+    expect(ticketWhy(run({ phase: "starting" }))).toBeNull();
+  });
+
   it("says it for every reason of the contract", () => {
     const why = (waitReason: string) => ticketWhy(run({ phase: "queued", waitReason }));
     expect(why("parallel")).toContain("free place");
@@ -169,9 +177,19 @@ describe("something nobody decided", () => {
   });
 });
 
+it("knows whose tickets can change by themselves: an active one's, and a paused one's that are at work", () => {
+  const github = (event: string) => ({ githubTrigger: { event } });
+  expect(ticketsMayChange({ ...github("issueReady"), state: "active" })).toBe(true);
+  expect(ticketsMayChange({ ...github("issueReady"), state: "paused", tickets: { working: 0, asleep: 1, needsYou: 0, queued: 0 } })).toBe(true);
+  expect(ticketsMayChange({ ...github("issueReady"), state: "paused", tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })).toBe(false);
+  for (const other of [{ ...github("push"), state: "active" }, { githubTrigger: null, state: "active" }, { state: "active" }]) expect(ticketsMayChange(other)).toBe(false);
+});
+
 it("knows an automation that merges without a person, and takes nothing else for one", () => {
   expect(mergesWhenVerified({ merge: "verified" })).toBe(true);
   for (const other of [{ merge: "person" }, { merge: "queue" }, {}, null, undefined, "verified"]) expect(mergesWhenVerified(other)).toBe(false);
+  expect(changedTestsText({ mergeChangedTests: true })).toBe("A ticket that changes an existing test is merged too.");
+  for (const other of [{ mergeChangedTests: false }, { mergeChangedTests: "true" }, {}, null, undefined]) expect(changedTestsText(other)).toContain("waits for you");
 });
 
 describe("what a ticket's VM does not get", () => {

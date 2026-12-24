@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 
@@ -251,6 +252,31 @@ describe("Organization automations list", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Actions for Ready tickets" }), { key: "ArrowDown" });
     expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Run now" })).toBeNull();
+  });
+
+  it("counts a ticket that comes while the list is on screen, and reads nothing again for other automations", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const ofTickets = (working: number) => ({ schedules: [{ ...cloudRow, name: "Ready tickets", webhookTrigger: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] }, tickets: { working, asleep: 0, needsYou: 0, queued: 0 } }] });
+      cloudAutomations.mockResolvedValue(ofTickets(0));
+      const list = render(<OrganizationAutomationsList {...props} />);
+      expect((await screen.findByText("Ready tickets")).closest("tr")!.textContent).toContain("No tickets at work");
+      cloudAutomations.mockResolvedValue(ofTickets(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      // A look that fails leaves what was read.
+      cloudAutomations.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      list.unmount();
+
+      cloudAutomations.mockClear();
+      cloudAutomations.mockResolvedValue({ schedules: [cloudRow] });
+      render(<OrganizationAutomationsList {...props} />);
+      await screen.findByText("Cloud check");
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS * 3); });
+      expect(cloudAutomations).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it("shows a ticket automation's last run where the server says nothing about its tickets", async () => {

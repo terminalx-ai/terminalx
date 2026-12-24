@@ -578,7 +578,7 @@ export function automationFormFromConfiguration(input: CloudAutomationCreateInpu
     githubTrigger: githubTrigger ?? defaults.githubTrigger,
     savedEvent: duplicate ? null : githubTrigger?.event ?? null,
     // A copy merges nothing by itself until somebody says so for it too.
-    autopilot: duplicate && input.autopilot ? { ...input.autopilot, merge: "person" } : input.autopilot ?? (githubTrigger?.event === TICKET_EVENT && !duplicate ? null : defaults.autopilot),
+    autopilot: duplicate && input.autopilot ? { ...input.autopilot, merge: "person", ...(input.autopilot.mergeChangedTests ? { mergeChangedTests: false } : {}) } : input.autopilot ?? (githubTrigger?.event === TICKET_EVENT && !duplicate ? null : defaults.autopilot),
     ticketLimits: input.ticketLimits ?? (githubTrigger?.event === TICKET_EVENT && !duplicate ? null : defaults.ticketLimits),
     ticketSpendCap: capText(input.ticketLimits?.maxDailySpendMicros),
     archiveUnsaid: !duplicate && githubTrigger?.event === TICKET_EVENT && input.archiveAfterDays === undefined,

@@ -1425,38 +1425,22 @@ fn write_guarded_nonblocking(
     (Ok(()), false)
 }
 
-#[cfg(windows)]
-struct PipeWaitGuard {
-    handle: windows_sys::Win32::Foundation::HANDLE,
-}
-
-#[cfg(windows)]
-impl Drop for PipeWaitGuard {
-    fn drop(&mut self) {
-        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_WAIT};
-        let mode = PIPE_WAIT;
-        // SAFETY: restores blocking wait mode on the live stdin pipe owned by the writer thread.
-        unsafe {
-            let _ = SetNamedPipeHandleState(self.handle, &mode, std::ptr::null(), std::ptr::null());
-        }
-    }
-}
-
 /// Windows counterpart to [`write_guarded_nonblocking`]: uses `PIPE_NOWAIT`
 /// via [`crate::harness::host::try_write_pipe_nowait`] with per-attempt
 /// Portfolio Manager verification, bounded deadline/cancellation checks, and
 /// safe partial-frame retirement (`non_fatal_refusal = offset == 0`).
+///
+/// The pipe stays in no-wait mode. Windows refuses to change a pipe's mode
+/// while the child has input it has not read (`ERROR_PIPE_BUSY`), so putting
+/// it back after each frame failed the next one sent to a child that was still
+/// starting. Every write to this pipe is therefore a no-wait one:
+/// [`write_plain_nonblocking_windows`] is the one without these checks.
 #[cfg(windows)]
 fn write_guarded_nonblocking_windows(
     stdin: &std::process::ChildStdin,
     bytes: &[u8],
     opts: &GuardedWriteOpts<'_>,
 ) -> (std::io::Result<()>, bool) {
-    use std::os::windows::io::AsRawHandle;
-
-    let _restore = PipeWaitGuard {
-        handle: stdin.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
-    };
     let deadline = Instant::now() + opts.timeout;
     let mut offset = 0usize;
     let is_cancelled = || {
@@ -1569,6 +1553,40 @@ fn write_guarded_nonblocking_windows(
             {
                 return (Err(err), offset == 0);
             }
+            Err(err) => return (Err(err), false),
+        }
+    }
+    (Ok(()), false)
+}
+
+/// Write a frame that needs no delivery check, waiting for the child to make
+/// room for it. It takes no delivery fence: its callers may hold one. A frame
+/// whose caller gave up is dropped only while none of it is written, so what
+/// the child reads is never cut in the middle.
+#[cfg(windows)]
+fn write_plain_nonblocking_windows(
+    stdin: &std::process::ChildStdin,
+    bytes: &[u8],
+    cancelled: &AtomicBool,
+    retired: &AtomicBool,
+) -> (std::io::Result<()>, bool) {
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        if retired.load(Ordering::Acquire) || (offset == 0 && cancelled.load(Ordering::Acquire)) {
+            return (
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Provider stdin write cancelled or retired before completion",
+                )),
+                offset == 0,
+            );
+        }
+        match crate::harness::host::try_write_pipe_nowait(stdin, &bytes[offset..]) {
+            Ok(n) => offset += n,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => return (Err(err), false),
         }
     }
@@ -2761,7 +2779,7 @@ impl StdioChild {
     fn start_non_unix<F, E>(
         pid: u32,
         child: Child,
-        mut raw_stdin: std::process::ChildStdin,
+        #[cfg_attr(windows, allow(unused_mut))] mut raw_stdin: std::process::ChildStdin,
         raw_stdout: std::process::ChildStdout,
         raw_stderr: std::process::ChildStderr,
         sandbox_guard: Option<crate::os_sandbox::SandboxGuard>,
@@ -2781,16 +2799,17 @@ impl StdioChild {
             .name(format!("tx-structured-stdin-{pid}"))
             .spawn(move || {
                 while let Ok(req) = write_rx.recv() {
-                    let mut non_fatal_refusal = false;
-                    let res = if req.cancelled.load(Ordering::Acquire)
+                    let (res, non_fatal_refusal) = if req.cancelled.load(Ordering::Acquire)
                         || req.driver_cancelled.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
                         || retired_for_writer.load(Ordering::Acquire)
                     {
-                        non_fatal_refusal = true;
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Provider stdin write cancelled or retired before delivery",
-                        ))
+                        (
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "Provider stdin write cancelled or retired before delivery",
+                            )),
+                            true,
+                        )
                     } else {
                         if req.portfolio_manager_target.is_some()
                             || req.driver_cancelled.is_some()
@@ -2814,25 +2833,36 @@ impl StdioChild {
                                     retired: &retired_for_writer,
                                     timeout: STDIN_WRITE_TIMEOUT,
                                 };
-                                let (res, non_fatal) =
-                                    write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts);
-                                non_fatal_refusal = non_fatal;
-                                res
+                                write_guarded_nonblocking_windows(&raw_stdin, &req.bytes, &opts)
                             }
                             #[cfg(not(windows))]
                             {
                                 if pm_target.is_some() || lent_grant.is_some() {
-                                    non_fatal_refusal = true;
-                                    Err(std::io::Error::new(
-                                        std::io::ErrorKind::Unsupported,
-                                        "Nonblocking guarded stdin is not available on this platform",
-                                    ))
+                                    (
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::Unsupported,
+                                            "Nonblocking guarded stdin is not available on this platform",
+                                        )),
+                                        true,
+                                    )
                                 } else {
-                                    raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                                    (raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()), false)
                                 }
                             }
                         } else {
-                            raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush())
+                            #[cfg(windows)]
+                            {
+                                write_plain_nonblocking_windows(
+                                    &raw_stdin,
+                                    &req.bytes,
+                                    &req.cancelled,
+                                    &retired_for_writer,
+                                )
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                (raw_stdin.write_all(&req.bytes).and_then(|_| raw_stdin.flush()), false)
+                            }
                         }
                     };
                     let failed = res.is_err() && !non_fatal_refusal;
@@ -3219,6 +3249,51 @@ mod retire_tests {
         })
         .expect("spawn the test child");
         (child, rx)
+    }
+
+    /// A child that reads nothing for a while, as an agent does while it loads
+    /// a long conversation, then says the length and start of each line it gets.
+    #[cfg(windows)]
+    fn slow_reader(wait_ms: u32, lines: usize) -> (StdioChild, mpsc::Receiver<String>) {
+        let mut command = Command::new(crate::binpath::system_tool("powershell").unwrap_or_else(|| "powershell.exe".into()));
+        command.args(["-NoProfile", "-Command"]).arg(format!(
+            "Start-Sleep -Milliseconds {wait_ms}; for ($i = 0; $i -lt {lines}; $i++) {{ $l = [Console]::In.ReadLine(); \"$($l.Length) $($l.Substring(0, [Math]::Min(12, $l.Length)))\" }}"
+        ));
+        let (tx, rx) = mpsc::channel();
+        let child = StdioChild::spawn(&mut command, move |line| { let _ = tx.send(line); }, |_, _| {}).expect("spawn the slow reader");
+        (child, rx)
+    }
+
+    /// "All pipe instances are busy. (os error 231)": a message sent while the
+    /// agent had not read the one before was refused, not queued.
+    #[cfg(windows)]
+    #[test]
+    fn messages_reach_a_windows_child_that_has_not_read_the_ones_before() {
+        let (child, lines) = slow_reader(3000, 4);
+        let frame = |n: usize| serde_json::json!({ "frame": n });
+        // Both kinds of write, in both orders, while it reads nothing.
+        child.stdin.write_json_cancellable(&frame(1)).expect("the first message");
+        child.stdin.write_json_cancellable(&frame(2)).expect("a second one before the first is read");
+        child.stdin.write_json(&frame(3)).expect("a plain one");
+        child.stdin.write_json_cancellable(&frame(4)).expect("a checked one after a plain one");
+        let got: Vec<String> = (0..4).map(|_| lines.recv_timeout(Duration::from_secs(20)).expect("a line")).collect();
+        assert_eq!(got.iter().map(|line| line.trim_end()).collect::<Vec<_>>(), (1..5).map(|n| format!("11 {{\"frame\":{n}}}")).collect::<Vec<_>>());
+        child.retire();
+    }
+
+    /// Far more than the pipe holds: the writer waits for room, and the frame
+    /// arrives whole, with the next one after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_long_plain_message_reaches_a_slow_windows_child_whole() {
+        let (child, lines) = slow_reader(1500, 2);
+        let long = serde_json::json!({ "text": "x".repeat(1024 * 1024) });
+        child.stdin.write_json(&long).expect("a long message");
+        child.stdin.write_json_cancellable(&serde_json::json!({ "after": true })).expect("the next one");
+        let next = || lines.recv_timeout(Duration::from_secs(20)).expect("a line");
+        assert_eq!(next().trim_end(), format!("{} {{\"text\":\"xxx", 1024 * 1024 + 11));
+        assert_eq!(next().trim_end(), "14 {\"after\":tru");
+        child.retire();
     }
 
     /// The app closing an agent (runtime stop, restart, update) is not the

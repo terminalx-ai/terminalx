@@ -20,6 +20,8 @@ import {
   X,
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { useTick } from "@/components/machines/connectionStatus";
+import { resumeProgress, resumeReason } from "@/lib/cloudResuming";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { OnyxSelect } from "@/components/ui/select";
@@ -70,7 +72,7 @@ import { selectSessionTab } from "@/lib/terminal";
 import { relativeTime } from "@/lib/time";
 import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
 
-type VmFilter = "all" | "running" | "shared" | "suspended";
+type VmFilter = "all" | "running" | "starting" | "shared" | "suspended";
 
 const NOT_CONNECTED: WorkspaceConnectionState = { state: "idle" };
 
@@ -265,8 +267,9 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     let sharedWithMe = 0;
     let activeSessions = 0;
     for (const item of scopedVms) {
-      if (machineRunning(item)) running++;
-      else if (machineStarting(item)) starting++;
+      // Starting first: a resume that is not over yet can already read ready.
+      if (machineStarting(item)) starting++;
+      else if (machineRunning(item)) running++;
       else if (isSuspendedVm(item)) suspended++;
       if (isSharedWorkspace(item)) shared++;
       if (isSharedWithMe(item, catalog.viewerUserId)) sharedWithMe++;
@@ -281,7 +284,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
   const filteredVms = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
     return scopedVms.filter((item) => {
-      if (filter === "running" && !machineRunning(item) && !machineStarting(item)) return false;
+      if (filter === "running" && (!machineRunning(item) || machineStarting(item))) return false;
+      if (filter === "starting" && !machineStarting(item)) return false;
       if (filter === "shared" && !isSharedWithMe(item, catalog.viewerUserId)) return false;
       if (filter === "suspended" && !isSuspendedVm(item)) return false;
       if (!trimmed) return true;
@@ -383,7 +387,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
   const filterTabs: { id: VmFilter; label: string; count: number }[] = [
     { id: "all", label: "All", count: counts.total },
-    { id: "running", label: "Running", count: counts.running + counts.starting },
+    { id: "running", label: "Running", count: counts.running },
+    { id: "starting", label: "Starting", count: counts.starting },
     { id: "shared", label: "Shared with me", count: counts.sharedWithMe },
     { id: "suspended", label: "Suspended", count: counts.suspended },
   ];
@@ -798,7 +803,7 @@ function CloudVmCard({
               {workspaceLabel(workspace)}
             </button>
 
-            <VmStatusPill activity={activity} waking={waking} />
+            <VmStatusPill item={item} activity={activity} waking={waking} />
           </div>
 
           {/* Mono metadata line (zero "—" placeholder cells) */}
@@ -923,15 +928,19 @@ function CloudVmCard({
   );
 }
 
-function VmStatusPill({ activity, waking }: { activity: CloudActivity; waking: boolean }) {
+function VmStatusPill({ item, activity, waking }: { item: CloudWorkspaceListItem; activity: CloudActivity; waking: boolean }) {
+  const resuming = activity.label === "Resuming";
+  const now = useTick(resuming);
+  const progress = resuming ? resumeProgress(item, now) : null;
   if (waking || activity.tone === "changing") {
     return (
       <span
         className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/15 px-2 py-0.5 text-2xs font-medium text-info"
         data-testid="cloud-vm-status-pill"
+        title={progress ? resumeReason(progress) : undefined}
       >
         <ProcessingMark tone="current" decorative className="size-3 shrink-0" />
-        <span>{waking ? "Waking" : activity.label}</span>
+        <span>{waking && !progress ? "Waking" : activity.label}{progress && <span aria-hidden className="tabular-nums"> · {progress.elapsed}</span>}</span>
       </span>
     );
   }

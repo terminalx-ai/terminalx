@@ -4911,9 +4911,9 @@ time.sleep(60)
         terminals.spawn(sink, "session-a:1", spec).unwrap();
         std::thread::sleep(Duration::from_secs(3));
         assert!(!until(false), "a shell at its prompt is not busy");
-        terminals.write("session-a:1", b"ping -t 127.0.0.1\r").unwrap();
+        // It ends by itself after a few seconds: a test runner may start its tests with Ctrl+C off, and what they start has it off too.
+        terminals.write("session-a:1", b"ping -n 6 127.0.0.1\r").unwrap();
         assert!(until(true), "a shell running a command is busy");
-        terminals.write("session-a:1", &[3]).unwrap();
         assert!(!until(false), "the shell is not busy once the command has ended");
         terminals.kill_all();
         assert!(!terminals.is_busy("session-a:1"));
