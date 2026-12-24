@@ -135,7 +135,8 @@ function ConnectedMachineSettingsScreen() {
     const list: { id: string | null; label: string }[] = [{ id: null, label: "Agent default" }];
     if (selectedAgentRecord?.models?.length) {
       for (const m of selectedAgentRecord.models) {
-        list.push({ id: m.id, label: m.label || m.id });
+        const displayName = m.label || (m as { name?: string }).name || m.id;
+        list.push({ id: m.id, label: displayName });
       }
     }
     return list;
@@ -190,6 +191,8 @@ function ConnectedMachineSettingsScreen() {
     }
   };
 
+  const isCompactFoldable = split.isEmbeddedInSplit && split.formFactor === "foldable";
+
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
       {split.isEmbeddedInSplit ? null : <Stack.Screen options={{ title: hostName, headerShown: false }} />}
@@ -210,10 +213,10 @@ function ConnectedMachineSettingsScreen() {
             <GlassIconButton
               testID="split-sidebar-toggle"
               label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-              size={40}
+              size={isCompactFoldable ? 36 : 40}
               icon={split.sidebarCollapsed
-                ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
-                : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+                ? <PanelLeftOpen size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />
+                : <PanelLeftClose size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />}
               onPress={split.onToggleSidebar}
             />
           ) : null
@@ -248,13 +251,14 @@ function ConnectedMachineSettingsScreen() {
 
         {updater?.currentVersion ? (
           <View
+            accessibilityLabel={`Host version ${updater.currentVersion}`}
             style={[
               styles.versionBadge,
               { backgroundColor: successColors.bg, borderColor: successColors.border },
             ]}
           >
             <Text style={[styles.versionBadgeText, { color: successColors.fg }]}>
-              Host v{updater.currentVersion}
+              {isCompactFoldable ? `v${updater.currentVersion}` : `Host v${updater.currentVersion}`}
             </Text>
           </View>
         ) : null}
@@ -944,7 +948,8 @@ function ConnectedMachineSettingsScreen() {
                     </View>
                   </View>
                   <Text style={[styles.rowSub, { color: palette.muted }]}>
-                    Installed v{updater.currentVersion} · {updater.channel} channel
+                    Installed v{updater.currentVersion}
+                    {updater.channel ? ` · ${updater.channel} channel` : ""}
                     {updater.lastCheckedAt
                       ? ` · Checked ${formatRelativeTimeAgo(updater.lastCheckedAt) ?? ""}`
                       : ""}

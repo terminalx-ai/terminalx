@@ -689,7 +689,7 @@ export function HostResourcesSheet({
               )}
 
               {/* Host App Breakdown */}
-              {resources ? (
+              {resources?.app ? (
                 <Card testID="host-resources-app-card" style={styles.appCard}>
                   <View style={styles.appHeader}>
                     <HardDrive size={14} color={palette.muted} />
