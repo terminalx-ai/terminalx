@@ -142,6 +142,8 @@ struct FakeAgent {
     /// What the ticket's checkout is said to be, in order; then it is there.
     unready: Mutex<VecDeque<Unready>>,
     ticket_fails: bool,
+    /// Why no pull request could be opened from here.
+    github_cli_missing: Option<&'static str>,
 }
 
 impl FakeAgent {
@@ -171,6 +173,7 @@ impl FakeAgent {
             pipelines: Arc::default(),
             unready: Mutex::default(),
             ticket_fails: false,
+            github_cli_missing: None,
         }
     }
 }
@@ -182,6 +185,10 @@ impl Agent for FakeAgent {
 
     fn sign_in_required(&self, _agent: &str) -> bool {
         self.sign_in_required
+    }
+
+    fn github_cli(&self) -> anyhow::Result<()> {
+        self.github_cli_missing.map_or(Ok(()), |why| Err(anyhow!(why)))
     }
 
     fn start(&self, run: &Run, _title: &str) -> Result<(String, String), StartError> {
@@ -903,6 +910,26 @@ fn a_ticket_that_does_not_add_up_is_refused_before_anything_is_started() {
     }
     // A branch or a repository without a ticket says nothing: an ordinary run.
     let plain = rig(vec![Run { work_branch: Some("x".into()), ..run("run_1") }], finished());
+    plain.runner.pass().unwrap();
+    assert_eq!(plain.api.ends(), [end("completed", None)]);
+}
+
+#[test]
+fn a_ticket_that_could_not_be_handed_in_is_refused_before_its_agent_starts() {
+    let without = || FakeAgent { github_cli_missing: Some("the GitHub CLI is not installed"), ..finished() };
+    let rig = rig(vec![ticket("run_1")], without());
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("failed", Some("github-cli-missing"))]);
+    assert!(rig.agent.started.lock().unwrap().is_empty() && rig.runner.tickets.get().is_none() && rig.runner.store.get().is_none());
+    // A server from before that category hears one it knows, once.
+    let api = FakeApi::with(vec![ticket("run_1")]);
+    *api.unknown_category.lock().unwrap() = Some("github-cli-missing".into());
+    let old = rig_in(tempfile::tempdir().unwrap(), api, without(), fast());
+    old.runner.pass().unwrap();
+    assert_eq!(old.api.reports(), [end("failed", Some("runtime-error"))]);
+    assert!(old.runner.store.get().is_none());
+    // A run without a ticket needs none.
+    let plain = self::rig(vec![run("run_1")], without());
     plain.runner.pass().unwrap();
     assert_eq!(plain.api.ends(), [end("completed", None)]);
 }

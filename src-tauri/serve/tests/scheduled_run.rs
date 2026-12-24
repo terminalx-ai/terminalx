@@ -63,6 +63,14 @@ impl World {
         Serve::start(command, &self.world.data)
     }
 
+    /// The GitHub CLI of this world says it is this version, and does nothing.
+    fn github_cli(&self, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = self.world.bin.join("gh");
+        std::fs::write(&gh, format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'gh version {version}' && exit 0\necho 'no GitHub here' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// The run once it left `working`, within `deadline`.
     fn settled(&self, run_id: &str, deadline: Duration) -> ScheduledRun {
         let until = Instant::now() + deadline;
@@ -226,6 +234,7 @@ fn a_ticket_is_handed_over_to_a_pipeline_that_reports_and_survives_a_restart() {
     }
     let world = World::new();
     world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    world.github_cli("2.50.0 (2024-05-29)");
     world.mailbox.add_scheduled_run(ticket("csr_ticket"));
     let mut serve = world.start();
     let handed_over = wait_until("the ticket to be handed over", || {
@@ -270,6 +279,23 @@ fn a_ticket_is_handed_over_to_a_pipeline_that_reports_and_survives_a_restart() {
     let reports = world.statuses("csr_ticket").len();
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(world.statuses("csr_ticket").len(), reports, "nothing more is said of a run that is over");
+}
+
+/// Ubuntu 24.04 packages 2.45, which has no `gh pr checks --json`.
+#[test]
+fn a_ticket_is_refused_before_its_agent_starts_where_the_github_cli_is_too_old() {
+    if !python() {
+        return;
+    }
+    let world = World::new();
+    world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    world.github_cli("2.45.0 (2025-07-18 Ubuntu 2.45.0-1ubuntu0.3)");
+    world.mailbox.add_scheduled_run(ticket("csr_old"));
+    let serve = world.start();
+    let done = world.settled("csr_old", Duration::from_secs(60));
+    assert_eq!((done.state.as_str(), done.category.as_deref()), ("failed", Some("github-cli-missing")), "{:?}", done.reports);
+    assert_eq!(serve.control("sessions.list", json!({}))["sessions"].as_array().map(Vec::len).unwrap_or(0), 0);
+    assert_eq!(world.git(&["branch", "--show-current"]), "main");
 }
 
 #[test]

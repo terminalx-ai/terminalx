@@ -622,6 +622,44 @@ pub fn find_real_gh(search: impl IntoIterator<Item = PathBuf>, shim_dir: &Path) 
     })
 }
 
+/// The first release of the GitHub CLI a pipeline can work with: `gh pr checks
+/// --json` came with it, and `gh api --paginate --slurp` just before. Ubuntu
+/// 24.04 packages an older one.
+const OLDEST_GH: (u32, u32, u32) = (2, 50, 0);
+const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Where this boot put its shim, which is called `gh` as well and comes first
+/// on the `PATH`: finding it says nothing about the real one.
+static SHIM_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Whether the workspace has a GitHub CLI a ticket's work can be handed in
+/// with, or why not. Asked before the agent starts: without one its pull
+/// request could never be opened, whatever it did until then.
+pub fn github_cli() -> Result<()> {
+    let shim_dir = SHIM_DIR.get().cloned().unwrap_or_default();
+    usable_gh(find_real_gh(default_gh_search(), &shim_dir).as_deref())
+}
+
+fn usable_gh(gh: Option<&Path>) -> Result<()> {
+    let gh = gh.context("the GitHub CLI is not installed in this cloud workspace")?;
+    let mut command = std::process::Command::new(gh);
+    command.arg("--version").env("GH_NO_UPDATE_NOTIFIER", "1");
+    let said = crate::git::output_within(command, GH_VERSION_TIMEOUT).map_err(|error| anyhow!("{} does not run: {error:?}", gh.display()))?;
+    let version = gh_version(&said).with_context(|| format!("{} does not say its version", gh.display()))?;
+    if version < OLDEST_GH {
+        let dotted = |(major, minor, patch): (u32, u32, u32)| format!("{major}.{minor}.{patch}");
+        bail!("{} is version {}, and pull requests need {} or newer", gh.display(), dotted(version), dotted(OLDEST_GH));
+    }
+    Ok(())
+}
+
+/// `gh version 2.50.0 (2024-05-29)`.
+fn gh_version(said: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = said.split_once("gh version ")?.1.split(|sign: char| !sign.is_ascii_digit() && sign != '.').next()?.split('.');
+    let mut next = || parts.next()?.parse().ok();
+    Some((next()?, next()?, next().unwrap_or(0)))
+}
+
 fn default_gh_search() -> Vec<PathBuf> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&inherited).chain(crate::binpath::known_dirs()).collect()
@@ -748,6 +786,7 @@ pub fn install_at_boot(state_dir: &Path, origin: &str, workspace_id: &str) {
     };
     match install(state_dir, origin, cache_dir, &exe, default_gh_search(), &GitTarget::default()) {
         Ok(installed) => {
+            let _ = SHIM_DIR.set(installed.bin_dir.clone());
             if !crate::binpath::set_priority_dir(&installed.bin_dir) {
                 log::warn!("GitHub access: the gh shim could not be put first on PATH");
             }
@@ -1308,6 +1347,26 @@ mod tests {
         let output = std::process::Command::new(installed.bin_dir.join("gh")).arg("status").output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn only_a_gh_that_can_hand_in_a_ticket_is_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            write_script(&path, body).unwrap();
+            path
+        };
+        for (version, usable) in [("2.50.0 (2024-05-29)", true), ("2.70.0 (2025-04-11)", true), ("3.0", true), ("2.49.2 (2024-05-13)", false), ("2.45.0 (2025-07-18 Ubuntu 2.45.0-1ubuntu0.3)", false), ("1.14.0", false)] {
+            let path = gh("gh", &format!("#!/bin/sh\necho 'gh version {version}'\necho https://github.com/cli/cli/releases\n"));
+            assert_eq!(usable_gh(Some(&path)).is_ok(), usable, "{version}");
+        }
+        let why = |path: Option<&Path>| format!("{:#}", usable_gh(path).unwrap_err());
+        assert!(why(None).contains("not installed"));
+        assert!(why(Some(&gh("old", "#!/bin/sh\necho 'gh version 2.45.0'\n"))).contains("version 2.45.0, and pull requests need 2.50.0"));
+        assert!(why(Some(&gh("silent", "#!/bin/sh\nexit 0\n"))).contains("does not say its version"));
+        assert!(why(Some(&gh("broken", "#!/bin/sh\necho nope >&2\nexit 3\n"))).contains("does not run"));
+        assert!(why(Some(&dir.path().join("gone"))).contains("does not run"));
     }
 
     #[test]
