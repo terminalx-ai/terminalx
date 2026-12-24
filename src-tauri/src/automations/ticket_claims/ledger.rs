@@ -344,12 +344,17 @@ impl View {
                 // Parked on a question, or stopped by a person: work was done,
                 // and an answer here takes it up again. So it waits elsewhere
                 // too until the ticket changes, or it would be done a second time beside this.
-                let with_a_person = carriers.pipelines.iter().any(|pipeline| pipeline.id == *awaited && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou)));
+                // Stopping the agent ends the run and leaves its pipeline as
+                // it was, so the run is asked too: what a person just stopped
+                // must not start again somewhere else.
+                let with_a_person = run.status == AutomationRunStatus::Cancelled || carriers.pipelines.iter().any(|pipeline| pipeline.id == *awaited && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou)));
                 Standing::LetGo(if with_a_person { Outcome::Stopped } else { badly })
             }
             (_, None) => Standing::Over(match run.status {
                 AutomationRunStatus::Completed => Outcome::Done,
-                AutomationRunStatus::Cancelled => Outcome::Stopped,
+                // Without a session no agent was stopped: the automation was
+                // turned off, or deleted, before one started.
+                AutomationRunStatus::Cancelled if run.session_id.is_some() => Outcome::Stopped,
                 _ => badly,
             }),
         }

@@ -945,6 +945,47 @@ fn a_ticket_whose_first_turn_was_cut_off_is_open_to_others() {
     assert_eq!(service.outcomes(), ["failed"], "nobody is asked about it, and nobody is at it");
 }
 
+#[test]
+fn a_ticket_whose_agent_a_person_stopped_starts_nowhere_else() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-stopped-by-hand");
+    sign_in();
+    let run = at_work(&automation, now);
+    session("session-7", now);
+    // Stopping the agent tells the automation. Its pipeline goes on saying that it works.
+    crate::issue_pipeline::store::insert(&pipeline("stopped-by-hand", "working", false)).unwrap();
+    automation_store::replace_run(&automation.id, &run.run_id, |run| {
+        run.awaits_pipeline = Some("stopped-by-hand".into());
+        Ok(())
+    })
+    .unwrap();
+    look(now);
+    ends(&run, AutomationRunStatus::Cancelled);
+    look(now + TimeDelta::minutes(2));
+    assert_eq!(service.outcomes(), ["stopped"]);
+}
+
+#[test]
+fn a_ticket_whose_automation_was_turned_off_before_an_agent_started_is_open_to_others() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-turned-off-first");
+    sign_in();
+    let run = at_work(&automation, now);
+    automation_store::replace_run(&automation.id, &run.run_id, |run| {
+        (run.session_id, run.tab_id) = (None, None);
+        Ok(())
+    })
+    .unwrap();
+    look(now);
+    ends(&run, AutomationRunStatus::Cancelled);
+    look(now);
+    assert_eq!(service.outcomes(), ["failed"], "nobody worked on it");
+}
+
 /// `failed` hands the ticket to the next one at once: right for a computer that could not work on it, not for hours of work.
 #[test]
 fn what_an_agent_worked_on_is_not_given_to_the_next_one() {
