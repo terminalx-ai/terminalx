@@ -142,6 +142,23 @@ pub(crate) mod windows {
         children(&table, shell).into_iter().max_by_key(|(_, when)| *when).map_or(shell, |(pid, _)| pid)
     }
 
+    /// Whether the shell `shell` runs something now. A shell it started that
+    /// has the same name is not a command: Git's `bash.exe` only starts the
+    /// real one, and a shell typed into a shell is at a prompt of its own, so
+    /// that one is asked instead. What a shell does without a process, as
+    /// PowerShell's `Start-Sleep`, cannot be seen.
+    pub(crate) fn runs_command(shell: u32) -> bool {
+        let Ok(table) = processes() else { return false };
+        let name = |pid: u32| table.iter().find(|entry| entry.pid == pid).map(|entry| entry.name.to_ascii_lowercase());
+        let mut at = shell;
+        for _ in 0..16 {
+            let Some((front, _)) = children(&table, at).into_iter().max_by_key(|(_, when)| *when) else { return false };
+            if name(front) != name(at) { return true; }
+            at = front;
+        }
+        true
+    }
+
     /// Every process below `shell`, each in the job of the child of the
     /// shell it descends from.
     pub(crate) fn processes_under(shell: u32) -> Vec<Process> {

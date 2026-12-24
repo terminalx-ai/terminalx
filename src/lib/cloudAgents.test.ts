@@ -428,6 +428,84 @@ describe("cloud agent tabs store", () => {
     expect(asleep.subscribeSession).not.toHaveBeenCalled();
   });
 
+  describe("a chat closed before this desktop looked", () => {
+    const said = [ev(1, { type: "user_message", text: "hi", queued: false }), ev(2, { type: "assistant_text", text: "hello" })];
+    /** The runtime answers with what it kept of the closed tab, after the cursor it is given, and says when that is all. */
+    const keeping = () => {
+      const client = fakeClient();
+      const unsubscribe = vi.fn();
+      client.subscribeSession.mockImplementation(async (_session, _tab, on, options) => {
+        const { sinceCursor, onReplayed } = (options ?? {}) as { sinceCursor?: string; onReplayed?: () => void };
+        for (const event of said) if (event.seq > Number(sinceCursor?.split(":")[1] ?? 0)) on(event);
+        onReplayed?.();
+        return unsubscribe;
+      });
+      return { client, unsubscribe };
+    };
+
+    it("is read once from the runtime, for the chat of the same session that goes on from it", async () => {
+      const { client, unsubscribe } = keeping();
+      // Asked before the runtime has said which tabs it has: an open one is never taken for closed.
+      const stop = readCloudAgentTab(scope, "t-1", client, "s-1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(client.subscribeSession).not.toHaveBeenCalled();
+      applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+      await vi.waitFor(() => expect(getTabLog("s-1", "t-1").events).toEqual(said));
+      expect(client.subscribeSession.mock.calls.map(([session, tab]) => [session, tab])).toEqual([["s-1", "t-1"]]);
+      // Nothing more comes of a closed chat, so nothing is left listening, and it is not a tab again.
+      await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+      expect(getCloudAgents(scope).tabs.map((tab) => tab.tabId)).toEqual(["t-2"]);
+      stop();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      // It goes with its session, as one closed here does.
+      applyLiveTabs(scope, []);
+      expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    });
+
+    it("is read whole, once, when only the end of it was saved here before it was closed elsewhere", async () => {
+      backend.cache["t-1"] = { tab: tabInfo({ lastSeq: 2 }), events: [said[1]!], cursor: "1:2", checkpoint: null, unread: false, completed: true, updatedAt: 1 };
+      await loadCloudAgents(scope);
+      const shown = subscribeTabLog("s-1", "t-1", () => {});
+      const { client } = keeping();
+      readCloudAgentTab(scope, "t-1", client, "s-1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+      await vi.waitFor(() => expect(getTabLog("s-1", "t-1").events).toEqual(said));
+      // The chat is opened again: what was read is all there is.
+      readCloudAgentTab(scope, "t-1", client, "s-1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(client.subscribeSession).toHaveBeenCalledOnce();
+      shown();
+    });
+
+    it("is not kept once the reader has left, the account has, or the runtime no longer has it", async () => {
+      const left = keeping();
+      applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+      readCloudAgentTab(scope, "t-1", left.client, "s-1")();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(getTabLog("s-1", "t-1").events).toEqual([]);
+
+      const late = fakeClient();
+      let answer!: () => void;
+      late.subscribeSession.mockImplementation((_session, _tab, on, options) => new Promise((resolve) => {
+        answer = () => { for (const event of said) on(event); (options as { onReplayed?: () => void }).onReplayed?.(); resolve(() => undefined); };
+      }));
+      readCloudAgentTab(scope, "t-1", late, "s-1");
+      await vi.waitFor(() => expect(late.subscribeSession).toHaveBeenCalledOnce());
+      resetCloudAgents();
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(getTabLog("s-1", "t-1").events).toEqual([]);
+
+      applyLiveTabs(scope, [tabInfo({ tabId: "t-2", lastSeq: 1 })]);
+      const older = fakeClient();
+      older.subscribeSession.mockRejectedValue(new Error("no such tab"));
+      readCloudAgentTab(scope, "t-1", older, "s-1");
+      await vi.waitFor(() => expect(older.subscribeSession).toHaveBeenCalledOnce());
+      expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    });
+  });
+
   it("shares one feed between a tab and the chat that goes on from it, until neither needs it", async () => {
     applyLiveTabs(scope, [tabInfo()]);
     const client = fakeClient();

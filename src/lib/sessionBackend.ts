@@ -952,7 +952,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
         if (!client) setCloudTabHistoryError(scope, tabId, error);
       });
     },
-    readTab: (tabId) => readCloudAgentTab(scope, tabId, client),
+    readTab: (tabId) => readCloudAgentTab(scope, tabId, client, ctx.sessionId),
     openTab: (tabId, onError) => {
       setViewing(scope, tabId, true);
       let cancelled = false;

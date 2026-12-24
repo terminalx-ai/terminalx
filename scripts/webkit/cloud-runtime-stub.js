@@ -85,6 +85,11 @@
   // `tabProcess`: what the runtime says of the agent's process; a chat agent on an older one reads "exited" while it works.
   // `signIn`: the tab's agent has no way to sign in (PRO-78), and the tab says so.
   const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: waitingFor, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
+  // `f.continued`: another agent already went on from the tab with this handoff, and the tab was closed since.
+  if (f.continued) {
+    addTab({ agent: "codex", model: "gpt-5.4", prompt: f.continued });
+    closed.add(TAB);
+  }
   const terminals = [];
   const terminal = (sessionId) => ({ ptyId: `p${terminals.length + 1}`, number: terminals.length + 1, epoch: "e1", pid: 100 + terminals.length, cwd: "/w", cols: 80, rows: 24, createdAt: now, offset: 0, exited: false, exitCode: null, control: "none", controllerId: null, ...(sessionId ? { sessionId } : {}) });
   const notes = [];

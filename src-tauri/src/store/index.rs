@@ -1283,6 +1283,11 @@ pub fn close_tab(session_id: &str, tab_id: &str, keep: bool) -> Result<Vec<(Stri
     })
 }
 
+/// Whether this tab was closed and is still kept, with its log, by a session that goes on.
+pub fn is_closed_tab(session_id: &str, tab_id: &str) -> Result<bool> {
+    Ok(tab_state()?.closed.iter().any(|closed| closed.session_id == session_id && closed.tab.id == tab_id))
+}
+
 /// Put a closed tab back into its session, as its active tab. Its log and the
 /// agent's own conversation were never touched, so it resumes where it was.
 pub fn reopen_tab(session_id: &str, tab_id: &str) -> Result<TabEntry> {

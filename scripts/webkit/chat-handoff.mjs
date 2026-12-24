@@ -213,6 +213,17 @@ try {
         await vm.waitForTimeout(600);
         const closed = await chat();
         failed += report(`${name}-old-agent-closed ${colorScheme}`, { "the earlier conversation stays once its own chat is closed": closed.includes("chunk 3 of 3") && closed.includes("I have the history") }, { closed: closed.slice(0, 300) });
+
+        // Closed on another device, or before the app was started again: this one never had that chat open.
+        const { prompt } = asked.find((call) => call.method === "session.handoff");
+        const later = await open(browser, server.url, { session: { title: "Project scripts", lines: 3, handoff: true, continued: prompt } }, { width: 1000, height: 800 }, { extra, colorScheme });
+        await openCloudSession(later, "Project scripts");
+        await later.getByText("I have the history").filter({ visible: true }).waitFor();
+        await later.waitForTimeout(800);
+        const read = await later.evaluate(() => [...document.querySelectorAll("[data-chat-scroller]")].find((el) => el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === "visible")?.innerText ?? "");
+        if (process.env.WEBKIT_LAYOUT_SCREENSHOTS) await later.screenshot({ path: `${process.env.WEBKIT_LAYOUT_SCREENSHOTS}/${name}-closed-before-${colorScheme}.png` });
+        failed += report(`${name}-closed-before ${colorScheme}`, { "the earlier conversation is read from the workspace": read.includes("chunk 3 of 3") && read.indexOf("I have the history") > read.indexOf("chunk 3 of 3") }, { read: read.slice(0, 300) });
+        await later.close();
       }
       await vm.close();
     }
