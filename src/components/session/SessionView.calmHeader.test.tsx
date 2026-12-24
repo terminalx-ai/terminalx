@@ -209,17 +209,20 @@ describe("the calm local header", () => {
     }
   });
 
-  it("toggles the bottom terminal from the header, pressed while it is open", async () => {
+  it("shows and hides the bottom terminal from the header, with the right panel's kind of icon", async () => {
     const { getPrefs } = await import("@/lib/prefs");
     act(() => setPrefs({ terminalDrawerOpen: false }));
     await show();
     const terminal = screen.getByTestId("header-terminal-drawer-toggle");
-    expect(terminal.getAttribute("aria-pressed")).toBe("false");
+    const icon = () => terminal.querySelector("svg")?.getAttribute("data-icon");
+    expect(terminal.getAttribute("aria-label")).toBe("Show terminal drawer");
+    expect(icon()).toBe("panel-bottom");
     expect(terminal.className).toContain("size-7");
     fireEvent.click(terminal);
     expect(getPrefs().terminalDrawerOpen).toBe(true);
     await flush();
-    expect(terminal.getAttribute("aria-pressed")).toBe("true");
+    expect(terminal.getAttribute("aria-label")).toBe("Hide terminal drawer");
+    expect(icon()).toBe("panel-bottom-filled");
   });
 
   it("gives a compact window no drawer, no terminal toggle and no live Ctrl+` that would start a shell", async () => {

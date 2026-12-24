@@ -266,13 +266,13 @@ describe("MachineSessionStrips and MachineTerminalDock calm UX parity", () => {
     );
 
     const dock = screen.getByTestId("machine-terminal-dock");
-    expect(dock.className).toContain("bg-card");
+    expect(dock.className).toContain("bg-chat");
     const tablist = screen.getByRole("tablist", { name: "Terminals" });
     expect(tablist.parentElement?.className).toContain("h-10");
     const tabBtn = screen.getByRole("tab", { name: "Ubuntu-resolute terminal 1" });
-    expect(tabBtn.className).toContain("rounded-full");
     expect(tabBtn.className).not.toContain("border-b");
-    expect(tabBtn.parentElement?.className).toContain("bg-selected");
+    expect(tabBtn.parentElement?.className).toContain("rounded-[6px]");
+    expect(tabBtn.parentElement?.className).toContain("bg-veil-strong");
 
     const hideBtn = screen.getByTestId("terminal-dock-hide");
     expect(hideBtn.getAttribute("aria-label")).toBe("Hide bottom terminal dock");

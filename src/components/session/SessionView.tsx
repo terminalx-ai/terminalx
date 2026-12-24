@@ -99,6 +99,7 @@ import { SessionCost } from "./SessionCost";
 import { RunMenu, RunRestartOffer, offersRunMenu } from "./RunMenu";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "@/components/layout/HeaderChrome";
+import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
 import { AppMenu } from "@/components/layout/AppMenu";
 import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { ZenModeBar } from "@/components/layout/ZenModeHint";
@@ -1799,19 +1800,15 @@ export const SessionView = memo(function SessionView({
             )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
             {hasTerminalDrawer && (
-              <WithTooltip label="Terminal" shortcut="session.toggleTerminalDrawer">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Toggle terminal"
-                  aria-pressed={prefs.terminalDrawerOpen}
-                  data-testid="header-terminal-drawer-toggle"
-                  className={cn(calmHeader && HEADER_ICON_BUTTON, calmLocalHeader && HEADER_NARROWEST_YIELDS, prefs.terminalDrawerOpen && "bg-surface-hover text-foreground")}
-                  onClick={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
-                >
-                  <Terminal />
-                </Button>
-              </WithTooltip>
+              <PanelToggleButton
+                side="bottom"
+                open={prefs.terminalDrawerOpen}
+                label="terminal drawer"
+                shortcut="session.toggleTerminalDrawer"
+                data-testid="header-terminal-drawer-toggle"
+                className={calmLocalHeader ? HEADER_NARROWEST_YIELDS : undefined}
+                onToggle={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
+              />
             )}
             {!compact && (
               <WithTooltip label="Zen mode" shortcut="app.zenMode">

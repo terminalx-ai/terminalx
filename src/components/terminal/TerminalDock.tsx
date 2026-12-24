@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { onRovingTabKeyDown } from "@/lib/rovingTabs";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, PanelBottomFilled, Play, Plus, Smartphone, SquareTerminal, Wrench, X } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
 import { runStateText, startAction, useActionRuns } from "@/components/session/RunMenu";
+import { DockAction, DockActions, DockShellTab, dockTabClass, dockTabIconClass } from "./DockChrome";
 import { TerminalView } from "./TerminalView";
 import { useWorkspaceSetups, type WorkspaceSetup } from "@/lib/workspaceSetup";
 import { WorkspaceSetupPane, setupStatus } from "./WorkspaceSetupPane";
@@ -29,11 +30,9 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1 text-2xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[340px]:px-1.5 @[340px]:text-xs @[440px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
-
 export function DockDot({ label, className, working = false }: { label: string; className: string; working?: boolean }) {
   if (working) return <StatusPinwheel state="working" label={label} className="-my-[3px] -mr-[3px] ml-px size-3" />;
-  return <span role="img" aria-label={label} title={label} className={cn("ml-1 inline-block size-1.5 shrink-0 rounded-full", className)} />;
+  return <span role="img" aria-label={label} title={label} className={cn("inline-block size-1.5 shrink-0 rounded-full", className)} />;
 }
 
 export function setupDot(setup: Pick<WorkspaceSetup, "status" | "exitCode"> | undefined): { label: string; className: string; working?: boolean } {
@@ -256,7 +255,7 @@ export function TerminalDock({
       ref={root}
       aria-label={drawer ? "Terminal under the chat" : "Terminal"}
       data-testid={drawer ? "drawer-terminal" : "panel-terminal"}
-      className={drawer ? "relative flex h-full min-h-0 flex-col bg-card" : "relative flex shrink-0 flex-col border-t border-hairline bg-card"}
+      className={cn("relative flex flex-col bg-chat", drawer ? "h-full min-h-0" : "shrink-0 border-t border-hairline-strong")}
       style={open && !drawer ? { height, maxHeight: "75%" } : undefined}
     >
       {open && !drawer && (
@@ -288,12 +287,12 @@ export function TerminalDock({
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && (drawer ? "shadow-[inset_0_-1px_0_var(--hairline)]" : "border-b border-hairline"))}>
+      <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
         {!drawer && <WithTooltip label={showConnectedDevices ? toggleLabel : undefined}>
-          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
+          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 rounded-[6px] text-muted-foreground">
             {open ? <ChevronDown /> : <ChevronUp />}
             {showConnectedDevices && (
-              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-card text-add" aria-hidden="true">
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-chat text-add" aria-hidden="true">
                 <Smartphone className="size-3" />
               </span>
             )}
@@ -301,14 +300,14 @@ export function TerminalDock({
         </WithTooltip>}
         <div role="tablist" aria-label="Terminals" onKeyDown={onRovingTabKeyDown} className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} tabIndex={open && showingSetup || !anyTabSelected ? 0 : -1} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
-            Setup<DockDot {...setupMark} />
+            <Wrench aria-hidden className={dockTabIconClass} />Setup<DockDot {...setupMark} />
           </button>
           <button type="button" role="tab" aria-selected={open && showingRun} tabIndex={open && showingRun ? 0 : -1} title={runMark.label} onClick={() => show("run")} className={dockTabClass(open && showingRun)}>
-            Run<DockDot {...runMark} />
+            <Play aria-hidden className={dockTabIconClass} />Run<DockDot {...runMark} />
           </button>
           {!panes.length && (
             <button type="button" role="tab" aria-selected={false} tabIndex={-1} onClick={() => void add()} className={dockTabClass(false)}>
-              Terminal
+              <SquareTerminal aria-hidden className={dockTabIconClass} />Terminal
             </button>
           )}
           {panes.map((pane) => {
@@ -316,42 +315,15 @@ export function TerminalDock({
             const isSecondary = open && view === "terminal" && pane.id === secondary?.id;
             const label = panes.length === 1 ? "Terminal" : pane.title;
             return (
-              <div
+              <DockShellTab
                 key={pane.id}
-                className={cn(
-                  "group flex h-6 shrink-0 items-center rounded-full transition-colors",
-                  selected
-                    ? "bg-selected text-foreground shadow-hairline"
-                    : isSecondary
-                      ? "bg-veil-raised text-foreground shadow-hairline"
-                      : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => show(pane.id)}
-                  className={cn(
-                    dockTabClass(selected),
-                    "h-full bg-transparent pl-1 pr-0.5 text-inherit shadow-none hover:bg-transparent hover:text-inherit @[340px]:pl-1.5 @[340px]:pr-0.5 @[440px]:pl-2 @[440px]:pr-0.5",
-                  )}
-                >
-                  {label}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Close ${label}`}
-                  onClick={() => void close(pane)}
-                  className={cn(
-                    "mr-0.5 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-                  )}
-                >
-                  <X className="size-3" />
-                </button>
-              </div>
+                label={label}
+                selected={selected}
+                secondary={isSecondary}
+                tabIndex={selected ? 0 : -1}
+                onSelect={() => show(pane.id)}
+                onClose={() => void close(pane)}
+              />
             );
           })}
           <button
@@ -364,81 +336,54 @@ export function TerminalDock({
             onClick={() => show("device")}
             className={dockTabClass(open && view === "device")}
           >
-            {deviceCount > 0 ? `Device · ${deviceCount}` : "Device"}
+            <Smartphone aria-hidden className={dockTabIconClass} />{deviceCount > 0 ? `Device · ${deviceCount}` : "Device"}
           </button>
         </div>
-        <div className="flex shrink-0 items-center">
-          <WithTooltip label="New terminal">
-            <Button variant="ghost" size="icon-xs" aria-label="New terminal" disabled={starting} onClick={() => void add()} className="text-muted-foreground">
-              <Plus />
-            </Button>
-          </WithTooltip>
+        <DockActions>
+          <DockAction label="New terminal" disabled={starting} onClick={() => void add()}>
+            <Plus />
+          </DockAction>
           {open && (
-            <WithTooltip label={secondary ? "Unsplit terminals" : "Split terminal"}>
-              <Button
-                variant={secondary ? "secondary" : "ghost"}
-                size="icon-xs"
-                aria-label="Split terminal"
-                aria-pressed={!!secondary}
-                disabled={starting}
-                onClick={() => void splitTerminal()}
-                className="text-muted-foreground"
-              >
-                <Columns2 />
-              </Button>
-            </WithTooltip>
+            <DockAction label="Split terminal" tooltip={secondary ? "Unsplit terminals" : "Split terminal"} aria-pressed={!!secondary} disabled={starting} onClick={() => void splitTerminal()}>
+              <Columns2 />
+            </DockAction>
           )}
-          {drawer && <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-hairline" />}
           {drawer && target && (
-            <WithTooltip label="Move to tab">
-              <Button variant="ghost" size="icon-xs" aria-label="Move to tab" onClick={() => void moveTerminal(target.id, false).catch((e) => setError(errorMessage(e)))} className="text-muted-foreground">
-                <LayoutPanelBottomUndock />
-              </Button>
-            </WithTooltip>
+            <DockAction label="Move to tab" onClick={() => void moveTerminal(target.id, false).catch((e) => setError(errorMessage(e)))}>
+              <LayoutPanelBottomUndock />
+            </DockAction>
           )}
           {drawer && (
-            <WithTooltip label="Clear terminal">
-              <Button variant="ghost" size="icon-xs" aria-label="Clear terminal" disabled={!target} onClick={clearTarget} className="text-muted-foreground">
-                <Eraser />
-              </Button>
-            </WithTooltip>
+            <DockAction label="Clear terminal" disabled={!target} onClick={clearTarget}>
+              <Eraser />
+            </DockAction>
           )}
           {drawer && (
-            <WithTooltip label={drawer.maximized ? "Restore terminal height" : "Maximize terminal height"}>
-              <Button variant="ghost" size="icon-xs" aria-label={drawer.maximized ? "Restore terminal height" : "Maximize terminal height"} aria-pressed={drawer.maximized} onClick={drawer.onToggleMaximize} className="text-muted-foreground">
-                {drawer.maximized ? <Minimize2 /> : <Maximize2 />}
-              </Button>
-            </WithTooltip>
+            <DockAction label={drawer.maximized ? "Restore terminal height" : "Maximize terminal height"} aria-pressed={drawer.maximized} onClick={drawer.onToggleMaximize}>
+              {drawer.maximized ? <Minimize2 /> : <Maximize2 />}
+            </DockAction>
           )}
           {drawer && (
-            <WithTooltip label="Close terminal drawer">
-              <Button variant="ghost" size="icon-xs" aria-label="Close terminal drawer" onClick={drawer.onClose} className="text-muted-foreground hover:text-foreground">
-                <X />
-              </Button>
-            </WithTooltip>
+            // The header's own icon for it while open, as the right panel's header has: an × beside a shell would read as ending it.
+            <DockAction label="Close terminal drawer" onClick={drawer.onClose}>
+              <PanelBottomFilled />
+            </DockAction>
           )}
           {!drawer && open && target && (
-            <WithTooltip label="Close active terminal">
-              <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void close(target)} className="text-muted-foreground">
-                <X />
-              </Button>
-            </WithTooltip>
+            <DockAction label="Close active terminal" onClick={() => void close(target)}>
+              <X />
+            </DockAction>
           )}
-          {!drawer && <WithTooltip label="Hide bottom terminal dock">
-            <Button
-              variant="ghost"
-              size="icon-xs"
+          {!drawer && (
+            <DockAction
+              label="Hide bottom terminal dock"
               data-testid="terminal-dock-hide"
-              aria-label="Hide bottom terminal dock"
-              onClick={() =>
-                onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false })
-              }
-              className="text-muted-foreground hover:text-foreground"
+              onClick={() => (onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false }))}
             >
-              <PanelBottomClose className="size-3.5" />
-            </Button>
-          </WithTooltip>}
-        </div>
+              <PanelBottomClose />
+            </DockAction>
+          )}
+        </DockActions>
       </div>
       {open && (
         <div className="relative min-h-0 flex-1">

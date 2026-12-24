@@ -87,6 +87,7 @@ import {
   Mic,
   Moon,
   Network,
+  PanelBottom,
   PanelLeft,
   Play,
   PanelRight,
@@ -408,6 +409,7 @@ function shortcutIcon(shortcut: ShortcutAction): LucideIcon {
   if (label.includes("setting")) return Settings;
   if (label.includes("sidebar")) return PanelLeft;
   if (label.includes("panel")) return PanelRight;
+  if (label.includes("drawer")) return PanelBottom;
   if (label.includes("file") || label.includes("preview") || label.includes("save")) return FileText;
   if (label.includes("terminal")) return Terminal;
   if (label.includes("mention")) return AtSign;

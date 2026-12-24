@@ -1,5 +1,5 @@
 import { forwardRef, type ReactNode } from "react";
-import { PanelLeft, PanelLeftFilled, PanelRight, PanelRightFilled } from "@/icons";
+import { PanelBottom, PanelBottomFilled, PanelLeft, PanelLeftFilled, PanelRight, PanelRightFilled } from "@/icons";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { ShortcutId } from "@/lib/shortcuts";
@@ -19,11 +19,12 @@ const COMPACT_ICON_BUTTON = "size-6 [&_svg]:size-3.5";
 const ICONS = {
   left: { closed: PanelLeft, open: PanelLeftFilled, closedName: "panel-left", openName: "panel-left-filled" },
   right: { closed: PanelRight, open: PanelRightFilled, closedName: "panel-right", openName: "panel-right-filled" },
+  bottom: { closed: PanelBottom, open: PanelBottomFilled, closedName: "panel-bottom", openName: "panel-bottom-filled" },
 } as const;
 
 export type PanelToggleButtonProps = Omit<ButtonProps, "onClick" | "children" | "size" | "variant"> & {
   /** Which edge the panel sits on. */
-  side: "left" | "right";
+  side: "left" | "right" | "bottom";
   open: boolean;
   onToggle: () => void;
   /** What the panel is, in lower case where it is a plain noun: "Show {label}" / "Hide {label}". */
@@ -37,8 +38,9 @@ export type PanelToggleButtonProps = Omit<ButtonProps, "onClick" | "children" | 
 };
 
 /**
- * Shows or hides a side panel, the one way the app draws that. Closed: the panel icon and "Show …". Open: the
- * same icon with its side filled in, and "Hide …". It is the last button of its bar, and a panel has one of these at a time.
+ * Shows or hides a panel at an edge, the one way the app draws that. Closed: the panel icon and "Show …". Open: the
+ * same icon with its side filled in, and "Hide …". A side panel's is the last button of its bar, and it has one of
+ * these at a time; the terminal drawer's stays in the session's header, open or closed.
  */
 export const PanelToggleButton = forwardRef<HTMLButtonElement, PanelToggleButtonProps>(function PanelToggleButton(
   { side, open, onToggle, label, shortcut, compact = false, badge, className, ...rest },

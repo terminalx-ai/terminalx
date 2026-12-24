@@ -46,6 +46,14 @@ describe("PanelToggleButton", () => {
     expect(icon(screen.getByRole("button", { name: "Hide sidebar" }))).toBe("panel-left-filled");
   });
 
+  it("a panel at the bottom uses the bottom icons", () => {
+    renderToggle({ side: "bottom", label: "terminal drawer" });
+    expect(icon(screen.getByRole("button", { name: "Show terminal drawer" }))).toBe("panel-bottom");
+    cleanup();
+    renderToggle({ side: "bottom", open: true, label: "terminal drawer" });
+    expect(icon(screen.getByRole("button", { name: "Hide terminal drawer" }))).toBe("panel-bottom-filled");
+  });
+
   it("keeps the same button across states, so focus stays put", () => {
     const { rerender } = renderToggle();
     const before = screen.getByRole("button");

@@ -42,12 +42,10 @@ function cssVar(name: string): string {
 /** The terminal's palette follows the app's mode; ANSI colours are tuned per mode. */
 export function themeFor(mode: "dark" | "light") {
   const fg = terminalColorHex(cssVar("--foreground"), mode === "dark" ? "#e6e6e6" : "#222222");
-  // Match the calm pane surface (--surface-card) so the terminal canvas
-  // sits edge-to-edge without a harsh box seam in either dark or light mode.
-  const bg = terminalColorHex(
-    cssVar("--surface-card") || cssVar("--surface-terminal"),
-    mode === "dark" ? "#131317" : "#ffffff",
-  );
+  // The chat's own ground, and the view's `bg-chat`: the canvas has to paint
+  // an opaque colour, so whatever is around it has to be that same one. Never
+  // --card, which glass turns into a translucent veil: a box around the canvas.
+  const bg = terminalColorHex(cssVar("--surface-chat"), mode === "dark" ? "#050506" : "#ffffff");
   return mode === "dark"
     ? {
         background: bg,
@@ -350,7 +348,7 @@ export function TerminalView({
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const drop = useTerminalDrop({ id, frame, enabled: visible, refusal: dropRefusal ?? (create ? REMOTE_DROP_REFUSAL : undefined) });
-  const { theme, resolvedMode } = useTheme();
+  const { theme, resolvedMode, contrast } = useTheme();
   // Hidden-window overflow may retire a local parser. Showing the page must
   // reacquire its instance even when the selected tab has not changed.
   const pageShown = useSyncExternalStore(subscribeVisibility, pageVisible, () => true);
@@ -425,7 +423,7 @@ export function TerminalView({
   useEffect(() => {
     const inst = peekInstance(id);
     if (inst) inst.term.options.theme = themeFor(resolvedMode);
-  }, [id, theme, resolvedMode]);
+  }, [id, theme, resolvedMode, contrast]);
 
   // Before paint, so a terminal that is shown is never a blank frame first.
   useLayoutEffect(() => {
@@ -472,10 +470,10 @@ export function TerminalView({
   const header = redraw || !!actions || moveToDock || moveToTab;
 
   return (
-    <div ref={frame} className="@container group/terminal relative flex h-full w-full flex-col overflow-hidden bg-card" data-testid="terminal-drop-target" {...drop.zoneProps}>
+    <div ref={frame} className="@container group/terminal relative flex h-full w-full flex-col overflow-hidden bg-chat" data-testid="terminal-drop-target" {...drop.zoneProps}>
       {/* A row of its own above the output, so no control is ever drawn over a line of it. */}
       {header && (
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card pr-2.5 pl-3 text-xs" data-testid="terminal-header">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline pr-2.5 pl-3 text-xs" data-testid="terminal-header">
           <TerminalTitle id={id} title={title} subtitle={subtitle} />
           <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="terminal-toolbar">
             {actions}
