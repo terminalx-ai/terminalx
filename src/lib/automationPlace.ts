@@ -18,8 +18,9 @@ export interface AutomationPlaceChoice {
   /** {@link HERE}, or a machine's id. */
   id: string;
   name: string;
-  /** Why it cannot be chosen now. */
+  /** Why it cannot be chosen now, as a sentence, and in the two words a list has room for. */
   unavailable: string | null;
+  note: string | null;
 }
 
 export interface AutomationPlace {
@@ -41,14 +42,19 @@ export function placeIdOf(projectPath: string | null | undefined): string {
   return parseMachineKey(projectPath ?? "")?.machineId ?? HERE;
 }
 
-function machineUnavailable(store: MachineConnectionsState, machineId: string): string | null {
+interface Unavailable {
+  why: string;
+  note: string;
+}
+
+function machineUnavailable(store: MachineConnectionsState, machineId: string): Unavailable | null {
   const machine = store.machines.find((each) => each.machineId === machineId);
-  if (!machine) return "This machine is no longer paired.";
+  if (!machine) return { why: "This machine is no longer paired.", note: "Not paired" };
   const connection = store.connections[machineId]?.client.connection;
-  if (connection?.state !== "connected") return `${machine.name} is not connected.`;
+  if (connection?.state !== "connected") return { why: `${machine.name} is not connected.`, note: "Not connected" };
   const feature = machineFeature(AUTOMATIONS_CAPABILITY);
-  if (feature && !connection.capabilities.includes(AUTOMATIONS_CAPABILITY)) return machineFeatureMessage(machine.name, connection.runtimeVersion ?? null, feature);
-  if (connection.authority !== "manage") return `This computer may look at ${machine.name}, not change it.`;
+  if (feature && !connection.capabilities.includes(AUTOMATIONS_CAPABILITY)) return { why: machineFeatureMessage(machine.name, connection.runtimeVersion ?? null, feature), note: "Needs an update" };
+  if (connection.authority !== "manage") return { why: `This computer may look at ${machine.name}, not change it.`, note: "View only" };
   return null;
 }
 
@@ -56,7 +62,10 @@ function machineUnavailable(store: MachineConnectionsState, machineId: string): 
 export function useAutomationPlaces(): AutomationPlaceChoice[] {
   const store = useMachineConnections();
   return useMemo(
-    () => [{ id: HERE, name: ThisComputer, unavailable: null }, ...store.machines.map((machine) => ({ id: machine.machineId, name: machine.name, unavailable: machineUnavailable(store, machine.machineId) }))],
+    () => [{ id: HERE, name: ThisComputer, unavailable: null, note: null }, ...store.machines.map((machine) => {
+      const reason = machineUnavailable(store, machine.machineId);
+      return { id: machine.machineId, name: machine.name, unavailable: reason?.why ?? null, note: reason?.note ?? null };
+    })],
     [store],
   );
 }
@@ -68,7 +77,7 @@ export function useAutomationPlace(id: string): AutomationPlace {
   const catalog = useMachineCatalog();
   const here = id === HERE;
   const machine = store.machines.find((each) => each.machineId === id);
-  const unavailable = here ? null : machineUnavailable(store, id);
+  const unavailable = here ? null : (machineUnavailable(store, id)?.why ?? null);
   const client = here || unavailable ? null : store.connections[id]?.client ?? null;
   const agents = useMachineAgents(client);
   return useMemo(() => {

@@ -98,6 +98,7 @@ describe("a machine's automations on the page", () => {
     for (const name of ["Run now", "Edit", "Delete"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByText("Tickets"));
     expect(screen.getByText(/build-box is not connected\./)).toBeTruthy();
+    expect(screen.getByText("Its runs show once build-box is connected.")).toBeTruthy();
     expect((screen.getByRole("switch", { name: "Disable automation" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -140,7 +141,8 @@ describe("choosing where an automation runs", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Runs on" }));
     const option = screen.getByRole("option", { name: /build-box/ });
     expect(option.getAttribute("aria-disabled")).toBe("true");
-    expect(option.textContent).toContain("build-box runs TerminalX 0.2.40. Update it to manage its automations from here.");
+    expect(option.textContent).toContain("Needs an update");
+    expect(option.getAttribute("title")).toBe("build-box runs TerminalX 0.2.40. Update it to manage its automations from here.");
   });
 
   it("keeps a saved one where it is, and changes it from the state it was opened at", async () => {

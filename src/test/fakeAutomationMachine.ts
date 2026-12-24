@@ -57,8 +57,23 @@ export class FakeAutomationMachine {
   async listRuntimeAgents() {
     return [{ id: "claude", name: "Claude Code", caps: {}, modes: ["auto", "bypassPermissions"], defaultMode: "auto", models: [{ id: "opus", label: "Opus", isDefault: true, efforts: [], defaultEffort: null }] }];
   }
-  async runtimeAgents() {
+  async runtimeAgentsReport() {
     return { agents: await this.listRuntimeAgents(), missing: null };
+  }
+  onSessions() {
+    return () => {};
+  }
+  onMachineChanged() {
+    return () => {};
+  }
+  async listSessions() {
+    return [];
+  }
+  async listAgentTabs() {
+    return [];
+  }
+  async machineProjects() {
+    return [{ projectId: "P1", name: "storefront", path: "/srv/storefront", kind: "git", defaultBranch: "main", archived: false }];
   }
   async call(method: string, params: Record<string, unknown> = {}) {
     this.calls.push({ method, params });

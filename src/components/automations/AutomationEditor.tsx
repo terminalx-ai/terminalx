@@ -860,7 +860,7 @@ export function AutomationEditor({
     ? [...(input.projectPath ? [] : [{ value: "", label: "Choose a project" }]), ...place.projects.map((project) => ({ value: project.path, label: project.name }))]
     : [{ value: "", label: "No projects" }];
   const placeOptions = [
-    ...places.map((each) => ({ value: each.id, label: each.name, note: each.unavailable ?? undefined, disabled: !!each.unavailable && each.id !== placeId })),
+    ...places.map((each) => ({ value: each.id, label: each.name, note: each.note ?? undefined, title: each.unavailable ?? undefined, disabled: !!each.unavailable && each.id !== placeId })),
     ...(automation ? [] : cloudPlaces.map((each) => ({ value: each.id, label: each.name }))),
   ];
 

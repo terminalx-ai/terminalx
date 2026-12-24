@@ -71,7 +71,7 @@ import { cn } from "@/lib/cn";
 import { PERMISSION_MODES } from "@/lib/models";
 import { ThisComputer } from "@/lib/platform";
 import { openNewSessionWithPrompt, selectSession, useSessionStore } from "@/lib/sessions";
-import { formatDuration, relativeTime } from "@/lib/time";
+import { ago, formatDuration, relativeTime } from "@/lib/time";
 import type { Automation, AutomationInput, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
 
 type StatusFilter = "all" | "active" | "paused";
@@ -295,7 +295,7 @@ export function AutomationsView({
     if (place && !place.live && (status === "running" || status === "pending")) return { label: "Was running", tone: statusPillTone(null), status: null };
     return { label: STATUS_LABEL[status], tone: statusPillTone(status), status };
   };
-  const heard = (place: { name: string; syncedAt: number | null }) => (place.syncedAt ? `Last heard from ${place.name} ${relativeTime(new Date(place.syncedAt).toISOString())}` : `${place.name} has not answered yet`);
+  const heard = (place: { name: string; syncedAt: number | null }) => (place.syncedAt ? `Last heard from ${place.name} ${ago(place.syncedAt)}` : `${place.name} has not answered yet`);
   const projectNameOf = (automation: Automation) => automation.machine?.projectName ?? sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
   const awayFrom = (automation: Automation) => placeOf(automation)?.live === false;
   const lastRunOf = (automation: Automation) => {
@@ -857,7 +857,7 @@ export function AutomationsView({
                   <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
                   <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
                     {filteredRuns.length === runs.length
-                      ? `${runs.length} run${runs.length === 1 ? "" : "s"}`
+                      ? (away && !runs.length ? "Not connected" : `${runs.length} run${runs.length === 1 ? "" : "s"}`)
                       : `${filteredRuns.length} of ${runs.length}`}
                   </span>
                 </div>
@@ -879,6 +879,7 @@ export function AutomationsView({
                 <RunTable
                   runs={filteredRuns}
                   totalCount={runs.length}
+                  emptyText={place && away ? `Its runs show once ${place.name} is connected.` : "No runs yet. Run it now to create an ordinary session."}
                   nowMs={nowMs}
                   loading={!!automationStore.loadingRuns[selected.id]}
                   expandedRun={expandedRun}
@@ -1416,6 +1417,7 @@ function SummaryItem({ label, value }: { label: string; value: string }) {
 function RunTable({
   runs,
   totalCount,
+  emptyText,
   nowMs,
   loading,
   expandedRun,
@@ -1426,6 +1428,7 @@ function RunTable({
 }: {
   runs: AutomationRun[];
   totalCount: number;
+  emptyText: string;
   nowMs: number;
   loading: boolean;
   expandedRun: string | null;
@@ -1467,7 +1470,7 @@ function RunTable({
                   <Button variant="secondary" size="xs" onClick={onResetFilter}>Show all runs</Button>
                 </div>
               ) : (
-                "No runs yet. Run it now to create an ordinary session."
+                emptyText
               )}
             </td>
           </tr>
