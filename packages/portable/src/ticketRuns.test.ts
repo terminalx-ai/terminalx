@@ -64,6 +64,8 @@ describe("why a run waits", () => {
     expect(why("provisioning-paused")).toContain("paused for the organization");
     expect(why("paused")).toBe("The automation is paused.");
     expect(why("ticket-held")).toBe("Somebody else is working on this ticket.");
+    expect(ticketWhy(run({ phase: "queued", waitReason: "ticket-held", note: "The last run's VM is being switched off." }))).toBe("The last run's VM is being switched off.");
+    expect(why("workspace-limit")).toContain("no room for another workspace");
   });
 
   it("names the cap that is reached, which the server says in the note", () => {
@@ -113,7 +115,7 @@ describe("what can be done with a run", () => {
 
   it("starts one now only when it waits for a free place: nothing else can be skipped", () => {
     expect(canStartTicketNow(run({ phase: "queued", waitReason: "parallel" }))).toBe(true);
-    for (const waitReason of ["running-limit", "daily-cap", "spend-cap", "provisioning-paused", "paused", "moon-phase", undefined]) {
+    for (const waitReason of ["ticket-held", "workspace-limit", "running-limit", "daily-cap", "spend-cap", "provisioning-paused", "paused", "moon-phase", undefined]) {
       expect(canStartTicketNow(run({ phase: "queued", waitReason }))).toBe(false);
     }
     expect(canStartTicketNow(run({ phase: "ended", waitReason: "parallel" }))).toBe(false);

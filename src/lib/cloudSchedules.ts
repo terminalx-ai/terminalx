@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
 import { plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
-import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
+import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
 
 /**
@@ -143,6 +143,7 @@ const PAUSED: Record<string, string> = {
   "cleanup-failed": "Paused: the workspace a run started could not be stopped again. Check that it is not still running.",
   "prompt-forbidden": "Paused: its prompt would run as a command in the agent's CLI.",
   "merged-outside": "Paused: a ticket's pull request was merged without a decision of TerminalX's server. Look at that pull request before you resume.",
+  "provider-bills-asleep": "Paused: this workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
 };
 
 /**
@@ -157,6 +158,8 @@ export function resumeBlocked(schedule: Pick<CloudSchedule, "state" | "pausedRea
       return "Its workspace is archived or deleted, so it cannot run. Delete the task.";
     case "provider-disconnected":
       return "Connect the organization's compute provider first.";
+    case "provider-bills-asleep":
+      return ERRORS.cloud_ticket_provider_bills_asleep;
     case "prompt-forbidden":
       return "Its prompt would be refused again. Delete the task and make it with a different prompt.";
     case "needs-approval":
@@ -264,7 +267,8 @@ const ERRORS: Record<string, string> = {
   cloud_ticket_cap_below_one_hour: "The daily cap is below one hour of this machine, so nothing could start. Raise it, or leave it blank for no cap.",
   cloud_ticket_daily_cap_reached: "This automation has started its number of tickets for 24 hours. Raise “Tickets per day”, or let it wait.",
   cloud_ticket_github_permission_missing: "The TerminalX GitHub App may not read the checks of this repository, so nothing can be verified. Accept its new permissions on GitHub, or choose “I merge”.",
-  cloud_ticket_provider_bills_asleep: "This workspace's provider charges for a stopped machine as for a running one, so ticket runs are not offered on it.",
+  cloud_ticket_held: "Somebody else is working on this ticket, so it cannot start here now.",
+  cloud_ticket_provider_bills_asleep: "This workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
   cloud_ticket_label_required: "Name the label that starts a ticket. Without one, every new issue would start a VM.",
   cloud_ticket_run_over: "This run is already over.",
   cloud_ticket_running_limit_reached: "The organization has as many workspaces running as it allows. Stop one, or raise the limit under Cloud compute in the organization's settings.",
@@ -516,7 +520,7 @@ export function blankAutomationForm(): AutomationForm {
 }
 
 /** What the ticket trigger decides by itself. */
-export type BeforeTickets = Pick<AutomationForm, "workspaceMode" | "completionPolicy" | "mode" | "agent" | "model" | "effort">;
+export type BeforeTickets = Pick<AutomationForm, "workspaceMode" | "completionPolicy" | "mode" | "agent" | "model" | "effort" | "archiveOnPrMerge" | "archiveAfterDays">;
 
 /**
  * The form with another trigger. A ticket always gets a machine of its own,
@@ -528,7 +532,8 @@ export function withTrigger(form: AutomationForm, kind: AutomationForm["triggerK
   const { githubTrigger } = form;
   if (kind === "ticket") {
     const agent = agents.length === 0 || agents.includes(form.agent) ? {} : { agent: agents[0]!, model: "", effort: "" };
-    return { ...form, ...agent, triggerKind: kind, mode: TICKET_MODE, workspaceMode: "fresh", completionPolicy: "suspend", githubTrigger: { ...githubTrigger, event: TICKET_EVENT } };
+    return { ...form, ...agent, triggerKind: kind, mode: TICKET_MODE, workspaceMode: "fresh", completionPolicy: "suspend",
+      archiveOnPrMerge: TICKET_CLEANUP.archiveOnPrMerge, archiveAfterDays: form.archiveAfterDays || TICKET_CLEANUP.archiveAfterDays, githubTrigger: { ...githubTrigger, event: TICKET_EVENT } };
   }
   return { ...form, triggerKind: kind, ...(form.triggerKind === "ticket" ? before : {}),
     githubTrigger: { ...githubTrigger, event: githubTrigger.event === TICKET_EVENT ? "opened" : githubTrigger.event } };
@@ -642,9 +647,9 @@ export function automationInput(form: AutomationForm, workspaceId: string, repos
   return { ...estimate, ...workspace, ...tickets, name: form.name.trim(), prompt: form.prompt, agent: form.agent, mode: form.mode,
     ...(form.model ? { model: form.model } : {}), ...(form.effort ? { effort: form.effort } : {}), missedRunPolicy: form.missedRunPolicy };
 }
-export function automationCostLines(estimate: CloudScheduleEstimate, maxRunMinutes: number, fresh: boolean, trigger: AutomationForm["triggerKind"], tickets?: { limits: CloudTicketLimits | null | undefined; spendCap: string }): string[] {
+export function automationCostLines(estimate: CloudScheduleEstimate, maxRunMinutes: number, fresh: boolean, trigger: AutomationForm["triggerKind"], tickets?: { limits: CloudTicketLimits | null | undefined; spendCap: string; archiveOnPrMerge?: boolean | null }): string[] {
   // The server's monthly figure counts runs of one length; tickets are bounded by their own limits.
-  if (trigger === "ticket") return ticketCostLines(estimate, ticketLimitsShown(tickets?.limits), tickets?.spendCap ?? "");
+  if (trigger === "ticket") return ticketCostLines(estimate, ticketLimitsShown(tickets?.limits), tickets?.spendCap ?? "", tickets?.archiveOnPrMerge === true);
   const lines = costLines(estimate, maxRunMinutes);
   if (fresh) {
     lines[0] = `Each run creates a fresh workspace. The quoted total is ${estimate.perRunMaxMinutes ?? "unknown"} minutes, including ${estimate.createPerRunMinutes ?? "an unspecified number of"} minutes for creation, starting, the ${maxRunMinutes}-minute run limit and reporting grace: ${formatMicros(estimate.perRunMaxMicros, estimate.currency)} per run. Creation is already included in that total.`;

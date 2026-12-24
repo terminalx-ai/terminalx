@@ -177,9 +177,28 @@ export function branchProtectionNote(isProtected: boolean | null | undefined): s
   return isProtected ? null : "GitHub does not protect the default branch of this repository. Protect it: a merge that nobody decided is noticed here, but only GitHub can prevent it.";
 }
 
+type Billing = { label: string; offering?: { suspendedBilling?: string } } | null | undefined;
+
 /** Why the provider of a workspace cannot run tickets, or null: a sleeping VM must not cost what a running one does. */
-export function providerHold(provider: { label: string; offering?: { suspendedBilling?: string } } | null | undefined): string | null {
-  return provider?.offering?.suspendedBilling === "full-rate" ? `${provider.label} charges for a stopped machine as for a running one, so ticket runs are not offered on it.` : null;
+export function providerHold(provider: Billing): string | null {
+  return provider?.offering?.suspendedBilling === "full-rate" ? `${provider.label} keeps charging for this machine after it is switched off, so ticket runs are not offered on it.` : null;
+}
+
+/** That nobody here knows what a sleeping VM costs, where that is so. */
+export function providerUnknown(provider: Billing): string | null {
+  return provider?.offering?.suspendedBilling === "unknown" ? `What ${provider.label} charges for a stopped machine is not known here.` : null;
+}
+
+/** What becomes of a ticket's VM: every ticket leaves one, which keeps its disk and counts among the organization's workspaces. */
+export const TICKET_CLEANUP = { archiveOnPrMerge: true, archiveAfterDays: "3" } as const;
+export function ticketCleanupLines(archiveOnPrMerge: boolean, archiveAfterDays: string): string[] {
+  const days = Number(archiveAfterDays);
+  const later = days >= 1 ? `kept ${days} ${days === 1 ? "day" : "days"}, then archived; deleted after the workspace's own time, 30 days unless somebody chose another.` : null;
+  if (!archiveOnPrMerge && !later) return ["Nothing is archived by itself. Every ticket then leaves a VM that keeps its disk and counts among the organization's workspaces until somebody archives it."];
+  return [
+    ...(archiveOnPrMerge ? ["Merged or closed: archived at once, and its disk is deleted after 7 days."] : []),
+    later ? `${archiveOnPrMerge ? "Everything else" : "Every ticket"}: ${later}` : "Everything else stays until somebody archives it.",
+  ];
 }
 
 /** What a person merges whatever is chosen. */
@@ -215,7 +234,7 @@ export function verifiedMergeConfirm(acceptLocalChecks: boolean): ConfirmRequest
  * the limits in the form. The most in a day follows from how many VMs may be
  * awake at once: a ticket of an earlier day may wake again today.
  */
-export function ticketCostLines(estimate: Pick<CloudScheduleEstimate, "currency" | "hourlyMicros">, limits: CloudTicketLimits, spendCap: string): string[] {
+export function ticketCostLines(estimate: Pick<CloudScheduleEstimate, "currency" | "hourlyMicros">, limits: CloudTicketLimits, spendCap: string, archiveOnPrMerge = false): string[] {
   const { currency, hourlyMicros } = estimate;
   const money = (micros: number) => moneyText(micros, currency);
   const { maxParallel, maxRunsPerDay, maxAwakeMinutes } = limits;
@@ -226,6 +245,7 @@ export function ticketCostLines(estimate: Pick<CloudScheduleEstimate, "currency"
     `One ticket: at most ${maxAwakeMinutes} minutes awake in all, up to ${money((hourlyMicros * maxAwakeMinutes) / 60)}.`,
     `All tickets: at most ${vms} awake at once, up to ${money(hourlyMicros * 24 * maxParallel)} in any 24 hours, and at most ${maxRunsPerDay} started in that time.`,
     ...(cap ? [`Nothing new starts once ${money(cap)} is spent in 24 hours. A VM at work finishes its turn, and is put to sleep at about ${money(cap * 1.1)}.`] : []),
+    ...(archiveOnPrMerge ? ["After a merged or closed ticket its disk is kept for 7 days, which some providers charge for."] : []),
     COMPUTE_ONLY,
   ];
 }

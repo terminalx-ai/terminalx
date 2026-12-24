@@ -23,6 +23,8 @@ export interface TicketRun {
   vmAsleep: boolean;
   awakeSeconds: number | null;
   costMicros: number | null;
+  /** Events on the ticket that started nothing because this run has it. */
+  skippedEvents: number;
   /** The run ended: nothing to stop, nothing to start. */
   over: boolean;
 }
@@ -101,6 +103,7 @@ export function ticketRun(run: object & { state: string }): TicketRun | null {
     vmAsleep: raw.awake === false && !over && !(phase !== null && ["asleep", "queued", "starting"].includes(phase)),
     awakeSeconds: amount(raw.awakeSeconds),
     costMicros: amount(raw.costMicros),
+    skippedEvents: amount(raw.skippedEvents) ?? 0,
     over,
   };
 }
@@ -113,6 +116,7 @@ const WAITS: Record<string, string> = {
   "provisioning-paused": "Waiting: new cloud workspaces are paused for the organization.",
   paused: "The automation is paused.",
   "ticket-held": "Somebody else is working on this ticket.",
+  "workspace-limit": "The organization has no room for another workspace. Archive some, or raise the limit in Compute settings.",
 };
 
 // Not "free": some providers charge for the disk of a stopped machine.
@@ -127,6 +131,8 @@ export function ticketWhy(run: TicketRun): string | null {
     if (run.waitReason) {
       // The note names the cap, and why it holds already before it is used up.
       if (run.waitReason === "spend-cap" && run.note) return `Waiting. ${run.note}`;
+      // Not always somebody else: its own last run may still be switching off, which the note then says.
+      if (run.waitReason === "ticket-held" && run.note) return run.note;
       const known = Object.hasOwn(WAITS, run.waitReason) ? WAITS[run.waitReason]! : `Waiting: ${plainWords(run.waitReason).toLowerCase()}.`;
       return run.note ? `${known} ${run.note}` : known;
     }

@@ -27,6 +27,8 @@ import {
   branchProtectionNote,
   capBelowHour,
   providerHold,
+  providerUnknown,
+  ticketCleanupLines,
   verifiedMergeConfirm,
   verifiedRules,
   withLabel,
@@ -61,6 +63,8 @@ describe("a new ticket automation", () => {
       githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label] },
       workspaceMode: "fresh",
       completionPolicy: "suspend",
+      archiveOnPrMerge: true,
+      archiveAfterDays: 3,
       autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
       ticketLimits: { maxParallel: 2, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: null },
     });
@@ -90,6 +94,9 @@ describe("a new ticket automation", () => {
     expect([there.workspaceMode, there.completionPolicy, there.mode, there.agent, there.model, there.effort]).toEqual(["fresh", "suspend", "auto", "claude", "", ""]);
     const back = withTrigger(there, "timer", before);
     expect([back.workspaceMode, back.completionPolicy, back.mode, back.agent, back.model, back.githubTrigger.event]).toEqual(["existing", "keep", "manual", "codex", "some-model", "opened"]);
+    expect([there.archiveOnPrMerge, there.archiveAfterDays, back.archiveOnPrMerge, back.archiveAfterDays]).toEqual([true, "3", false, ""]);
+    // Days somebody chose are kept.
+    expect(withTrigger({ ...before, archiveAfterDays: "14" }, "ticket").archiveAfterDays).toBe("14");
   });
 
   it("keeps an agent that can work on tickets, with its model", () => {
@@ -244,9 +251,22 @@ describe("what is said", () => {
   });
 
   it("names a provider that charges for a stopped machine, and no other", () => {
-    expect(providerHold({ label: "Acme Cloud", offering: { suspendedBilling: "full-rate" } })).toBe("Acme Cloud charges for a stopped machine as for a running one, so ticket runs are not offered on it.");
+    expect(providerHold({ label: "Acme Cloud", offering: { suspendedBilling: "full-rate" } })).toBe("Acme Cloud keeps charging for this machine after it is switched off, so ticket runs are not offered on it.");
     for (const suspendedBilling of ["none", "unknown", "disk"]) expect(providerHold({ label: "Acme Cloud", offering: { suspendedBilling } })).toBeNull();
     expect(providerHold(null)).toBeNull();
+    expect(providerUnknown({ label: "Acme Cloud", offering: { suspendedBilling: "unknown" } })).toBe("What Acme Cloud charges for a stopped machine is not known here.");
+    for (const suspendedBilling of ["none", "full-rate"]) expect(providerUnknown({ label: "Acme Cloud", offering: { suspendedBilling } })).toBeNull();
+  });
+
+  it("says what becomes of each ticket's VM", () => {
+    expect(ticketCleanupLines(true, "3")).toEqual([
+      "Merged or closed: archived at once, and its disk is deleted after 7 days.",
+      "Everything else: kept 3 days, then archived; deleted after the workspace's own time, 30 days unless somebody chose another.",
+    ]);
+    expect(ticketCleanupLines(false, "1")).toEqual(["Every ticket: kept 1 day, then archived; deleted after the workspace's own time, 30 days unless somebody chose another."]);
+    expect(ticketCleanupLines(true, "")[1]).toBe("Everything else stays until somebody archives it.");
+    expect(ticketCleanupLines(false, "")[0]).toContain("Nothing is archived by itself");
+    expect(ticketCostLines({ currency: "EUR", hourlyMicros: 1 }, DEFAULT_TICKET_LIMITS, "", true).join(" ")).toContain("disk is kept for 7 days");
   });
 
   it("does not call a ticket that waits for an answer a failed run", () => {
@@ -262,6 +282,7 @@ describe("what is said", () => {
     expect(runEndText("moon-phase")).toBe("Moon phase.");
     expect(runEndText(undefined)).toBeNull();
     expect(pausedText({ state: "paused", pausedReason: "merged-outside" })).toContain("without a decision");
+    expect(pausedText({ state: "paused", pausedReason: "provider-bills-asleep" })).toContain("keeps charging");
   });
 
   it("names a refusal it has no words for, and never as a server that was not reached", () => {

@@ -40,7 +40,7 @@ import {
   type AutomationForm,
   type BeforeTickets,
 } from "@/lib/cloudSchedules";
-import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, providerHold, ticketAgentLimits, ticketLimitsShown } from "@/lib/cloudTicketRuns";
+import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, providerHold, providerUnknown, ticketAgentLimits, ticketCleanupLines, ticketLimitsShown } from "@/lib/cloudTicketRuns";
 import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
@@ -494,7 +494,7 @@ function ScheduleRow({
       <TicketAutomationSummary automation={schedule} />
 
       <CostLines folded={tickets}>
-        {automationCostLines(schedule.estimate, schedule.maxRunMinutes, schedule.workspaceMode === "fresh", triggerKind, { limits: schedule.ticketLimits, spendCap: capText(schedule.ticketLimits?.maxDailySpendMicros) })
+        {automationCostLines(schedule.estimate, schedule.maxRunMinutes, schedule.workspaceMode === "fresh", triggerKind, { limits: schedule.ticketLimits, spendCap: capText(schedule.ticketLimits?.maxDailySpendMicros), archiveOnPrMerge: schedule.archiveOnPrMerge })
           .filter((line) => line !== COMPUTE_ONLY || !tickets)
           .map((line) => (
             <li key={line}>{line}</li>
@@ -668,6 +668,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
         const workspaceName = workspace?.orgId === orgId && workspace.you?.role !== "none" && workspace.state !== "destroyed" ? workspace.name.trim() : "";
         const trigger = webhookAvailable && run.trigger === "webhook" ? "Webhook"
           : webhookAvailable && run.trigger === "manual" ? "Manual" : run.trigger;
+        const ticket = ticketRun(run);
         const open = workspaceId
           ? () => openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId)
           : null;
@@ -676,12 +677,11 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
             {run.workBranch && <p className="font-mono text-faint">Branch: {run.workBranch}</p>}
             {run.archivedAt ? (
               <p className="text-faint">Archived {whenText(run.archivedAt)}</p>
-            ) : run.archiveAt ? (
+            ) : run.archiveAt && !ticket ? (
               <p className="text-faint">Archive due {whenText(run.archiveAt)}; archival not observed.</p>
             ) : null}
           </>
         );
-        const ticket = ticketRun(run);
         if (ticket) {
           return (
             <TicketRunRow
@@ -915,8 +915,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   const chooseTrigger = (kind: AutomationForm["triggerKind"]) => {
     if (kind === form.triggerKind) return;
     if (kind === "ticket") {
-      const { workspaceMode, completionPolicy, mode, agent, model, effort } = form;
-      beforeTickets.current = { workspaceMode, completionPolicy, mode, agent, model, effort };
+      const { workspaceMode, completionPolicy, mode, agent, model, effort, archiveOnPrMerge, archiveAfterDays } = form;
+      beforeTickets.current = { workspaceMode, completionPolicy, mode, agent, model, effort, archiveOnPrMerge, archiveAfterDays };
     }
     setForm((current) => withTrigger(current, kind, beforeTickets.current, ticketAgents));
     setRevision((value) => value + 1);
@@ -937,7 +937,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
 
   // Every ticket's VM is made from this workspace, on its provider.
   const provider = findCloudWorkspace(useCloudCatalog(), orgId, workspaceId)?.workspace.provider;
-  const billsAsleep = providerHold(useCloudProviderDescriptors().get(provider ?? ""));
+  const descriptor = useCloudProviderDescriptors().get(provider ?? "");
+  const billsAsleep = providerHold(descriptor);
+  const billingUnknown = tickets ? providerUnknown(descriptor) : null;
   const held = (form.workspaceMode === "fresh" && !freshAvailable)
     || (form.triggerKind === "github" && !githubAvailable)
     || (form.triggerKind === "webhook" && !webhookAvailable)
@@ -1089,7 +1091,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       <div className={AUTOMATION_LABEL}>
         <span>Workspace</span>
         {tickets ? (
-          <p className="text-xs font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this workspace. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1.5 block rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-foreground">{billsAsleep}</span>}</p>
+          <p className="text-xs font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this workspace. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1.5 block rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-foreground">{billsAsleep}</span>}{billingUnknown && <span className="block">{billingUnknown}</span>}</p>
         ) : (
           <OnyxSelect
             aria-label="Workspace mode"
@@ -1121,13 +1123,18 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             />
           </label>
           <Checkbox
-            label="Archive when the PR merges"
+            label={tickets ? "Archive when the pull request is merged or closed" : "Archive when the PR merges"}
             checked={form.archiveOnPrMerge}
             onChange={(checked) => update("archiveOnPrMerge", checked)}
-            className="text-foreground"
+            className="items-start text-foreground [&>span]:mt-0.5"
           >
-            Archive when the PR merges
+            <span>{tickets ? "Archive when the pull request is merged or closed" : "Archive when the PR merges"}</span>
           </Checkbox>
+          {tickets && (
+            <ul data-testid="ticket-cleanup" className="space-y-0.5 text-2xs leading-relaxed text-muted-foreground">
+              {ticketCleanupLines(form.archiveOnPrMerge, form.archiveAfterDays).map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          )}
           {errors.cleanup && <p role="status" className="text-2xs text-destructive">{errors.cleanup}</p>}
         </fieldset>
       )}
@@ -1288,7 +1295,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           <p className="mt-1 text-2xs text-muted-foreground">{holdText}</p>
         ) : quote ? (
           <ul className="mt-1 space-y-0.5 text-2xs leading-relaxed text-muted-foreground">
-            {automationCostLines(quote.estimate, form.maxRunMinutes, form.workspaceMode === "fresh", form.triggerKind, { limits: ticketLimitsShown(form.ticketLimits), spendCap: form.ticketSpendCap }).map((line) => (
+            {automationCostLines(quote.estimate, form.maxRunMinutes, form.workspaceMode === "fresh", form.triggerKind, { limits: ticketLimitsShown(form.ticketLimits), spendCap: form.ticketSpendCap, archiveOnPrMerge: form.archiveOnPrMerge }).map((line) => (
               <li key={line}>{line}</li>
             ))}
             {form.triggerKind === "timer" && quote.nextRunAt && <li>First run {whenText(quote.nextRunAt)} (your time).</li>}

@@ -2040,6 +2040,8 @@ export interface CloudScheduleRun {
   awake?: boolean | null;
   awakeSeconds?: number | null;
   costMicros?: number | null;
+  /** Events on the ticket that started nothing because this run has it. */
+  skippedEvents?: number | null;
 }
 
 /** A scheduled task. Its prompt is never returned. */

@@ -16,7 +16,7 @@ import {
   type TicketRun,
   type TicketTone,
 } from "@terminalx/portable/ticketRuns";
-import { runEndText } from "@/lib/cloudSchedules";
+import { runEndText, whenText } from "@/lib/cloudSchedules";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
@@ -90,6 +90,10 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
     await work();
     setConfirming(null);
   };
+  // A run that ended without a result on GitHub: what it wrote lies on its VM alone.
+  const leftOver = ticket.over && ["failed", "canceled", "cancelled"].includes(run.state) && onOpen && !run.archivedAt
+    ? `Work that was not pushed is still on this VM${run.archiveAt ? ` until ${whenText(run.archiveAt)}, then in the archive` : ""}.`
+    : null;
   return (
     <li data-testid={`automation-run-${run.id}`} className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-hairline bg-well/50 px-3 py-2 text-2xs">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -122,6 +126,8 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
           {used && <span>{used}</span>}
         </p>
       )}
+      {leftOver && <p className="text-muted-foreground">{leftOver}</p>}
+      {ticket.skippedEvents > 0 && <p className="text-muted-foreground">{ticket.skippedEvents === 1 ? "One more event" : `${ticket.skippedEvents} more events`} on this ticket started nothing, since this run {ticket.over ? "had" : "has"} it.</p>}
       {children}
       {confirming === "stop" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground">

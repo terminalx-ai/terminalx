@@ -54,6 +54,7 @@ const runs = [
   {...base,id:'r-ready',workspaceId:'vm-4',phase:'ready',needs:'person',note:'Reviewed and checked. It changes a migration, so the merge is yours.',issue:issue(199,'Store the time zone of an account'),pr:{number:228,url:'https://github.com/acme/app/pull/228'},awakeSeconds:7320,costMicros:244000},
   {...base,id:'r-new',workspaceId:'vm-5',phase:'rehearsing-merge',waitReason:'moon-phase',issue:issue(201,'A_very_long_identifier_without_any_space_that_has_to_wrap_somewhere_or_it_would_push_the_row_out_of_the_window'),awakeSeconds:600,costMicros:20000},
   {...base,id:'r-merged',state:'completed',workspaceId:'vm-6',phase:'merged',issue:issue(190,'Fix the typo on the sign-in page'),pr:{number:222,url:'https://github.com/acme/app/pull/222'},awakeSeconds:1500,costMicros:50000,archivedAt:1798000000000},
+  {...base,id:'r-failed',state:'failed',category:'agent-failed',workspaceId:'vm-7',phase:'ended',issue:issue(187,'Sort the list by date'),awakeSeconds:900,costMicros:30000,archiveAt:1798260000000,skippedEvents:2},
 ];
 api.accountStatus = async () => ({state:'signed-in',identity:{email:'fixture@example.test',name:'Fixture',organization:'Acme',organizationId:'o1'},context:{account:'fixture',scope:'profile',revision:'r1'},organizations:[{id:'o1',name:'Acme',role:'owner',isPersonal:false,cloud:{enabled:true,flags:{}}}],phase2Readiness:{o1:['cloud.automations.organization.v1','cloud.automations.fresh-workspace.v1','cloud.automations.github-trigger.v1','cloud.automations.tickets.v1']},ticketAgents:{o1:['claude']},expiresAt:null,lastError:null});
 api.cloudAutomations = async () => ({schedules:view==='list'?[automation,nightly]:[automation]});
@@ -186,7 +187,7 @@ try {
     await dialog.getByTestId("automation-run-r-asks").waitFor();
     const order = await dialog.getByRole("list", { name: "Tickets" }).getByRole("listitem").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
     assert.deepEqual(order.slice(0, 2), ["automation-run-r-asks", "automation-run-r-ready"], `${name}: what waits for a person is first`);
-    assert.equal(order.at(-1), "automation-run-r-merged", `${name}: what is over is last`);
+    assert.deepEqual(order.slice(-2), ["automation-run-r-merged", "automation-run-r-failed"], `${name}: what is over is last`);
     assert.equal(await dialog.getByText(/Storage and model usage are not included/).count(), 1, `${name}: what a cost leaves out is said once`);
     await look(page, dialog, "tickets", { tall: true });
     const limits = dialog.getByTestId("ticket-limits");

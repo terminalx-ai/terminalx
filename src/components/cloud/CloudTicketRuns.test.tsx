@@ -211,6 +211,22 @@ describe("the tickets", () => {
     expect(within(list).getByRole("button", { name: "Stop #12" })).toBeTruthy();
   });
 
+  it("says where the unpushed work of a run without a result lies, and until when", async () => {
+    const until = Date.UTC(2026, 11, 28, 12);
+    runs = [
+      run("failed", { state: "failed", phase: "ended", category: "agent-failed", archiveAt: until, skippedEvents: 2 }),
+      run("merged", { state: "completed", phase: "merged", archiveAt: until }),
+      run("gone", { state: "failed", phase: "ended", archiveAt: until, archivedAt: until }),
+    ];
+    await showTickets();
+    const failed = screen.getByTestId("automation-run-failed");
+    expect(failed.textContent).toMatch(/Work that was not pushed is still on this VM until Dec 28.*, then in the archive\./);
+    expect(failed.textContent).toContain("2 more events on this ticket started nothing");
+    expect(within(failed).getByRole("button", { name: /Open run workspace/ })).toBeTruthy();
+    for (const id of ["merged", "gone"]) expect(screen.getByTestId(`automation-run-${id}`).textContent).not.toContain("not pushed");
+    expect(document.body.textContent).not.toContain("archival not observed");
+  });
+
   it("says when it is waiting because the automation is paused", async () => {
     runs = [run("r1", { phase: "asleep", waitReason: "paused" })];
     expect((await showTickets()).textContent).toContain("The automation is paused. Its VM is asleep, no machine time is counted.");
@@ -295,6 +311,7 @@ describe("setting one up", () => {
     expect(screen.queryByRole("combobox", { name: "Workspace mode" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "After a run" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /forks/ })).toBeNull();
+    expect(screen.getByTestId("ticket-cleanup").textContent).toMatch(/Merged or closed: archived at once.*Everything else: kept 3 days/);
     // Without the label there is no cost to agree to, so nothing can be saved.
     await rest();
     expect(mocks.estimate).not.toHaveBeenCalled();
@@ -312,7 +329,7 @@ describe("setting one up", () => {
     expect(mocks.create.mock.calls[0]![0]).toEqual({
       workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "auto",
       githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
-      workspaceMode: "fresh", archiveOnPrMerge: false, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
+      workspaceMode: "fresh", archiveOnPrMerge: true, archiveAfterDays: 3, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
       autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
       ticketLimits: { maxParallel: 3, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: 7_500_000 },
     });
@@ -461,7 +478,7 @@ describe("setting one up", () => {
     onProvider("hetzner");
     await newTicketForm();
     fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
-    expect(screen.getByTestId("ticket-provider-hold").textContent).toMatch(/charges for a stopped machine as for a running one, so ticket runs are not offered on it\.$/);
+    expect(screen.getByTestId("ticket-provider-hold").textContent).toMatch(/^Hetzner Cloud keeps charging for this machine after it is switched off, so ticket runs are not offered on it\.$/);
     await rest();
     expect(mocks.estimate).not.toHaveBeenCalled();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create automation/ }).disabled).toBe(true);
