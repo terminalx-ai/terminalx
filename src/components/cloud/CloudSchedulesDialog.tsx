@@ -34,6 +34,7 @@ import {
   runText,
   scheduleErrorMessage,
   scheduleFailureMessage,
+  ticketFailureMessage,
   timezones,
   whenText,
   withTrigger,
@@ -631,7 +632,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
       setDetail((before) => before && { ...before, runs: before.runs.map((run) => (run.id === changed.id ? changed : run)) });
       onChanged();
     } catch (e) {
-      if (current()) setActionError(scheduleFailureMessage(e));
+      if (current()) setActionError(ticketFailureMessage(e));
     } finally {
       if (current()) {
         setActing(false);
@@ -1008,7 +1009,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
         if (current()) onCreated(input.webhookTrigger ? result.webhookSecret : undefined, result);
       }
     } catch (e) {
-      if (current()) setError(scheduleFailureMessage(e));
+      if (current()) setError(initialDraft?.kind === "edit" && initialDraft.configuration.githubTrigger?.event === TICKET_EVENT ? ticketFailureMessage(e) : scheduleFailureMessage(e));
     } finally {
       savingNow.current = false;
       if (current()) setSaving(false);

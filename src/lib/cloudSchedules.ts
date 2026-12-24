@@ -293,6 +293,18 @@ export function scheduleFailureMessage(error: unknown): string {
   return scheduleErrorMessage(code !== undefined ? String(code) : error instanceof Error ? error.message : String(error));
 }
 
+/** Two codes that say something else about tickets than about a schedule. */
+const TICKET_WORDS: Record<string, string> = {
+  cloud_workspace_quota_exceeded: "The organization has no room for another workspace. Archive some, or raise the limit in Compute settings.",
+  cloud_schedule_run_active: "Stop its tickets first: the trigger and the repository cannot change while tickets are queued or at work.",
+};
+
+/** `scheduleFailureMessage` for a ticket automation and its runs. */
+export function ticketFailureMessage(error: unknown): string {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : null;
+  return (typeof code === "string" && Object.hasOwn(TICKET_WORDS, code) ? TICKET_WORDS[code] : null) ?? scheduleFailureMessage(error);
+}
+
 export interface ScheduleForm {
   name: string;
   prompt: string;

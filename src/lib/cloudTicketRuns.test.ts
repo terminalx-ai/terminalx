@@ -13,6 +13,7 @@ import {
   pausedText,
   runEndText,
   scheduleFailureMessage,
+  ticketFailureMessage,
   withTrigger,
   type AutomationForm,
 } from "./cloudSchedules";
@@ -307,5 +308,13 @@ describe("what is said", () => {
     expect(scheduleFailureMessage({ code: "cloud_workspace_unavailable" })).toContain("could not be reached");
     expect(scheduleFailureMessage({ code: "cloud_ticket_spend_cap_reached" })).toContain("spending cap");
     expect(scheduleFailureMessage(new Error("cloud_ticket_run_over"))).toBe("This run is already over.");
+  });
+
+  it("says what two shared codes mean for tickets, and leaves them as they are for a schedule", () => {
+    expect(ticketFailureMessage({ code: "cloud_workspace_quota_exceeded" })).toContain("no room for another workspace");
+    expect(scheduleFailureMessage({ code: "cloud_workspace_quota_exceeded" })).toContain("as many scheduled tasks as allowed");
+    expect(ticketFailureMessage({ code: "cloud_schedule_run_active" })).toContain("Stop its tickets first");
+    expect(ticketFailureMessage({ code: "cloud_ticket_run_over" })).toBe("This run is already over.");
+    expect(ticketFailureMessage({ code: "cloud_workspace_unavailable", refusedCode: "cloud_ticket_moon_phase" })).toContain("The server refused this");
   });
 });

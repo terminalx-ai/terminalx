@@ -285,6 +285,16 @@ describe("the tickets", () => {
     expect(mocks.startNow).toHaveBeenCalledWith("org-1", ID, "r1");
   });
 
+  it("explains a start that finds no room for another workspace, not a limit of schedules", async () => {
+    runs = [run("r1", { state: "queued", phase: "queued", waitReason: "parallel", workspaceId: null })];
+    await showTickets();
+    mocks.startNow.mockRejectedValueOnce({ code: "cloud_workspace_quota_exceeded" });
+    fireEvent.click(screen.getByRole("button", { name: "Start #12 now" }));
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Start now" }));
+    expect(await screen.findByText(/no room for another workspace/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("scheduled tasks as allowed");
+  });
+
   it("reads the tickets again while some are at work, and rests once all are over", async () => {
     await showTickets();
     expect(mocks.detail).toHaveBeenCalledTimes(1);
