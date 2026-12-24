@@ -218,6 +218,11 @@ export function liveTickets(counts: TicketCounts | null): number {
   return counts ? counts.working + counts.asleep + counts.needsYou + counts.queued : 0;
 }
 
+/** Said once an automation with tickets was paused; null while it has none. */
+export function pausedTicketsNotice(counts: TicketCounts | null): string | null {
+  return liveTickets(counts) ? "Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep." : null;
+}
+
 /** Said before an automation is deleted while it has tickets; null while it has none. */
 export function deleteTicketsWarning(counts: TicketCounts | null): string | null {
   const live = liveTickets(counts);

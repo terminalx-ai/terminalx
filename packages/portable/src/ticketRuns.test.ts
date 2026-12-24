@@ -5,6 +5,7 @@ import {
   canStopTicket,
   deleteTicketsWarning,
   moneyText,
+  pausedTicketsNotice,
   plainWords,
   ticketCapReached,
   ticketCounts,
@@ -157,6 +158,8 @@ describe("time, money and counts", () => {
     expect(deleteTicketsWarning(ticketCounts({ queued: 1 }))).toBe("Its ticket stops. VMs are switched off and archived.");
     expect(deleteTicketsWarning(ticketCounts({}))).toBeNull();
     expect(deleteTicketsWarning(null)).toBeNull();
+    expect(pausedTicketsNotice(ticketCounts({ working: 1 }))).toBe("Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep.");
+    expect(pausedTicketsNotice(ticketCounts({}))).toBeNull();
   });
 
   it("shows the spend against the automation's own cap", () => {

@@ -157,6 +157,14 @@ describe("an automation that tickets start", () => {
     expect(screen.getByTestId("cloud-schedule-delete-confirm").textContent).not.toContain("may prevent deletion");
   });
 
+  it("says what becomes of the turns at work when it is paused", async () => {
+    mocks.setActive.mockImplementation(async () => { listed = ticketAutomation({ state: "paused", pausedReason: "by-user" }); return listed; });
+    openDialog();
+    fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    expect(await screen.findByText("Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep.")).toBeTruthy();
+    expect(mocks.setActive).toHaveBeenCalledWith(ID, false, "org-1");
+  });
+
   it("says when its cap is reached, and what that means", async () => {
     listed = ticketAutomation({ spend: { currency: "EUR", last24hMicros: 5_100_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 } });
     openDialog();

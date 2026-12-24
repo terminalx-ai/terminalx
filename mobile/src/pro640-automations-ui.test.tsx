@@ -1256,6 +1256,10 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await act(async () => { buttons.find((button) => button.text === "Stop")?.onPress?.(); });
     expect(cloudApi.stopOrgScheduleRun).toHaveBeenCalledWith("org-1", "org-tickets", "r-asks");
 
+    await act(async () => { byId("detail-enabled-switch")!.click(); });
+    expect(cloudApi.setOrgScheduleEnabled).toHaveBeenCalledWith("org-1", "org-tickets", false);
+    await waitFor(() => expect(container.textContent).toContain("Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep."));
+
     await act(async () => { byId("detail-delete-button")!.click(); });
     expect(mocks.alert).toHaveBeenLastCalledWith('Delete "Take ready tickets"?', expect.stringContaining("Its 4 tickets stop. VMs are switched off and archived."), expect.any(Array));
   });

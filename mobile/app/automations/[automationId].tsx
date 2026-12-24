@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
-import { canStopTicket, deleteTicketsWarning, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { canStopTicket, deleteTicketsWarning, pausedTicketsNotice, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
@@ -251,6 +251,9 @@ export function AutomationDetailView({
       setActionNotice({ tone: "danger", text: res.message });
     } else if (directLocal && res.value.source === "local") {
       setDirectLocal(res.value);
+    } else if (!next && ofTickets) {
+      const text = pausedTicketsNotice(ticketCounts(orgAuto?.tickets));
+      if (text) setActionNotice({ tone: "success", text });
     }
   };
 

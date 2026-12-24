@@ -51,7 +51,7 @@ import { CloudAutomationTriggerPicker } from "./CloudAutomationTriggerPicker";
 import { TicketTriggerEditor } from "./TicketTriggerEditor";
 import { TicketAutopilotSettings, TicketLimitFields } from "./TicketRunSettings";
 import { TicketAutomationSummary, TicketRunRow } from "./TicketRuns";
-import { COMPUTE_ONLY, deleteTicketsWarning, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, deleteTicketsWarning, pausedTicketsNotice, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { retireAutomationTargetScope, useAutomationFence, useAutomationScope } from "./CloudAutomationScope";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -181,7 +181,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
     }
   };
 
-  const pause = (schedule: CloudAutomationDto) => act(schedule.id, async () => (await api.cloudAutomationSetActive(schedule.id, false, orgId), null));
+  const pause = (schedule: CloudAutomationDto) => act(schedule.id, async () => (await api.cloudAutomationSetActive(schedule.id, false, orgId), pausedTicketsNotice(ticketCounts(schedule.tickets))));
   const resume = (schedule: CloudAutomationDto) => {
     if (holdOf(schedule)) return;
     return act(schedule.id, async () => (await api.cloudAutomationSetActive(schedule.id, true, orgId), null));
