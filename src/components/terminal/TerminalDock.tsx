@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { onRovingTabKeyDown } from "@/lib/rovingTabs";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, Play, Plus, Smartphone, SquareTerminal, Wrench, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, Eraser, LayoutPanelBottomUndock, Maximize2, Minimize2, PanelBottomClose, PanelBottomFilled, Play, Plus, Smartphone, SquareTerminal, Wrench, X } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
@@ -364,8 +364,9 @@ export function TerminalDock({
             </DockAction>
           )}
           {drawer && (
+            // The header's own icon for it while open, as the right panel's header has: an × beside a shell would read as ending it.
             <DockAction label="Close terminal drawer" onClick={drawer.onClose}>
-              <X />
+              <PanelBottomFilled />
             </DockAction>
           )}
           {!drawer && open && target && (
