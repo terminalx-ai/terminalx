@@ -794,10 +794,11 @@ mod tests {
                 let parser = drawn_in(&output[..so_far], rows, 110);
                 let screen = parser.screen();
                 assert!(terminal_prompt(screen).is_none(), "{version}, {rows} rows, at {second} s");
-                // A small window may show nothing of the box, behind the list of
-                // commands for instance: that is no telling, and no question.
+                // Half drawn, or cut off, it is still the box. A small window may
+                // show nothing of it, behind the list of commands for instance:
+                // that is no telling, and no question either.
                 let in_place = in_place_of_the_box(screen);
-                let healthy = composer(screen) != Composer::Unseen || (rows == 6 && !matches!(in_place, InPlace::Something(_)));
+                let healthy = composer(screen) != Composer::Unseen || in_place == InPlace::Box || (rows == 6 && in_place == InPlace::Unknown);
                 assert!(healthy, "{version}, {rows} rows, at {second} s: {in_place:?}\n{}", screen.contents());
             }
         }
