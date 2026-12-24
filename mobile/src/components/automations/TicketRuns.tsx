@@ -1,10 +1,12 @@
 import { StyleSheet, Text, View } from "react-native";
 import {
   COMPUTE_ONLY,
-  plainWords,
+  EXISTING_TEST_RULE,
+  mergesWhenVerified,
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
+  ticketEndText,
   ticketPhase,
   ticketSpend,
   ticketSpendText,
@@ -21,16 +23,18 @@ import { toneColors, type BadgeTone } from "./automation-format";
 export const TICKET_TONES: Record<TicketTone, BadgeTone> = { working: "info", waiting: "warning", success: "success", neutral: "neutral" };
 
 /** An automation's tickets by what they are doing, and what they have cost against its cap. */
-export function TicketSummary({ schedule }: { schedule: Pick<CloudOrgSchedule, "tickets" | "spend"> }) {
+export function TicketSummary({ schedule }: { schedule: Pick<CloudOrgSchedule, "tickets" | "spend" | "autopilot"> }) {
   const { palette } = useTheme();
   const counts = ticketCounts(schedule.tickets);
   const spend = ticketSpend(schedule.spend);
-  if (!counts && !spend) return null;
+  const verified = mergesWhenVerified(schedule.autopilot);
+  if (!counts && !spend && !verified) return null;
   const capped = spend !== null && ticketCapReached(spend);
   return (
     <View testID="ticket-summary" style={styles.summary}>
       {counts ? <Text style={[styles.counts, { color: counts.needsYou ? palette.warning : palette.ink }]}>{ticketCountsText(counts)}</Text> : null}
       {spend ? <Text style={[styles.spend, { color: palette.ink }]}>{ticketSpendText(spend)}</Text> : null}
+      {verified ? <Text style={[styles.note, { color: palette.muted }]}>Merges when verified. {EXISTING_TEST_RULE}</Text> : null}
       {capped ? <Text style={[styles.note, { color: palette.warning }]}>Daily cap reached. Nothing new starts until the 24 hours move on, or somebody raises the cap.</Text> : null}
       {spend ? <Text style={[styles.note, { color: palette.muted }]}>{COMPUTE_ONLY}</Text> : null}
     </View>
@@ -43,7 +47,7 @@ export function ticketLines(ticket: TicketRun, spend: { currency: string; mixed:
     ticket.pr ? `Pull request #${ticket.pr.number}` : null,
     ticketUse(ticket, spend),
   ].filter(Boolean).join(" · ");
-  return { why: ticketWhy(ticket) ?? (ticket.over && category ? `${plainWords(category)}.` : null), facts: facts || null };
+  return { why: ticketWhy(ticket) ?? (ticket.over && category ? ticketEndText(category) : null), facts: facts || null };
 }
 
 export const ticketTitle = (ticket: TicketRun) => (ticket.ticket ? `#${ticket.ticket.number} ${ticket.ticket.title}`.trim() : "Ticket not named by the server");

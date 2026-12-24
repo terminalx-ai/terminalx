@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "@/icons";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AUTOMATION_INPUT, AUTOMATION_LABEL, BoundedNumberInput } from "@/components/automations/automationFormStyles";
+import { EXISTING_TEST_RULE } from "@terminalx/portable/ticketRuns";
 import type { CloudAutopilotSettings, CloudTicketLimits } from "@/lib/api";
 import {
   ALWAYS_A_PERSON,
@@ -122,7 +123,7 @@ export function TicketAutopilotSettings({ value, errors, onChange }: {
     <Section title="Autopilot">
       <SettingRow stacked="narrow"
         label="When a run is ready to merge"
-        description={verified ? "It merges once verified." : settings.merge === "person" ? "It stops at Ready to merge, for you to merge." : "Set by a newer version of TerminalX. It stays as it is until you choose."}
+        description={verified ? `It merges once verified. ${EXISTING_TEST_RULE}` : settings.merge === "person" ? "It stops at Ready to merge, for you to merge." : "Set by a newer version of TerminalX. It stays as it is until you choose."}
         control={<Segmented packed aria-label="When a run is ready to merge" value={settings.merge} onChange={(merge) => void chooseMerge(merge)} options={withSaved(MERGE_CHOICES, settings.merge)} />}
       />
       {verified && (

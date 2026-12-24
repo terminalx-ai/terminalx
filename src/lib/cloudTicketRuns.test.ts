@@ -18,6 +18,7 @@ import {
   type AutomationForm,
 } from "./cloudSchedules";
 import {
+  ALWAYS_A_PERSON,
   DEFAULT_AUTOPILOT,
   DEFAULT_TICKET_LIMITS,
   capMicros,
@@ -239,6 +240,9 @@ describe("what is said", () => {
     expect([title, action]).toEqual(["Merge verified results without you?", "Merge when verified"]);
     for (const words of ["second session has reviewed", "there must be at least one", "without write access to the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
     expect(verifiedMergeConfirm(true).body).toContain("nothing outside that VM has tested it");
+    // The rule people meet most often; both places that list what waits say it.
+    expect(body).toContain("So does every ticket that changes or skips an existing test; one that only adds tests does not.");
+    expect(ALWAYS_A_PERSON.join(" ")).toContain("Any change to an existing test");
     // Said to everybody: a new automation cannot know yet whether the branch is protected.
     for (const local of [true, false]) expect(verifiedMergeConfirm(local).body).toMatch(/Protect the default branch on GitHub\. Only that prevents a push past these rules.*Workflows that run on pull requests should have a read-only token/);
   });
@@ -308,6 +312,7 @@ describe("what is said", () => {
   it("says why a run ended and why an automation was paused after a merge nobody decided", () => {
     expect(runEndText("pull-request-closed")).toBe("Its pull request was closed without a merge.");
     expect(runEndText("moon-phase")).toBe("Moon phase.");
+    expect(runEndText("github-cli-missing")).toContain("no GitHub CLI that can open a pull request");
     expect(runEndText(undefined)).toBeNull();
     expect(pausedText({ state: "paused", pausedReason: "merged-outside" })).toContain("that TerminalX did not decide");
     expect(pausedText({ state: "paused", pausedReason: "provider-bills-asleep" })).toContain("keeps charging");

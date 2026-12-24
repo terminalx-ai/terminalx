@@ -59,6 +59,20 @@ export function plainWords(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Why a run ended, for the reasons that only a ticket's run has; written to follow "Failed: ". */
+export const TICKET_ENDS: Record<string, string> = {
+  "stopped-by-user": "a person stopped it",
+  "pull-request-closed": "its pull request was closed without a merge",
+  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
+  "github-cli-missing": "its workspace has no GitHub CLI that can open a pull request, so the agent was not started",
+};
+
+/** The same as a sentence of its own; any other reason in plain words. */
+export function ticketEndText(category: string): string {
+  const words = Object.hasOwn(TICKET_ENDS, category) ? TICKET_ENDS[category]! : plainWords(category);
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+}
+
 const PHASES: Record<string, { label: string; tone: TicketTone }> = {
   queued: { label: "Queued", tone: "neutral" },
   starting: { label: "Starting", tone: "working" },
@@ -205,6 +219,14 @@ export function outsideMergeText(value: unknown): string {
   if (seen?.place && !seen.commit) return `${seen.by ?? "Somebody"} deleted or moved ${seen.place}, which TerminalX did not decide. The automation is paused. Look at the repository before you resume.`;
   const what = `Something reached ${seen?.place ?? "the default branch or a tag"}${seen?.commit ? ` (${seen.commit})` : ""}${seen?.by ? `, pushed by ${seen.by},` : ""} that TerminalX did not decide.`;
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
+}
+
+/** Beside "Merge when verified": the rule people meet most often, so it is said where that is chosen. */
+export const EXISTING_TEST_RULE = "A ticket that changes an existing test waits for you; one that only adds tests does not.";
+
+/** Whether an automation's tickets are merged without a person, by the settings as the server sent them. */
+export function mergesWhenVerified(autopilot: unknown): boolean {
+  return isObject(autopilot) && autopilot.merge === "verified";
 }
 
 /** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */

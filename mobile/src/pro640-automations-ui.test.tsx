@@ -1276,6 +1276,25 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
   });
 
+  it("says why a run ended without a result", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "github-cli-missing" })] }) };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")?.textContent).toContain("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started."));
+  });
+
+  it("says that a changed test waits for a person, where the others are merged without one", async () => {
+    for (const [merge, shown] of [["verified", true], ["person", false], ["queue", false]] as const) {
+      mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge } })], runs: [] }) };
+      mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("ticket-summary")!.textContent!.includes("Merges when verified. A ticket that changes an existing test waits for you; one that only adds tests does not.")).toBe(shown);
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+    }
+  });
+
   it("says what is missing when a ticket automation cannot be resumed", async () => {
     const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "by-user" })], runs: [] }), setOrgScheduleEnabled: vi.fn(async () => { throw new CloudApiError("cloud_ticket_repository_not_connected", 422); }) };
     mocks.cloudCatalog = { api: cloudApi };

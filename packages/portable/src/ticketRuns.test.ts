@@ -4,6 +4,7 @@ import {
   canStartTicketNow,
   canStopTicket,
   deleteTicketsWarning,
+  mergesWhenVerified,
   moneyText,
   outsideMerge,
   outsideMergeText,
@@ -15,6 +16,7 @@ import {
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
+  ticketEndText,
   ticketPhase,
   ticketRun,
   ticketSpend,
@@ -147,6 +149,12 @@ describe("what can be done with a run", () => {
   });
 });
 
+it("says why a run ended, in plain words where this build has no sentence", () => {
+  expect(ticketEndText("github-cli-missing")).toBe("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started.");
+  expect(ticketEndText("stopped-by-user")).toBe("A person stopped it.");
+  expect(ticketEndText("moon-phase")).toBe("Moon phase.");
+});
+
 describe("something nobody decided", () => {
   it("names the branch or tag, the commit and who, as far as the server says it", () => {
     const detail = { ref: "main", kind: "branch", commit: "9c04be1aa77d0e55c1f0", at: 1, by: "robin-vale", url: "https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0" };
@@ -159,6 +167,11 @@ describe("something nobody decided", () => {
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
   });
+});
+
+it("knows an automation that merges without a person, and takes nothing else for one", () => {
+  expect(mergesWhenVerified({ merge: "verified" })).toBe(true);
+  for (const other of [{ merge: "person" }, { merge: "queue" }, {}, null, undefined, "verified"]) expect(mergesWhenVerified(other)).toBe(false);
 });
 
 describe("what a ticket's VM does not get", () => {
