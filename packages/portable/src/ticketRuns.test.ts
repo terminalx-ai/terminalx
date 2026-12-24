@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   awakeText,
   canStartTicketNow,
+  changedTestsText,
   canStopTicket,
   deleteTicketsWarning,
   mergesWhenVerified,
@@ -181,6 +182,8 @@ it("knows whose tickets can change by themselves: an active one's, and a paused 
 it("knows an automation that merges without a person, and takes nothing else for one", () => {
   expect(mergesWhenVerified({ merge: "verified" })).toBe(true);
   for (const other of [{ merge: "person" }, { merge: "queue" }, {}, null, undefined, "verified"]) expect(mergesWhenVerified(other)).toBe(false);
+  expect(changedTestsText({ mergeChangedTests: true })).toBe("A ticket that changes an existing test is merged too.");
+  for (const other of [{ mergeChangedTests: false }, { mergeChangedTests: "true" }, {}, null, undefined]) expect(changedTestsText(other)).toContain("waits for you");
 });
 
 describe("what a ticket's VM does not get", () => {

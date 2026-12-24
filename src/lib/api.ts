@@ -2135,6 +2135,8 @@ export interface CloudAutopilotSettings {
   protectedPaths: string[];
   /** Names of GitHub checks that must be there and have succeeded. Empty or absent: at least one check, whichever it is. */
   requiredChecks?: string[];
+  /** With `verified`: also merge a ticket that changed existing tests. Absent: such a ticket waits for a person. */
+  mergeChangedTests?: boolean;
   [key: string]: unknown;
 }
 

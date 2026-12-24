@@ -42,7 +42,7 @@ import {
   type BeforeTickets,
 } from "@/lib/cloudSchedules";
 import { useTicketRefresh } from "@/lib/ticketRefresh";
-import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, providerHold, providerUnknown, ticketAgentLimits, ticketCleanupLines, ticketLimitsShown } from "@/lib/cloudTicketRuns";
+import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, knowsChangedTests, providerHold, providerUnknown, ticketAgentLimits, ticketCleanupLines, ticketLimitsShown } from "@/lib/cloudTicketRuns";
 import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
@@ -1175,7 +1175,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
         <>
           <TicketTriggerEditor value={form.githubTrigger} repositories={repositories} error={shown.githubTrigger ?? null} onChange={(value) => update("githubTrigger", value)} />
           <TicketReach isProtected={sameRepository ? initialDraft?.schedule.defaultBranchProtected : undefined} withheld={withheldText(initialDraft?.schedule.withheld)} />
-          <TicketAutopilotSettings value={form.autopilot} errors={errors} onChange={(value) => update("autopilot", value)} />
+          <TicketAutopilotSettings value={form.autopilot} changedTestsKnown={knowsChangedTests(initialDraft?.configuration.autopilot)} errors={errors} onChange={(value) => update("autopilot", value)} />
           <TicketLimitFields
             value={form.ticketLimits}
             spendCap={form.ticketSpendCap}

@@ -602,10 +602,55 @@ describe("setting one up", () => {
     expect(screen.getByTestId("branch-protection-note").textContent).toContain("could not read");
   });
 
+  it("lets changed tests through only beside merging without a person, and only after asking", async () => {
+    const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], mergeChangedTests: false };
+    const name = "Also merge when existing tests were changed";
+    edit(configuration({ autopilot }));
+    const rules = await screen.findByTestId("ticket-verified-rules");
+    expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("false");
+    expect(rules.textContent).toContain("Off: such a ticket waits for you. On: an agent could change a test until it passes. Turning it on applies to tickets that start from now on, turning it off at once.");
+    // Asked and refused: it stays off.
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(screen.getByRole("switch", { name }).getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).toContain("An agent could change a test until it passes");
+    expect(screen.getByText("It merges once verified. A ticket that changes an existing test is merged too.")).toBeTruthy();
+    // Hidden while a person merges; choosing it again names it in the question.
+    fireEvent.click(screen.getByRole("radio", { name: "I merge" }));
+    expect(screen.queryByRole("switch", { name })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Merge when verified" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(3));
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).toContain("You also let it merge tickets that change existing tests");
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]![2].autopilot).toEqual({ ...autopilot, mergeChangedTests: true });
+  });
+
+  it("does not show the switch for changed tests where the server does not have it, and sends nothing about it", async () => {
+    const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] };
+    edit(configuration({ autopilot }));
+    await screen.findByTestId("ticket-verified-rules");
+    expect(screen.queryByRole("switch", { name: /existing tests were changed/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]![2].autopilot).toEqual(autopilot);
+  });
+
   it("copies an automation with a person merging, whatever the original does", async () => {
-    edit(configuration({ autopilot: { merge: "verified", mergeMethod: "squash", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] } }), "duplicate");
+    edit(configuration({ autopilot: { merge: "verified", mergeMethod: "squash", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], mergeChangedTests: true } }), "duplicate");
     expect(await screen.findByRole("radio", { name: "I merge", checked: true })).toBeTruthy();
     expect(screen.getByTestId("ticket-more-options").textContent).toContain("Squash");
+    // Nor does the copy take over that changed tests go through.
+    fireEvent.click(screen.getByRole("radio", { name: "Merge when verified" }));
+    await screen.findByTestId("ticket-verified-rules");
+    expect(mocks.confirm.mock.calls.at(-1)![0].body).not.toContain("You also let it merge tickets that change existing tests");
+    expect(screen.getByRole("switch", { name: "Also merge when existing tests were changed" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("holds an edit with the reason while the server has ticket runs turned off", async () => {

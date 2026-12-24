@@ -1312,6 +1312,9 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       await act(async () => { root.unmount(); });
       root = createRoot(container);
     }
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge: "verified", mergeChangedTests: true } })], runs: [] }) };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("ticket-summary")?.textContent).toContain("Merges when verified. A ticket that changes an existing test is merged too."));
   });
 
   it("says what is missing when a ticket automation cannot be resumed", async () => {

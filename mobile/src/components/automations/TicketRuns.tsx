@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from "react-native";
 import {
   COMPUTE_ONLY,
-  EXISTING_TEST_RULE,
+  changedTestsText,
   mergesWhenVerified,
   ticketCapReached,
   ticketCounts,
@@ -34,7 +34,7 @@ export function TicketSummary({ schedule }: { schedule: Pick<CloudOrgSchedule, "
     <View testID="ticket-summary" style={styles.summary}>
       {counts ? <Text style={[styles.counts, { color: counts.needsYou ? palette.warning : palette.ink }]}>{ticketCountsText(counts)}</Text> : null}
       {spend ? <Text style={[styles.spend, { color: palette.ink }]}>{ticketSpendText(spend)}</Text> : null}
-      {verified ? <Text style={[styles.note, { color: palette.muted }]}>Merges when verified. {EXISTING_TEST_RULE}</Text> : null}
+      {verified ? <Text style={[styles.note, { color: palette.muted }]}>Merges when verified. {changedTestsText(schedule.autopilot)}</Text> : null}
       {capped ? <Text style={[styles.note, { color: palette.warning }]}>Daily cap reached. Nothing new starts until the 24 hours move on, or somebody raises the cap.</Text> : null}
       {spend ? <Text style={[styles.note, { color: palette.muted }]}>{COMPUTE_ONLY}</Text> : null}
     </View>

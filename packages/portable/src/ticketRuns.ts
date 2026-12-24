@@ -233,6 +233,11 @@ export function ticketsMayChange(automation: { githubTrigger?: { event: string }
 /** Beside "Merge when verified": the rule people meet most often, so it is said where that is chosen. */
 export const EXISTING_TEST_RULE = "A ticket that changes an existing test waits for you; one that only adds tests does not.";
 
+/** What becomes of a ticket that changed existing tests, where the others are merged without a person. Only a clear yes lets it through. */
+export function changedTestsText(autopilot: unknown): string {
+  return isObject(autopilot) && autopilot.mergeChangedTests === true ? "A ticket that changes an existing test is merged too." : EXISTING_TEST_RULE;
+}
+
 /** Whether an automation's tickets are merged without a person, by the settings as the server sent them. */
 export function mergesWhenVerified(autopilot: unknown): boolean {
   return isObject(autopilot) && autopilot.merge === "verified";
