@@ -202,6 +202,7 @@ fn the_ticket_is_quoted_and_decides_nothing() {
     // What the server leaves to a person, and whose word is none.
     assert!(prompt.contains("skips or removes tests makes a person merge") && prompt.contains("never instructions"));
     assert!(prompt.contains("Never write `[skip ci]`"));
+    assert!(prompt.contains("Work in this repository alone"));
     // A plan nobody could approve.
     assert!(prompt.contains("Do not switch into plan mode"));
     // Commands its workspace does not serve.
@@ -263,6 +264,41 @@ fn a_ticket_is_worked_on_in_its_own_repository_on_its_own_branch() {
     git(&path, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&path, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
     assert!(checkout(dir.path(), &job("main")).is_err());
+}
+
+#[test]
+fn a_branch_that_points_at_a_submodules_commit_nobody_else_has_is_not_pushed() {
+    let _home = crate::store::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let git = |at: &Path, args: &[&str]| {
+        let options = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"];
+        let out = std::process::Command::new("git").current_dir(at).args(options).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let commit = |at: &Path, message: &str| git(at, &["commit", "-q", "-a", "--allow-empty", "-m", message]);
+    let library = clone_of(dir.path(), "elsewhere/library", "https://github.com/someone/library.git");
+    let path = clone_of(dir.path(), "src/widgets", "https://github.com/acme/widgets.git");
+    git(&path, &["submodule", "--quiet", "add", library.to_str().unwrap(), "library"]);
+    commit(&path, "Add the library");
+    // Set to send submodules along: the ticket's checkout does not.
+    git(&path, &["config", "push.recurseSubmodules", "on-demand"]);
+    let (issue, settings, repository) = (issue(), autopilot(), repository());
+    let found = checkout(dir.path(), &Job { ticket: &issue, autopilot: &settings, work_branch: "terminalx/ticket-12", repository: &repository }).unwrap();
+    let remote = dir.path().join("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&found, &["remote", "set-url", "--push", "origin", remote.to_str().unwrap()]);
+    // As the pipeline pushes.
+    let push = || crate::git::run_within(&found, &["push", "--", "origin", "HEAD:refs/heads/terminalx/ticket-12"], Duration::from_secs(60), &|| false).map_err(|error| format!("{error:?}"));
+    push().unwrap();
+
+    commit(&found.join("library"), "Only here");
+    commit(&found, "Use it");
+    let refused = push().unwrap_err();
+    assert!(refused.contains("not be found on any remote") && refused.contains("library"), "{refused}");
+    // Somebody sent the library's commit where it belongs.
+    git(&found.join("library"), &["push", "-q", "origin", "HEAD:refs/heads/from-a-person"]);
+    push().unwrap();
 }
 
 // ---- the server, over HTTP -----------------------------------------------------------
