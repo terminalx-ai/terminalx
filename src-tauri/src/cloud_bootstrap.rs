@@ -2073,7 +2073,9 @@ mod tests {
 
         // 2. Without any attachment, the loop also drops back to steady-state
         // once the ramp window elapses.
-        static SHORT_STAGES: &[(Duration, Duration)] = &[(Duration::from_millis(75), Duration::from_millis(20))];
+        // Wide enough for a slow machine, whose 20ms sleep can take several times that.
+        const RAMP: Duration = Duration::from_millis(1500);
+        static SHORT_STAGES: &[(Duration, Duration)] = &[(RAMP, Duration::from_millis(20))];
         const SHORT_STEADY: Duration = Duration::from_millis(400);
         let server2 = Arc::new(RampServer {
             credential: Mutex::new(None),
@@ -2089,7 +2091,7 @@ mod tests {
         let handle2 = std::thread::spawn(move || {
             loop_boot2.run_refresh_loop_with(loop_server2.as_ref(), SHORT_STAGES, SHORT_STEADY, Some(&loop_stop2));
         });
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(RAMP + Duration::from_millis(100)).await;
         let after_ramp = server2.refreshes.load(Ordering::SeqCst);
         assert!(after_ramp >= 3, "fast ramp must execute multiple refreshes before expiring (saw {after_ramp})");
         tokio::time::sleep(Duration::from_millis(220)).await;

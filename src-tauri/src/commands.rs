@@ -7627,7 +7627,8 @@ mod command_tests {
             assert!(session.worktree_name.is_none() && session.branch.is_none() && session.base_ref.is_none());
             assert_eq!(crate::store::index::get(&session.id).unwrap().cwd, project.path);
         }
-        assert_eq!(tauri::async_runtime::block_on(super::list_projects()).unwrap().projects, vec![project.clone()]);
+        // The list fills in every pipeline setting (`shown`); what `add` returns is what is stored.
+        assert_eq!(tauri::async_runtime::block_on(super::list_projects()).unwrap().projects, vec![crate::store::projects::shown(project.clone())]);
         assert_eq!(crate::store::projects::add(&format!("{}/", project.path)).unwrap().path, project.path);
         assert_eq!(tauri::async_runtime::block_on(super::list_projects()).unwrap().projects.len(), 1);
         assert!(!dir.path().join(".git").exists());
