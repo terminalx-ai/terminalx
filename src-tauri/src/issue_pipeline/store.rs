@@ -61,8 +61,8 @@ fn note_waiting(pipelines: &[Pipeline]) {
     let since = pipelines
         .iter()
         .filter(|pipeline| !pipeline.stopped)
-        // A ticket's workspace sleeps while GitHub runs its checks.
-        .filter(|pipeline| !super::ticket::waits_on_checks(pipeline))
+        // A ticket's workspace sleeps while GitHub runs its checks, and while its automation is paused.
+        .filter(|pipeline| !super::ticket::may_sleep(pipeline))
         .filter_map(|pipeline| Some(Wait { ticket: pipeline.ticket_run.is_some(), since: match pipeline.state {
             State::Waiting => waiting_since(pipeline),
             // A reviewer waiting on checks it started: they run in this workspace.

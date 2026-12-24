@@ -457,6 +457,8 @@ fn a_paused_automation_is_waited_for_and_asked_again_for_the_same_commit_after_a
     run.answers(vec![wait("automation", 900), wait("automation", 900)]);
     let p = run.to_gate();
     assert!(p.state == State::Waiting && p.note.unwrap().contains("paused"));
+    // L27: nothing is at work meanwhile, so the workspace may sleep.
+    assert!(store::waits().iter().all(|wait| !wait.ticket));
     // However long it lasts, awake or asleep, it is no failure.
     for _ in 0..8 { run.poll_soon(10 * 60); }
     assert_eq!((run.pipeline().state, run.asks()), (State::Merged, 3));
@@ -1035,6 +1037,8 @@ fn the_server_is_told_where_a_ticket_stands_in_the_engines_words() {
 #[test]
 fn a_note_is_cut_to_what_the_server_counts() {
     assert_eq!(short_text("  one\n two\t"), "one two");
+    // L26: the server refuses a whole report for one control character.
+    assert_eq!(short_text("\u{1b}[31mFAIL\u{1b}[0m src/a.ts\u{8}\0 \u{7f}1 of 2\u{9b}"), "FAIL src/a.ts 1 of 2");
     assert_eq!(short_text(&"a".repeat(300)).len(), 300);
     // Characters outside the basic plane count twice, as in JavaScript.
     let cut = short_text(&"🦀".repeat(200));
