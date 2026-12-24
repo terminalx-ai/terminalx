@@ -241,6 +241,7 @@ fn a_run_a_person_wrote_in_before_the_restart_is_theirs() {
     assert!(ticket.row().person_wrote);
     ticket.stays_a_persons(&[("author", "in_progress")], json!({}), "a person wrote in it");
     // In the reviewer's conversation as well.
+    drop(ticket);
     let ticket = Restarted::new();
     let reviewer = ticket.run.to_review().reviewer.unwrap();
     ticket.left(&[], json!({}));
@@ -384,6 +385,7 @@ fn a_message_that_comes_while_the_claim_is_asked_about_keeps_the_run_with_that_p
     assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::NeedsYou, AutomationRunStatus::Failed));
 
     // At the review stage, in the author's tab: no reviewer beside them.
+    drop(ticket);
     let ticket = Restarted::new();
     let reviewer = ticket.run.to_review().reviewer.unwrap();
     ticket.row_is(AutomationRunStatus::Completed);
