@@ -1,12 +1,13 @@
 import { useId } from "react";
 import { RadioGroup } from "radix-ui";
-import { Clock, Github, Link2 } from "@/icons";
+import { CircleDot, Clock, Github, Link2 } from "@/icons";
 import type { AutomationForm } from "@/lib/cloudSchedules";
 
 type TriggerKind = AutomationForm["triggerKind"];
 
 const TRIGGERS = [
   { kind: "timer", label: "Schedule", description: "Hourly, daily, weekdays or weekly", icon: Clock },
+  { kind: "ticket", label: "A ticket is ready", description: "An open GitHub issue has your label; each gets a VM and Autopilot", icon: CircleDot },
   { kind: "github", label: "GitHub event", description: "A PR is opened, pushed or merged", icon: Github },
   { kind: "webhook", label: "Webhook", description: "Another tool posts JSON to a URL", icon: Link2 },
 ] as const;
@@ -16,15 +17,18 @@ export function CloudAutomationTriggerPicker({
   onChange,
   githubAvailable = false,
   webhookAvailable = false,
+  ticketsAvailable = false,
 }: {
   value: TriggerKind;
   onChange: (value: TriggerKind) => void;
   /** The form's existing readiness checks for the target organization. */
   githubAvailable?: boolean;
   webhookAvailable?: boolean;
+  /** Ticket runs, with the fresh workspace and the GitHub App they need. */
+  ticketsAvailable?: boolean;
 }) {
   const id = useId();
-  const available = { timer: true, github: githubAvailable === true, webhook: webhookAvailable === true };
+  const available = { timer: true, github: githubAvailable === true, webhook: webhookAvailable === true, ticket: ticketsAvailable === true };
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">

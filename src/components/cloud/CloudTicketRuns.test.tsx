@@ -1,0 +1,452 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountStatus, CloudAutomationCreateInput, CloudAutomationDto, CloudScheduleRun } from "@/lib/api";
+import type { ConfirmRequest } from "@/lib/confirm";
+import type { CloudCatalogState } from "@/lib/cloudCatalog";
+
+vi.mock("@/components/ui/tooltip", () => ({
+  TooltipProvider: ({ children }: { children: import("react").ReactNode }) => children,
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  Tooltip: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: import("react").ReactNode }) => children,
+  TooltipContent: () => null,
+}));
+
+const mocks = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), estimate: vi.fn(), create: vi.fn(), patch: vi.fn(), setActive: vi.fn(), stop: vi.fn(), startNow: vi.fn(), confirm: vi.fn(), openUrl: vi.fn(), openRun: vi.fn() }));
+vi.mock("@/lib/api", () => ({
+  api: {
+    cloudAutomations: mocks.list,
+    cloudAutomation: mocks.detail,
+    cloudAutomationEstimate: mocks.estimate,
+    cloudAutomationCreate: mocks.create,
+    cloudAutomationPatch: mocks.patch,
+    cloudAutomationSetActive: mocks.setActive,
+    cloudAutomationRunStop: mocks.stop,
+    cloudAutomationRunStartNow: mocks.startNow,
+    cloudWorkspaceRepositories: async () => ({ configured: true, repositories: [
+      { id: "row-1", fullName: "acme/app", cloneUrl: "https://github.com/acme/app.git", defaultBranch: "main", private: true, state: "accessible", reason: null },
+      { id: "row-2", fullName: "acme/docs", cloneUrl: "https://github.com/acme/docs.git", defaultBranch: "main", private: true, state: "accessible", reason: null },
+    ] }),
+  },
+}));
+vi.mock("@/lib/confirm", () => ({ confirmInApp: mocks.confirm }));
+vi.mock("@/lib/externalUrl", () => ({ openExternalWebUrl: mocks.openUrl }));
+const scope = vi.hoisted(() => ({ status: {} as AccountStatus }));
+vi.mock("@/lib/account", () => ({ getAccount: () => ({ status: scope.status, ready: true, busy: false }), subscribeAccount: () => () => undefined }));
+vi.mock("@/lib/dataPrivacy", () => {
+  const privacy = { enabled: false, ready: true, managed: false };
+  return { getDataPrivacy: () => privacy, privacyEnabled: () => false, useDataPrivacy: () => privacy, subscribeDataPrivacy: () => () => undefined };
+});
+vi.mock("@/lib/errorToasts", () => ({ showError: vi.fn() }));
+vi.mock("@/lib/cloudDashboard", () => ({ openCloudSession: mocks.openRun }));
+const catalog: CloudCatalogState = { owner: "a@example.com", revision: "rev-1", loaded: true, orgs: {}, createMemory: {}, notices: [] };
+/** The catalog with the dialog's workspace on a provider. */
+const onProvider = (provider: string) => { catalog.orgs = { "org-1": { source: "live", workspaces: [{ workspace: { id: "ws-1", orgId: "org-1", name: "App", provider, state: "suspended", accessMode: "organization", createdAt: 1, updatedAt: 1 } }] } } as unknown as CloudCatalogState["orgs"]; };
+vi.mock("@/lib/cloudCatalog", async (original) => ({ ...(await original<typeof import("@/lib/cloudCatalog")>()), useCloudCatalog: () => catalog, relistCloudCatalog: async () => undefined }));
+
+import { rememberCloudProviders } from "@/lib/cloudProviders";
+import type { CloudProviderSummary } from "@/lib/api";
+import { describedAs } from "@/test/cloudProviderDescriptors";
+import { CloudSchedulesDialog, ESTIMATE_DELAY_MS, OrganizationAutomationEditor, TICKETS_REFRESH_MS } from "./CloudSchedulesDialog";
+
+const OLD_SERVER = ["cloud.automations.organization.v1", "cloud.automations.fresh-workspace.v1", "cloud.automations.github-trigger.v1"];
+const NEW_SERVER = [...OLD_SERVER, "cloud.automations.tickets.v1"];
+const ID = "schedule_0b9d6b1e-3f5a-4c1d-9f2e-7a1b2c3d4e5f";
+const estimate = { currency: "EUR", hourlyMicros: 120_000, perRunMaxMinutes: 85, perRunMaxMicros: 170_000, monthlyRuns: 720, monthlyMaxMicros: 122_400_000, keepsMachineRunning: false, runningSlots: 1, maxRunsPerDay: 24 };
+const label = { field: "label" as const, operator: "is" as const, value: "agent-ready" };
+
+const ticketAutomation = (fields: Partial<CloudAutomationDto> = {}): CloudAutomationDto => ({
+  id: ID, workspaceId: "ws-1", name: "Take ready tickets", createdBy: "u-1", agent: "claude", mode: "acceptEdits", promptBytes: 20,
+  schedule: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
+  workspaceMode: "fresh", missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60, state: "active", estimate, lastRun: null,
+  autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
+  ticketLimits: { maxParallel: 2, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: 5_000_000 },
+  tickets: { working: 1, asleep: 3, needsYou: 1, queued: 4 },
+  spend: { currency: "EUR", last24hMicros: 1_250_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 },
+  ...fields,
+});
+const run = (id: string, fields: Partial<CloudScheduleRun> = {}): CloudScheduleRun => ({
+  id, scheduledFor: 1, trigger: "github", state: "working", workspaceId: `vm-${id}`,
+  issue: { number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" }, phase: "working", awakeSeconds: 2700, costMicros: 90_000, ...fields,
+});
+
+let listed: CloudAutomationDto;
+let runs: CloudScheduleRun[];
+const openDialog = () => render(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
+const showTickets = async () => {
+  openDialog();
+  fireEvent.click(await screen.findByRole("button", { name: "Show tickets" }));
+  return screen.findByRole("list", { name: "Tickets" });
+};
+const rest = () => act(async () => { await vi.advanceTimersByTimeAsync(ESTIMATE_DELAY_MS); });
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+  scope.status = { state: "signed-in", identity: { email: "a@example.com", organizationId: "org-1", name: "A", organization: "One" }, context: { account: "a", scope: "p", revision: "rev-1" }, phase2Readiness: { "org-1": NEW_SERVER }, expiresAt: null, lastError: null };
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  catalog.orgs = {};
+  listed = ticketAutomation();
+  runs = [run("r1")];
+  mocks.list.mockImplementation(async () => ({ schedules: [listed] }));
+  mocks.detail.mockImplementation(async () => ({ schedule: listed, runs }));
+  mocks.estimate.mockResolvedValue({ estimate, supported: true });
+  mocks.create.mockImplementation(async () => listed);
+  mocks.patch.mockImplementation(async () => listed);
+  mocks.confirm.mockResolvedValue(true);
+  mocks.openUrl.mockResolvedValue(undefined);
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe("a server without ticket runs", () => {
+  it("shows nothing new and sends nothing new", async () => {
+    scope.status.phase2Readiness = { "org-1": OLD_SERVER };
+    listed = ticketAutomation({ name: "Nightly", githubTrigger: null, schedule: { preset: "daily", hour: 9, minute: 0, weekdays: [], timezone: "UTC" }, workspaceMode: "existing", autopilot: undefined, ticketLimits: undefined, tickets: undefined, spend: undefined,
+      lastRun: { id: "r0", scheduledFor: 1, trigger: "schedule", state: "completed" } });
+    runs = [{ id: "r0", scheduledFor: 1, trigger: "schedule", state: "completed" }];
+    openDialog();
+    const row = await screen.findByTestId(`cloud-schedule-${ID}`);
+    expect(row.textContent).not.toMatch(/ticket|awake|asleep/i);
+    fireEvent.click(within(row).getByRole("button", { name: "Show runs" }));
+    expect((await screen.findByTestId("automation-run-r0")).textContent).toContain("Completed");
+    expect(within(row).queryByRole("button", { name: /^Stop/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /New scheduled task/ }));
+    expect(screen.queryByRole("radio", { name: "A ticket is ready" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Report" } });
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Summarise." } });
+    await rest();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /billed compute/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Create scheduled task/ }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
+    expect(Object.keys(mocks.create.mock.calls[0]![0])).not.toEqual(expect.arrayContaining(["autopilot"]));
+    expect(Object.keys(mocks.create.mock.calls[0]![0])).not.toEqual(expect.arrayContaining(["ticketLimits"]));
+  });
+
+  it("lets a run be stopped and the automation paused after ticket runs were turned off, but not resumed", async () => {
+    scope.status.phase2Readiness = { "org-1": OLD_SERVER };
+    listed = ticketAutomation({ state: "paused", pausedReason: "by-user" });
+    const list = await showTickets();
+    expect(within(list).getByRole("button", { name: "Stop #12" })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Resume…/ }).disabled).toBe(true);
+    expect(screen.getByTestId("cloud-schedule-resume-blocked").textContent).toContain("Ticket runs are turned off on this server");
+  });
+});
+
+describe("an automation that tickets start", () => {
+  it("shows its tickets, its spend against its cap, and that model usage is not in it", async () => {
+    openDialog();
+    const row = await screen.findByTestId(`cloud-schedule-${ID}`);
+    expect(row.textContent).toContain("A ticket is ready · A VM per ticket");
+    const summary = within(row).getByTestId("ticket-automation-summary").textContent;
+    expect(summary).toContain("1 needs you · 1 working · 3 asleep · 4 queued");
+    expect(summary).toContain("€1.25 of €5.00 in the last 24 hours");
+    expect(summary).toContain("Computer time only. Storage and model usage are not included.");
+    expect(summary).not.toContain("cap reached");
+    // The figures of a timer say nothing about tickets.
+    expect(row.textContent).not.toMatch(/720|24 runs|forks/);
+    expect(row.textContent).toContain("at most 2 VMs awake at once");
+  });
+
+  it("says when its cap is reached, and what that means", async () => {
+    listed = ticketAutomation({ spend: { currency: "EUR", last24hMicros: 5_100_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 } });
+    openDialog();
+    const summary = await screen.findByTestId("ticket-automation-summary");
+    expect(within(summary).getByText("Daily cap reached").className).toContain("tx-pill-waiting");
+    expect(summary.textContent).toContain("Nothing new starts and no sleeping VM is woken by itself");
+  });
+});
+
+describe("the tickets", () => {
+  it("shows each with its phase, why it waits, its pull request, awake time and cost; what needs a person first, what is over last", async () => {
+    runs = [
+      run("over", { state: "completed", phase: "merged", issue: { number: 7, title: "Old one", url: "https://github.com/acme/app/issues/7" } }),
+      run("asleep", { phase: "asleep", needs: "checks", issue: { number: 13, title: "Add a page", url: "https://github.com/acme/app/issues/13" }, pr: { number: 40, url: "https://github.com/acme/app/pull/40" } }),
+      run("queued", { state: "queued", phase: "queued", waitReason: "spend-cap", note: "The organization's daily cap.", workspaceId: null, awakeSeconds: 0, costMicros: 0 }),
+      run("asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" }),
+    ];
+    const list = await showTickets();
+    expect(within(list).getAllByRole("listitem").map((item) => item.getAttribute("data-testid"))).toEqual(["automation-run-asks", "automation-run-asleep", "automation-run-queued", "automation-run-over"]);
+
+    const asks = screen.getByTestId("automation-run-asks");
+    expect(asks.textContent).toContain("Needs youVM asleep#12 Fix the build");
+    expect(asks.textContent).toContain("Which port should it use?");
+    expect(asks.textContent).toContain("Awake 45 min · €0.09");
+
+    const asleep = screen.getByTestId("automation-run-asleep");
+    expect(within(asleep).getByText("Asleep").className).toContain("tx-pill-neutral");
+    expect(asleep.textContent).toContain("Its VM is asleep, no machine time is counted.");
+    fireEvent.click(within(asleep).getByRole("button", { name: "Open pull request #40 on GitHub" }));
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://github.com/acme/app/pull/40");
+
+    const queued = screen.getByTestId("automation-run-queued");
+    expect(queued.textContent).toContain("Waiting. The organization's daily cap.");
+    // A cap cannot be skipped, so nothing is offered that would only be refused.
+    expect(within(queued).queryByRole("button", { name: /Start/ })).toBeNull();
+    expect(within(queued).getByRole("button", { name: "Stop #12" })).toBeTruthy();
+
+    const over = screen.getByTestId("automation-run-over");
+    expect(within(over).queryByRole("button", { name: /Stop|Start/ })).toBeNull();
+    expect(within(over).getByRole("button", { name: /Open run workspace/ })).toBeTruthy();
+  });
+
+  it("shows a phase and a reason of a newer server in plain words, without alarm, and can still stop it", async () => {
+    runs = [run("r1", { phase: "rehearsing-merge", waitReason: "moon-phase", needs: "astrologer" })];
+    const list = await showTickets();
+    expect(within(list).getByText("Rehearsing merge").className).toContain("tx-pill-neutral");
+    expect(list.textContent).toContain("Waiting: moon phase.");
+    expect(within(list).getByRole("button", { name: "Stop #12" })).toBeTruthy();
+  });
+
+  it("says when it is waiting because the automation is paused", async () => {
+    runs = [run("r1", { phase: "asleep", waitReason: "paused" })];
+    expect((await showTickets()).textContent).toContain("The automation is paused. Its VM is asleep, no machine time is counted.");
+  });
+
+  it("stops one only after a question that says what happens, and shows the server's reason when it refuses", async () => {
+    await showTickets();
+    fireEvent.click(screen.getByRole("button", { name: "Stop #12" }));
+    expect(mocks.stop).not.toHaveBeenCalled();
+    const question = screen.getByRole("alert");
+    expect(question.textContent).toContain("the ticket is free to be taken again");
+    fireEvent.click(within(question).getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    mocks.stop.mockRejectedValueOnce({ code: "cloud_ticket_run_over" });
+    fireEvent.click(screen.getByRole("button", { name: "Stop #12" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop the ticket" }));
+    expect(await screen.findByText("This run is already over.")).toBeTruthy();
+
+    const stopped = run("r1", { state: "canceled", phase: "ended", category: "stopped-by-user" });
+    mocks.stop.mockImplementation(async () => { runs = [stopped]; return stopped; });
+    fireEvent.click(screen.getByRole("button", { name: "Stop #12" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop the ticket" }));
+    await waitFor(() => expect(screen.getByTestId("automation-run-r1").textContent).toContain("A person stopped it."));
+    expect(mocks.stop).toHaveBeenLastCalledWith("org-1", ID, "r1");
+    expect(screen.queryByRole("button", { name: "Stop #12" })).toBeNull();
+    // The counts above are read again too.
+    expect(mocks.list.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("starts a ticket that waits for a free place now, after saying that it is billed", async () => {
+    runs = [run("r1", { state: "queued", phase: "queued", waitReason: "parallel", workspaceId: null })];
+    await showTickets();
+    mocks.startNow.mockImplementation(async () => { runs = [run("r1", { phase: "starting" })]; return runs[0]; });
+    fireEvent.click(screen.getByRole("button", { name: "Start #12 now" }));
+    const question = screen.getByRole("alert");
+    expect(question.textContent).toMatch(/billed.*spending caps still hold/);
+    expect(mocks.startNow).not.toHaveBeenCalled();
+    fireEvent.click(within(question).getByRole("button", { name: "Start now" }));
+    await waitFor(() => expect(screen.getByText("Starting")).toBeTruthy());
+    expect(mocks.startNow).toHaveBeenCalledWith("org-1", ID, "r1");
+  });
+
+  it("reads the tickets again while some are at work, and rests once all are over", async () => {
+    await showTickets();
+    expect(mocks.detail).toHaveBeenCalledTimes(1);
+    runs = [run("r1", { state: "completed", phase: "merged" })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(await screen.findByText("Merged")).toBeTruthy();
+    const reads = mocks.detail.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS * 3); });
+    expect(mocks.detail).toHaveBeenCalledTimes(reads);
+  });
+});
+
+describe("setting one up", () => {
+  const pick = (name: string, option: string) => {
+    fireEvent.click(screen.getByRole("combobox", { name }));
+    fireEvent.click(screen.getByRole("option", { name: option }));
+  };
+  async function newTicketForm() {
+    openDialog();
+    fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ready tickets" } });
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Fix the ticket." } });
+    fireEvent.click(screen.getByRole("radio", { name: "A ticket is ready" }));
+    await screen.findByRole("group", { name: "Ticket trigger" });
+    fireEvent.click(screen.getByRole("combobox", { name: "GitHub repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "acme/app" }));
+  }
+  const agree = async () => {
+    await rest();
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /every matching ticket starts a VM/ }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("checkbox", { name: /every matching ticket starts a VM/ }));
+  };
+  const save = (name = /Create scheduled task/) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("needs the label, explains who can start one, and then sends the whole of it", async () => {
+    await newTicketForm();
+    const trigger = screen.getByRole("group", { name: "Ticket trigger" });
+    expect(trigger.textContent).toContain("only if a member of the repository wrote it or a member adds the label");
+    expect(screen.queryByRole("combobox", { name: "Workspace mode" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "After a run" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /forks/ })).toBeNull();
+    // Without the label there is no cost to agree to, so nothing can be saved.
+    await rest();
+    expect(mocks.estimate).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create scheduled task/ }).disabled).toBe(true);
+    expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("name the label");
+
+    fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
+    fireEvent.change(screen.getByLabelText("VMs at once"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Spend per day"), { target: { value: "7.50" } });
+    await agree();
+    expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("at most 3 VMs awake at once");
+    expect(screen.getByRole("group", { name: "Limits" }).textContent).toContain("Spend per day (EUR)");
+    save();
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
+    expect(mocks.create.mock.calls[0]![0]).toEqual({
+      workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "acceptEdits",
+      githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
+      workspaceMode: "fresh", archiveOnPrMerge: false, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
+      autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
+      ticketLimits: { maxParallel: 3, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: 7_500_000 },
+    });
+  });
+
+  it("takes the agreement back when a limit changes, since it was given for that cost", async () => {
+    await newTicketForm();
+    fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
+    await agree();
+    fireEvent.change(screen.getByLabelText("Awake minutes per ticket"), { target: { value: "600" } });
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /every matching ticket/ }).checked).toBe(false);
+    fireEvent.change(screen.getByLabelText("Spend per day"), { target: { value: "lots" } });
+    expect(screen.getByRole("group", { name: "Limits" }).textContent).toContain("Write an amount above 0");
+  });
+
+  it("says beside the cap what an hour costs when the cap is below that, and saves nothing", async () => {
+    await newTicketForm();
+    fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
+    await rest();
+    fireEvent.change(screen.getByLabelText("Spend per day"), { target: { value: "0.10" } });
+    await rest();
+    await waitFor(() => expect(screen.getByRole("group", { name: "Limits" }).textContent).toContain("One hour of this machine costs €0.12; the cap has to be at least that."));
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /every matching ticket/ }).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Spend per day"), { target: { value: "0.12" } });
+    await agree();
+    save();
+    await waitFor(() => expect(mocks.create.mock.calls[0]?.[0].ticketLimits.maxDailySpendMicros).toBe(120_000));
+  });
+
+  it("merges without a person only after a deliberate yes that says what is verified and what never is", async () => {
+    await newTicketForm();
+    const choice = () => screen.getByRole("radiogroup", { name: "When a run is ready to merge" });
+    const chosen = () => within(choice()).getByRole("radio", { checked: true }).textContent;
+    expect(chosen()).toBe("I merge");
+    expect(screen.queryByTestId("ticket-verified-rules")).toBeNull();
+
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(within(choice()).getByRole("radio", { name: "Merge when verified" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    const asked = mocks.confirm.mock.calls[0]![0] as ConfirmRequest;
+    expect(asked.body).toMatch(/there must be at least one[\s\S]*outside the repository/);
+    expect(chosen()).toBe("I merge");
+
+    fireEvent.click(within(choice()).getByRole("radio", { name: "Merge when verified" }));
+    const rules = await screen.findByTestId("ticket-verified-rules");
+    expect(rules.textContent).toContain("Every GitHub check has passed, and there is at least one.");
+    expect(rules.textContent).toContain("Tickets written by somebody who is not a member of the repository.");
+    expect(rules.textContent).toContain("Database migrations");
+
+    // Going without a GitHub check is the same decision again; without a command it is not offered.
+    const enough = () => screen.getByRole<HTMLButtonElement>("switch", { name: "Its result is enough without a GitHub check" });
+    expect(enough().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Local check command"), { target: { value: "pnpm test" } });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(enough());
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(3));
+    expect((mocks.confirm.mock.calls[2]![0] as ConfirmRequest).body).toContain("nothing outside that VM has tested it");
+    expect(enough().getAttribute("aria-checked")).toBe("false");
+
+    // Back to a person needs no question.
+    fireEvent.click(within(choice()).getByRole("radio", { name: "I merge" }));
+    expect(chosen()).toBe("I merge");
+    expect(mocks.confirm).toHaveBeenCalledTimes(3);
+  });
+
+  const configuration = (fields: Partial<CloudAutomationCreateInput> = {}) => ({
+    workspaceId: "ws-1", name: "Take ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "acceptEdits",
+    githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
+    workspaceMode: "fresh", archiveOnPrMerge: false, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
+    autopilot: { merge: "queue", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], maxFixes: 4 },
+    ticketLimits: { maxParallel: 30, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: 5_000_000, maxWeekly: 9 },
+    ...fields,
+  }) as CloudAutomationCreateInput;
+  const edit = (config: CloudAutomationCreateInput, kind: "edit" | "duplicate" = "edit") =>
+    render(<OrganizationAutomationEditor orgId="org-1" draft={{ kind, schedule: { ...listed, updatedAt: 10 }, configuration: config }} onClose={vi.fn()} onSaved={vi.fn()} />);
+
+  it("saves a new name without touching any setting of a newer server, also when fields were visited", async () => {
+    edit(configuration());
+    expect(await screen.findByRole("radio", { name: "Queue", checked: true })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+    const parallel = screen.getByLabelText<HTMLInputElement>("VMs at once");
+    fireEvent.focus(parallel);
+    fireEvent.blur(parallel);
+    expect(parallel.value).toBe("30");
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]).toEqual(["org-1", ID, { ...configuration(), name: "Renamed" }, 10]);
+  });
+
+  it("says to stop its tickets first before the repository changes, and lets a limit change meanwhile", async () => {
+    edit(configuration());
+    await screen.findByRole("group", { name: "Ticket trigger" });
+    await waitFor(() => { fireEvent.click(screen.getByRole("combobox", { name: "GitHub repository" })); screen.getByRole("option", { name: "acme/docs" }); });
+    fireEvent.click(screen.getByRole("option", { name: "acme/docs" }));
+    expect(screen.getByTestId("ticket-bound").textContent).toBe("Stop its 9 tickets first: the repository cannot change while they are queued or at work.");
+    await rest();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Save changes/ }).disabled).toBe(true);
+    pick("GitHub repository", "acme/app");
+    fireEvent.change(screen.getByLabelText("Tickets per day"), { target: { value: "20" } });
+    expect(screen.queryByTestId("ticket-bound")).toBeNull();
+    await agree();
+    save(/Save changes/);
+    await waitFor(() => expect(mocks.patch).toHaveBeenCalledOnce());
+    expect(mocks.patch.mock.calls[0]![2].ticketLimits).toEqual({ ...configuration().ticketLimits, maxRunsPerDay: 20 });
+  });
+
+  it("says before anything is saved that a provider charges for sleeping VMs, by its name, and offers no save", async () => {
+    rememberCloudProviders([describedAs("hetzner"), describedAs("box")].map((descriptor) => ({ id: descriptor.id, descriptor }) as CloudProviderSummary));
+    onProvider("hetzner");
+    await newTicketForm();
+    fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
+    expect(screen.getByTestId("ticket-provider-hold").textContent).toMatch(/charges for a stopped machine as for a running one, so ticket runs are not offered on it\.$/);
+    await rest();
+    expect(mocks.estimate).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create scheduled task/ }).disabled).toBe(true);
+    // Any other trigger is as before.
+    fireEvent.click(screen.getByRole("radio", { name: "Schedule" }));
+    expect(screen.queryByTestId("ticket-provider-hold")).toBeNull();
+    await rest();
+    expect(mocks.estimate).toHaveBeenCalled();
+  });
+
+  it("says beside merging without a person that the branch is not protected", async () => {
+    const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] };
+    listed = ticketAutomation({ defaultBranchProtected: false, autopilot });
+    edit(configuration({ autopilot }));
+    expect((await screen.findByTestId("branch-protection-note")).textContent).toContain("only GitHub can prevent it");
+    fireEvent.click(screen.getByRole("radio", { name: "I merge" }));
+    expect(screen.queryByTestId("branch-protection-note")).toBeNull();
+    cleanup();
+    await showTickets();
+    expect(screen.getByTestId("branch-protection-note").textContent).toContain("does not protect the default branch");
+  });
+
+  it("copies an automation with a person merging, whatever the original does", async () => {
+    edit(configuration({ autopilot: { merge: "verified", mergeMethod: "squash", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] } }), "duplicate");
+    expect(await screen.findByRole("radio", { name: "I merge", checked: true })).toBeTruthy();
+    expect(screen.getByTestId("ticket-more-options").textContent).toContain("Squash");
+  });
+
+  it("holds an edit with the reason while the server has ticket runs turned off", async () => {
+    scope.status.phase2Readiness = { "org-1": OLD_SERVER };
+    edit(configuration());
+    expect((await screen.findByTestId("cloud-schedule-cost")).textContent).toContain("Ticket runs are turned off on this server");
+    await rest();
+    expect(mocks.estimate).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Save changes/ }).disabled).toBe(true);
+  });
+});

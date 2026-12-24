@@ -21,7 +21,7 @@ describe("CloudAutomationTriggerPicker", () => {
   it("moves focus and the single selection between Schedule and ready GitHub with arrow keys", async () => {
     const onChange = vi.fn();
     function Form() {
-      const [value, setValue] = useState<"timer" | "github" | "webhook">("timer");
+      const [value, setValue] = useState<React.ComponentProps<typeof CloudAutomationTriggerPicker>["value"]>("timer");
       return <CloudAutomationTriggerPicker value={value} githubAvailable onChange={(next) => {
         onChange(next);
         setValue(next);

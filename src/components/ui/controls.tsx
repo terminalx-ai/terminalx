@@ -138,13 +138,14 @@ export function SettingRow({
   titleAccessory?: React.ReactNode;
   description?: React.ReactNode;
   control: React.ReactNode;
-  stacked?: boolean;
+  /** The control under the words; "narrow" puts it there only where its container (`@container`) is narrow. */
+  stacked?: boolean | "narrow";
   disabled?: boolean;
   id?: string;
 }) {
   return (
     <div className={cn(SETTING_ROW_CLASS, disabled && "opacity-60")}>
-      <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
+      <div className={cn("flex", stacked === "narrow" ? "flex-col gap-2 @[480px]:flex-row @[480px]:items-center @[480px]:justify-between @[480px]:gap-4" : ["gap-4", stacked ? "flex-col" : "items-center justify-between"])}>
         <div className="min-w-0">
           {titleAccessory ? (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -160,7 +161,7 @@ export function SettingRow({
           )}
           {description && <div className="text-xs leading-relaxed text-muted-foreground">{description}</div>}
         </div>
-        <div className={cn(stacked ? "" : "shrink-0")}>{control}</div>
+        <div className={cn(stacked === "narrow" ? "min-w-0 @[480px]:shrink-0" : stacked ? "" : "shrink-0")}>{control}</div>
       </div>
     </div>
   );

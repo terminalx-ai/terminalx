@@ -25,12 +25,17 @@ import {
 } from "@/lib/organizationCompute";
 import { api, type ManagedComputeUsageSummary } from "@/lib/api";
 import { ComputeQuotaBanner } from "@/components/cloud/ComputeQuotaBanner";
+import { CAP_PROBLEM, capMicros, capText } from "@/lib/cloudTicketRuns";
+import { COMPUTE_ONLY, MIXED_CURRENCY, spendMoney } from "@terminalx/portable/ticketRuns";
 import { cloudProviderDescriptor, cloudProviderIsPlatform, cloudProviderLabel as providerLabel, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 
 const inputClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
 
 interface LimitsDraft extends LimitsText {
   maxIdleSuspendMinutes: string;
+  /** The caps on what ticket automations spend, as typed. */
+  dailySpend: string;
+  monthlySpend: string;
   machineClasses: Record<string, string>;
   locations: Record<string, string>;
 }
@@ -45,6 +50,8 @@ const draftFrom = (policy: ComputePolicy): LimitsDraft => ({
   createsPerHour: limitText(policy.maxCreatesPerMemberPerHour),
   createsPerDay: limitText(policy.maxCreatesPerMemberPerDay),
   maxIdleSuspendMinutes: policy.maxIdleSuspendMinutes === null ? "" : String(policy.maxIdleSuspendMinutes),
+  dailySpend: capText(policy.maxDailyAutomationSpendMicros),
+  monthlySpend: capText(policy.maxMonthlyAutomationSpendMicros),
   machineClasses: Object.fromEntries(Object.entries(policy.allowedMachineClasses).map(([provider, ids]) => [provider, ids.join(", ")])),
   locations: Object.fromEntries(Object.entries(policy.allowedLocations).map(([provider, ids]) => [provider, ids.join(", ")])),
 });
@@ -200,7 +207,12 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
   const check = checkLimits(draft, view);
   const limits = check.values;
   const invalid = new Set<LimitField>(check.problems.flatMap((problem) => problem.fields));
-  const limitsInvalid = check.problems.length > 0;
+  // The spending caps, where the server has them and says in which currency.
+  const spend = policy.maxDailyAutomationSpendMicros !== undefined && policy.maxMonthlyAutomationSpendMicros !== undefined ? view.automationSpend ?? null : null;
+  const dailyCap = capMicros(draft.dailySpend);
+  const monthlyCap = capMicros(draft.monthlySpend);
+  const capsInvalid = spend !== null && (dailyCap === undefined || monthlyCap === undefined);
+  const limitsInvalid = check.problems.length > 0 || capsInvalid;
   // What an empty "Running at once" would mean under the workspace limit as
   // typed: the operator's cap where there is one, else no limit (PRO-371).
   const blankRunningLimit = effectiveRunningLimit({
@@ -240,6 +252,8 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
           ...(current.policy.maxCreatesPerMemberPerHour !== undefined && current.policy.maxCreatesPerMemberPerDay !== undefined
             ? { maxCreatesPerMemberPerHour: limits.createsPerHour, maxCreatesPerMemberPerDay: limits.createsPerDay }
             : {}),
+          // Left out for a server that did not report them, and where they could not be shown: left out, a cap stays as it is.
+          ...(spend && dailyCap !== undefined && monthlyCap !== undefined ? { maxDailyAutomationSpendMicros: dailyCap, maxMonthlyAutomationSpendMicros: monthlyCap } : {}),
           maxIdleSuspendMinutes: draft.maxIdleSuspendMinutes ? Number(draft.maxIdleSuspendMinutes) : null,
           allowedMachineClasses: allowLists(draft.machineClasses, current.policy.allowedMachineClasses),
           allowedLocations: allowLists(draft.locations, current.policy.allowedLocations),
@@ -437,6 +451,35 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
                 {problem.message}
               </p>
             ))}
+            {spend && (
+              <fieldset aria-label="Spending caps of ticket automations" className="flex min-w-0 flex-col gap-1.5 rounded-md bg-well p-2.5">
+                <div className="text-xs font-medium text-muted-foreground">Ticket automations</div>
+                <p className="text-2xs leading-relaxed text-muted-foreground" data-testid="automation-spend">
+                  {spendMoney(spend.last24hMicros, spend)} in the last 24 hours, {spendMoney(spend.monthMicros, spend)} this month, for all of them together{spend.mixed ? `, ${MIXED_CURRENCY}` : ""}. {COMPUTE_ONLY}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {([["dailySpend", "Spend per day", dailyCap], ["monthlySpend", "Spend per month", monthlyCap]] as const).map(([field, label, cap]) => (
+                    <label key={field} className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                      {label} ({spend.mixed ? "USD and EUR" : spend.currency})
+                      <input
+                        aria-label={`${label} of all ticket automations`}
+                        inputMode="decimal"
+                        placeholder="No cap"
+                        className={inputClass}
+                        value={draft[field]}
+                        disabled={Boolean(busy)}
+                        aria-invalid={cap === undefined || undefined}
+                        onChange={(event) => change({ ...draft, [field]: event.target.value })}
+                      />
+                    </label>
+                  ))}
+                </div>
+                {capsInvalid && <p role="alert" className="text-2xs text-destructive">{CAP_PROBLEM}</p>}
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  At a cap no new ticket starts and no sleeping VM is woken by itself. A VM at work finishes its turn, and is put to sleep at about 110% of the cap. A cap below the price of one machine hour lets nothing start.
+                </p>
+              </fieldset>
+            )}
             <div className="text-2xs text-muted-foreground">Allowed sizes and regions (comma-separated IDs; blank allows any)</div>
             {shownProviders(view.policy, described).map((provider) => (
               <div key={provider} className="grid grid-cols-[5rem_1fr_1fr] items-center gap-2">
@@ -476,6 +519,16 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
             </p>
           )}
           {budgetSentence && <p>{budgetSentence}</p>}
+          {spend && (policy.maxDailyAutomationSpendMicros != null || policy.maxMonthlyAutomationSpendMicros != null) && (
+            <p>
+              Ticket automations together may spend at most{" "}
+              {[
+                policy.maxDailyAutomationSpendMicros != null ? `${spendMoney(policy.maxDailyAutomationSpendMicros, spend)} in 24 hours` : null,
+                policy.maxMonthlyAutomationSpendMicros != null ? `${spendMoney(policy.maxMonthlyAutomationSpendMicros, spend)} a month` : null,
+              ].filter(Boolean).join(" and ")}
+              . {COMPUTE_ONLY}
+            </p>
+          )}
           {policy.maxIdleSuspendMinutes !== null && <p>Workspaces must suspend after at most {policy.maxIdleSuspendMinutes} idle minutes.</p>}
           {[...new Set([...Object.keys(policy.allowedMachineClasses), ...Object.keys(policy.allowedLocations)])].sort().map((provider) => (
             <p key={provider}>

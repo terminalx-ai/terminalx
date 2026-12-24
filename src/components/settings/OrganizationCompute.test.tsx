@@ -611,3 +611,76 @@ it("tells a member only the limits there are (PRO-371)", async () => {
   render(<OrganizationCompute contextRevision="account-1" />);
   expect((await screen.findByLabelText("Compute limits")).textContent).toContain("Each person can create 20 workspaces a day.");
 });
+
+const spending = { automationSpend: { currency: "EUR", mixed: false, last24hMicros: 4_100_000, monthMicros: 32_000_000 } };
+const capped = { maxDailyAutomationSpendMicros: 25_000_000, maxMonthlyAutomationSpendMicros: null };
+
+it("shows and saves what ticket automations may spend, in the server's currency and as computer time only", async () => {
+  api.policy.mockResolvedValue(view(spending, capped));
+  api.usage.mockResolvedValue(report());
+  api.updatePolicy.mockResolvedValue(view(spending, { ...capped, version: 4 }));
+  render(<OrganizationCompute contextRevision="rev-1" />);
+  const caps = await screen.findByRole("group", { name: "Spending caps of ticket automations" });
+  expect(caps.textContent).toContain("€4.10 in the last 24 hours, €32.00 this month");
+  expect(caps.textContent).toContain("Computer time only. Storage and model usage are not included.");
+  expect(caps.textContent).toContain("Spend per day (EUR)");
+  const daily = within(caps).getByLabelText<HTMLInputElement>("Spend per day of all ticket automations");
+  const monthly = within(caps).getByLabelText<HTMLInputElement>("Spend per month of all ticket automations");
+  expect([daily.value, monthly.value, monthly.placeholder]).toEqual(["25", "", "No cap"]);
+
+  fireEvent.change(daily, { target: { value: "" } });
+  fireEvent.change(monthly, { target: { value: "300.50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limits" }));
+  await waitFor(() => expect(api.updatePolicy).toHaveBeenCalledTimes(1));
+  expect(api.updatePolicy.mock.calls[0]![0]).toMatchObject({ maxDailyAutomationSpendMicros: null, maxMonthlyAutomationSpendMicros: 300_500_000 });
+});
+
+it("saves another limit without changing a cap, and refuses an amount it cannot read", async () => {
+  api.policy.mockResolvedValue(view(spending, { maxDailyAutomationSpendMicros: 12_345_678, maxMonthlyAutomationSpendMicros: null }));
+  api.usage.mockResolvedValue(report());
+  api.updatePolicy.mockResolvedValue(view(spending, capped));
+  render(<OrganizationCompute contextRevision="rev-1" />);
+  fireEvent.change(await screen.findByLabelText("Maximum workspaces"), { target: { value: "5" } });
+  const daily = screen.getByLabelText<HTMLInputElement>("Spend per day of all ticket automations");
+  const stored = daily.value;
+  for (const typed of ["0", "-5", "ten", "1,000"]) {
+    fireEvent.change(daily, { target: { value: typed } });
+    expect(screen.getByRole("alert").textContent).toContain("above 0");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save limits" }).disabled).toBe(true);
+  }
+  fireEvent.change(daily, { target: { value: stored } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limits" }));
+  await waitFor(() => expect(api.updatePolicy).toHaveBeenCalledTimes(1));
+  expect(api.updatePolicy.mock.calls[0]![0]).toMatchObject({ maxWorkspaces: 5, maxDailyAutomationSpendMicros: 12_345_678 });
+});
+
+it("neither shows nor sends the caps to a server without them, and leaves them alone where it names no currency", async () => {
+  for (const next of [view(), view({}, capped)]) {
+    api.policy.mockResolvedValue(next);
+    api.usage.mockResolvedValue(report());
+    api.updatePolicy.mockResolvedValue(next);
+    render(<OrganizationCompute contextRevision="rev-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Save limits" }));
+    expect(screen.queryByRole("group", { name: "Spending caps of ticket automations" })).toBeNull();
+    await waitFor(() => expect(api.updatePolicy).toHaveBeenCalled());
+    const sent = Object.keys(api.updatePolicy.mock.lastCall![0]);
+    expect(sent.filter((key) => key.includes("AutomationSpend"))).toEqual([]);
+    cleanup();
+  }
+});
+
+it("tells a member what ticket automations may spend", async () => {
+  api.policy.mockResolvedValue(view({ ...spending, canEdit: false }, { ...capped, maxMonthlyAutomationSpendMicros: 300_000_000 }));
+  render(<OrganizationCompute contextRevision="rev-1" />);
+  expect((await screen.findByLabelText("Compute limits")).textContent).toContain("Ticket automations together may spend at most €25.00 in 24 hours and €300.00 a month. Computer time only.");
+});
+
+it("puts no one currency's sign on spending in two", async () => {
+  api.policy.mockResolvedValue(view({ automationSpend: { ...spending.automationSpend, mixed: true } }, capped));
+  api.usage.mockResolvedValue(report());
+  render(<OrganizationCompute contextRevision="rev-1" />);
+  const caps = await screen.findByRole("group", { name: "Spending caps of ticket automations" });
+  expect(caps.textContent).toContain("4.10 in the last 24 hours, 32.00 this month, for all of them together, in USD and EUR, added up.");
+  expect(caps.textContent).toContain("Spend per day (USD and EUR)");
+  expect(caps.textContent).not.toContain("€");
+});
