@@ -481,8 +481,10 @@ describe("a saved conversation that cannot be read", () => {
     });
     const view = render(<LocalTab />);
     expect((await view.findByTestId("load-error")).textContent).toBe("database is locked");
+    expect(view.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Retry load" }));
     await waitFor(() => expect(view.queryByTestId("load-error")).toBeNull());
+    expect(view.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
     expect(reads).toBe(2);
   });
 });

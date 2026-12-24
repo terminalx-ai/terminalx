@@ -32,6 +32,8 @@ export interface SendingMessage {
 export interface ComposerSend {
   /** What is being sent, for the chat to draw meanwhile. */
   message: SendingMessage | null;
+  /** The tab's newest seq when Send was pressed, kept even when `message` is null (e.g. queued follow-ups). */
+  afterSeq?: number;
   superseded?: boolean;
   /** The person cancelled it while it was on its way; the request itself cannot be called back. */
   cancelled?: { tabId: string; text: string };
@@ -65,9 +67,9 @@ export function useComposerSend(key: string): Snapshot {
   const subscribe = useCallback((listener: () => void) => subscribeComposerKey(key, listener), [key]);
   return useSyncExternalStore(subscribe, () => states.get(key) ?? EMPTY, () => EMPTY);
 }
-export function beginComposerSend(key: string, message: SendingMessage | null = null): ComposerSend | null {
+export function beginComposerSend(key: string, message: SendingMessage | null = null, afterSeq = message?.afterSeq): ComposerSend | null {
   if (states.get(key)?.pending) return null;
-  const operation: ComposerSend = { message };
+  const operation: ComposerSend = { message, ...(afterSeq != null ? { afterSeq } : {}) };
   publish(key, { pending: operation, error: null });
   return operation;
 }
@@ -85,25 +87,47 @@ export function finishComposerSend(key: string, operation: ComposerSend, error: 
   }
   if (states.get(key)?.pending !== operation) return;
   if (operation.superseded && !requestRefusalNotice(error)) error = null;
-  publish(key, { pending: null, error, failedAfterSeq: operation.message?.afterSeq });
+  publish(key, { pending: null, error, failedAfterSeq: operation.afterSeq ?? operation.message?.afterSeq });
+}
+
+type TabProgressListener = (sessionId: string, tabId: string, seq: number) => void;
+const tabProgressListeners = new Set<TabProgressListener>();
+
+/** Subscribe to live work progress seq updates without introducing a cycle with `agentEvents` / `sessions`. */
+export function onTabProgress(listener: TabProgressListener): () => void {
+  tabProgressListeners.add(listener);
+  return () => { tabProgressListeners.delete(listener); };
 }
 
 /** Retire a local send failure at its owner, even when its composer is unmounted.
- * A late rejection still returns the draft. A command-specific refusal remains actionable. */
+ * A late rejection still returns the draft. A command-specific refusal remains actionable.
+ * Cloud/machine sends produce specific `commandError` text and are never retired by live progress. */
 export function noteLocalComposerProgress(sessionId: string, tabId: string, seq: number) {
+  for (const listener of tabProgressListeners) listener(sessionId, tabId, seq);
   if (!states.size) return;
   const key = composerSendScope({ kind: "local", key: sessionId, logSessionId: sessionId }, tabId);
   const state = states.get(key);
+  // Only supersede non-queued sends (`message != null`): live progress of the running turn does not prove a queued follow-up was accepted.
   if (state?.pending?.message && state.pending.message.afterSeq < seq) state.pending.superseded = true;
   if (state?.error != null && (state.failedAfterSeq ?? 0) < seq && !requestRefusalNotice(state.error)) {
     clearComposerSendError(key);
   }
 }
 
-/** An explicit successful recovery supersedes the prior send failure. */
-export function clearComposerSendError(key: string) {
+/** An explicit successful recovery or resumed turn supersedes the prior send failure. */
+export function clearComposerSendError(key: string, options?: { keepRefusal?: boolean }) {
   const state = states.get(key);
-  if (state?.error != null) publish(key, { ...state, error: null });
+  if (state?.error != null && !(options?.keepRefusal && requestRefusalNotice(state.error))) {
+    publish(key, { ...state, error: null });
+  }
+}
+
+/** Dismiss any composer notice (error or late-delivery banner) when the user closes it. */
+export function dismissComposerSendNotice(key: string) {
+  const state = states.get(key);
+  if (state && (state.error != null || state.deliveredAfterCancel)) {
+    publish(key, { ...state, error: null, deliveredAfterCancel: undefined });
+  }
 }
 
 /**

@@ -933,6 +933,9 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError != null && (
             <ConversationLoadFailed error={loadError} onRetry={onRetryLoad} />
           )}
+          {(turns.length > 0 || live || sending || pending || firstMessage) && loadError != null && (
+            <InlineHistoryLoadFailed error={loadError} onRetry={onRetryLoad} />
+          )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
@@ -1301,6 +1304,22 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
         </p>
       )}
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
+    </div>
+  );
+}
+
+/** Compact history-load error shown when the chat is already active or has turns on screen. */
+function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
+      <span aria-hidden className="flex shrink-0 text-warning"><TriangleAlert className="size-3.5" /></span>
+      <div className="min-w-0 flex-1">
+        <span>Couldn't load earlier messages.</span>
+        {error?.trim() && (
+          <span className="ml-1.5 break-words font-mono text-muted-foreground" data-testid="chat-load-error-detail">{error}</span>
+        )}
+      </div>
+      {onRetry && <Button variant="secondary" size="xs" className="shrink-0" onClick={onRetry}>Retry</Button>}
     </div>
   );
 }

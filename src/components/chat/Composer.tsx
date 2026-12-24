@@ -241,6 +241,7 @@ export function Composer({
   compacting = false,
   handoffs,
   disabledReason,
+  onDismissDisabledReason,
   disabled = false,
   heldReason = null,
   settingsLockedReason = null,
@@ -403,6 +404,8 @@ export function Composer({
   /** One-click next steps above the input: a prompt put in the composer for the reader to send, or (`run`) something the app does itself. */
   handoffs?: Handoff[];
   disabledReason?: string | null;
+  /** Optional dismiss handler when `disabledReason` is a transient action notice rather than a hard lock. */
+  onDismissDisabledReason?: () => void;
   /** Nothing can be typed or sent (shown with `disabledReason`); stopping stays with the owner. */
   disabled?: boolean;
   /**
@@ -1479,7 +1482,7 @@ export function Composer({
       busy && resolvedAction === "queue"
         ? null
         : { text, images: previews, ...(fileNames.length ? { files: fileNames } : {}), pressedAt: Date.now(), afterSeq };
-    const operation = beginComposerSend(sendScope, pendingPayload);
+    const operation = beginComposerSend(sendScope, pendingPayload, afterSeq);
     if (!operation) return;
     dismissSetupCheckCoach(tab.id);
     // The message goes to the chat at once, drawn as sending, and the composer
@@ -1902,7 +1905,21 @@ export function Composer({
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
     <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
-      {disabledReason && <div className="mb-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">{disabledReason}</div>}
+      {disabledReason && (
+        <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">
+          <span className="min-w-0 flex-1">{disabledReason}</span>
+          {onDismissDisabledReason && (
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={onDismissDisabledReason}
+              className="-mr-1 -mt-0.5 shrink-0 rounded p-0.5 text-warning/75 transition-colors hover:bg-warning/15 hover:text-warning focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-warning/50"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          )}
+        </div>
+      )}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
       <VoiceModeTray session={voiceMode} />

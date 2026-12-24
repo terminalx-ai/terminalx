@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspacePanes } from "./WorkspacePanes";
@@ -9,11 +10,18 @@ import type { SessionEntry } from "@/types/session";
 import type { TabRow } from "@/lib/sessionTabs";
 
 vi.mock("./TabView", () => ({
-  TabView: ({ tab, focused }: { tab: { id: string; title?: string }; focused?: boolean }) => (
-    <div data-testid={`mock-tab-view-${tab.id}`} data-focused={focused ? "true" : "false"}>
-      Chat tab: {tab.title ?? tab.id}
-    </div>
-  ),
+  TabView: ({ tab, focused }: { tab: { id: string; title?: string }; focused?: boolean }) => {
+    const [mountedFor] = useState(tab.id);
+    return (
+      <div
+        data-testid={`mock-tab-view-${tab.id}`}
+        data-focused={focused ? "true" : "false"}
+        data-mounted-for={mountedFor}
+      >
+        Chat tab: {tab.title ?? tab.id}
+      </div>
+    );
+  },
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({
@@ -352,5 +360,66 @@ describe("WorkspacePanes SplitPaneTree integration", () => {
     fireEvent.keyDown(input, { key: "d", metaKey: true });
     expect(document.querySelectorAll('[data-pane-sheet="true"]').length).toBe(3);
     document.body.removeChild(input);
+  });
+
+  it("remounts TabView cleanly when switching tabs in a split-pane leaf so per-tab errors cannot leak across tabs", () => {
+    const { session, layout } = makeSessionAndLayout();
+    const secondTab = { ...session.tabs[0], id: "tab-chat-2", title: "Second Chat" };
+    const multiSession: SessionEntry = { ...session, tabs: [session.tabs[0], secondTab] };
+    const secondKey = "agent:tab-chat-2";
+    const firstPeer = layout.row.tabs[0] as Extract<TabRow["tabs"][number], { kind: "agent" }>;
+    const multiRow: TabRow = {
+      ...layout.row,
+      sessions: [multiSession],
+      tabs: [
+        ...layout.row.tabs,
+        {
+          ...firstPeer,
+          id: secondTab.id,
+          key: secondKey,
+          tab: secondTab,
+        },
+      ],
+    };
+    const multiLayout = {
+      ...layout,
+      row: multiRow,
+      keys: multiRow.tabs.map((t) => t.key),
+      panes: [{ id: "left" as const, tabs: multiRow.tabs.map((t) => t.key), active: "agent:tab-chat-1" }],
+    };
+
+    const view = render(
+      <WorkspacePanes
+        session={multiSession}
+        selected={{ kind: "agent", id: "tab-chat-1" }}
+        strip
+        layout={multiLayout}
+        selectionRequested={false}
+        continuationOpen={false}
+      />,
+    );
+
+    act(() => {
+      openWorkspaceSplitPane(multiLayout.row.workspace, {
+        initialKind: "chat",
+        direction: "horizontal",
+        newKind: "diff",
+      });
+    });
+
+    expect(screen.getByTestId("mock-tab-view-tab-chat-1").getAttribute("data-mounted-for")).toBe("tab-chat-1");
+
+    view.rerender(
+      <WorkspacePanes
+        session={multiSession}
+        selected={{ kind: "agent", id: "tab-chat-2" }}
+        strip
+        layout={{ ...multiLayout, selectedKey: secondKey }}
+        selectionRequested={false}
+        continuationOpen={false}
+      />,
+    );
+
+    expect(screen.getByTestId("mock-tab-view-tab-chat-2").getAttribute("data-mounted-for")).toBe("tab-chat-2");
   });
 });

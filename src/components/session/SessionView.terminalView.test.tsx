@@ -109,6 +109,7 @@ import { TERMINAL_VIEW_OLD_RUNTIME, resetCloudWakes } from "@/lib/sessionBackend
 import { getTabState, layoutOf, resetTabLayouts, saveTabLayout } from "@/lib/tabLayouts";
 import { workspaceRow } from "@/lib/sessionTabs";
 import { resetTabViews } from "@/lib/tabViews";
+import { applyEvent } from "@/lib/agentEvents";
 import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { addProject, getSessionStore, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { cloudSessionKey } from "@/types/target";
@@ -348,6 +349,39 @@ describe("the chat / terminal switch on a local agent tab", () => {
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByTestId("terminal-view-refused")).toBeNull();
     expect(screen.queryByText(/raw backend failure/)).toBeNull();
+  });
+
+  it("retires a stale non-PTY view error in the tabViews store on live progress even while unmounted", async () => {
+    guard.strict = false;
+    guard.local = () => null;
+    guard.handlers.load_tab_events = () => [];
+    guard.handlers.tab_handoff = () => {
+      throw new Error("handoff failed");
+    };
+    const local: SessionEntry = {
+      id: "local-remount", projectPath: "/Users/me/api", cwd: "/Users/me/api", branch: "main", title: "Local work", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false,
+      tabs: [{ id: "lt-remount", harness: "opencode", model: "", permissionMode: "bypassPermissions", status: "in_progress", created: "", modified: "" }],
+    };
+    upsertSession(local);
+    selectSessionTab("local-remount", { kind: "agent", id: "lt-remount" });
+    const view = render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    const message = "The agent encountered an error. Review the conversation before continuing.";
+    fireEvent.click(await screen.findByRole("button", { name: "Show terminal view" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+
+    // Unmount while the error is stored, advance live progress, then remount while in_progress.
+    view.unmount();
+    act(() => applyEvent({
+      id: "ev-remount-1",
+      seq: 5,
+      sessionId: "local-remount",
+      tabId: "lt-remount",
+      harness: "opencode",
+      ts: new Date().toISOString(),
+      payload: { type: "reasoning", text: "Continuing work." },
+    }));
+    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    expect(screen.queryByText(message)).toBeNull();
   });
 });
 
