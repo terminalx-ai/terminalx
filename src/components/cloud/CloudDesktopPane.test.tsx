@@ -696,8 +696,14 @@ it("puts the stats away on Escape or a press outside them, and keeps them for a 
   expect(screen.queryByTestId("cloud-desktop-stats-popover")).toBeNull();
 });
 
-it("says a workspace on its way back is starting, and offers no second start", () => {
-  render(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} onStartWorkspace={vi.fn()} />);
+it("says a workspace on its way back is starting, with another try only when it is given one, and why a start failed", () => {
+  const retry = vi.fn();
+  const { rerender } = render(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} />);
   expect(screen.getByRole("status").textContent).toBe("Starting workspace…");
-  expect(screen.queryByRole("button", { name: "Start workspace" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Start workspace|Try again/ })).toBeNull();
+  rerender(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} onStartWorkspace={retry} />);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(retry).toHaveBeenCalledOnce();
+  rerender(<CloudDesktopPane client={client} asleep control onReconnect={vi.fn()} onStartWorkspace={retry} startNote="The provider did not answer." />);
+  expect(screen.getByText("The provider did not answer.")).toBeTruthy();
 });

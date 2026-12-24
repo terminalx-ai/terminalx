@@ -87,10 +87,11 @@ export function CloudDesktopPane({
   onReconnect,
   onStartWorkspace,
   startingWorkspace = false,
+  startNote = null,
 }: {
   client: CloudSessionModel["client"];
   asleep: boolean;
-  /** Stopped, and already on its way back: it says so and offers no start. */
+  /** Stopped, and already on its way back: it says so, and `onStartWorkspace` is another try. */
   comingUp?: boolean;
   control: boolean;
   visible?: boolean;
@@ -107,6 +108,8 @@ export function CloudDesktopPane({
   /** Optional wake callback for stopped workspaces so users can start right from the desktop pane. */
   onStartWorkspace?: () => void;
   startingWorkspace?: boolean;
+  /** Why the last start was refused, or failed. */
+  startNote?: string | null;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [, setConnTick] = useState(0);
@@ -666,7 +669,7 @@ export function CloudDesktopPane({
     : online && !available ? "Cloud desktop is unavailable in this runtime."
     : !online || state === "disconnected" ? "Disconnected"
     : "Connecting…";
-  const guidance = asleep ? null
+  const guidance = asleep ? (startNote ?? null)
     : failure === "setup" ? "This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready."
     : failure === "image" ? "This workspace image does not include the Linux desktop packages. Switch to an image with desktop support or rebuild the workspace."
     : failure === "chrome" ? "Chrome could not launch inside this workspace. Reconnect to restart the desktop session."
@@ -840,10 +843,10 @@ export function CloudDesktopPane({
           <Icon className="size-5" aria-hidden />
           <p role="status" className="font-medium text-foreground">{message}</p>
           {guidance && <p className="max-w-sm text-xs">{guidance}</p>}
-          {asleep && !comingUp && onStartWorkspace && (
+          {asleep && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
               {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
-              <span>{startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
+              <span>{comingUp ? (startingWorkspace ? "Trying again…" : "Try again") : startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
             </Button>
           )}
           {showCenteredReconnect &&

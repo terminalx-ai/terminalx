@@ -2024,6 +2024,15 @@ describe("resuming a stopped workspace", () => {
     expect(label()).toBe("Stopped");
   });
 
+  it("keeps the start the server already runs when it is asked for again: its time and step are the true ones", async () => {
+    const running = { ...stopped(), latestOperation: { id: "op-1", workspaceId: "w1", type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: 1000 } } as never;
+    mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [running] });
+    await refreshCloudCatalog(ORG);
+    mocks.api.cloudWorkspaceResume.mockReturnValue(new Promise(() => undefined));
+    void resumeCloudWorkspace(running);
+    expect(getCloudCatalog().orgs[ORG].workspaces[0].latestOperation).toMatchObject({ id: "op-1", stage: "connecting-relay", createdAt: 1000 });
+  });
+
   it("takes it back when the server refuses", async () => {
     mocks.api.cloudWorkspaceResume.mockRejectedValue(new Error("no"));
     await expect(resumeCloudWorkspace(stopped())).rejects.toThrow("no");

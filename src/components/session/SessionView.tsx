@@ -60,6 +60,7 @@ import { AccessChip, NotSharedNotice, PresenceAvatars } from "@/components/cloud
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
 import { CloudHeaderActions } from "./CloudHeaderActions";
 import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
+import { useWorkspaceStart, type WorkspaceStart } from "@/components/cloud/useWorkspaceStart";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { presenceTab } from "@/lib/cloudCollab";
 import { resolveSessionTab, setVisibleSessionTab } from "@/lib/visibleTab";
@@ -69,7 +70,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { lastSavedText } from "@/lib/cloudLifecycle";
 import { reconnectCloudWorkspace } from "@/lib/cloudConnections";
-import { findCloudWorkspace, resumeCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
+import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
@@ -682,12 +683,10 @@ function CloudLastSaved({ cloud }: { cloud: CloudSessionModel }) {
 /** A cloud or machine session with no tab: its lock, or one state of its workspace (stopped, loading, empty) with what this person can do about it. */
 function CloudSessionEmpty({
   cloud,
-  onStartWorkspace,
-  startingWorkspace = false,
+  start,
 }: {
   cloud: CloudSessionModel;
-  onStartWorkspace?: () => void;
-  startingWorkspace?: boolean;
+  start: WorkspaceStart;
 }) {
   const machine = cloud.machine;
   const [startingTab, setStartingTab] = useState(false);
@@ -697,6 +696,17 @@ function CloudSessionEmpty({
     const agent = cloud.agents[0]?.id ?? "claude";
     void cloud.addAgentTab({ agent }).finally(() => setStartingTab(false));
   };
+  const wayOn = (
+    <>
+      {start.note && <span role="alert" className="max-w-sm px-6 text-center text-xs text-destructive">{start.note}</span>}
+      {start.answer && <span role="status" className="max-w-sm px-6 text-center text-xs text-muted-foreground">{start.answer}</span>}
+      {start.action && (
+        <Button size="xs" variant={cloud.asleep && !cloud.comingUp ? "default" : "outline"} className="mt-2" disabled={start.busy} onClick={start.action.run}>
+          {start.busy ? start.action.busyLabel : start.action.label}
+        </Button>
+      )}
+    </>
+  );
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
       {cloud.locked ? (
@@ -721,7 +731,8 @@ function CloudSessionEmpty({
           )
         ) : cloud.comingUp ? (
           <>
-            <CloudResumeStatus stacked orgId={cloud.orgId} workspaceId={cloud.workspaceId} title="Starting workspace…" />
+            <CloudResumeStatus stacked orgId={cloud.orgId} workspaceId={cloud.workspaceId} title="Starting workspace…" askedAt={start.startedAt} />
+            {wayOn}
             <CloudLastSaved cloud={cloud} />
           </>
         ) : cloud.asleep ? (
@@ -730,15 +741,15 @@ function CloudSessionEmpty({
             <span className="text-xs text-faint">
               {cloud.backend.readOnlyReason ? "Its saved conversations appear here; nothing runs while it is stopped." : "Its saved conversations appear here; nothing runs until you start it or send a message."}
             </span>
-            {onStartWorkspace && !cloud.backend.readOnlyReason && (
-              <Button size="xs" variant="default" className="mt-2" disabled={startingWorkspace} onClick={onStartWorkspace}>
-                {startingWorkspace ? "Starting workspace…" : "Start workspace"}
-              </Button>
-            )}
+            {wayOn}
             <CloudLastSaved cloud={cloud} />
           </>
         ) : !cloud.connected ? (
-          <span data-testid="cloud-session-loading">Loading the session…</span>
+          <>
+            <span data-testid="cloud-session-loading">Loading the session…</span>
+            {start.action && <span className="text-xs text-faint">The connection is taking longer than usual.</span>}
+            {wayOn}
+          </>
         ) : (
           <>
             <span>No chats in this session</span>
@@ -915,18 +926,13 @@ export const SessionView = memo(function SessionView({
   const start = useCloudStart(cloud);
   const cloudCatalog = useCloudCatalog();
   const cloudCatalogItem = cloud && !machine ? findCloudWorkspace(cloudCatalog, cloud.orgId, cloud.workspaceId) : null;
-  const [startingWorkspace, setStartingWorkspace] = useState(false);
-  useEffect(() => {
-    if (!cloud?.asleep) setStartingWorkspace(false);
-  }, [cloud?.asleep, cloud?.workspaceId]);
-  const startWorkspace = useMemo(() => {
-    if (!cloud || machine || !cloudCatalogItem || cloud.backend.readOnlyReason) return undefined;
-    return () => {
-      if (startingWorkspace) return;
-      setStartingWorkspace(true);
-      void resumeCloudWorkspace(cloudCatalogItem).catch(() => setStartingWorkspace(false));
-    };
-  }, [cloud, machine, cloudCatalogItem, startingWorkspace]);
+  const workspaceStart = useWorkspaceStart(cloud && !machine && !cloud.locked ? cloud : null, cloudCatalogItem, !cloud?.backend.readOnlyReason);
+  const startAction = workspaceStart.action;
+  const pressStart = useRef(startAction?.run);
+  pressStart.current = startAction?.run;
+  // The desktop is given a stable press: it is not drawn again for each render of this page.
+  const desktopStart = useCallback(() => pressStart.current?.(), []);
+  const offersStart = !!startAction && !!cloud?.asleep;
   const { status: desktopAccount } = useAccount();
   const privacy = useDataPrivacy();
   const desktopScope = cloud && !machine && !compact && !start && !cloud.locked
@@ -957,8 +963,9 @@ export const SessionView = memo(function SessionView({
         compact
         expanded={false}
         onReconnect={() => reconnectCloudWorkspace({ orgId: cloud.orgId, workspaceId: cloud.workspaceId })}
-        onStartWorkspace={startWorkspace}
-        startingWorkspace={startingWorkspace}
+        onStartWorkspace={offersStart ? desktopStart : undefined}
+        startingWorkspace={workspaceStart.busy}
+        startNote={workspaceStart.note}
       />
     );
   }, [
@@ -967,8 +974,10 @@ export const SessionView = memo(function SessionView({
     session.id,
     desktopChatTab,
     desktopAgent?.driving,
-    startWorkspace,
-    startingWorkspace,
+    offersStart,
+    desktopStart,
+    workspaceStart.busy,
+    workspaceStart.note,
   ]);
   const local = backend.caps.local;
   const optimistic = isOptimisticSessionId(session.id);
@@ -1942,7 +1951,7 @@ export const SessionView = memo(function SessionView({
                   continuationOpen={!!continuationSource}
                   remote={remotePanes && cloud ? {
                     cloud,
-                    empty: <CloudSessionEmpty cloud={cloud} onStartWorkspace={startWorkspace} startingWorkspace={startingWorkspace} />,
+                    empty: <CloudSessionEmpty cloud={cloud} start={workspaceStart} />,
                   } : undefined}
                 />
               ) : <>
@@ -2045,7 +2054,7 @@ export const SessionView = memo(function SessionView({
                   shown only when picked: until then this session's page is, with its closed tabs (#721). */}
               {!session.tabs.length && !shellPanes.length && !selected && !cloud && <EmptySession session={session} />}
               {!session.tabs.length && !cloudTerminals.length && cloud && (
-                <CloudSessionEmpty cloud={cloud} onStartWorkspace={startWorkspace} startingWorkspace={startingWorkspace} />
+                <CloudSessionEmpty cloud={cloud} start={workspaceStart} />
               )}
               </>}
             </div>

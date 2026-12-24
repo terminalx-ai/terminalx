@@ -1265,6 +1265,11 @@ describe("the session header's location and connection chips", () => {
     expect(screen.getByTestId("cloud-panel-offline").textContent).toContain("The workspace is starting. Changes, Files and Git appear once it runs.");
     expect(page).not.toMatch(/stopped/i);
     expect(screen.queryByRole("button", { name: "Start workspace" })).toBeNull();
+    // Four minutes in, it may be stuck: there is a way on.
+    guard.handlers.cloud_workspace_resume = () => { throw { code: "cloud_workspace_operation_in_progress" }; };
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]));
+    expect(guard.calls.filter((call) => call.command === "cloud_workspace_resume")).toHaveLength(1);
+    expect(view.container.textContent).not.toContain("Another action on this workspace");
     // Stopped for good: it says so again, and can be started.
     setCatalog(workspaceItem("suspended"));
     view.rerender(wrap(<CloudHarness />));
@@ -1285,7 +1290,7 @@ describe("the session header's location and connection chips", () => {
     setCatalog({ ...workspaceItem("suspended"), latestOperation: { id: "op", type: "create", action: "resume", state: "failed", stage: "connecting-relay", createdAt: Date.now() } } as unknown as CloudWorkspaceListItem);
     view.rerender(wrap(<CloudHarness />));
     expect(view.container.textContent).not.toContain("Starting workspace…");
-    expect(screen.getByRole("button", { name: "Start workspace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
   it("goes Resuming, then Connecting, then Live while it wakes, never back", async () => {
