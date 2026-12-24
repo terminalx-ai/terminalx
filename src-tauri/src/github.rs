@@ -287,7 +287,7 @@ pub(crate) fn enrich_panel_pr(pr: &mut PullRequest, mut run: impl FnMut(&[&str])
     if pr.state != "OPEN" { return; }
     let result = (|| -> Result<()> {
         let required = run(&["pr", "checks", &pr.url, "--required", "--json", "name"])?;
-        let names = parse_required_checks(&required)?.unwrap_or_default();
+        let names = parse_required_checks(&required)?;
         let (host, query) = queue_query(&pr.url)?;
         let out = run(&["api", "graphql", "--hostname", &host, "-f", &query])?;
         if !out.success { bail!("{}", out.stderr); }
@@ -328,7 +328,7 @@ fn enrich_panel_pr_concurrent(pr: &mut PullRequest) {
                 q_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("queue query thread panicked"))),
             )
         });
-        let names = parse_required_checks(&required?)?.unwrap_or_default();
+        let names = parse_required_checks(&required?)?;
         let out = queue_out?;
         if !out.success { bail!("{}", out.stderr); }
         apply_queue_response(pr, &parse_queue_response(&out.stdout)?)?;
@@ -948,18 +948,20 @@ fn run_output(cwd: &Path, args: &[&str]) -> Result<GhOutput> {
     })
 }
 
-/// The names of the checks branch protection requires on this pull request.
+/// Which of the checks reported on this pull request's commit are required.
 /// `gh pr checks --required` exits non-zero while one is pending or failing
-/// and still prints the list. With none required it says so in words, and in
-/// different words when the commit has no checks of any kind.
-pub(crate) fn parse_required_checks(output: &GhOutput) -> Result<Option<Vec<String>>> {
+/// and still prints the list. With none among them it says so in words, and in
+/// different words when the commit has no checks of any kind. An empty list
+/// says nothing of a required check that has not reported yet: whether the
+/// branch requires any is [`base_requires_checks_in`]'s to say.
+pub(crate) fn parse_required_checks(output: &GhOutput) -> Result<Vec<String>> {
     if let Ok(Value::Array(checks)) = serde_json::from_str::<Value>(output.stdout.trim()) {
         let names: BTreeSet<String> = checks.iter().map(|check| check["name"].as_str().filter(|name| !name.is_empty()).map(String::from).context("GitHub omitted a required check name")).collect::<Result<_>>()?;
-        return Ok((!names.is_empty()).then(|| names.into_iter().collect()));
+        return Ok(names.into_iter().collect());
     }
     let said = |words: &str| output.stderr.contains(words) || output.stdout.contains(words);
     if said("no required checks reported") || said("no checks reported") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     bail!("{}", if output.stderr.is_empty() { "gh pr checks --required failed".to_string() } else { output.stderr.clone() })
 }
@@ -1020,7 +1022,7 @@ fn pr_snapshot_concurrent(
             snapshot.checks_unread = true;
             snapshot.checks.clear();
         } else {
-            snapshot.required_checks = parse_required_checks(&required)?;
+            snapshot.required_checks = Some(parse_required_checks(&required)?);
         }
         if !snapshot.checks_unread {
             match evidence_res {
@@ -1270,7 +1272,7 @@ fn pr_snapshot_with(
             snapshot.checks_unread = true;
             snapshot.checks.clear();
         } else {
-            snapshot.required_checks = parse_required_checks(&required)?;
+            snapshot.required_checks = Some(parse_required_checks(&required)?);
         }
     }
     if snapshot.state == "OPEN" && !snapshot.checks_unread {
@@ -1583,6 +1585,26 @@ pub fn pr_snapshot_in(repo: &str, number: u64) -> Result<PrSnapshot> {
     let _request = crate::github_process::scope();
     let cwd = outside_checkouts();
     pr_snapshot_concurrent(&cwd, number, |cwd, args| if args.first() == Some(&"api") { run(cwd, args) } else { run(cwd, &in_repo(args, repo)) }, |cwd, args| run_output(cwd, &in_repo(args, repo)))
+}
+
+/// Whether the protection of `branch` in `repo` (`owner/name`) requires any
+/// check, reported yet or not. It needs no more than reading the repository.
+/// A check required by a ruleset alone does not show here: GitHub calls such a
+/// pull request blocked, and refuses its merge.
+pub fn base_requires_checks_in(repo: &str, branch: &str) -> Result<bool> {
+    let _request = crate::github_process::scope();
+    base_requires_checks_with(&outside_checkouts(), repo, branch, run)
+}
+
+fn base_requires_checks_with(cwd: &Path, repo: &str, branch: &str, run_fn: impl Fn(&Path, &[&str]) -> Result<String>) -> Result<bool> {
+    let named: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
+    let branch: Value = serde_json::from_str(&run_fn(cwd, &["api", &format!("repos/{repo}/branches/{named}")])?)?;
+    if !branch["protected"].as_bool().context("GitHub did not say whether the branch is protected")? {
+        return Ok(false);
+    }
+    let required = &branch["protection"]["required_status_checks"];
+    let contexts = required["contexts"].as_array().context("GitHub did not say which checks the branch requires")?;
+    Ok(!contexts.is_empty() || required["checks"].as_array().is_some_and(|checks| !checks.is_empty()))
 }
 
 /// How many commits of a branch say which Apps run checks there.
@@ -3027,14 +3049,14 @@ mod tests {
     fn required_checks_are_read_from_every_way_gh_reports_them() {
         // Captured from gh 2.100: nothing required exits 1 with only this line.
         let none = output(false, "", "no required checks reported on the 'raccoon/x' branch");
-        assert_eq!(parse_required_checks(&none).unwrap(), None);
+        assert!(parse_required_checks(&none).unwrap().is_empty());
         // And this one for a commit with no checks at all: a repository without CI, or one whose CI has not started.
         let no_checks = output(false, "", "no checks reported on the 'feature-demo' branch");
-        assert_eq!(parse_required_checks(&no_checks).unwrap(), None);
+        assert!(parse_required_checks(&no_checks).unwrap().is_empty());
         // A pending or failing required check exits non-zero and still lists them.
         let pending = output(false, r#"[{"name":"test"},{"name":"build"},{"name":"test"}]"#, "");
-        assert_eq!(parse_required_checks(&pending).unwrap(), Some(vec!["build".to_string(), "test".to_string()]));
-        assert_eq!(parse_required_checks(&output(true, "[]", "")).unwrap(), None);
+        assert_eq!(parse_required_checks(&pending).unwrap(), ["build", "test"]);
+        assert!(parse_required_checks(&output(true, "[]", "")).unwrap().is_empty());
         // Anything else is not an answer, and must not read as "nothing is required".
         assert!(parse_required_checks(&output(false, "", "HTTP 502: Bad Gateway")).is_err());
         assert!(parse_required_checks(&output(false, "", "")).is_err());
@@ -3199,6 +3221,37 @@ mod tests {
                 pr.leave_out_silent_suites();
                 assert_eq!(waits(&pr), waits_still, "{other}");
             }
+        }
+    }
+
+    #[test]
+    fn a_branch_requires_a_check_whether_or_not_it_has_reported_and_an_unreadable_answer_is_none() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let requires = |answer: Result<&str>| {
+            asked.lock().unwrap().clear();
+            base_requires_checks_with(Path::new("/repo"), "acme/widgets", "release/1.0+more", |_, args| {
+                asked.lock().unwrap().push(args.join(" "));
+                answer.as_ref().map(|text| text.to_string()).map_err(|error| anyhow::anyhow!("{error:#}"))
+            })
+        };
+        let protected = |contexts: &str, checks: &str| format!(r#"{{"name":"main","protected":true,"protection":{{"enabled":true,"required_status_checks":{{"enforcement_level":"non_admins","contexts":{contexts},"checks":{checks}}}}}}}"#);
+        assert!(requires(Ok(&protected(r#"["test"]"#, r#"[{"context":"test","app_id":15368}]"#))).unwrap());
+        assert_eq!(*asked.lock().unwrap(), ["api repos/acme/widgets/branches/release%2F1.0%2Bmore"]);
+        assert!(requires(Ok(&protected("[]", r#"[{"context":"test","app_id":null}]"#))).unwrap());
+        assert!(!requires(Ok(&protected("[]", "[]"))).unwrap(), "protected, by reviews perhaps, and no check required");
+        assert!(!requires(Ok(r#"{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}"#)).unwrap());
+        for unread in ["{}", "[]", r#"{"protected":true}"#, r#"{"protected":true,"protection":{"enabled":true}}"#, r#"{"message":"Not Found"}"#, ""] {
+            assert!(requires(Ok(unread)).is_err(), "{unread:?} is no answer");
+        }
+        assert!(requires(Err(anyhow::anyhow!("HTTP 403"))).is_err());
+    }
+
+    /// From `gh`'s own words, as a pipeline reads them.
+    #[test]
+    fn an_open_pull_request_with_none_of_its_checks_required_says_so() {
+        for words in ["no required checks reported on the 'raccoon/x' branch", "no checks reported on the 'raccoon/x' branch"] {
+            let read = pr_snapshot_with(Path::new("/repo"), 7, |_, args| Ok(if args[0] == "api" { snapshot_validation(args) } else { OPEN_PR.into() }), |_, _| Ok(output(false, "", words))).unwrap();
+            assert_eq!((read.required_checks, read.checks_unread), (Some(Vec::new()), false), "{words}");
         }
     }
 

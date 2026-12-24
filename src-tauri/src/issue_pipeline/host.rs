@@ -725,6 +725,11 @@ impl Host for LocalHost {
         crate::github::pr_snapshot(cwd, number)
     }
 
+    fn base_requires_checks(&self, pr: &PrSnapshot) -> Result<bool> {
+        let (repository, _) = crate::github::pr_url_parts(&pr.url).with_context(|| format!("{} is not a pull request on GitHub", pr.url))?;
+        crate::github::base_requires_checks_in(&repository, &pr.base)
+    }
+
     fn edit_pull_request_body(&self, cwd: &Path, number: u64, body: &str) -> Result<()> {
         crate::github::edit_pr_body(cwd, number, body)
     }

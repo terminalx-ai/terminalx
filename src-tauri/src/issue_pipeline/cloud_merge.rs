@@ -24,6 +24,8 @@ pub trait Github {
     fn pull_request(&self, repository: &str, number: u64) -> Result<PrSnapshot>;
     /// The Apps that open check suites on `branch` and never put anything in.
     fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>>;
+    /// Whether `branch` requires any check, reported yet or not.
+    fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool>;
     /// Merge only if the head is still `commit`.
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge>;
 }
@@ -37,6 +39,10 @@ impl Github for ReadersGh {
 
     fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
         crate::github::apps_that_never_check_in(repository, branch)
+    }
+
+    fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
+        crate::github::base_requires_checks_in(repository, branch)
     }
 
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
@@ -110,7 +116,7 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
         allow_no_ci: settings.allow_no_ci,
         // A person is merging: theirs is the judgement a review by reading alone waits for.
         checks_vouched: true,
-    }, settings.local_checks_only && local_passed);
+    }, settings.local_checks_only && local_passed, || github.base_requires_checks(&named, &pr.base));
     let mut decision = decide(&pr);
     // What an App did on the base branch tells one that never checks anything
     // from a CI that has not begun. Not read: it is waited for.
@@ -188,11 +194,13 @@ mod tests {
         /// Apps known never to check anything on the base branch; `None`: it cannot be read.
         never: Mutex<Option<Vec<&'static str>>>,
         branches: Mutex<Vec<String>>,
+        /// Whether the base branch requires a check; `None`: it cannot be read.
+        requires: Mutex<Option<bool>>,
     }
 
     impl FakeGithub {
         fn new(pr: PrSnapshot) -> Self {
-            Self { pr: Mutex::new(pr), answer: Mutex::new(None), fail: Mutex::new(None), then: Mutex::new(None), asked: Mutex::new(Vec::new()), merges: Mutex::new(Vec::new()), never: Mutex::new(None), branches: Mutex::new(Vec::new()) }
+            Self { pr: Mutex::new(pr), answer: Mutex::new(None), fail: Mutex::new(None), then: Mutex::new(None), asked: Mutex::new(Vec::new()), merges: Mutex::new(Vec::new()), never: Mutex::new(None), branches: Mutex::new(Vec::new()), requires: Mutex::new(None) }
         }
     }
 
@@ -206,6 +214,11 @@ mod tests {
             self.branches.lock().unwrap().push(format!("{repository}@{branch}"));
             let never = self.never.lock().unwrap().clone().context("gh api: HTTP 502")?;
             Ok(never.into_iter().map(String::from).collect())
+        }
+
+        fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
+            self.branches.lock().unwrap().push(format!("{repository}@{branch} requires"));
+            self.requires.lock().unwrap().context("gh api: HTTP 502")
         }
 
         fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
@@ -289,6 +302,23 @@ mod tests {
         pipeline.failed_local_checks = vec![HEAD.into()];
         assert_eq!(merge(&github, &pipeline, "acme/widgets", &settings()).unwrap(), CloudMerge::NotMerged { reason: StopReason::LocalChecksFailed.describe() });
         assert!(github.merges.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_check_nobody_requires_gives_way_to_local_checks_only_once_the_branch_is_known_to_require_none() {
+        for (requires, merges) in [(Some(false), 1), (Some(true), 0), (None, 0)] {
+            let mut pr = clean_pr();
+            pr.checks = vec![check("coverage", "failure")];
+            pr.required_checks = Some(Vec::new());
+            let github = FakeGithub::new(pr);
+            *github.requires.lock().unwrap() = requires;
+            let mut pipeline = ready();
+            pipeline.local_check = Some(crate::issue_pipeline::LocalCheck { head: HEAD.into(), command: "make check".into() });
+            let settings = IssuePipelineSettings { local_check_command: Some("make check".into()), local_checks_only: true, ..settings() };
+            merge(&github, &pipeline, "acme/widgets", &settings).unwrap();
+            assert_eq!(github.merges.lock().unwrap().len(), merges, "{requires:?}");
+            assert_eq!(*github.branches.lock().unwrap(), ["acme/widgets@main requires"]);
+        }
     }
 
     #[test]
