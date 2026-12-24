@@ -250,6 +250,8 @@ export interface AgentTerminalTarget {
   client: WorkspaceRpcClient | null;
   /** Stopped as far as this client knows. */
   asleep: boolean;
+  /** Stopped, and on its way back: the header says so too. */
+  comingUp: boolean;
   /** Makes the terminal's xterm, styled like every other terminal. */
   base: () => TerminalInstance;
   /** Whether the tab's CLI runs, as the runtime last said. */
@@ -708,6 +710,8 @@ export interface CloudSessionContext {
   mailboxKinds?: readonly string[] | null;
   /** The header chip's state, for the line under a queued message (#1291). */
   workspaceStatus?: WorkspaceStatus;
+  /** Stopped, and on its way back (`cloudComingUp`). */
+  comingUp?: boolean;
   /** Raise the connection to `wake`: only called for an interactive command on a stopped workspace. */
   wake: () => Promise<void>;
   /** What became of a tab's last setting change (see `SessionBackend.settingsNotice`). */
@@ -814,6 +818,15 @@ function cloudHandoff(ctx: CloudSessionContext, client: WorkspaceRpcClient): Han
 }
 
 /** Whether a cloud workspace's compute is asleep as far as this client knows. */
+/**
+ * Whether a stopped workspace is on its way back, by the header chip's own
+ * state: a page never says stopped while the header says starting. A resume
+ * the list says failed is over, so the page offers the start again.
+ */
+export function cloudComingUp(asleep: boolean, status: WorkspaceStatus | undefined, failed: boolean): boolean {
+  return asleep && !failed && (status === "starting" || status === "resuming" || status === "connecting");
+}
+
 export function cloudAsleep(state: WorkspaceConnectionState, workspaceState: string | null): boolean {
   if (state.state === "connected") return false;
   return state.state === "suspended" || workspaceState === "suspended";
@@ -1100,6 +1113,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       workspaceKey: ctx.workspaceKey,
       client: client?.hasCapability("agent-pty/1") ? client : null,
       asleep: cloudAsleep(ctx.state, ctx.workspaceState),
+      comingUp: !!ctx.comingUp,
       base: terminalBase,
       process: (tabId) => ctx.agentProcess?.(tabId) ?? null,
       // The same single wake a send asks for; only ever from a keystroke of someone who may type.

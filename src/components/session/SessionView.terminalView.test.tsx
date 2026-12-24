@@ -1059,7 +1059,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
     for (const key of ["l", "s", "\r"]) await act(async () => void (await typeIntoCloudTerminal(WORKSPACE, TERMINAL, key)));
     await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
     expect(activate).toHaveBeenCalledWith("wake");
-    expect(status()).toBe("Stopped: waking the workspace. The agent's terminal appears once it runs.");
+    expect(status()).toBe("The workspace is starting. The agent's terminal appears once it runs.");
     await settle();
     expect(activate).toHaveBeenCalledTimes(1);
     expect(enqueued).toEqual([]);
@@ -1240,7 +1240,7 @@ describe("the chat / terminal switch on a cloud agent tab (PRO-86)", () => {
       act(() => press("k"));
       await settle();
       expect(activate).toHaveBeenCalledTimes(1);
-      expect(status()).toBe("Stopped: waking the workspace. The agent's terminal appears once it runs.");
+      expect(status()).toBe("The workspace is starting. The agent's terminal appears once it runs.");
       expect(notice()).toBeNull();
       expect(runtime.methods("pty.write")).toHaveLength(writesBefore);
       expect(xterm.term.textarea!.value).toBe("");

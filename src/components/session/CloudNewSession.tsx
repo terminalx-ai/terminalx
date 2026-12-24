@@ -92,6 +92,7 @@ export function cloudStartError(error: unknown, orgId: string | null = null): st
   }
   const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : error instanceof Error ? error.message : null;
   if (code === "cloud_workspace_unreachable") return "The cloud workspace did not come up in time. Try again.";
+  if (code === "cloud_workspace_still_starting") return "The cloud workspace is still starting. Try again when it is ready.";
   if (code === "cloud_runtime_update_required") return "The cloud workspace's runtime needs an update before it can start sessions.";
   if (code === "cloud_workspace_stopped") return "The cloud workspace is stopped.";
   if (code === WORKSPACE_NOT_REACHABLE) return "The cloud workspace can't be reached: it needs attention. Open it to see why.";

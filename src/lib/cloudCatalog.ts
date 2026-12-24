@@ -25,7 +25,7 @@ import { noteListedOrgRole, refreshAccountRoles, roleAskStamp } from "@/lib/acco
 import { isMultiOrg } from "@/lib/multiOrg";
 import { phaseOf, settled } from "@/lib/cloudCreate";
 import { reconcileCloudAttention } from "@/lib/cloudAttention";
-import { forgetDeletedCloudWorkspaces, isArchived, isOpen, machineReachable, machineRunning, machineStarting, purgeTombstones, type PurgeNotice } from "@/lib/cloudLifecycle";
+import { forgetDeletedCloudWorkspaces, isArchived, isOpen, machineReachable, machineRunning, machineStarting, purgeTombstones, resuming, type PurgeNotice } from "@/lib/cloudLifecycle";
 import { closeCloudConnection, noteCloudWorkspaceListed } from "@/lib/cloudConnections";
 import { purgeCloudMirrors } from "@/lib/cloudMirror";
 import { onAccessChanged } from "@/lib/cloudCollab";
@@ -576,7 +576,8 @@ function showResumeAsked({ workspace }: CloudWorkspaceListItem, at: number): () 
     id: `asked:${workspaceId}:${at}`, workspaceId, type: "create", action: "resume", state: "queued", stage: "queued", cancelable: false,
     createdAt: at, updatedAt: at, lastProviderContactAt: null, nextAttemptAt: null, retryReason: null, errorCode: null, progress: null, events: null,
   };
-  replace((row) => row.workspace.state === "suspended", asked);
+  // One the server already runs stays as it is: its time and step are the true ones.
+  replace((row) => row.workspace.state === "suspended" && !resuming(row), asked);
   return () => replace((row) => row.latestOperation?.id === asked.id, before);
 }
 

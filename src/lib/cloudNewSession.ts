@@ -174,7 +174,16 @@ export async function startInWorkspace(
    * that was not told to wake passes false, or a question to ask first, and
    * gets `cloud_workspace_stopped` instead.
    */
-  options: { select?: boolean; wakeIfStopped?: boolean | (() => Promise<boolean>); onIssue?: (outcome: CloudIssueOutcome) => void } = {},
+  options: {
+    /** Whether to open the session, asked once it is there when it is a function: a person may have moved on. */
+    select?: boolean | (() => boolean);
+    wakeIfStopped?: boolean | (() => Promise<boolean>);
+    onIssue?: (outcome: CloudIssueOutcome) => void;
+    /** Ends the wait for the workspace: nothing is created, and its machine goes on starting. */
+    signal?: AbortSignal;
+    /** The workspace is connected: what is left is starting the session. */
+    onConnected?: () => void;
+  } = {},
 ): Promise<string> {
   if (plan.repository && !plan.repository.directory) throw new Error("cloud_repository_checkout_unavailable");
   if (plan.repository?.directory) checkCheckoutLayout(plan.repository.directory);
@@ -186,7 +195,7 @@ export async function startInWorkspace(
     // The lease's client of now: the connection is replaced when the workspace stopped and came back.
     let client: WorkspaceRpcClient;
     try {
-      client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { stoppedIsError: plan.kind === "reuse" });
+      client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { stoppedIsError: plan.kind === "reuse", whileStarting: true, signal: options.signal });
     } catch (error) {
       // The list said running, the runtime says stopped: starting a session is an action, so wake it (once).
       if (!(error instanceof Error) || error.message !== "cloud_workspace_stopped") throw error;
@@ -194,8 +203,9 @@ export async function startInWorkspace(
       if (!(typeof wake === "function" ? await wake() : wake)) throw error;
       lease.release();
       lease = await wakeCloudConnection(target);
-      client = await waitCloudConnected(lease, WAKE_WITHIN_MS);
+      client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { whileStarting: true, signal: options.signal });
     }
+    options.onConnected?.();
     const scope = { organizationId: orgId, workspaceId };
     if (plan.repository && !client.hasCapability("session-repository/1")) throw new Error("cloud_repository_session_runtime_update_required");
     // An issue goes only to a runtime that knows what to do with one: an older one would start a plain session silently.
@@ -236,7 +246,7 @@ export async function startInWorkspace(
     // The list follows `session.sessions` on session/2 runtimes; read it now either way so the row is there.
     void refreshCloudSessions(target, client).catch(() => undefined);
     const key = cloudSessionKey(orgId, workspaceId, sessionId);
-    if (options.select !== false) {
+    if (typeof options.select === "function" ? options.select() : options.select !== false) {
       prepareNewSessionOverview(key);
       selectCloudSession(key);
     }

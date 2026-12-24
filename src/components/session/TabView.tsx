@@ -2765,7 +2765,7 @@ export function TabView({
       {/* Like the local view: a row only when there is something wrong to say. */}
       <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground"}>
         <span className="shrink-0 text-foreground" data-testid="cloud-terminal-view-title">
-          Terminal view · {remoteTerminal.client ? TAB_STATUS_LABEL[tab.status] : remoteTerminal.asleep ? "Stopped" : "Not connected"}
+          Terminal view · {remoteTerminal.client ? TAB_STATUS_LABEL[tab.status] : remoteTerminal.comingUp ? "Starting" : remoteTerminal.asleep ? "Stopped" : "Not connected"}
         </span>
       </div>
       <CloudAgentTerminal

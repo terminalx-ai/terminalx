@@ -1256,10 +1256,12 @@ function RemoteTerminal({ cloud, id, active }: { cloud: CloudSessionModel; id: s
       >
         <SquareTerminal className="size-4 text-faint" aria-hidden />
         <p className="font-medium text-foreground">
-          {cloud.asleep ? "Workspace is asleep" : "Terminal disconnected"}
+          {cloud.comingUp ? "Workspace is starting" : cloud.asleep ? "Workspace is asleep" : "Terminal disconnected"}
         </p>
         <p className="max-w-64 text-2xs text-muted-foreground">
-          {cloud.asleep
+          {cloud.comingUp
+            ? "The terminal reconnects once it runs."
+            : cloud.asleep
             ? "This workspace is stopped. Wake it or send a message to reconnect the terminal."
             : "Reconnecting to the cloud workspace terminal…"}
         </p>

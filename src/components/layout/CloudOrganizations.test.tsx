@@ -114,6 +114,19 @@ const mount = () => render(<TooltipProvider><ProjectRail onHide={() => {}} onOpe
 const orgSection = (orgId: string) => screen.getAllByTestId("cloud-org-list").find((section) => section.getAttribute("data-org") === orgId)!;
 
 describe("cloud organizations in the sidebar", () => {
+  it.each([
+    ["the server counts the waking one", 2],
+    ["the server has not counted it yet", 1],
+  ])("counts a waking workspace as starting, never as running (%s)", async (_name, used) => {
+    const waking = item("ws-2", ORG, { state: "suspended" });
+    waking.latestOperation = { id: "op", workspaceId: "ws-2", type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: Date.now() } as never;
+    await act(async () => {
+      await catalog.ingestCloudList({ workspaces: [item("ws-1", ORG), waking, item("ws-3", ORG, { state: "suspended" })], quota: { used, limit: 5, running: { used, limit: 5 } } }, ORG);
+    });
+    mount();
+    expect(within(orgSection(ORG)).getByTestId("cloud-org-quota").textContent).toBe("1 running ·  1 starting");
+  });
+
   it.each([5, null])("describes organization usage and reveals it on keyboard focus (limit: %s)", async (limit) => {
     await act(async () => {
       await catalog.ingestCloudList({ workspaces: [], quota: { used: 3, limit: 5, running: { used: 3, limit }, total: { used: 4, limit: 10 } } }, ORG);

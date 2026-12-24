@@ -51,6 +51,12 @@ export function resuming(item: Pick<CloudWorkspaceListItem, "latestOperation">):
   return isOpen(item.latestOperation) && item.latestOperation?.action === "resume";
 }
 
+/** The last thing asked of the machine was to resume, and it did not. */
+export function resumeFailed(item: Pick<CloudWorkspaceListItem, "latestOperation">): boolean {
+  const operation = item.latestOperation;
+  return operation?.action === "resume" && (operation.state === "failed" || operation.state === "canceled");
+}
+
 /**
  * The machine is on its way up as far as the list knows: being provisioned, or
  * resumed. Not running yet, and not a sign that a connection to it went stale.
