@@ -6,7 +6,7 @@ pub mod reviews;
 pub mod stack;
 
 use std::path::{Path, PathBuf};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -89,6 +89,9 @@ pub struct PrCheck {
     /// also for one that never does: it then stays `queued` for good.
     #[serde(skip)]
     pub silent: Option<String>,
+    /// When GitHub opened that suite.
+    #[serde(skip)]
+    pub announced_at: Option<String>,
 }
 
 /// A time GitHub gave, unless it is its stand-in for none (`0001-01-01…`).
@@ -181,7 +184,7 @@ pub(crate) fn parse_pr(v: &Value) -> PullRequest {
                     // A commit status's time is when its latest state was posted, not when it ran.
                     let timed = c["__typename"] != "StatusContext";
                     let time = |key: &str| timed.then(|| github_time(&c[key])).flatten();
-                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None, silent: None }
+                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None, silent: None, announced_at: None }
                 })
                 .collect()
         })
@@ -853,7 +856,7 @@ impl PrSnapshot {
         }
     }
 
-    /// Only those of `apps`, which [`apps_that_never_check_in`] found.
+    /// Only those of `apps`, which [`quiet_apps_in`] found.
     pub fn leave_out_silent_suites_of(&mut self, apps: &BTreeSet<String>) {
         if let Some(validation) = self.validation.as_mut() {
             validation.retain(|check| check.silent.as_ref().is_none_or(|app| !apps.contains(app)));
@@ -1183,6 +1186,7 @@ fn assemble_validation_checks(
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
             silent: None,
+            announced_at: None,
         });
     }
     for status in statuses {
@@ -1196,6 +1200,7 @@ fn assemble_validation_checks(
             completed_at: None,
             summary: check_summary(&status["description"]),
             silent: None,
+            announced_at: None,
         });
     }
     let mut validation = Vec::new();
@@ -1222,7 +1227,7 @@ fn assemble_validation_checks(
                 state = "success";
             }
             let name = item["name"].as_str().or_else(|| item["app"]["slug"].as_str()).unwrap_or(key);
-            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, silent, ..Default::default() });
+            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, announced_at: silent.as_ref().and_then(|_| item["created_at"].as_str().map(String::from)), silent, ..Default::default() });
         }
     }
     for suite in workflow_suites.into_iter().chain(children.iter().map(|child| child["check_suite"]["id"].as_u64().unwrap_or(0))) {
@@ -1392,6 +1397,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
             silent: None,
+            announced_at: None,
         });
     }
     for status in statuses {
@@ -1407,6 +1413,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             completed_at: None,
             summary: check_summary(&status["description"]),
             silent: None,
+            announced_at: None,
         });
     }
     let mut validation = Vec::new();
@@ -1437,7 +1444,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
                 state = "success";
             }
             let name = item["name"].as_str().or_else(|| item["app"]["slug"].as_str()).unwrap_or(key);
-            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, silent, ..Default::default() });
+            validation.push(PrCheck { name: format!("{name} ({key} #{id})"), state: state.into(), url: None, actions: None, announced_at: silent.as_ref().and_then(|_| item["created_at"].as_str().map(String::from)), silent, ..Default::default() });
         }
     }
     // Missing suites are incomplete evidence even when another producer has
@@ -1607,27 +1614,46 @@ fn base_requires_checks_with(cwd: &Path, repo: &str, branch: &str, run_fn: impl 
     Ok(!contexts.is_empty() || required["checks"].as_array().is_some_and(|checks| !checks.is_empty()))
 }
 
-/// How many commits of a branch say which Apps run checks there.
+/// How many commits of a branch, and how many pull requests merged into it,
+/// say which Apps run checks there.
 const COMMITS_ASKED: usize = 10;
 
-/// The Apps that are known never to run a check in `repo` (`owner/name`): on
-/// the newest commits of `branch` they have suites, and nothing in any. One
-/// that has none there at all is not known, since it may have been installed
-/// after them, and is not among these. Several commits are asked, not only the
-/// one a change started from: while a CI is down, that one has an empty suite
-/// of it as well. An error rather than part of the answer.
-pub fn apps_that_never_check_in(repo: &str, branch: &str) -> Result<BTreeSet<String>> {
-    let _request = crate::github_process::scope();
-    apps_that_never_check_with(&outside_checkouts(), repo, branch, &run)
+/// On how many pull requests an App must have been silent for that to be its habit.
+const SILENT_ON: usize = 3;
+
+/// The Apps that open check suites here and put nothing in, by what they did
+/// lately. Any other App is waited for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietApps {
+    /// They check nothing: not waited for.
+    pub never: BTreeSet<String>,
+    /// They checked the branch, and none of the last pull requests into it:
+    /// one that checks the branch alone, or one that begins on certain changes
+    /// only. Waited for a little.
+    pub on_branch_only: BTreeSet<String>,
 }
 
-fn apps_that_never_check_with(cwd: &Path, repo: &str, branch: &str, run_fn: &(impl Fn(&Path, &[&str]) -> Result<String> + Sync)) -> Result<BTreeSet<String>> {
+/// The [`QuietApps`] of `repo` (`owner/name`) for a pull request into `branch`.
+/// GitHub opens a suite on every commit for every App that may write checks,
+/// so what one did before is all that tells it from a CI that has not begun.
+/// What it did on the pull requests merged last is the better witness: a CI
+/// may check pull requests alone, and another the branch alone. The branch
+/// stands in where there are too few of them. An error rather than part of the
+/// answer.
+pub fn quiet_apps_in(repo: &str, branch: &str) -> Result<QuietApps> {
+    let _request = crate::github_process::scope();
+    quiet_apps_with(&outside_checkouts(), repo, branch, &run)
+}
+
+fn quiet_apps_with(cwd: &Path, repo: &str, branch: &str, run_fn: &(impl Fn(&Path, &[&str]) -> Result<String> + Sync)) -> Result<QuietApps> {
     let named: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
     let newest: Vec<Value> = serde_json::from_str(&run_fn(cwd, &["api", &format!("repos/{repo}/commits?sha={named}&per_page={COMMITS_ASKED}")])?)?;
-    let commits = newest
-        .iter()
-        .map(|commit| commit["sha"].as_str().filter(|sha| sha.len() >= 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())).context("GitHub omitted a commit's identity"))
-        .collect::<Result<Vec<_>>>()?;
+    let closed: Vec<Value> = serde_json::from_str(&run_fn(cwd, &["api", &format!("repos/{repo}/pulls?state=closed&base={named}&sort=updated&direction=desc&per_page=50")])?)?;
+    let sha = |commit: &Value| commit["sha"].as_str().filter(|sha| sha.len() >= 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())).map(String::from).context("GitHub omitted a commit's identity");
+    let on_branch = newest.iter().map(sha).collect::<Result<BTreeSet<_>>>()?;
+    let on_pulls = closed.iter().filter(|pull| pull["merged_at"].is_string()).take(COMMITS_ASKED).map(|pull| sha(&pull["head"])).collect::<Result<BTreeSet<_>>>()?;
+    let commits: Vec<&String> = on_branch.union(&on_pulls).collect();
     let ticket = crate::github_process::ticket();
     let read: Vec<Result<Vec<Value>>> = std::thread::scope(|scope| {
         let reading: Vec<_> = commits
@@ -1640,15 +1666,34 @@ fn apps_that_never_check_with(cwd: &Path, repo: &str, branch: &str, run_fn: &(im
             .collect();
         reading.into_iter().map(|one| one.join().unwrap_or_else(|_| Err(anyhow::anyhow!("check-suites thread panicked")))).collect()
     });
-    let (mut empty, mut ran) = (BTreeSet::new(), BTreeSet::new());
-    for suite in read.into_iter().collect::<Result<Vec<_>>>()?.iter().flatten() {
-        let checks = suite["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
-        if let Some(app) = suite["app"]["slug"].as_str() {
-            let apps = if checks == 0 { &mut empty } else { &mut ran };
-            apps.insert(app.to_string());
+    // By App: on how many commits it is, however many suites it has on one, and whether it ran on any.
+    let (mut branch_did, mut pulls_did) = (BTreeMap::<String, (usize, bool)>::new(), BTreeMap::<String, (usize, bool)>::new());
+    for (commit, suites) in commits.into_iter().zip(read) {
+        let mut here = BTreeMap::<String, bool>::new();
+        for suite in suites? {
+            let checks = suite["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
+            if let Some(app) = suite["app"]["slug"].as_str() { *here.entry(app.into()).or_default() |= checks > 0; }
+        }
+        for (app, ran) in here {
+            for (did, _) in [(&mut branch_did, on_branch.contains(commit)), (&mut pulls_did, on_pulls.contains(commit))].into_iter().filter(|(_, asked)| *asked) {
+                let known = did.entry(app.clone()).or_default();
+                *known = (known.0 + 1, known.1 || ran);
+            }
         }
     }
-    Ok(empty.difference(&ran).cloned().collect())
+    let mut quiet = QuietApps::default();
+    for app in branch_did.keys().chain(pulls_did.keys()) {
+        let (pulls, ran_on_pulls) = pulls_did.get(app).copied().unwrap_or_default();
+        let ran_on_branch = branch_did.get(app).map(|(_, ran)| *ran);
+        match ran_on_branch {
+            _ if ran_on_pulls => {}
+            Some(true) if pulls >= SILENT_ON => { quiet.on_branch_only.insert(app.clone()); }
+            Some(false) => { quiet.never.insert(app.clone()); }
+            None if pulls >= SILENT_ON => { quiet.never.insert(app.clone()); }
+            _ => {}
+        }
+    }
+    Ok(quiet)
 }
 
 /// [`merge_pr_at`] of a pull request in `repo` (`owner/name`).
@@ -3256,37 +3301,66 @@ mod tests {
     }
 
     #[test]
-    fn an_app_never_checks_here_when_it_was_there_on_the_newest_commits_and_ran_nothing() {
+    fn what_an_app_did_lately_tells_whether_it_is_waited_for() {
         let commit = |digit: char| digit.to_string().repeat(40);
-        let suites = |suites: &[(&str, u64)]| {
-            let records: Vec<_> = suites.iter().enumerate().map(|(id, (app, runs))| serde_json::json!({"id":id,"app":{"slug":app},"latest_check_runs_count":runs})).collect();
-            serde_json::json!([{"total_count":records.len(),"check_suites":records}]).to_string()
+        // What each App ran: on the two newest commits of the branch, and on the heads of merged pull requests. `None`: it has no suite there.
+        let quiet = |app: &str, branch: [Option<u64>; 2], pulls: &[Option<u64>]| {
+            let heads: Vec<_> = pulls.iter().zip("cdef0123456789".chars()).map(|(ran, digit)| (commit(digit), *ran)).collect();
+            quiet_apps_with(Path::new("/repo"), "acme/widgets", "main", &|_: &Path, args: &[&str]| {
+                if args[1].contains("/commits?") { return Ok(serde_json::json!([{"sha":commit('a')},{"sha":commit('b')}]).to_string()); }
+                if args[1].contains("/pulls?") { return Ok(serde_json::Value::from(heads.iter().map(|(sha, _)| serde_json::json!({"merged_at":"2026-12-01T00:00:00Z","head":{"sha":sha}})).collect::<Vec<_>>()).to_string()); }
+                let ran = [(commit('a'), branch[0]), (commit('b'), branch[1])].iter().chain(&heads).find(|(sha, _)| args[1].contains(sha.as_str())).unwrap().1;
+                // Two suites on one commit count once.
+                let suites: Vec<_> = ran.into_iter().flat_map(|ran| [ran, 0]).enumerate().map(|(id, ran)| serde_json::json!({"id":id,"app":{"slug":app},"latest_check_runs_count":ran})).collect();
+                Ok(serde_json::json!([{"total_count":suites.len(),"check_suites":suites}]).to_string())
+            }).unwrap()
         };
-        let listed = serde_json::json!([{"sha":commit('a')},{"sha":commit('b')},{"sha":commit('c')}]).to_string();
+        let never = QuietApps { never: BTreeSet::from(["app".to_string()]), ..Default::default() };
+        let on_branch_only = QuietApps { on_branch_only: BTreeSet::from(["app".to_string()]), ..Default::default() };
+        let waited_for = QuietApps::default();
+        let (there, ran, not_there) = ([Some(0), Some(0)], [Some(1), Some(0)], [None, None]);
+        assert_eq!(quiet("app", there, &[Some(0), Some(1), Some(0), Some(0)]), waited_for, "it checks pull requests alone");
+        assert_eq!(quiet("app", ran, &[Some(1), Some(0), Some(0)]), waited_for);
+        assert_eq!(quiet("app", there, &[Some(0); 3]), never);
+        assert_eq!(quiet("app", not_there, &[Some(0); 3]), never);
+        assert_eq!(quiet("app", ran, &[Some(0); 3]), on_branch_only, "it checks the branch alone");
+        // Too few of them say anything: the branch does.
+        assert_eq!(quiet("app", there, &[Some(0), Some(0), None, None]), never);
+        assert_eq!(quiet("app", there, &[]), never);
+        assert_eq!(quiet("app", ran, &[Some(0), Some(0), None, None]), waited_for);
+        assert_eq!(quiet("app", not_there, &[Some(0), Some(0)]), waited_for, "new here");
+    }
+
+    #[test]
+    fn what_the_apps_did_is_read_whole_or_not_at_all() {
+        let commit = |digit: char| digit.to_string().repeat(40);
+        let none = || Ok(r#"[{"total_count":0,"check_suites":[]}]"#.to_string());
         let asked = std::sync::Mutex::new(Vec::new());
-        let never = |list: &str, last: Result<String>| {
+        let read = |newest: Result<String>, pulls: Result<String>, on_pull: Result<String>| {
             asked.lock().unwrap().clear();
-            let last = std::sync::Mutex::new(Some(last));
-            apps_that_never_check_with(Path::new("/repo"), "acme/widgets", "release/1.0 & more", &|_: &Path, args: &[&str]| {
-                asked.lock().unwrap().push(args[1].to_string());
+            let [newest, pulls, on_pull] = [newest, pulls, on_pull].map(|one| std::sync::Mutex::new(Some(one)));
+            quiet_apps_with(Path::new("/repo"), "acme/widgets", "release/1.0 & more", &|_: &Path, args: &[&str]| {
                 assert_eq!(args[0], "api");
-                if args[1].contains("/commits?") { return Ok(list.into()); }
-                // The newest one is from while that CI was down.
-                if args[1].contains(&commit('a')) { return Ok(suites(&[("github-actions", 2), ("other-ci", 0), ("code-insight", 0)])); }
-                if args[1].contains(&commit('b')) { return Ok(suites(&[("other-ci", 1), ("code-insight", 0)])); }
-                last.lock().unwrap().take().unwrap()
+                asked.lock().unwrap().push(args[1].to_string());
+                let answer = if args[1].contains("/commits?") { &newest } else if args[1].contains("/pulls?") { &pulls } else if args[1].contains(&commit('b')) { &on_pull } else { return none() };
+                let answer = answer.lock().unwrap().take();
+                answer.expect("asked once")
             })
         };
-        // Neither a CI that ran on one of them nor an App that is on none.
-        assert_eq!(never(&listed, Ok(suites(&[]))).unwrap(), BTreeSet::from(["code-insight".to_string()]));
+        let newest = || Ok(serde_json::json!([{"sha":commit('a')}]).to_string());
+        // One that was closed without a merge says nothing.
+        let pulls = || Ok(serde_json::json!([{"merged_at":null,"head":{"sha":commit('c')}}, {"merged_at":"2026-12-01T00:00:00Z","head":{"sha":commit('b')}}]).to_string());
+        assert_eq!(read(newest(), pulls(), none()).unwrap(), QuietApps::default());
         let paths = asked.lock().unwrap().clone();
-        assert_eq!((paths.len(), paths[0].as_str()), (4, "repos/acme/widgets/commits?sha=release%2F1.0+%26+more&per_page=10"));
-        assert!(never("[]", Ok(suites(&[]))).unwrap().is_empty());
-        // Part of the answer is none: the rest may hold a run of the App.
-        assert!(never(&listed, Err(anyhow::anyhow!("HTTP 502"))).unwrap_err().to_string().contains("502"));
-        assert!(never(&listed, Ok(r#"[{"total_count":1,"check_suites":[{"id":1,"app":{"slug":"code-insight"}}]}]"#.into())).is_err());
-        assert!(never(r#"[{"sha":"../../user"}]"#, Ok(suites(&[]))).is_err());
-        assert_eq!(asked.lock().unwrap().len(), 1, "a name that is no commit is not asked for");
+        assert_eq!((paths.len(), paths[0].as_str(), paths[1].as_str()), (4, "repos/acme/widgets/commits?sha=release%2F1.0+%26+more&per_page=10", "repos/acme/widgets/pulls?state=closed&base=release%2F1.0+%26+more&sort=updated&direction=desc&per_page=50"));
+        let down = || Err(anyhow::anyhow!("HTTP 502"));
+        assert!(read(down(), pulls(), none()).is_err());
+        assert!(read(newest(), down(), none()).is_err());
+        assert!(read(newest(), pulls(), down()).unwrap_err().to_string().contains("502"));
+        assert!(read(newest(), pulls(), Ok(r#"[{"total_count":1,"check_suites":[{"id":1,"app":{"slug":"code-insight"}}]}]"#.into())).is_err());
+        assert!(read(newest(), Ok(r#"[{"merged_at":"2026-12-01T00:00:00Z","head":{}}]"#.into()), none()).is_err());
+        assert!(read(Ok(r#"[{"sha":"../../user"}]"#.into()), pulls(), none()).is_err());
+        assert_eq!(asked.lock().unwrap().len(), 2, "a name that is no commit is not asked for");
     }
 
     #[test]

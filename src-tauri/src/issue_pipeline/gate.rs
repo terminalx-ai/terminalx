@@ -9,10 +9,11 @@
 //! head that moves after this decision is refused by GitHub rather than merged.
 
 use anyhow::Result;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::verdict::{Decision, ReviewChecks, SecurityPass, Severity, Verdict};
-use crate::github::PrSnapshot;
+use crate::github::{PrSnapshot, QuietApps};
 
 /// How one check on the head commit stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +479,65 @@ pub fn decide_verified(facts: &Facts<'_>) -> Gate {
         return Gate::NeedsYou(StopReason::Failed { step: "Verifying the result".into(), message: "neither GitHub nor the automation's check command ran a check on this commit".into() });
     }
     decision
+}
+
+/// How long an App is waited for that checked the branch, and none of the last
+/// pull requests: one that will check a commit puts its run in sooner.
+const QUIET_APPS_WAIT: TimeDelta = TimeDelta::minutes(10);
+
+/// The Apps a merge did not wait for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub never: Vec<String>,
+    pub on_branch_only: Vec<String>,
+}
+
+impl LeftOut {
+    pub fn is_empty(&self) -> bool { self.never.is_empty() && self.on_branch_only.is_empty() }
+}
+
+/// `decide`, and once more without the Apps that check nothing here where
+/// nothing but their suites is waited for. GitHub opens a suite for every App
+/// that may write checks, on every commit, so waiting for one would hold every
+/// merge there. `quiet` says which those are. Not read: they are waited for.
+/// `first_seen` stands in for the beginning of a suite GitHub gives none of.
+pub fn decide_past_quiet_apps(pr: &mut PrSnapshot, now: DateTime<Utc>, first_seen: Option<DateTime<Utc>>, decide: impl Fn(&PrSnapshot) -> Gate, quiet: impl FnOnce() -> Result<QuietApps>) -> (Gate, LeftOut) {
+    let decision = decide(pr);
+    let announced = match &decision {
+        Gate::Wait(Wait::Checks(names)) => only_announced(pr, names).map(|apps| apps.into_iter().map(String::from).collect::<Vec<_>>()),
+        _ => None,
+    };
+    let Some(announced) = announced else { return (decision, LeftOut::default()) };
+    let quiet = match quiet() {
+        Ok(quiet) => quiet,
+        Err(error) => {
+            log::warn!("which Apps check {}: {error:#}", pr.url);
+            return (decision, LeftOut::default());
+        }
+    };
+    let had_its_time = |app: &String| pr.validation.iter().flatten().filter(|check| check.silent.as_ref() == Some(app)).all(|check| {
+        let began = check.announced_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)).or(first_seen);
+        began.is_some_and(|began| now - began >= QUIET_APPS_WAIT)
+    });
+    let left_out = LeftOut {
+        never: announced.iter().filter(|app| quiet.never.contains(*app)).cloned().collect(),
+        on_branch_only: announced.iter().filter(|app| quiet.on_branch_only.contains(*app) && had_its_time(app)).cloned().collect(),
+    };
+    if left_out.is_empty() { return (decision, left_out); }
+    pr.leave_out_silent_suites_of(&left_out.never.iter().chain(&left_out.on_branch_only).cloned().collect());
+    (decide(pr), left_out)
+}
+
+/// The Apps whose suites are all that `names` waits for, when nothing was put
+/// in any of them.
+pub fn only_announced<'a>(pr: &'a PrSnapshot, names: &[String]) -> Option<Vec<&'a str>> {
+    let mut apps = names
+        .iter()
+        .map(|name| pr.validation.iter().flatten().find(|check| check.name == *name)?.silent.as_deref())
+        .collect::<Option<Vec<_>>>()?;
+    apps.sort_unstable();
+    apps.dedup();
+    (!apps.is_empty()).then_some(apps)
 }
 
 /// Two spellings of one commit. A reviewer may abbreviate; seven characters is

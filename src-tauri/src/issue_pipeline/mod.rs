@@ -294,6 +294,9 @@ pub struct Pipeline {
     pub failed_local_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_check: Option<LocalCheck>,
+    /// Which Apps check nothing here, as asked for the newest head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_apps: Option<AskedQuietApps>,
     #[serde(default)]
     pub checking_locally: bool,
     /// The areas of the reviewed diff that called for a security pass.
@@ -370,6 +373,16 @@ pub struct HeadWait {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedQuietApps {
+    pub head: String,
+    pub at: String,
+    /// `None`: GitHub gave no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<crate::github::QuietApps>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

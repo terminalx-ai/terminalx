@@ -37,6 +37,8 @@ pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_w
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
+/// Seconds until the Apps that check nothing are asked for again after GitHub gave no answer.
+const QUIET_APPS_AGAIN: i64 = 600;
 /// How long an author at work on an answer may be idle before its report is
 /// taken as never coming.
 const IDLE_MINUTES: i64 = 2;
@@ -218,6 +220,9 @@ pub trait Host: Send + Sync {
     /// Whether the branch a pull request goes into requires any check,
     /// reported yet or not.
     fn base_requires_checks(&self, _pr: &PrSnapshot) -> Result<bool> { bail!("Branch protection cannot be read on this host") }
+    /// The Apps that open check suites on pull requests into `base` and put
+    /// nothing in, in the repository of this one.
+    fn quiet_apps(&self, _pr_url: &str, _base: &str) -> Result<crate::github::QuietApps> { bail!("Apps cannot be read on this host") }
     /// The latest try of each Actions run.
     fn run_attempts(&self, _pr_url: &str, _runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> { bail!("Actions runs cannot be read on this host") }
     /// Run the failed jobs of a check's Actions run again.
@@ -2485,7 +2490,8 @@ impl Step<'_> {
     fn evaluate_snapshot(&mut self, mut pr: PrSnapshot, merger: Merger) -> Result<()> {
         // The server leaves these out as well, or keeps waiting when it knows
         // better: it reads GitHub again and makes the merge. A pipeline that
-        // merges by itself waits for them, and then asks a person.
+        // merges by itself leaves out only the Apps it knows to check nothing
+        // here (`gate::decide_past_quiet_apps`, below).
         if self.p.ticket_run.is_some() {
             pr.leave_out_silent_suites();
         }
@@ -2565,21 +2571,40 @@ impl Step<'_> {
         let by_person = merger == Merger::Person;
         let (auto_merge, _) = self.switches();
         let local_checked = self.p.local_check.as_ref().is_some_and(|check| same_commit(&check.head, &pr.head_sha) && self.settings.local_check_command.as_deref() == Some(check.command.as_str()));
-        let facts = Facts {
-            auto_merge: by_person || auto_merge,
-            require_person: !by_person && self.settings.require_person,
-            cloud: !by_person && self.p.cloud,
-            verdict: verdict.as_ref(),
-            pr: &pr,
-            security_areas: &self.p.security_areas,
-            protected: if by_person { &[] } else { &protected },
-            ignored_checks: &self.settings.ignored_checks,
-            allow_no_ci: self.settings.allow_no_ci,
-            // A person pressing Merge takes on what a review by reading alone leaves open.
-            checks_vouched: by_person || local_checked,
+        let verified = !by_person && self.p.cloud && self.p.ticket_run.as_ref().is_some_and(|ticket| ticket.verified);
+        let decide = |pr: &PrSnapshot| {
+            let facts = Facts {
+                auto_merge: by_person || auto_merge,
+                require_person: !by_person && self.settings.require_person,
+                cloud: !by_person && self.p.cloud,
+                verdict: verdict.as_ref(),
+                pr,
+                security_areas: &self.p.security_areas,
+                protected: if by_person { &[] } else { &protected },
+                ignored_checks: &self.settings.ignored_checks,
+                allow_no_ci: self.settings.allow_no_ci,
+                // A person pressing Merge takes on what a review by reading alone leaves open.
+                checks_vouched: by_person || local_checked,
+            };
+            if verified { gate::decide_verified(&facts) } else { gate::decide_with_local(&facts, self.settings.local_checks_only && local_checked, || self.host.base_requires_checks(pr)) }
         };
-        let verified = facts.cloud && self.p.ticket_run.as_ref().is_some_and(|ticket| ticket.verified);
-        let decision = if verified { gate::decide_verified(&facts) } else { gate::decide_with_local(&facts, self.settings.local_checks_only && local_checked, || self.host.base_requires_checks(&pr)) };
+        let mut asked = None;
+        // A cloud workspace's token reads no other pull request, and its server decides.
+        let (decision, left_out) = if self.p.cloud || self.p.ticket_run.is_some() { (decide(&pr), gate::LeftOut::default()) } else {
+            let head = pr.head_sha.clone();
+            let first_seen = self.p.quiet_apps.as_ref().filter(|known| same_commit(&known.head, &head)).and_then(|known| DateTime::parse_from_rfc3339(&known.at).ok()).map(|at| at.with_timezone(&Utc));
+            gate::decide_past_quiet_apps(&mut pr, self.host.now(), first_seen, decide, || self.quiet_apps(&link, &head, &mut asked))
+        };
+        if let Some(asked) = asked {
+            self.p.quiet_apps = Some(asked);
+            // The questions took a while. A check that began meanwhile decides
+            // as any other: the pull request is read again, and the answer is kept.
+            if !left_out.is_empty() {
+                self.p.checks = previous_checks;
+                return self.evaluate(merger);
+            }
+        }
+        if !left_out.is_empty() { self.note_left_out(&left_out, &link, &pr.head_sha); }
         self.p.stage = Stage::Merge;
         self.p.pr = Some(link.clone());
         let waited_since = self.p.waiting_since.clone();
@@ -2686,6 +2711,31 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Asked once for a head, however often it is looked at: one answer takes
+    /// up to twenty-two questions. One that could not be read is asked for
+    /// again after a while. `asked` is what is to be kept of it.
+    fn quiet_apps(&self, link: &PrLink, head: &str, asked: &mut Option<super::AskedQuietApps>) -> Result<crate::github::QuietApps> {
+        let known = self.p.quiet_apps.as_ref().filter(|known| same_commit(&known.head, head));
+        if let Some(known) = known.filter(|known| known.apps.is_some() || self.seconds_since(&known.at).is_some_and(|since| since < QUIET_APPS_AGAIN)) {
+            return known.apps.clone().context("they could not be read a few minutes ago");
+        }
+        let apps = self.host.quiet_apps(&link.url, &link.base);
+        *asked = Some(super::AskedQuietApps { head: head.into(), at: self.stamp(), apps: apps.as_ref().ok().cloned() });
+        apps
+    }
+
+    /// Said once for a head: else nobody could tell why it was merged past them.
+    fn note_left_out(&mut self, left_out: &gate::LeftOut, link: &PrLink, head: &str) {
+        for (apps, why) in [(&left_out.never, "not checked anything here lately"), (&left_out.on_branch_only, "checked none of the last pull requests here")] {
+            if apps.is_empty() { continue; }
+            let message = format!("Not waited for: {}. {} {why}.", apps.join(", "), if apps.len() == 1 { "It has" } else { "They have" });
+            if self.p.events.iter().any(|event| event.message == message && event.commit.as_deref().is_some_and(|commit| same_commit(commit, head))) { continue; }
+            let event = self.record("note", message);
+            event.commit = Some(head.into());
+            event.url = Some(link.url.clone());
+        }
     }
 
     /// Keep the checks the merge is waiting on, or stopped on, for the issue
@@ -3181,6 +3231,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         verdict: None,
         failed_local_checks: Vec::new(),
         local_check: None,
+        quiet_apps: None,
         checking_locally: false,
         security_areas: Vec::new(),
         summary: None,

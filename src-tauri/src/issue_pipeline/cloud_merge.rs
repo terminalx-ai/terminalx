@@ -8,12 +8,12 @@
 //! read again from GitHub first, and the merge is pinned to the reviewed
 //! commit, as a merge of a pipeline on this computer is.
 
-use std::collections::BTreeSet;
 
 use anyhow::{bail, Context, Result};
+use chrono::Utc;
 use serde::Serialize;
 
-use crate::github::{PinnedMerge, PrSnapshot};
+use crate::github::{PinnedMerge, PrSnapshot, QuietApps};
 use crate::store::projects::IssuePipelineSettings;
 
 use super::gate::{self, Facts, Gate, StopReason, Wait};
@@ -22,8 +22,8 @@ use super::{Pipeline, State};
 /// GitHub as the reader's own `gh` sees it.
 pub trait Github {
     fn pull_request(&self, repository: &str, number: u64) -> Result<PrSnapshot>;
-    /// The Apps that open check suites on `branch` and never put anything in.
-    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>>;
+    /// The Apps that open check suites on pull requests into `branch` and put nothing in.
+    fn quiet_apps(&self, repository: &str, branch: &str) -> Result<QuietApps>;
     /// Whether `branch` requires any check, reported yet or not.
     fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool>;
     /// Merge only if the head is still `commit`.
@@ -37,8 +37,8 @@ impl Github for ReadersGh {
         crate::github::pr_snapshot_in(repository, number)
     }
 
-    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
-        crate::github::apps_that_never_check_in(repository, branch)
+    fn quiet_apps(&self, repository: &str, branch: &str) -> Result<QuietApps> {
+        crate::github::quiet_apps_in(repository, branch)
     }
 
     fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
@@ -117,17 +117,17 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
         // A person is merging: theirs is the judgement a review by reading alone waits for.
         checks_vouched: true,
     }, settings.local_checks_only && local_passed, || github.base_requires_checks(&named, &pr.base));
-    let mut decision = decide(&pr);
-    // What an App did on the base branch tells one that never checks anything
-    // from a CI that has not begun. Not read: it is waited for.
-    if matches!(&decision, Gate::Wait(Wait::Checks(names)) if only_announced(&pr, names).is_some()) {
-        match github.apps_that_never_check(&named, &pr.base) {
-            Ok(apps) => {
-                pr.leave_out_silent_suites_of(&apps);
-                decision = decide(&pr);
-            }
-            Err(error) => log::warn!("which Apps check {named}: {error:#}"),
-        }
+    let base = pr.base.clone();
+    let mut quiet = None;
+    let (mut decision, left_out) = gate::decide_past_quiet_apps(&mut pr, Utc::now(), None, decide, || {
+        let answer = github.quiet_apps(&named, &base)?;
+        quiet = Some(answer.clone());
+        Ok(answer)
+    });
+    // That took a while. A check that began meanwhile decides as any other.
+    if let Some(quiet) = quiet.filter(|_| !left_out.is_empty()) {
+        pr = github.pull_request(&named, number)?;
+        decision = gate::decide_past_quiet_apps(&mut pr, Utc::now(), None, decide, || Ok(quiet)).0;
     }
     let not_merged = |reason: StopReason| Ok(CloudMerge::NotMerged { reason: reason.describe() });
     match decision {
@@ -143,25 +143,13 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
                 _ => Err(error),
             },
         },
-        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: match only_announced(&pr, &names) {
+        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: match gate::only_announced(&pr, &names) {
             Some(apps) => not_begun(&apps, &pr.head_sha),
             None => format!("Checks are still running on {}: {}.", short(&pr.head_sha), names.join(", ")),
         } }),
         Gate::Wait(Wait::Mergeability) => Ok(CloudMerge::NotMerged { reason: "GitHub has not worked out yet whether the branch merges. Try again in a moment.".into() }),
         Gate::ReadyToMerge(reason) | Gate::NeedsYou(reason) => not_merged(reason),
     }
-}
-
-/// The Apps whose suites are all that `names` waits for, when nothing was put
-/// in any of them.
-fn only_announced<'a>(pr: &'a PrSnapshot, names: &[String]) -> Option<Vec<&'a str>> {
-    let mut apps = names
-        .iter()
-        .map(|name| pr.validation.iter().flatten().find(|check| check.name == *name)?.silent.as_deref())
-        .collect::<Option<Vec<_>>>()?;
-    apps.sort_unstable();
-    apps.dedup();
-    (!apps.is_empty()).then_some(apps)
 }
 
 /// Such an App may be a CI with a long queue, or new here, so nothing is merged
@@ -210,10 +198,10 @@ mod tests {
             Ok(self.pr.lock().unwrap().clone())
         }
 
-        fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
+        fn quiet_apps(&self, repository: &str, branch: &str) -> Result<QuietApps> {
             self.branches.lock().unwrap().push(format!("{repository}@{branch}"));
             let never = self.never.lock().unwrap().clone().context("gh api: HTTP 502")?;
-            Ok(never.into_iter().map(String::from).collect())
+            Ok(QuietApps { never: never.into_iter().map(String::from).collect(), ..Default::default() })
         }
 
         fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
@@ -276,6 +264,7 @@ mod tests {
             verdict: Some(merge_verdict(HEAD)),
             failed_local_checks: Vec::new(),
         local_check: None,
+        quiet_apps: None,
         checking_locally: false,
             security_areas: Vec::new(),
             summary: None,
