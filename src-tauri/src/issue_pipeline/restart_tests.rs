@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::super::awake::{self, Sleep};
-use super::super::engine::{recover_except, take_up, turn_failed_or_slept};
+use super::super::engine::{handed_over, recover_except, take_up, turn_failed_or_slept};
 use super::*;
 use crate::automations::{taken_up, AutomationHost, AutomationRun, AutomationRunStatus};
 use crate::sink::EventSink;
@@ -397,4 +397,89 @@ fn a_message_that_comes_while_the_claim_is_asked_about_keeps_the_run_with_that_p
     let p = ticket.run.pipeline();
     assert!(p.state == State::NeedsYou && matches!(&p.reason, Some(StopReason::SessionStopped { role, .. }) if role == "reviewer"), "{:?}", p.reason);
     assert_eq!(ticket.row().status, AutomationRunStatus::Completed, "it had ended well before");
+}
+
+// ---- the app is updated while the claim is asked about ---------------------------
+
+#[test]
+fn an_update_while_the_claim_is_asked_about_loses_nothing_and_sends_nothing_twice() {
+    // After a sleep, and after a restart.
+    for asleep in [true, false] {
+        let ticket = Restarted::new();
+        ticket.left(&[("author", "in_progress")], json!({}));
+        let work = if asleep { ticket.breaks_after(49, true).unwrap() } else { taken_up::after_restart().remove(0) };
+        // The runtime that takes over: the tabs are idle, and only the note says what was cut off.
+        ticket.left(&[], json!({}));
+        let next = taken_up::after_handover();
+        assert_eq!(next, [work], "asleep: {asleep}");
+        handed_over(&ticket.run.host);
+        assert!(ticket.run.host.prompts_to("author").is_empty(), "not before the answer");
+        next[0].go_on_with(&app(), &ticket.run.host);
+        assert!(ticket.run.host.prompts_to("author").len() == 1 && ticket.run.host.prompts_to("author")[0].contains("go on from where you stopped"));
+        assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::Working, AutomationRunStatus::Running));
+        assert_eq!(taken_up::after_handover(), [], "answered: an update after it asks for nothing");
+    }
+}
+
+#[test]
+fn an_update_while_the_claim_is_asked_about_leaves_a_persons_run_to_them() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let _ = taken_up::after_restart();
+    taken_up::person_wrote("author", "t1");
+    ticket.left(&[], json!({}));
+    let work = taken_up::after_handover().remove(0);
+    work.go_on_with(&app(), &ticket.run.host);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::NeedsYou, AutomationRunStatus::Failed), "it waits for them, and says so");
+}
+
+/// Killed while it asked: the tabs were idle by then.
+#[test]
+fn a_restart_while_the_claim_is_asked_about_still_knows_what_was_cut_off() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let first = taken_up::after_restart();
+    ticket.left(&[], json!({}));
+    assert_eq!(taken_up::after_restart(), first);
+}
+
+/// Between two turns a healthy ticket looks just like one that was cut off.
+#[test]
+fn an_update_sends_a_healthy_ticket_nothing_twice() {
+    // Its message is on its way, and its tab does not count as busy yet.
+    let ticket = Restarted::new();
+    ticket.left(&[], json!({}));
+    assert_eq!(taken_up::after_handover(), []);
+    handed_over(&ticket.run.host);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    assert_eq!((ticket.run.pipeline().stage, ticket.run.pipeline().state), (Stage::Work, State::Working));
+
+    // Its report has just come, and no step has started on it.
+    let at = Utc::now() + TimeDelta::minutes(1);
+    ticket.run.host.world().replies.insert("author".into(), (at, done("Pads the minutes.")));
+    assert_eq!(taken_up::after_handover(), []);
+    handed_over(&ticket.run.host);
+    let p = ticket.run.pipeline();
+    assert_eq!((p.stage, p.state), (Stage::Review, State::Working), "{:?}", p.note);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    assert_eq!(ticket.run.host.prompts_to(&p.reviewer.unwrap().session_id).len(), 1);
+}
+
+/// A report that came before the restart is read by the runtime that takes
+/// over. The answer about the claim comes after it, and asks for no second review.
+#[test]
+fn work_that_went_on_by_itself_after_an_update_is_not_pushed_again() {
+    let ticket = Restarted::new();
+    let at = Utc::now() + TimeDelta::minutes(1);
+    ticket.run.host.world().replies.insert("author".into(), (at, done("Pads the minutes.")));
+    ticket.left(&[], json!({}));
+    let _ = taken_up::after_restart();
+    let work = taken_up::after_handover().remove(0);
+    handed_over(&ticket.run.host);
+    let reviewer = ticket.run.pipeline().reviewer.expect("in review by its report");
+    ticket.left(&[(&reviewer.session_id, "in_progress")], json!({}));
+    work.go_on_with(&app(), &ticket.run.host);
+    assert_eq!(ticket.run.host.prompts_to(&reviewer.session_id).len(), 1);
+    assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::Working, AutomationRunStatus::Completed), "and its run ended with the turn");
 }

@@ -727,7 +727,11 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if let Err(error) = crate::startup::forget_before_boot() { log::warn!("let go of the local checks a reboot ended: {error:#}"); }
     }
     // Read while the tabs still say what they were doing.
-    let taken_up = if options.runs_local_work() && !guest_mode && !handed_over { crate::automations::taken_up::after_restart() } else { Vec::new() };
+    let taken_up = match options.runs_local_work() && !guest_mode {
+        true if handed_over => crate::automations::taken_up::after_handover(),
+        true => crate::automations::taken_up::after_restart(),
+        false => Vec::new(),
+    };
     crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
     // The runtime is the one writer of activity history (#767). Recover
     // local history before hooks can publish live activity.

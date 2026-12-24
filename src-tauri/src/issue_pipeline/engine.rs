@@ -309,7 +309,7 @@ pub(crate) fn under_way() -> usize {
     UNDER_WAY.load(Ordering::SeqCst)
 }
 
-struct Running;
+pub(crate) struct Running;
 
 /// Set while the runtime is handed to its successor (#765): no step starts,
 /// since a step's thread would not go over with the runtime.
@@ -325,6 +325,13 @@ impl Running {
         STEPS.fetch_add(1, Ordering::Relaxed);
         Running
     }
+}
+
+/// Counted as a step until it is dropped, for work that is a step's before and
+/// after it runs one: a handover waits for all of it.
+#[must_use]
+pub(crate) fn step_under_way() -> Running {
+    Running::start()
 }
 
 /// How many steps are running now: a handover picks a moment when none is,

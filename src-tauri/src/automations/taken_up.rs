@@ -14,8 +14,25 @@
 //! Autopilot: it has no stages, and nothing says what of its work was done.
 
 use super::{amend_run, end_run, finish_from_hook, forget_carried, index, ticket_folder, update_summary_for_run, AutomationHost, AutomationReported, AutomationRun, AutomationRunStatus};
-use crate::issue_pipeline::{engine, host::LocalHost, store as pipelines, Pipeline, SessionRef, State};
+use crate::issue_pipeline::{engine, host::LocalHost, store as pipelines, Pipeline, SessionRef, Stage, State};
 use crate::store::automations as automation_store;
+use serde::{Deserialize, Serialize};
+
+/// What was cut off, kept with the run while its claim is asked about. That can
+/// take half an hour, and a runtime that takes over meanwhile (#765) must know
+/// of it: nothing else tells this work from a healthy ticket's between two
+/// turns, which must not be asked to go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedAbout {
+    /// The pipeline's tabs that were in a turn. They are idle by now.
+    cut_off: Vec<(String, String)>,
+    /// By a sleep, not by a restart.
+    asleep: bool,
+    /// Where the pipeline stood.
+    stage: Stage,
+    round: u32,
+}
 
 /// One ticket's work that a restart or a sleep cut off.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,17 +43,30 @@ pub(crate) struct TakenUp {
     pub session_id: String,
     /// The run's own tab.
     tab_id: String,
-    /// The pipeline's tabs that were in a turn.
-    cut_off: Vec<(String, String)>,
-    /// By a sleep, not by a restart.
-    asleep: bool,
+    how: AskedAbout,
 }
 
 /// What goes on by itself. Read before the tabs of the runtime that is gone
 /// are set to idle, since only they say what was cut off.
 pub(crate) fn after_restart() -> Vec<TakenUp> {
     let (Ok(pipelines), Ok(sessions)) = (pipelines::list(), index::load()) else { return Vec::new() };
-    pipelines.iter().filter_map(|pipeline| cut_off(pipeline, &sessions)).collect()
+    let work: Vec<_> = pipelines.iter().filter_map(|pipeline| cut_off(pipeline, &sessions)).collect();
+    for work in &work { work.note(Some(work.how.clone())); }
+    work
+}
+
+/// What the runtime that this one replaced was still asking about, by its own
+/// note alone. Also where a person had a hand in it since: [`TakenUp::go_on_with`]
+/// leaves it to them, and without that nobody would.
+pub(crate) fn after_handover() -> Vec<TakenUp> {
+    let Ok(pipelines) = pipelines::list() else { return Vec::new() };
+    pipelines.iter().filter_map(|pipeline| {
+        let entry = index::get(&pipeline.author.session_id).ok()?;
+        let stamp = entry.automation.as_ref()?;
+        let run = automation_store::list_runs(&stamp.id).ok()?.into_iter().find(|run| run.run_id == stamp.run_id)?;
+        let how = run.asked_about.clone()?;
+        Some(TakenUp::of(pipeline, run, how))
+    }).collect()
 }
 
 /// The run whose ticket `pipeline` carries, where nobody but its automation
@@ -62,7 +92,9 @@ pub(crate) fn is_unattended(pipeline: &Pipeline) -> bool {
 /// its ticket is still ours before anything is sent. Whoever the lid was closed
 /// on for a weekend may have lost it. Else the run ends as any other does.
 pub(crate) fn turn_failed(app: &impl AutomationHost, session_id: &str, tab_id: &str, message: &str, step: impl FnOnce() -> bool, ask: impl FnOnce(TakenUp) -> bool) {
-    if step() && broke_asleep(session_id, tab_id).is_some_and(ask) { return; }
+    // One step up to the note: a handover comes before it or after it.
+    let _step = engine::step_under_way();
+    if step() && broke_asleep(session_id, tab_id).is_some_and(|work| { work.note(Some(work.how.clone())); ask(work) }) { return; }
     let goes_on = pipelines::for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.state == State::Working && pipeline.role_of(session_id, tab_id).is_some());
     if !goes_on { super::fail_from_hook(app, session_id, tab_id, message); }
 }
@@ -78,15 +110,9 @@ fn broke_asleep(session_id: &str, tab_id: &str) -> Option<TakenUp> {
     // Named by the engine as nobody's but its automation's. Where that changed
     // since, `go_on_with` leaves it to the person.
     let stamp = entry.automation.as_ref()?;
-    Some(TakenUp {
-        automation_id: stamp.id.clone(),
-        run_id: stamp.run_id.clone(),
-        pipeline_id: pipeline.id.clone(),
-        session_id: entry.id.clone(),
-        tab_id: pipeline.author.tab_id.clone(),
-        cut_off: vec![(session_id.to_owned(), tab_id.to_owned())],
-        asleep: true,
-    })
+    let run = automation_store::list_runs(&stamp.id).ok()?.into_iter().find(|run| run.run_id == stamp.run_id)?;
+    let how = AskedAbout { cut_off: vec![(session_id.to_owned(), tab_id.to_owned())], asleep: true, stage: pipeline.stage, round: pipeline.round };
+    Some(TakenUp::of(&pipeline, run, how))
 }
 
 /// A person wrote in this conversation, or answered a question in it.
@@ -110,24 +136,47 @@ fn cut_off(pipeline: &Pipeline, sessions: &[index::SessionEntry]) -> Option<Take
         let entry = sessions.iter().find(|entry| entry.id == who.session_id)?;
         Some((entry, entry.tab(&who.tab_id)?))
     };
-    let (entry, author) = find(&pipeline.author)?;
+    let (entry, _) = find(&pipeline.author)?;
     let run = unattended(pipeline, entry)?;
     let parts = [Some(&pipeline.author), pipeline.reviewer.as_ref(), pipeline.resolver.as_ref()];
     let tabs: Vec<_> = parts.into_iter().flatten().filter_map(|who| Some((who, find(who)?.1.status))).collect();
     // It had asked something, and the question went with the agent.
     if tabs.iter().any(|(_, status)| *status == index::TabStatus::Waiting) { return None; }
-    Some(TakenUp {
-        automation_id: run.automation_id,
-        run_id: run.run_id,
-        pipeline_id: pipeline.id.clone(),
-        session_id: entry.id.clone(),
-        tab_id: run.tab_id.unwrap_or_else(|| author.id.clone()),
-        cut_off: tabs.into_iter().filter(|(_, status)| *status == index::TabStatus::InProgress).map(|(who, _)| (who.session_id.clone(), who.tab_id.clone())).collect(),
-        asleep: false,
-    })
+    let mut cut_off: Vec<_> = tabs.into_iter().filter(|(_, status)| *status == index::TabStatus::InProgress).map(|(who, _)| (who.session_id.clone(), who.tab_id.clone())).collect();
+    // It was being asked about when this runtime went too: its tabs were idle.
+    if let Some(before) = run.asked_about.as_ref().filter(|how| how.is_where(pipeline)) {
+        cut_off.extend(before.cut_off.iter().filter(|tab| !cut_off.contains(tab)).cloned().collect::<Vec<_>>());
+    }
+    let how = AskedAbout { cut_off, asleep: false, stage: pipeline.stage, round: pipeline.round };
+    Some(TakenUp::of(pipeline, run, how))
+}
+
+impl AskedAbout {
+    fn is_where(&self, pipeline: &Pipeline) -> bool {
+        (self.stage, self.round) == (pipeline.stage, pipeline.round)
+    }
 }
 
 impl TakenUp {
+    fn of(pipeline: &Pipeline, run: AutomationRun, how: AskedAbout) -> Self {
+        Self {
+            automation_id: run.automation_id,
+            run_id: run.run_id,
+            pipeline_id: pipeline.id.clone(),
+            session_id: pipeline.author.session_id.clone(),
+            tab_id: run.tab_id.unwrap_or_else(|| pipeline.author.tab_id.clone()),
+            how,
+        }
+    }
+
+    fn note(&self, how: Option<AskedAbout>) {
+        let noted = automation_store::replace_run(&self.automation_id, &self.run_id, |run| {
+            run.asked_about = how;
+            Ok(())
+        });
+        if let Err(error) = noted { log::warn!("note that ticket run {} is asked about: {error:#}", self.run_id); }
+    }
+
     fn run(&self) -> Option<AutomationRun> {
         automation_store::list_runs(&self.automation_id).ok()?.into_iter().find(|run| run.run_id == self.run_id)
     }
@@ -144,6 +193,10 @@ impl TakenUp {
 
     /// [`Self::go_on`] with `host` for the pipeline's hands.
     pub(crate) fn go_on_with(&self, app: &impl AutomationHost, host: &dyn engine::Host) {
+        // One step from the note to the message: a handover in between would
+        // lose the work, or send the message twice.
+        let _step = engine::step_under_way();
+        self.note(None);
         // Asked again now: a person may have written in it, or stopped it,
         // while the claim was asked about, which can take half an hour. A
         // message on top of theirs would land in their turn, and a reviewer
@@ -153,7 +206,7 @@ impl TakenUp {
             Ok(_) => {}
             Err(error) => return self.end(app, &format!("{error:#}")),
         }
-        let author_cut_off = self.cut_off.iter().any(|(session, tab)| *session == self.session_id && *tab == self.tab_id);
+        let author_cut_off = self.how.cut_off.iter().any(|(session, tab)| *session == self.session_id && *tab == self.tab_id);
         let open = self.run().is_some_and(|run| run.status == AutomationRunStatus::Running && run.deferred_completion.is_none());
         // Its turn was over, and only the word of it was lost. Said before the
         // pipeline goes on, which may start the next turn in that tab.
@@ -163,7 +216,9 @@ impl TakenUp {
                 finish_from_hook(app, &self.session_id, &self.tab_id, Some(reply), None, None);
             }
         }
-        self.end_if_at_rest(app, engine::take_up(host, &self.pipeline_id, &self.cut_off));
+        // It went on by itself: a report that had come was read after a handover.
+        if pipelines::get(&self.pipeline_id).is_ok_and(|pipeline| !self.how.is_where(&pipeline)) { return; }
+        self.end_if_at_rest(app, engine::take_up(host, &self.pipeline_id, &self.how.cut_off));
     }
 
     /// Nothing is sent. A turn that is running by now is that person's, and the
@@ -171,7 +226,7 @@ impl TakenUp {
     fn leave_to_a_person(&self, app: &impl AutomationHost, host: &dyn engine::Host, pipeline: &Pipeline) {
         let running = pipeline.at_work().and_then(|who| index::get(&who.session_id).ok()?.tab(&who.tab_id).map(|tab| tab.status));
         if matches!(running, Some(index::TabStatus::InProgress | index::TabStatus::Waiting)) { return; }
-        engine::leave_to_a_person(host, pipeline, if self.asleep { "The computer slept before it finished." } else { "TerminalX was closed before it finished." });
+        engine::leave_to_a_person(host, pipeline, if self.how.asleep { "The computer slept before it finished." } else { "TerminalX was closed before it finished." });
         self.end_if_at_rest(app, pipelines::get(&self.pipeline_id));
     }
 
@@ -196,7 +251,7 @@ impl TakenUp {
     /// here ends and says so, here only: the ticket is theirs, and what we
     /// wrote or labelled there would be news to them.
     pub(super) fn lost(&self, app: &impl AutomationHost, who: &str) {
-        let why = format!("{who} This run was cut off {} and does not go on.", if self.asleep { "when the computer slept" } else { "by a restart" });
+        let why = format!("{who} This run was cut off {} and does not go on.", if self.how.asleep { "when the computer slept" } else { "by a restart" });
         match app.sessions() {
             Ok(sessions) => self.lost_with(app, &LocalHost::new(app.sink(), sessions), who, &why),
             Err(error) => log::error!("end ticket run {}: {error:#}", self.run_id),
@@ -204,6 +259,8 @@ impl TakenUp {
     }
 
     pub(crate) fn lost_with(&self, app: &impl AutomationHost, host: &dyn engine::Host, who: &str, why: &str) {
+        let _step = engine::step_under_way();
+        self.note(None);
         if let Err(error) = engine::end_ticket(host, &self.pipeline_id, why) {
             log::warn!("end issue pipeline {}: {error:#}", self.pipeline_id);
         }

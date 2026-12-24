@@ -586,6 +586,10 @@ pub struct AutomationRun {
     /// a restart it is theirs to go on with (`taken_up`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person_wrote: bool,
+    /// Its work was cut off, and whether the ticket is still ours is being
+    /// asked. Taken away with the answer, before anything is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_about: Option<taken_up::AskedAbout>,
     #[serde(default = "one")]
     pub repeat_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -885,6 +889,7 @@ fn new_run(
         issue_left_at: None,
         ticket_note: None,
         person_wrote: false,
+        asked_about: None,
         repeat_count: 1,
         last_repeat_at: None,
         unknown: BTreeMap::new(),
