@@ -374,6 +374,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                     onDelete={() => void remove(schedule)}
                     onCancel={() => setConfirming(null)}
                     onChanged={() => void reload()}
+                    onLeave={requestClose}
                   />
                 ))}
               </ul>
@@ -403,6 +404,7 @@ function ScheduleRow({
   onDelete,
   onCancel,
   onChanged,
+  onLeave,
 }: {
   orgId: string;
   schedule: CloudAutomationDto;
@@ -419,6 +421,8 @@ function ScheduleRow({
   onCancel: () => void;
   /** A run was stopped or started: the counts beside it are old. */
   onChanged: () => void;
+  /** A run's workspace was opened, which happens behind this dialog. */
+  onLeave: () => void;
 }) {
   const [showRuns, setShowRuns] = useState(false);
   const paused = pausedText(schedule);
@@ -531,7 +535,7 @@ function ScheduleRow({
       {webhook && showWebhook && latestWebhook && (
         <WebhookDetails trigger={latestWebhook} orgId={orgId} scheduleId={schedule.id} disabled={busy} onRotated={setRotatedTrigger} />
       )}
-      {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} />}
+      {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} onLeave={onLeave} />}
 
       {confirming === "resume" && !blocked && (
         <p className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="cloud-schedule-resume-confirm">
@@ -582,7 +586,7 @@ function allocatedRunWorkspaceId(schedule: CloudAutomationDto, run: CloudSchedul
   return run.workspaceId || null;
 }
 
-function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: { schedule: CloudAutomationDto; orgId: string; webhookAvailable: boolean; onChanged: () => void }) {
+function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onLeave }: { schedule: CloudAutomationDto; orgId: string; webhookAvailable: boolean; onChanged: () => void; onLeave: () => void }) {
   const capture = useAutomationFence();
   const [acting, setActing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -687,7 +691,10 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
           : webhookAvailable && run.trigger === "manual" ? "Manual" : run.trigger;
         const ticket = ticketRun(run);
         const open = workspaceId
-          ? () => openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId)
+          ? () => {
+            openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId);
+            onLeave();
+          }
           : null;
         const place = (
           <>

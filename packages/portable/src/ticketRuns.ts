@@ -155,6 +155,8 @@ export function ticketWhy(run: TicketRun): string | null {
       return run.note ? `${known} ${run.note}` : known;
     }
     if (run.needs === "checks" || run.phase === "waiting-checks") return "Waiting for GitHub's checks. It goes on by itself when they finish.";
+    // Until the server has looked, and as long as GitHub does not answer it, there is no reason to give.
+    if (run.phase === "queued") return run.note ?? "Not looked at yet, or GitHub has not answered. The server looks once a minute.";
     if (run.phase === "ready") return run.note ?? "Reviewed. The merge is yours.";
     if (run.needs === "person" || run.phase === "needs-you") return run.note ?? "It waits for your answer.";
     return run.note;

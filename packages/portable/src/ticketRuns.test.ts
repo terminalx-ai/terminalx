@@ -68,6 +68,12 @@ describe("a run that a ticket started", () => {
 });
 
 describe("why a run waits", () => {
+  it("says it as well when the server has given no reason yet, and keeps to the server's own words when it has some", () => {
+    expect(ticketWhy(run({ phase: "queued" }))).toBe("Not looked at yet, or GitHub has not answered. The server looks once a minute.");
+    expect(ticketWhy(run({ phase: "queued", note: "Its workspace is being made." }))).toBe("Its workspace is being made.");
+    expect(ticketWhy(run({ phase: "starting" }))).toBeNull();
+  });
+
   it("says it for every reason of the contract", () => {
     const why = (waitReason: string) => ticketWhy(run({ phase: "queued", waitReason }));
     expect(why("parallel")).toContain("free place");
