@@ -41,6 +41,7 @@ const automation = {id:'schedule_1',defaultBranchProtected:false,workspaceId:'w1
   autopilot:{merge:'verified',mergeMethod:'squash',maxReviewRounds:3,acceptLocalChecks:false,protectedPaths:[],requiredChecks:['test']},
   ticketLimits:{maxParallel:2,maxRunsPerDay:12,maxAwakeMinutes:240,maxDailySpendMicros:5000000},
   tickets:{working:1,asleep:2,needsYou:2,queued:2},spend:{currency:'EUR',last24hMicros:capped?5120000:1870000,monthMicros:41200000,dailyCapMicros:5000000}};
+if (params.has('alarm')) Object.assign(automation,{state:'paused',pausedReason:'merged-outside',pausedDetail:{ref:'refs/heads/main',commit:'9c04be1aa77d0e55c1f0',at:1798100000000,by:'robin-vale',url:'https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0'}});
 const nightly = {...automation,id:'schedule_2',name:'Nightly dependency check',githubTrigger:null,workspaceMode:'existing',autopilot:undefined,ticketLimits:undefined,tickets:undefined,spend:undefined,
   schedule:{preset:'daily',hour:3,minute:0,weekdays:[],timezone:'UTC'},lastRun:{id:'n1',scheduledFor:1798000000000,trigger:'schedule',state:'completed'}};
 const issue = (number,title) => ({number,title,url:'https://github.com/acme/app/issues/'+number});
@@ -54,6 +55,7 @@ const runs = [
   {...base,id:'r-ready',workspaceId:'vm-4',phase:'ready',needs:'person',note:'Reviewed and checked. It changes a migration, so the merge is yours.',issue:issue(199,'Store the time zone of an account'),pr:{number:228,url:'https://github.com/acme/app/pull/228'},awakeSeconds:7320,costMicros:244000},
   {...base,id:'r-new',workspaceId:'vm-5',phase:'rehearsing-merge',waitReason:'moon-phase',issue:issue(201,'A_very_long_identifier_without_any_space_that_has_to_wrap_somewhere_or_it_would_push_the_row_out_of_the_window'),awakeSeconds:600,costMicros:20000},
   {...base,id:'r-merged',state:'completed',workspaceId:'vm-6',phase:'merged',issue:issue(190,'Fix the typo on the sign-in page'),pr:{number:222,url:'https://github.com/acme/app/pull/222'},awakeSeconds:1500,costMicros:50000,archivedAt:1798000000000},
+  {...base,id:'r-on',state:'failed',category:'agent-exited',workspaceId:'vm-8',phase:'ended',awake:true,issue:issue(188,'Load the settings only once'),awakeSeconds:5400,costMicros:180000},
   {...base,id:'r-failed',state:'failed',category:'agent-failed',workspaceId:'vm-7',phase:'ended',issue:issue(187,'Sort the list by date'),awakeSeconds:900,costMicros:30000,archiveAt:1798260000000,skippedEvents:2},
 ];
 api.accountStatus = async () => ({state:'signed-in',identity:{email:'fixture@example.test',name:'Fixture',organization:'Acme',organizationId:'o1'},context:{account:'fixture',scope:'profile',revision:'r1'},organizations:[{id:'o1',name:'Acme',role:'owner',isPersonal:false,cloud:{enabled:true,flags:{}}}],phase2Readiness:{o1:['cloud.automations.organization.v1','cloud.automations.fresh-workspace.v1','cloud.automations.github-trigger.v1','cloud.automations.tickets.v1']},ticketAgents:{o1:['claude']},expiresAt:null,lastError:null});
@@ -209,6 +211,13 @@ try {
     page = await open("dialog", "&capped");
     await page.getByText("Daily cap reached").waitFor();
     await look(page, page.getByTestId("ticket-automation-summary"), "cap reached");
+    await page.close();
+
+    page = await open("dialog", "&alarm");
+    const alarmed = page.getByTestId("cloud-schedule-schedule_1");
+    await alarmed.getByText(/Something reached main \(9c04be1aa7\)/).waitFor();
+    await alarmed.getByRole("button", { name: "Open commit 9c04be1aa7 on GitHub" }).waitFor();
+    await look(page, alarmed, "alarm");
     await page.close();
 
     // Setting one up.

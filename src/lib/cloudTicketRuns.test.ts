@@ -238,10 +238,14 @@ describe("what is said", () => {
     expect([title, action]).toEqual(["Merge verified results without you?", "Merge when verified"]);
     for (const words of ["second session has reviewed", "there must be at least one", "without write access to the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
     expect(verifiedMergeConfirm(true).body).toContain("nothing outside that VM has tested it");
+    // Said to everybody: a new automation cannot know yet whether the branch is protected.
+    for (const local of [true, false]) expect(verifiedMergeConfirm(local).body).toContain("Protect the default branch on GitHub. Only that prevents a push past these rules");
   });
 
   it("names the checks that have to be there", () => {
     expect(verifiedRules({ acceptLocalChecks: false })[1]).toContain("at least one");
+    expect(verifiedRules({ acceptLocalChecks: false }).at(-1)).toContain("Only the review is the VM's own report");
+    expect(verifiedRules({ acceptLocalChecks: true }).at(-1)).toContain("The review and the result of your check command are the VM's own reports");
     expect(verifiedRules({ acceptLocalChecks: false, requiredChecks: ["test", "lint"] })[1]).toBe("Every GitHub check has passed, among them: test, lint.");
     expect(verifiedRules({ acceptLocalChecks: true })[1]).toBe("Your check command has passed on this commit, in the VM that wrote it. That is enough where GitHub has no check; a GitHub check that is there has to pass too.");
   });
@@ -252,7 +256,7 @@ describe("what is said", () => {
     expect(lines).toEqual([
       "Each ticket gets a VM of its own, at €0.12 an hour while it is awake. Asleep, no machine time is counted.",
       "One ticket: at most 240 minutes awake in all, up to €0.48.",
-      "All tickets: at most 2 VMs awake at once, up to €5.76 in any 24 hours, and at most 12 started in that time.",
+      "All tickets, by itself: at most 2 VMs awake at once, up to €5.76 in any 24 hours, and at most 12 started in that time. “Start now” and opening a VM by hand come on top.",
       "Nothing new starts once €5.00 is spent in 24 hours. A VM at work finishes its turn, and is put to sleep at about €5.50.",
       "Computer time only. Storage and model usage are not included.",
     ]);
@@ -299,7 +303,7 @@ describe("what is said", () => {
     expect(runEndText("pull-request-closed")).toBe("Its pull request was closed without a merge.");
     expect(runEndText("moon-phase")).toBe("Moon phase.");
     expect(runEndText(undefined)).toBeNull();
-    expect(pausedText({ state: "paused", pausedReason: "merged-outside" })).toContain("without a decision");
+    expect(pausedText({ state: "paused", pausedReason: "merged-outside" })).toContain("that TerminalX did not decide");
     expect(pausedText({ state: "paused", pausedReason: "provider-bills-asleep" })).toContain("keeps charging");
   });
 

@@ -62,6 +62,7 @@ export function TicketRunText({ ticket, spend, category }: { ticket: TicketRun; 
           <Text style={[styles.pillText, { color: phase.tone === "neutral" ? palette.ink : colors.fg }]}>{phase.label}</Text>
         </View>
         {ticket.vmAsleep ? <Text style={[styles.note, { color: palette.muted }]}>VM asleep</Text> : null}
+        {ticket.vmStillOn ? <Text style={[styles.note, { color: palette.warning, fontWeight: "600" }]}>VM still on</Text> : null}
       </View>
       {why ? <Text style={[styles.why, { color: palette.muted }]}>{why}</Text> : null}
       {facts ? <Text style={[styles.facts, { color: palette.muted }]}>{facts}</Text> : null}

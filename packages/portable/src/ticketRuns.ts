@@ -21,6 +21,8 @@ export interface TicketRun {
   pr: { number: number; url: string | null } | null;
   /** Its machine is off although the phase says something else ("Needs you"): the phase is what a person must see. */
   vmAsleep: boolean;
+  /** The run is over and its machine is not off yet: it still costs, so it is shown and can be stopped. */
+  vmStillOn: boolean;
   awakeSeconds: number | null;
   costMicros: number | null;
   /** Events on the ticket that started nothing because this run has it. */
@@ -101,6 +103,7 @@ export function ticketRun(run: object & { state: string }): TicketRun | null {
     note: text(raw.note),
     pr: pr && prNumber !== null ? { number: prNumber, url: link(pr.url) } : null,
     vmAsleep: raw.awake === false && !over && !(phase !== null && ["asleep", "queued", "starting"].includes(phase)),
+    vmStillOn: raw.awake === true && over,
     awakeSeconds: amount(raw.awakeSeconds),
     costMicros: amount(raw.costMicros),
     skippedEvents: amount(raw.skippedEvents) ?? 0,
@@ -124,6 +127,7 @@ const ASLEEP = "Its VM is asleep, no machine time is counted.";
 
 /** Why a run is not at work, in one or two sentences; null for one that is, or that is over. */
 export function ticketWhy(run: TicketRun): string | null {
+  // With `vmStillOn` the row says so beside the phase, and keeps this line for why the run ended.
   if (run.over) return run.note;
   // With `vmAsleep` the row says so beside the phase; after a question it would read as part of it.
   const asleep = run.phase === "asleep";
@@ -145,18 +149,60 @@ export function ticketWhy(run: TicketRun): string | null {
   return reason ? `${reason} ${ASLEEP}` : ASLEEP;
 }
 
+/** A run worth looking at again: it is not over, or its machine is still on. */
+export function ticketActive(run: TicketRun): boolean {
+  return !run.over || run.vmStillOn;
+}
+
 /** Runs with those that wait for a person first and those that are over last; in the order they came otherwise. */
 export function waitingFirst<T>(runs: readonly T[], ticketOf: (run: T) => TicketRun | null): T[] {
   const rank = (run: T) => {
     const ticket = ticketOf(run);
-    if (!ticket || ticket.over) return 2;
+    if (!ticket || !ticketActive(ticket)) return 2;
     return ticketPhase(ticket.phase).tone === "waiting" || ticket.needs === "person" ? 0 : 1;
   };
   return [...runs].sort((a, b) => rank(a) - rank(b));
 }
 
 export function canStopTicket(run: TicketRun): boolean {
-  return !run.over;
+  return ticketActive(run);
+}
+
+/** What Stop does, asked before it: it ends a run, or only switches off the machine of one that has ended. */
+export function stopTicketQuestion(run: TicketRun): { title: string; body: string; action: string } {
+  const name = run.ticket ? `#${run.ticket.number}` : "this ticket";
+  return run.over
+    ? { title: `Switch off the VM of ${name}?`, body: "Its run is over and its VM is still on. Nothing else changes.", action: "Switch it off" }
+    : { title: `Stop ${name}?`, body: "Autopilot ends, its VM is put to sleep and the ticket is free to be taken again. An open pull request stays open.", action: "Stop the ticket" };
+}
+
+/** Where something reached the repository that TerminalX did not decide. */
+export interface OutsideMerge {
+  /** "main", or "the tag v1.2". */
+  place: string | null;
+  commit: string | null;
+  at: number | null;
+  by: string | null;
+  url: string | null;
+}
+
+export function outsideMerge(value: unknown): OutsideMerge | null {
+  if (!isObject(value)) return null;
+  const ref = text(value.ref);
+  return {
+    place: ref ? (ref.startsWith("refs/tags/") ? `the tag ${ref.slice("refs/tags/".length)}` : ref.replace(/^refs\/heads\//, "")) : null,
+    commit: text(value.commit)?.slice(0, 10) ?? null,
+    at: amount(value.at),
+    by: text(value.by),
+    url: link(value.url),
+  };
+}
+
+/** The alarm of an automation paused with `merged-outside`: what to look at, as far as the server says it. */
+export function outsideMergeText(value: unknown): string {
+  const seen = outsideMerge(value);
+  const what = `Something reached ${seen?.place ?? "the default branch or a tag"}${seen?.commit ? ` (${seen.commit})` : ""}${seen?.by ? `, pushed by ${seen.by},` : ""} that TerminalX did not decide.`;
+  return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
 /** Start now skips the wait for a free place and nothing else, so it is offered for that wait alone. */

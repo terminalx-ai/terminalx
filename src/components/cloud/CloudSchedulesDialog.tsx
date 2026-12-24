@@ -51,8 +51,8 @@ import { GithubTriggerEditor } from "./GithubTriggerEditor";
 import { CloudAutomationTriggerPicker } from "./CloudAutomationTriggerPicker";
 import { TicketTriggerEditor } from "./TicketTriggerEditor";
 import { TicketAutopilotSettings, TicketLimitFields } from "./TicketRunSettings";
-import { TicketAutomationSummary, TicketRunRow } from "./TicketRuns";
-import { COMPUTE_ONLY, deleteTicketsWarning, pausedTicketsNotice, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { TicketAutomationSummary, TicketRunRow, WebLink } from "./TicketRuns";
+import { COMPUTE_ONLY, deleteTicketsWarning, outsideMerge, pausedTicketsNotice, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { retireAutomationTargetScope, useAutomationFence, useAutomationScope } from "./CloudAutomationScope";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -416,6 +416,7 @@ function ScheduleRow({
 }) {
   const [showRuns, setShowRuns] = useState(false);
   const paused = pausedText(schedule);
+  const outside = schedule.state === "paused" && schedule.pausedReason === "merged-outside" ? outsideMerge(schedule.pausedDetail) : null;
   const [showWebhook, setShowWebhook] = useState(false);
   const [rotatedTrigger, setRotatedTrigger] = useState<CloudScheduleWebhookTrigger | null>(null);
   const webhook = webhookAvailable ? schedule.webhookTrigger : null;
@@ -476,7 +477,13 @@ function ScheduleRow({
           {schedule.archiveOnPrMerge ? "Archive when the PR merges." : ""}
         </p>
       )}
-      {paused && <p className="text-2xs font-medium text-muted-foreground">{paused}</p>}
+      {paused && (
+        <p className={cn("text-2xs font-medium", outside ? "rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-foreground" : "text-muted-foreground")}>
+          {paused}
+          {outside?.at ? ` It was seen ${whenText(outside.at)}.` : ""}
+          {outside?.url && <> <WebLink url={outside.url} label={`Open commit ${outside.commit ?? ""} on GitHub`.replace("  ", " ")}>Open the commit</WebLink></>}
+        </p>
+      )}
       {blocked && (
         <p className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-2xs text-muted-foreground" data-testid="cloud-schedule-resume-blocked">
           It cannot be resumed: {blocked}
@@ -604,7 +611,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
     return () => { stale = true; };
   }, [schedule.id, orgId, capture]);
 
-  const live = detail?.runs.some((run) => ticketRun(run)?.over === false) ?? false;
+  const live = detail?.runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); }) ?? false;
   const readAgain = useCallback(async () => {
     const current = capture();
     try {

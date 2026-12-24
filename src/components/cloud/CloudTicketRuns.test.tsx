@@ -285,6 +285,33 @@ describe("the tickets", () => {
     expect(mocks.startNow).toHaveBeenCalledWith("org-1", ID, "r1");
   });
 
+  it("shows a VM that is on after its run ended, stops it, and keeps reading until it is off", async () => {
+    runs = [run("r1", { state: "failed", phase: "ended", category: "agent-failed", awake: true })];
+    const list = await showTickets();
+    expect(list.textContent).toContain("VM still on");
+    // And still why it ended.
+    expect(list.textContent).toContain("The agent reported an error.");
+    fireEvent.click(screen.getByRole("button", { name: "Stop #12" }));
+    expect(screen.getByRole("alert").textContent).toContain("Switch off the VM of #12?");
+    mocks.stop.mockImplementation(async () => runs[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Switch it off" }));
+    await waitFor(() => expect(mocks.stop).toHaveBeenCalledWith("org-1", ID, "r1"));
+    runs = [run("r1", { state: "failed", phase: "ended", awake: false })];
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    await waitFor(() => expect(screen.queryByText("VM still on")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Stop #12" })).toBeNull();
+  });
+
+  it("sends whoever finds the alarm to the commit, not to a pull request", async () => {
+    listed = ticketAutomation({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "refs/heads/main", commit: "9c04be1aa77d0e55", at: Date.UTC(2026, 11, 24, 12), url: "https://github.com/acme/app/commit/9c04be1aa77d0e55" } });
+    openDialog();
+    const row = await screen.findByTestId(`cloud-schedule-${ID}`);
+    expect(row.textContent).toContain("Something reached main (9c04be1aa7) that TerminalX did not decide. The automation is paused. Look at that commit before you resume.");
+    expect(row.textContent).toContain("It was seen Dec 24");
+    fireEvent.click(within(row).getByRole("button", { name: "Open commit 9c04be1aa7 on GitHub" }));
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://github.com/acme/app/commit/9c04be1aa77d0e55");
+  });
+
   it("explains a start that finds no room for another workspace, not a limit of schedules", async () => {
     runs = [run("r1", { state: "queued", phase: "queued", waitReason: "parallel", workspaceId: null })];
     await showTickets();
@@ -524,6 +551,11 @@ describe("setting one up", () => {
     cleanup();
     await showTickets();
     expect(screen.getByTestId("branch-protection-note").textContent).toContain("does not protect the default branch");
+    cleanup();
+    // The server could not read it: said as well, not taken for protected.
+    listed = ticketAutomation({ defaultBranchProtected: null, autopilot });
+    await showTickets();
+    expect(screen.getByTestId("branch-protection-note").textContent).toContain("could not read");
   });
 
   it("copies an automation with a person merging, whatever the original does", async () => {

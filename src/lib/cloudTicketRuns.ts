@@ -162,7 +162,7 @@ export function verifiedRules({ acceptLocalChecks, requiredChecks = [] }: Pick<C
         ? "Your check command has passed on this commit, in the VM that wrote it. That is enough where GitHub has no check; a GitHub check that is there has to pass too."
         : "Every GitHub check has passed, and there is at least one.",
     "GitHub allows the merge: no conflict, no missing required review.",
-    "TerminalX's server reads the checks, the commit and the changed files on GitHub itself before it merges. Only the review is the VM's own report.",
+    `TerminalX's server reads the GitHub checks, the commit and the changed files on GitHub itself before it merges. ${acceptLocalChecks ? "The review and the result of your check command are the VM's own reports." : "Only the review is the VM's own report."}`,
   ];
 }
 
@@ -222,6 +222,7 @@ export function verifiedMergeConfirm(acceptLocalChecks: boolean): ConfirmRequest
       acceptLocalChecks
         ? "The review and your check command both run in the VM that wrote the change. With no GitHub check, nothing outside that VM has tested it."
         : "The review runs in the VM that wrote the change. That is why a GitHub check has to pass as well.",
+      "Protect the default branch on GitHub. Only that prevents a push past these rules; TerminalX can only notice it.",
       "It counts for tickets that start from now on. Going back to “I merge” holds for every ticket at once.",
     ].join("\n\n"),
     action: "Merge when verified",
@@ -243,7 +244,7 @@ export function ticketCostLines(estimate: Pick<CloudScheduleEstimate, "currency"
   return [
     `Each ticket gets a VM of its own, at ${money(hourlyMicros)} an hour while it is awake. Asleep, no machine time is counted.`,
     `One ticket: at most ${maxAwakeMinutes} minutes awake in all, up to ${money((hourlyMicros * maxAwakeMinutes) / 60)}.`,
-    `All tickets: at most ${vms} awake at once, up to ${money(hourlyMicros * 24 * maxParallel)} in any 24 hours, and at most ${maxRunsPerDay} started in that time.`,
+    `All tickets, by itself: at most ${vms} awake at once, up to ${money(hourlyMicros * 24 * maxParallel)} in any 24 hours, and at most ${maxRunsPerDay} started in that time. “Start now” and opening a VM by hand come on top.`,
     ...(cap ? [`Nothing new starts once ${money(cap)} is spent in 24 hours. A VM at work finishes its turn, and is put to sleep at about ${money(cap * 1.1)}.`] : []),
     ...(archiveOnPrMerge ? ["After a merged or closed ticket its disk is kept for 7 days, which some providers charge for."] : []),
     COMPUTE_ONLY,

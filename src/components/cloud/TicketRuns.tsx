@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import {
   canStartTicketNow,
   canStopTicket,
+  stopTicketQuestion,
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
@@ -46,7 +47,7 @@ export function TicketAutomationSummary({ automation }: { automation: Pick<Cloud
   );
 }
 
-function WebLink({ url, label, children }: { url: string | null; label: string; children: ReactNode }) {
+export function WebLink({ url, label, children }: { url: string | null; label: string; children: ReactNode }) {
   if (!url) return <>{children}</>;
   return (
     <button type="button" aria-label={label} onClick={() => openLink(url)}
@@ -80,6 +81,7 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
 }) {
   const [confirming, setConfirming] = useState<"stop" | "start" | null>(null);
   const phase = ticketPhase(ticket.phase);
+  const question = stopTicketQuestion(ticket);
   const why = ticketWhy(ticket) ?? (ticket.over ? runEndText(run.category) : null);
   // Opening the workspace of a sleeping VM starts it, and its meter.
   const wakes = onOpen && (ticket.vmAsleep || ticket.phase === "asleep") ? "Opening it wakes the VM, machine time counts again." : null;
@@ -101,6 +103,7 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
           <span className="flex shrink-0 flex-col items-start gap-0.5">
             <span className={cn("tx-status-pill text-2xs", PILL[phase.tone])}>{phase.label}</span>
             {ticket.vmAsleep && <span className="px-1.5 text-muted-foreground">VM asleep</span>}
+            {ticket.vmStillOn && <span className="px-1.5 font-medium text-foreground">VM still on</span>}
           </span>
           <span className="min-w-0 text-xs font-medium text-foreground wrap-anywhere">
             {ticket.ticket
@@ -131,8 +134,8 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onO
       {children}
       {confirming === "stop" && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground">
-          <span className="min-w-0 flex-1 basis-56">Stop {ticketName(ticket.ticket)}? Autopilot ends, its VM is put to sleep and the ticket is free to be taken again. An open pull request stays open.</span>
-          <Button size="xs" variant="destructive" disabled={busy} onClick={() => void act(onStop)}>Stop the ticket</Button>
+          <span className="min-w-0 flex-1 basis-56">{question.title} {question.body}</span>
+          <Button size="xs" variant="destructive" disabled={busy} onClick={() => void act(onStop)}>{question.action}</Button>
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>Keep it</Button>
         </div>
       )}

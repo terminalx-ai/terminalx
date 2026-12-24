@@ -1264,6 +1264,18 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(mocks.alert).toHaveBeenLastCalledWith('Delete "Take ready tickets"?', expect.stringContaining("Its 4 tickets stop. VMs are switched off and archived."), expect.any(Array));
   });
 
+  it("shows a VM that is on after its run ended, with Stop, and what the alarm is about", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "refs/tags/v1.2", commit: "9c04be1aa77d0e55" } })], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "agent-exited", awake: true })] }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r1", { state: "failed", phase: "ended", awake: true })) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("stop-ticket-r1")).not.toBeNull());
+    expect(byId("run-row-r1")!.textContent).toContain("EndedVM still onAgent exited.");
+    expect(container.textContent).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    await act(async () => { byId("stop-ticket-r1")!.click(); });
+    expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
+  });
+
   it("offers a member no Stop, and tells an admin why one was refused", async () => {
     const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1")] }), stopOrgScheduleRun: vi.fn(async () => { throw new CloudApiError("cloud_ticket_moon_phase", 409); }) };
     mocks.cloudCatalog = { api: cloudApi };

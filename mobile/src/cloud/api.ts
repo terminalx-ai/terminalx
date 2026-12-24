@@ -943,6 +943,7 @@ const orgScheduleSchema = z.object({
   ticketLimits: z.unknown().optional(),
   tickets: z.unknown().optional(),
   spend: z.unknown().optional(),
+  pausedDetail: z.unknown().optional(),
 });
 export type CloudOrgSchedule = z.infer<typeof orgScheduleSchema> & {
   /** Parts of it could not be read: it is listed, can be paused and deleted, and is edited elsewhere. */

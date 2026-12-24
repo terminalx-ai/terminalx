@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
-import { liveTickets, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
+import { liveTickets, outsideMergeText, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
 import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
 
@@ -142,7 +142,6 @@ const PAUSED: Record<string, string> = {
     "Paused: a run stopped at a permission request and nobody was there to answer it, so it was ended. It would stop there every time. Make the task again with a mode that asks less (Accept edits or Auto), or a prompt that needs no approval.",
   "cleanup-failed": "Paused: the workspace a run started could not be stopped again. Check that it is not still running.",
   "prompt-forbidden": "Paused: its prompt would run as a command in the agent's CLI.",
-  "merged-outside": "Paused: a ticket's pull request was merged without a decision of TerminalX's server. Look at that pull request before you resume.",
   "provider-bills-asleep": "Paused: this workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
 };
 
@@ -170,8 +169,9 @@ export function resumeBlocked(schedule: Pick<CloudSchedule, "state" | "pausedRea
 }
 
 /** Why a task is not running, or null for an active one. */
-export function pausedText(schedule: Pick<CloudSchedule, "state" | "pausedReason">): string | null {
+export function pausedText(schedule: Pick<CloudSchedule, "state" | "pausedReason"> & { pausedDetail?: unknown }): string | null {
   if (schedule.state !== "paused") return null;
+  if (schedule.pausedReason === "merged-outside") return outsideMergeText(schedule.pausedDetail);
   return (schedule.pausedReason && PAUSED[schedule.pausedReason]) ?? "Paused.";
 }
 

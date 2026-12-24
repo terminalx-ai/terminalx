@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
-import { canStopTicket, deleteTicketsWarning, pausedTicketsNotice, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
@@ -65,6 +65,9 @@ import {
   triggerBadgeMeta,
   type TriggerBadgeIcon,
 } from "@mobile/components/automations/automation-format";
+
+/** How often tickets on screen are read again while one is at work or a VM is still on. */
+const TICKETS_REFRESH_MS = 30_000;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -225,6 +228,19 @@ export function AutomationDetailView({
     }, [state.refresh]),
   );
 
+  // Phases change, and a VM is switched off, without anybody here doing anything.
+  const watching = runs.some((run) => { const ticket = run.organization ? ticketRun(run.organization) : null; return ticket !== null && ticketActive(ticket); });
+  useFocusEffect(
+    useCallback(() => {
+      if (!watching || !automation) return undefined;
+      const timer = setInterval(() => {
+        void state.refresh();
+        void loadRuns(automation);
+      }, TICKETS_REFRESH_MS);
+      return () => clearInterval(timer);
+    }, [watching, automation?.key, state.refresh, loadRuns]),
+  );
+
   const canManageOrg = activeOrg ? orgRoleCanManage(activeOrg.role) : state.orgSupported;
   const canMutate = automation
     ? automation.source === "local"
@@ -302,15 +318,16 @@ export function AutomationDetailView({
     );
   };
 
-  const confirmStop = (run: UnifiedAutomationRun, name: string) => {
+  const confirmStop = (run: UnifiedAutomationRun, ticket: TicketRun) => {
     if (!automation || !canMutate) return;
+    const question = stopTicketQuestion(ticket);
     Alert.alert(
-      `Stop ${name}?`,
-      "Autopilot ends, its VM is put to sleep and the ticket is free to be taken again. An open pull request stays open.",
+      question.title,
+      question.body,
       [
         { text: "Keep it", style: "cancel" },
         {
-          text: "Stop",
+          text: ticket.over ? question.action : "Stop",
           style: "destructive",
           onPress: () => {
             setActionNotice(null);
@@ -532,6 +549,10 @@ export function AutomationDetailView({
                 }
                 icon={(color) => <Lock size={16} color={color} />}
               />
+            ) : null}
+
+            {orgAuto?.state === "paused" && orgAuto.pausedReason === "merged-outside" ? (
+              <Notice testID="detail-outside-merge" tone="warning" title="Look before you resume" text={outsideMergeText(orgAuto.pausedDetail)} />
             ) : null}
 
             {actionNotice ? (
@@ -812,7 +833,6 @@ export function AutomationDetailView({
                   {(ofTickets ? waitingFirst(runs, (run) => (run.organization ? ticketRun(run.organization) : null)) : runs).map((run, index) => {
                     const ticket = run.organization ? ticketRun(run.organization) : null;
                     if (ticket) {
-                      const name = ticket.ticket ? `#${ticket.ticket.number}` : "this ticket";
                       return (
                         <View
                           key={run.key}
@@ -831,7 +851,7 @@ export function AutomationDetailView({
                               accessibilityState={{ disabled: state.mutating }}
                               disabled={state.mutating}
                               hitSlop={6}
-                              onPress={() => confirmStop(run, name)}
+                              onPress={() => confirmStop(run, ticket)}
                               style={({ pressed }) => [
                                 styles.editPill,
                                 { backgroundColor: pressed ? palette.selected : palette.raised, borderColor: palette.border },

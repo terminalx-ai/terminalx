@@ -5,8 +5,12 @@ import {
   canStopTicket,
   deleteTicketsWarning,
   moneyText,
+  outsideMerge,
+  outsideMergeText,
   pausedTicketsNotice,
   plainWords,
+  stopTicketQuestion,
+  ticketActive,
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
@@ -115,12 +119,40 @@ describe("what can be done with a run", () => {
     for (const state of ["completed", "failed", "canceled", "expired"]) expect(canStopTicket(run({ state, phase: "rehearsing" }))).toBe(false);
   });
 
+  it("shows a VM that is on after its run ended, and can stop it", () => {
+    for (const fields of [{ state: "failed", phase: "ended" }, { state: "canceled", phase: "ended" }, { state: "completed", phase: "merged" }]) {
+      const on = run({ ...fields, awake: true });
+      expect([on.over, on.vmStillOn, ticketActive(on), canStopTicket(on)]).toEqual([true, true, true, true]);
+      expect(ticketWhy(on)).toBeNull();
+      expect(stopTicketQuestion(on)).toMatchObject({ title: "Switch off the VM of #12?", body: expect.stringContaining("Nothing else changes") });
+      expect(canStopTicket(run({ ...fields, awake: false }))).toBe(false);
+      // An older server says nothing about it.
+      expect(canStopTicket(run(fields))).toBe(false);
+    }
+    expect(ticketWhy(run({ state: "canceled", phase: "ended", awake: true, note: "Stopping. The machine is switched off within 3 minutes." }))).toBe("Stopping. The machine is switched off within 3 minutes.");
+    expect(run({ awake: true }).vmStillOn).toBe(false);
+    expect(stopTicketQuestion(run()).title).toBe("Stop #12?");
+    const rows = [{ state: "completed", phase: "merged" }, { state: "failed", phase: "ended", awake: true }];
+    expect(waitingFirst(rows, ticketRun)[0]).toBe(rows[1]);
+  });
+
   it("starts one now only when it waits for a free place: nothing else can be skipped", () => {
     expect(canStartTicketNow(run({ phase: "queued", waitReason: "parallel" }))).toBe(true);
     for (const waitReason of ["ticket-held", "workspace-limit", "running-limit", "daily-cap", "spend-cap", "provisioning-paused", "paused", "moon-phase", undefined]) {
       expect(canStartTicketNow(run({ phase: "queued", waitReason }))).toBe(false);
     }
     expect(canStartTicketNow(run({ phase: "ended", waitReason: "parallel" }))).toBe(false);
+  });
+});
+
+describe("something nobody decided", () => {
+  it("names the branch or tag, the commit and who, as far as the server says it", () => {
+    const detail = { ref: "refs/heads/main", commit: "9c04be1aa77d0e55c1f0", at: 1, by: "robin-vale", url: "https://github.com/acme/app/commit/9c04be1aa77d0e55c1f0" };
+    expect(outsideMergeText(detail)).toBe("Something reached main (9c04be1aa7), pushed by robin-vale, that TerminalX did not decide. The automation is paused. Look at that commit before you resume.");
+    expect(outsideMergeText({ ref: "refs/tags/v1.2", commit: "9c04be1aa77d" })).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    // It never points at a pull request: there may be none.
+    for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
+    expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
   });
 });
 
