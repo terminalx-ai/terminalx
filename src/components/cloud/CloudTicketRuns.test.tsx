@@ -371,7 +371,7 @@ describe("setting one up", () => {
     const trigger = screen.getByRole("group", { name: "Ticket trigger" });
     expect(trigger.textContent).toContain("only if a member of the repository wrote it or a member adds the label");
     const reach = screen.getByRole("group", { name: "What a ticket's agent can reach" });
-    expect(reach.textContent).toMatch(/writes to this repository alone.*can use every secret of the workspace.*can push to the default branch, whoever merges/);
+    expect(reach.textContent).toMatch(/writes to this repository alone.*can use the workspace's secrets, except GitHub tokens and private keys.*can push to the default branch, whoever merges/);
     expect(screen.queryByRole("combobox", { name: "Workspace mode" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "After a run" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /forks/ })).toBeNull();

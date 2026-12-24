@@ -324,6 +324,8 @@ describe("what is said", () => {
     expect(notConnected(["acme/tools", "acme/docs"])).toContain("Connect acme/tools and acme/docs through");
     for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every private repository of this workspace through the GitHub App first.");
     expect(scheduleFailureMessage({ code: "cloud_ticket_repository_not_in_workspace", repositories: ["acme/docs"] })).toContain("This workspace does not contain acme/docs, so");
+    // Also from a native part that does not know the code.
+    expect(scheduleFailureMessage({ code: "cloud_workspace_unavailable", refusedCode: "cloud_ticket_repository_not_connected" })).toContain("Connect every private repository");
     expect(runEndText("repository-not-connected")).toContain("not connected through the GitHub App");
   });
 

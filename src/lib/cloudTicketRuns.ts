@@ -56,7 +56,7 @@ export const TICKET_LABEL_RULE = "An open issue with this label starts a run, an
 export function ticketReachLines(isProtected: boolean | null | undefined): string[] {
   return [
     "It writes to this repository alone, and can read the workspace's others.",
-    "It can use every secret of the workspace. GitHub tokens are held back where TerminalX recognizes them.",
+    "It can use the workspace's secrets, except GitHub tokens and private keys that TerminalX recognizes.",
     ...(isProtected === undefined ? ["It can push to the default branch, whoever merges. Only branch protection on GitHub prevents that."] : []),
   ];
 }

@@ -214,15 +214,22 @@ export function repositoryRefusal(code: string, names?: string): string | null {
   return null;
 }
 
-/** What the workspace has and a ticket's VM does not get, by name; null where nothing is held back. */
+/**
+ * What the workspace has and a ticket's VM does not get; null where nothing is
+ * held back. By name; a server that keeps the names from a reader sends the
+ * entries without one, and then their number is said.
+ */
 export function withheldText(value: unknown): string | null {
   const items = (Array.isArray(value) ? value : []).filter(isObject);
   const part = (wanted: (kind: unknown) => boolean, one: string, many: string) => {
-    const names = items.flatMap((item) => (wanted(item.kind) ? text(item.name) ?? [] : []));
-    return names.length ? `${names.join(", ")} (${names.length === 1 ? one : many})` : null;
+    const found = items.filter((item) => wanted(item.kind));
+    const names = found.flatMap((item) => text(item.name) ?? []);
+    const what = found.length === 1 ? one : many;
+    if (!found.length) return null;
+    return names.length === found.length ? `${names.join(", ")} (${what})` : `${found.length} ${what}`;
   };
   const parts = [
-    part((kind) => kind === "secret", "secret that holds a GitHub token", "secrets that hold a GitHub token"),
+    part((kind) => kind === "secret", "secret that holds a GitHub token or private key", "secrets that hold a GitHub token or private key"),
     part((kind) => kind === "mcp-server", "MCP server signed in as a person", "MCP servers signed in as a person"),
     part((kind) => kind !== "secret" && kind !== "mcp-server", "other", "others"),
   ].filter(Boolean);

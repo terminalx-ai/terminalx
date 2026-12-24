@@ -291,9 +291,9 @@ export function scheduleErrorMessage(code: string): string {
  */
 export function scheduleFailureMessage(error: unknown): string {
   const { code, refusedCode, repositories } = (error && typeof error === "object" ? error : {}) as { code?: unknown; refusedCode?: unknown; repositories?: unknown };
-  if (typeof refusedCode === "string" && refusedCode) return ERRORS[refusedCode] ?? `The server refused this (${refusedCode}).`;
-  const name = code !== undefined ? String(code) : error instanceof Error ? error.message : String(error);
   const names = Array.isArray(repositories) && repositories.length ? joinNames(repositories.map(String)) : undefined;
+  if (typeof refusedCode === "string" && refusedCode) return repositoryRefusal(refusedCode, names) ?? ERRORS[refusedCode] ?? `The server refused this (${refusedCode}).`;
+  const name = code !== undefined ? String(code) : error instanceof Error ? error.message : String(error);
   return repositoryRefusal(name, names) ?? scheduleErrorMessage(name);
 }
 
