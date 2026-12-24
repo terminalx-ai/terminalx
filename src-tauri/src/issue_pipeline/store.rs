@@ -19,8 +19,17 @@ use super::{Pipeline, Stage, State};
 /// Finished pipelines kept for the record; ones still in flight are never dropped.
 const RETENTION: usize = 200;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
-/// When each pipeline waiting on GitHub began to wait, as of the last read or write.
-static WAITING: Mutex<Vec<DateTime<Utc>>> = Mutex::new(Vec::new());
+/// When each pipeline waiting on GitHub began to wait, as of the last read or
+/// write, and whether only the time its workspace was awake counts.
+static WAITING: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
+
+/// A wait that keeps a cloud workspace awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    pub since: DateTime<Utc>,
+    /// It is a ticket's ([`super::ticket::waited`]).
+    pub ticket: bool,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,14 +61,16 @@ fn note_waiting(pipelines: &[Pipeline]) {
     let since = pipelines
         .iter()
         .filter(|pipeline| !pipeline.stopped)
-        .filter_map(|pipeline| match pipeline.state {
+        // A ticket's workspace sleeps while GitHub runs its checks.
+        .filter(|pipeline| !super::ticket::waits_on_checks(pipeline))
+        .filter_map(|pipeline| Some(Wait { ticket: pipeline.ticket_run.is_some(), since: match pipeline.state {
             State::Waiting => waiting_since(pipeline),
             // A reviewer waiting on checks it started: they run in this workspace.
             State::Working if pipeline.stage == Stage::Review => pipeline.review_pending_since.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)),
             // So is a conflict resolver waiting on work it left running (#753).
             State::Working if pipeline.stage == Stage::Resolve => pipeline.resolution.as_ref().and_then(|resolution| resolution.waiting_since.as_deref()).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)),
             _ => None,
-        })
+        }? }))
         .collect();
     *WAITING.lock().unwrap_or_else(|error| error.into_inner()) = since;
 }
@@ -82,7 +93,7 @@ pub fn waiting_since(pipeline: &Pipeline) -> Option<DateTime<Utc>> {
 
 /// When each pipeline waiting on GitHub (checks, mergeability, a merge
 /// queue), or on its reviewer's or conflict resolver's own checks, began to wait.
-pub fn waits() -> Vec<DateTime<Utc>> {
+pub fn waits() -> Vec<Wait> {
     WAITING.lock().unwrap_or_else(|error| error.into_inner()).clone()
 }
 

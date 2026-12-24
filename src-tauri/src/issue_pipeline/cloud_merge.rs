@@ -190,6 +190,7 @@ mod tests {
             resolutions: 0,
             resolve_conflicts: false,
             cloud: true,
+            ticket_run: None,
             issue_body: None,
             stopped: false,
             stage: Stage::Merge,

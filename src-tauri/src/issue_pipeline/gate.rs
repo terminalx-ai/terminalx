@@ -440,6 +440,30 @@ pub fn decide(facts: &Facts<'_>) -> Gate {
     Gate::Merge { commit: pr.head_sha.clone() }
 }
 
+/// Decide for a cloud workspace whose automation has verified results merged
+/// (`ticket::TicketRun::verified`). [`Gate::Merge`] is then no merge yet but
+/// the right to ask the server for one, which reads GitHub again and decides
+/// for itself. Every rule of [`decide`] holds, whatever `facts` says of the
+/// cloud and the switch, and three more: a flagged security pass is a
+/// person's even with its findings below medium, a change no check ran on is
+/// never asked about, and checks this workspace may not read are not taken as
+/// passed because somebody else could read them.
+pub fn decide_verified(facts: &Facts<'_>) -> Gate {
+    let decision = decide(&Facts { cloud: false, auto_merge: true, ..*facts });
+    if decision == Gate::NeedsYou(StopReason::ChecksUnreadable { workspace: false }) {
+        return Gate::ReadyToMerge(StopReason::ChecksUnreadable { workspace: true });
+    }
+    let (Gate::Merge { .. }, Some(verdict)) = (&decision, facts.verdict) else { return decision };
+    if verdict.security_flagged() {
+        let hit = ProtectedHit { category: "security".into(), evidence: vec!["The security pass flagged this change.".into()] };
+        return Gate::ReadyToMerge(StopReason::ProtectedCategory { hits: vec![hit] });
+    }
+    if facts.pr.checks.is_empty() && !facts.checks_vouched {
+        return Gate::NeedsYou(StopReason::Failed { step: "Verifying the result".into(), message: "neither GitHub nor the automation's check command ran a check on this commit".into() });
+    }
+    decision
+}
+
 /// Two spellings of one commit. A reviewer may abbreviate; seven characters is
 /// the shortest Git itself prints.
 pub fn same_commit(a: &str, b: &str) -> bool {
@@ -580,6 +604,55 @@ pub(crate) mod tests {
         case.pr = clean_pr();
         case.pr.state = "MERGED".into();
         assert_eq!(case.decide(), Gate::Merged);
+    }
+
+    #[test]
+    fn a_verified_result_is_asked_about_only_when_every_rule_holds() {
+        let verified = |case: &Case| decide_verified(&Facts {
+            // As the engine passes them for a cloud workspace: neither may matter.
+            auto_merge: false, cloud: true,
+            require_person: case.require_person, verdict: case.verdict.as_ref(), pr: &case.pr, security_areas: &case.security_areas,
+            protected: &case.protected, ignored_checks: &case.ignored_checks, allow_no_ci: case.allow_no_ci, checks_vouched: case.checks_vouched,
+        });
+        assert_eq!(verified(&Case::clean()), Gate::Merge { commit: HEAD.into() });
+        type Change = fn(&mut Case);
+        let refusals: [(&str, Change); 19] = [
+            ("no review", |case| case.verdict = None),
+            ("a review of another commit", |case| case.pr.head_sha = NEXT.into()),
+            ("changes asked for", |case| case.verdict.as_mut().unwrap().decision = Decision::Changes),
+            ("an open finding", |case| case.verdict.as_mut().unwrap().findings = vec![finding(Severity::Medium)]),
+            ("a security pass owed", |case| case.security_areas = vec!["secrets".into()]),
+            ("a flagged security pass", |case| case.verdict.as_mut().unwrap().security_pass = SecurityPass::Flagged),
+            ("a low security finding", |case| case.verdict.as_mut().unwrap().findings = vec![Finding { security: true, ..finding(Severity::Low) }]),
+            ("the reviewer's checks failed", |case| case.verdict.as_mut().unwrap().checks = Some(ReviewChecks::Failed)),
+            ("a failed check", |case| case.pr.checks = vec![check("build", "failure")]),
+            ("a running check", |case| case.pr.checks = vec![check("build", "in_progress")]),
+            ("no check at all", |case| case.pr.checks.clear()),
+            ("checks nobody may read", |case| { case.pr.checks.clear(); case.pr.checks_unread = true; }),
+            ("a draft", |case| case.pr.is_draft = true),
+            ("a conflict", |case| case.pr.mergeable = "CONFLICTING".into()),
+            ("a required review", |case| case.pr.review_decision = Some("REVIEW_REQUIRED".into())),
+            ("a protected branch", |case| case.pr.merge_state = "BLOCKED".into()),
+            ("a protected path", |case| case.protected = vec![ProtectedHit { category: "migrations".into(), evidence: vec!["db/1.sql".into()] }]),
+            ("a project that wants a person", |case| case.require_person = true),
+            ("a closed pull request", |case| case.pr.state = "CLOSED".into()),
+        ];
+        for (what, change) in refusals {
+            let mut case = Case::clean();
+            change(&mut case);
+            assert!(!matches!(verified(&case), Gate::Merge { .. }), "{what}: {:?}", verified(&case));
+        }
+        // Without any check on GitHub, only the automation's own command that ran on this head will do.
+        let mut case = Case::clean();
+        case.pr.checks.clear();
+        case.pr.validation = Some(Vec::new());
+        case.allow_no_ci = true;
+        assert!(matches!(verified(&case), Gate::NeedsYou(StopReason::Failed { .. })), "a reviewer's word is not a check that ran");
+        case.checks_vouched = true;
+        assert_eq!(verified(&case), Gate::Merge { commit: HEAD.into() });
+        // Somebody merged it already.
+        case.pr.state = "MERGED".into();
+        assert_eq!(verified(&case), Gate::Merged);
     }
 
     #[test]

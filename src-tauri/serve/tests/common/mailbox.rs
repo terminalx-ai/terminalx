@@ -116,6 +116,8 @@ pub struct ScheduledRun {
     pub category: Option<String>,
     /// Every report the runtime made, answered `200` or not.
     pub reports: Vec<Value>,
+    /// Every status of its ticket the runtime sent after the handover.
+    pub statuses: Vec<Value>,
 }
 
 /// A launch intent as the server keeps it: one per workspace, claimed by a
@@ -178,7 +180,7 @@ impl FakeMailbox {
 
     /// Queue a scheduled run (§24.4): `run` is the claim's `run` object.
     pub fn add_scheduled_run(&self, run: Value) {
-        self.state.lock().unwrap().scheduled.push(ScheduledRun { run, state: "provisioning".into(), category: None, reports: Vec::new() });
+        self.state.lock().unwrap().scheduled.push(ScheduledRun { run, state: "provisioning".into(), category: None, reports: Vec::new(), statuses: Vec::new() });
     }
 
     pub fn scheduled_run(&self, run_id: &str) -> ScheduledRun {
@@ -362,6 +364,7 @@ fn route(method: &str, path: &str, body: &Value, state: &mut State) -> (u16, Val
         ("POST", "/launch-intent/complete") => complete_launch(body, state),
         ("POST", "/scheduled-run/claim") => claim_scheduled_run(body, state),
         ("POST", "/scheduled-run/report") => report_scheduled_run(body, state),
+        ("POST", "/ticket-run/status") => ticket_status(body, state),
         ("PUT", rest) if rest.starts_with("/transcript-checkpoints/") => put_checkpoint(&rest["/transcript-checkpoints/".len()..], body, state),
         ("DELETE", rest) if rest.starts_with("/transcript-checkpoints/") => {
             let tab = rest["/transcript-checkpoints/".len()..].to_string();
@@ -462,10 +465,12 @@ fn claim_scheduled_run(body: &Value, state: &mut State) -> (u16, Value) {
 }
 
 fn report_scheduled_run(body: &Value, state: &mut State) -> (u16, Value) {
-    const KEYS: [&str; 6] = ["v", "runId", "outcome", "sessionId", "tabId", "category"];
+    const KEYS: [&str; 7] = ["v", "runId", "outcome", "sessionId", "tabId", "category", "pipelineId"];
     let outcome = body["outcome"].as_str().unwrap_or_default().to_string();
     let known = body.as_object().is_some_and(|fields| fields.keys().all(|key| KEYS.contains(&key.as_str())));
-    if !known || body["v"] != 1 || !["started", "completed", "failed"].contains(&outcome.as_str()) || (!body["category"].is_null() && outcome != "failed") {
+    // A ticket handed over to its pipeline, which only such a report names.
+    let handed_over = outcome == "handed-over";
+    if !known || body["v"] != 1 || !["started", "completed", "failed", "handed-over"].contains(&outcome.as_str()) || (!body["category"].is_null() && outcome != "failed") || handed_over != body["pipelineId"].is_string() {
         return (401, json!({ "error": "cloud_workspace_bootstrap_invalid" }));
     }
     if state.scheduled_off {
@@ -478,11 +483,37 @@ fn report_scheduled_run(body: &Value, state: &mut State) -> (u16, Value) {
     if run.state != "working" {
         return (409, json!({ "error": "cloud_workspace_scheduled_run_settled", "state": run.state }));
     }
-    if outcome != "started" {
+    if outcome != "started" && !handed_over {
         run.state = outcome;
         run.category = body["category"].as_str().map(String::from);
     }
     (200, json!({ "v": 1, "state": run.state }))
+}
+
+/// As the server: a report with a field it does not know, or without one it
+/// needs, is refused like a bad credential.
+fn ticket_status(body: &Value, state: &mut State) -> (u16, Value) {
+    let only = |value: &Value, keys: &[&str]| value.as_object().is_some_and(|fields| fields.keys().all(|key| keys.contains(&key.as_str())));
+    let pipeline = &body["pipeline"];
+    let valid = only(body, &["v", "runId", "seq", "pipeline", "pr", "needs"])
+        && only(pipeline, &["id", "stage", "state", "note", "reasonKind", "round", "maxRounds", "reviewCommit"])
+        && body["v"] == 1
+        && body["seq"].as_u64().is_some_and(|seq| seq >= 1)
+        && ["nothing", "person", "checks", "over"].contains(&body["needs"].as_str().unwrap_or_default())
+        && ["id", "stage", "state"].iter().all(|key| pipeline[*key].is_string())
+        && pipeline["note"].as_str().is_none_or(|note| note.encode_utf16().count() <= 300);
+    if !valid {
+        return (401, json!({ "error": "cloud_workspace_bootstrap_invalid" }));
+    }
+    let Some(run) = state.scheduled.iter_mut().find(|run| run.run["runId"] == body["runId"]) else {
+        return (404, json!({ "error": "cloud_workspace_scheduled_run_not_found" }));
+    };
+    run.statuses.push(body.clone());
+    if run.state != "working" {
+        return (409, json!({ "error": "cloud_workspace_scheduled_run_settled", "state": run.state }));
+    }
+    let needs_you = body["needs"] == "person";
+    (200, if needs_you { json!({ "v": 1, "phase": "needs-you", "sleepAfterSeconds": 120 }) } else { json!({ "v": 1, "phase": "working" }) })
 }
 
 fn token() -> String {

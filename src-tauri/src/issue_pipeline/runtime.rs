@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use crate::sink::SessionObserver;
 
 use super::host::LocalHost;
-use super::{engine, store};
+use super::{awake, engine, store};
 
 /// The runtime's session observer. It is built before the session manager
 /// (which takes it) and given its host once the manager and the agent tabs
@@ -125,15 +125,52 @@ impl SessionObserver for RuntimeObserver {
     }
 }
 
+/// What the pipelines of a workspace that is put to sleep need of it.
+pub struct Sleeper {
+    /// The workspace is about to be stopped: nothing new is looked at.
+    pub stopping: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// It was suspended with its memory and carries on: whatever was held
+    /// back for the stop may go on.
+    pub woke: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// How often the runtime looks whether the workspace has slept.
+const BEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Pick up the workspace's pipelines where they were and watch the pull
 /// requests they wait on. `interrupted` are the agent tabs that were in a
 /// turn when the previous runtime process ended.
-pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>) {
+pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>, sleeper: Sleeper) {
+    // Before anything asks how long a pipeline has waited.
+    awake::begin();
+    super::locks::began();
     let spawned = std::thread::Builder::new().name("issue-pipeline-poll".into()).spawn(move || {
+        engine::ticket_woke(&*host);
         engine::resume(&*host, &interrupted);
-        loop {
-            std::thread::sleep(engine::POLL_EVERY);
+        // A ticket's workspace is woken because its checks finished: they are
+        // looked at now, not after the first pause.
+        if crate::issue_pipeline::store::list().is_ok_and(|pipelines| pipelines.iter().any(|pipeline| pipeline.ticket_run.is_some())) {
             engine::poll(&*host);
+        }
+        let mut wakes = awake::wakes();
+        let mut polled = std::time::Instant::now();
+        loop {
+            std::thread::sleep(BEAT_EVERY);
+            awake::beat();
+            let seen = awake::wakes();
+            let woke = seen != wakes;
+            wakes = seen;
+            if woke {
+                (sleeper.woke)();
+                engine::ticket_woke(&*host);
+            }
+            // The last checkpoint is being taken, or was: a step that began
+            // now would be cut off by the stop.
+            if (sleeper.stopping)() || !(woke || polled.elapsed() >= engine::POLL_EVERY) {
+                continue;
+            }
+            engine::poll(&*host);
+            polled = std::time::Instant::now();
         }
     });
     if let Err(error) = spawned {
@@ -183,6 +220,7 @@ mod tests {
             fix_checks: false,
             ci_fix: None,
             cloud: true,
+            ticket_run: None,
             issue_body: None,
             stopped: false,
             stage: Stage::Work,

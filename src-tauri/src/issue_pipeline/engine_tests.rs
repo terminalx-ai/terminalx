@@ -176,6 +176,7 @@ struct World {
     /// The diff against a particular base, where it is not `diff`.
     diff_against: BTreeMap<String, Diff>,
     ci: ci_fix::CiWorld,
+    server: ticket::ServerWorld,
 }
 
 struct FakeHost(Mutex<World>);
@@ -265,6 +266,7 @@ impl FakeHost {
             carry_error: None,
             diff_against: BTreeMap::new(),
             ci: Default::default(),
+            server: Default::default(),
         }))
     }
 
@@ -653,6 +655,7 @@ impl Host for FakeHost {
 
     fn edit_pull_request_body(&self, _cwd: &Path, _number: u64, body: &str) -> Result<()> {
         let mut world = self.world();
+        if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
         world.edited.push(body.to_string());
         if let Some(pr) = world.pr.as_mut() {
             pr.body = body.to_string();
@@ -662,6 +665,7 @@ impl Host for FakeHost {
 
     fn comment(&self, _cwd: &Path, _number: u64, body: &str) -> Result<String> {
         let mut world = self.world();
+        if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
         world.comments.push(body.to_string());
         Ok(format!("https://github.com/acme/widgets/pull/7#issuecomment-{}", world.comments.len()))
     }
@@ -687,6 +691,23 @@ impl Host for FakeHost {
         }
         pr.state = "MERGED".into();
         Ok(PinnedMerge::Merged)
+    }
+
+    fn clear_dead_locks(&self, _cwd: &Path, _branch: &str) -> Vec<String> {
+        std::mem::take(&mut self.world().server.locks)
+    }
+
+    fn broken_turn(&self, who: &SessionRef) -> Option<DateTime<Utc>> {
+        self.world().server.broken.get(&key(who)).copied()
+    }
+
+    fn signed_in(&self, _who: &SessionRef) -> Result<()> {
+        if self.world().server.signed_out { bail!("the agent (claude) is not signed in in this workspace"); }
+        Ok(())
+    }
+
+    fn ask_to_merge(&self, ask: &super::ticket::MergeAsk) -> Result<super::ticket::MergeAnswer> {
+        ticket::answer(self, ask)
     }
 
     fn issue_body(&self, _project_path: &str, _issue: &IssueRef) -> Option<String> {
@@ -5887,3 +5908,6 @@ mod one_run;
 
 #[path = "ci_fix_tests.rs"]
 mod ci_fix;
+
+#[path = "ticket_tests.rs"]
+mod ticket;

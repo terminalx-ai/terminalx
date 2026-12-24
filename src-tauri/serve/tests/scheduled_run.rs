@@ -2,7 +2,8 @@
 //! §24.4) against the real runtime: `terminalx-serve` claims a run from the
 //! fake API, starts the fake Claude Code in the schedule's mode with its
 //! prompt, reports the start and the end, never sends a prompt twice, and
-//! ends a turn that outlasts the schedule's limit.
+//! ends a turn that outlasts the schedule's limit. A run that carries a
+//! ticket is handed over to a pipeline, which goes on over a restart.
 
 #![cfg(unix)]
 
@@ -191,4 +192,96 @@ fn a_server_with_scheduled_runs_turned_off_is_left_alone() {
     let waiting = world.mailbox.scheduled_run("csr_off");
     assert_eq!((waiting.state.as_str(), waiting.reports.len()), ("provisioning", 0));
     assert_eq!(serve.control("sessions.list", json!({}))["sessions"].as_array().map(Vec::len).unwrap_or(0), 0);
+}
+
+/// Invented, as is everything about it.
+const TICKET_BODY: &str = "The clock reads 7:5 at five past seven.";
+
+fn ticket(id: &str) -> Value {
+    let mut run = run(id, "Fix this ticket, with a test.", 30);
+    run["mode"] = json!("acceptEdits");
+    run["issue"] = json!({ "provider": "github", "id": 991, "number": 12, "identifier": "#12", "title": "Pad the minutes", "url": "https://github.com/acme/widgets/issues/12", "body": TICKET_BODY });
+    run["autopilot"] = json!({ "merge": "verified", "mergeMethod": "squash", "maxReviewRounds": 2, "acceptLocalChecks": false, "protectedPaths": [] });
+    run["repository"] = json!({ "owner": "acme", "name": "widgets" });
+    run["workBranch"] = json!("terminalx/ticket-12");
+    run
+}
+
+impl World {
+    fn git(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(&self.world.project).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn statuses(&self, run_id: &str) -> Vec<Value> {
+        self.mailbox.scheduled_run(run_id).statuses
+    }
+}
+
+#[test]
+fn a_ticket_is_handed_over_to_a_pipeline_that_reports_and_survives_a_restart() {
+    if !python() {
+        return;
+    }
+    let world = World::new();
+    world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    world.mailbox.add_scheduled_run(ticket("csr_ticket"));
+    let mut serve = world.start();
+    let handed_over = wait_until("the ticket to be handed over", || {
+        world.mailbox.scheduled_run("csr_ticket").reports.into_iter().find(|report| report["outcome"] == "handed-over")
+    });
+    let pipeline = handed_over["pipelineId"].as_str().unwrap().to_string();
+    let tab = handed_over["tabId"].as_str().unwrap().to_string();
+    // Worked on in its repository, on the branch the server gave it, with the ticket quoted.
+    assert_eq!(world.git(&["branch", "--show-current"]), "terminalx/ticket-12");
+    let prompts = texts(&serve.events(&tab), "user_message");
+    assert!(prompts[0].contains("Fix this ticket, with a test.") && prompts[0].contains(&format!("> {TICKET_BODY}")) && prompts[0].contains("<untrusted-issue-body>"), "{}", prompts[0]);
+    assert_eq!(serve.control("sessions.list", json!({}))["sessions"][0]["issue"]["identifier"], "#12");
+    // The fake agent committed nothing, so there is nothing to open a pull request for.
+    wait_until("the ticket to need a person", || world.statuses("csr_ticket").iter().any(|status| status["needs"] == "person").then_some(()));
+    let told = world.statuses("csr_ticket");
+    let seqs: Vec<u64> = told.iter().map(|status| status["seq"].as_u64().unwrap()).collect();
+    assert!(seqs[0] == 1 && seqs.windows(2).all(|pair| pair[0] < pair[1]), "{seqs:?}");
+    assert!(told.iter().all(|status| status["pipeline"]["id"] == pipeline.as_str() && status["pipeline"]["maxRounds"] == 2));
+    assert_eq!(world.mailbox.scheduled_run("csr_ticket").state, "working");
+
+    // Stopped without warning and started again: the same pipeline is
+    // reported on, with numbers that go on, and nobody is given the ticket again.
+    let sent = texts(&serve.events(&tab), "user_message").len();
+    serve.kill();
+    std::mem::forget(serve);
+    let serve = world.start();
+    let last = *seqs.last().unwrap();
+    wait_until("the restarted runtime to report", || world.statuses("csr_ticket").iter().any(|status| status["seq"].as_u64() > Some(last)).then_some(()));
+    let first = world.statuses("csr_ticket").into_iter().find(|status| status["seq"].as_u64() > Some(last)).unwrap();
+    assert_eq!((first["needs"].as_str(), first["pipeline"]["id"].as_str()), (Some("person"), Some(pipeline.as_str())));
+    assert_eq!(texts(&serve.events(&tab), "user_message").len(), sent);
+
+    // Ended on the server: heard at the next start, and the pipeline stops for good.
+    drop(serve);
+    world.mailbox.cancel_scheduled_run("csr_ticket");
+    let _serve = world.start();
+    let stored = world.world.data.join("issue-pipelines.json");
+    wait_until("the pipeline to stop", || {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&stored).ok()?).ok()?;
+        (kept["pipelines"][0]["id"] == pipeline.as_str() && kept["pipelines"][0]["stopped"] == true).then_some(())
+    });
+    let reports = world.statuses("csr_ticket").len();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(world.statuses("csr_ticket").len(), reports, "nothing more is said of a run that is over");
+}
+
+#[test]
+fn a_ticket_for_a_repository_that_is_not_here_starts_nothing() {
+    let world = World::new();
+    world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    let mut run = ticket("csr_lost");
+    run.as_object_mut().unwrap().remove("workBranch");
+    world.mailbox.add_scheduled_run(run);
+    let serve = world.start();
+    let done = world.settled("csr_lost", Duration::from_secs(60));
+    assert_eq!((done.state.as_str(), done.category.as_deref()), ("failed", Some("project-unavailable")), "{:?}", done.reports);
+    assert_eq!(serve.control("sessions.list", json!({}))["sessions"].as_array().map(Vec::len).unwrap_or(0), 0);
+    assert_eq!(world.git(&["branch", "--show-current"]), "main");
 }

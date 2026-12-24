@@ -1591,7 +1591,8 @@ session, and reviews the new commit, up to the project's limit (three by default
 `--no-auto-merge` set Merge when green; `--resolve-conflicts` and `--no-resolve-conflicts`
 set Resolve conflicts automatically independently. Without flags, both start on for an
 issue unless the project turned them off; Merge when green stays off where a person does
-the merge. A cloud workspace never merges.
+the merge. A cloud workspace never merges with its own access. One that carries a ticket for
+a cloud automation set to merge verified results asks the TerminalX server, which decides.
 
 Turning Merge when green on is a person's choice. `--auto-merge` is accepted where the
 project's own default already has it on, and is refused with `forbidden` anywhere else, before
