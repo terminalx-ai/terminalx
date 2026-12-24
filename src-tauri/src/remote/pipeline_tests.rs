@@ -331,7 +331,7 @@ async fn the_list_of_pipelines_fits_one_frame_newest_first() {
         let mut pipeline: crate::issue_pipeline::Pipeline = serde_json::from_value(json!({
             "id": format!("p{n:03}"), "projectPath": root, "issue": issue(), "branch": "raccoon/433",
             "author": { "sessionId": "s", "tabId": "t" }, "stage": "merge", "state": "merged", "maxRounds": 3,
-            "issueBody": "x".repeat(16 * 1024), "created": format!("2026-10-18T00:{:02}:{:02}Z", n / 60, n % 60), "modified": "2026-10-18T00:00:00Z",
+            "issueBody": "x".repeat(16 * 1024), "task": "Only for the reviewer.", "created": format!("2026-10-18T00:{:02}:{:02}Z", n / 60, n % 60), "modified": "2026-10-18T00:00:00Z",
         }))
         .unwrap();
         for event in 0..200 {
@@ -347,6 +347,7 @@ async fn the_list_of_pipelines_fits_one_frame_newest_first() {
     // The newest are the ones sent.
     assert_eq!(pipelines[0]["id"], "p059");
     assert!(pipelines.iter().all(|pipeline| pipeline.get("issueBody").is_none()));
+    assert!(pipelines.iter().all(|pipeline| pipeline.get("task").is_none()), "the automation's instruction is not sent either");
 }
 
 #[cfg(unix)]

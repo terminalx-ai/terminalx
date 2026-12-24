@@ -2117,6 +2117,11 @@ impl Step<'_> {
             },
         };
 
+        // As with the issue's text: whoever has read it once still knows it.
+        let prompt = match self.p.task.as_deref().filter(|_| first || cut_off) {
+            Some(task) => format!("{prompt}\n\n{}", prompts::automation_task(task)),
+            None => prompt,
+        };
         let prompt = match &ci_fix {
             Some((_, checks)) => format!("{prompt}\n\n{}", super::ci_fix_prompt::reviewer_note(checks)),
             None => prompt,
@@ -3180,6 +3185,27 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
     Ok(pipeline)
 }
 
+/// A text kept for the reviewer, cut to what a prompt can carry.
+fn kept_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut end = text.len().min(ISSUE_BODY_LIMIT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = if end < text.len() { format!("{}\n\n[…]", &text[..end]) } else { text.to_string() };
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// Keep what the automation behind a pipeline asks for, before its author
+/// hears of it. `prompt` is the automation's as saved, never the one the
+/// author is sent: that has the issue's text filled in.
+pub fn keep_task(host: &dyn Host, id: &str, prompt: &str) -> Result<Pipeline> {
+    run(host, id, false, OnError::Report, |step| {
+        step.p.task = kept_text(prompt);
+        Ok(())
+    })
+}
+
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
@@ -3209,13 +3235,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // and not merging either starts one outside it.
     let starts_in_trial = !cloud && (switches.trial == Some(true) || (settings.in_trial() && (switches.trial.is_none() || switches.auto_merge == Some(true))));
     let auto_merge = !cloud && !starts_in_trial && switches.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(from_issue));
-    let issue_body = issue_body.map(str::trim).filter(|body| !body.is_empty()).map(|body| {
-        let mut end = body.len().min(ISSUE_BODY_LIMIT);
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end < body.len() { format!("{}\n\n[…]", &body[..end]) } else { body.to_string() }
-    });
+    let issue_body = issue_body.and_then(kept_text);
     let mut pipeline = Pipeline {
         id: uuid::Uuid::now_v7().to_string(),
         project_path: session.project_path.clone(),
@@ -3238,6 +3258,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         ticket_run: None,
         continued: 0,
         issue_body,
+        task: None,
         stopped: false,
         stage: Stage::Work,
         state: State::Working,

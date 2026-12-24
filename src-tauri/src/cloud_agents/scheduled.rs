@@ -1080,6 +1080,10 @@ impl Agent for ManagerAgent {
         let tab = entry.tabs.first().cloned().ok_or_else(|| not_started(anyhow!("the new session has no tab")))?;
         crate::store::environment::prepare_unattended(&entry.cwd, None).map_err(not_started)?;
         let pipeline = crate::issue_pipeline::engine::start_ticket(host, &entry.id, &tab.id, job.ticket_run(&run.run_id), job.autopilot.max_review_rounds, &job.ticket.text(place)).map_err(not_started)?;
+        // The automation's own words: `prompt` has the ticket's in it.
+        if let Err(error) = crate::issue_pipeline::engine::keep_task(host, &pipeline.id, &run.prompt) {
+            log::warn!("keep the automation's instruction for the reviewer: {error:#}");
+        }
         *self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((tab.id.clone(), None));
         if let Err(error) = self.manager.send(&entry.id, &tab.id, prompt, Vec::new()) {
             return Err(StartError::SendFailed { session_id: entry.id, tab_id: tab.id, error });

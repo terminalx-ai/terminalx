@@ -98,6 +98,8 @@ pub(super) fn sanitize_pipeline(pipeline: &crate::issue_pipeline::Pipeline) -> R
     let mut val = serde_json::to_value(pipeline)?;
     if let Some(obj) = val.as_object_mut() {
         obj.remove("projectPath");
+        // The automation owner's instruction, kept for the reviewer alone.
+        obj.remove("task");
         obj.insert(
             "projectId".into(),
             json!(projects::public_id(&pipeline.project_path)),
@@ -174,6 +176,7 @@ pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: 
 
 fn sanitize_pipeline_value(mut val: Value) -> Value {
     if let Some(obj) = val.as_object_mut() {
+        obj.remove("task");
         if let Some(path) = obj.remove("projectPath").and_then(|v| v.as_str().map(str::to_owned)) {
             obj.insert("projectId".into(), json!(projects::public_id(&path)));
         }

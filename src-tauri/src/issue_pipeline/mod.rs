@@ -237,6 +237,12 @@ pub struct Pipeline {
     /// has no Linear key, and its GitHub token no access to issues).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_body: Option<String>,
+    /// What the automation that started this asks for, for the reviewer: as
+    /// its owner wrote it, its `{{placeholders}}` not filled in, so that no
+    /// word of the issue's is taken for the owner's. Kept from the start,
+    /// since the automation may be edited meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default)]
     pub stopped: bool,
     pub stage: Stage,
