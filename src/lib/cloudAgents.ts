@@ -1139,6 +1139,17 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         caught(client.connection.state === "connected");
         replayed();
       },
+      onOversized: () => {
+        if (!current()) return;
+        caught(false);
+        const tab = s.tabs.get(tabId);
+        if (tab) {
+          tab.live = false;
+          tab.historyError = "This conversation is too large for this workspace runtime to load live. Showing the saved copy.";
+          publish(s);
+        }
+        void refreshFromCheckpoint(scope, tabId).catch(() => undefined);
+      },
     });
   };
   // A reset rewrote the history (#1326): the feed of the old one ends, and

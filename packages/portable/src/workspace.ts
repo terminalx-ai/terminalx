@@ -1408,6 +1408,12 @@ export interface SessionSubscribeOptions {
    * reconnect, a new runtime generation).
    */
   onReplayed?(): void;
+  /**
+   * Called when an older runtime repeatedly drops the connection while
+   * answering `session.subscribe` (oversized history frame) and auto-resume
+   * has been stopped to break the reconnect loop.
+   */
+  onOversized?(error: WorkspaceRpcError): void;
 }
 
 /** A terminal as `pty.create`, `pty.list` and `pty.attach` describe it. */
@@ -1579,6 +1585,18 @@ class PtyInput {
 }
 
 const RESEND_WAIT_MS = 15_000;
+/** Page budget for `session.subscribe` replay (stays well under the 4 MB base64 wire frame limit). */
+const SESSION_REPLAY_MAX_BYTES = 1_500_000;
+/** Older runtimes that ignore `maxBytes` drop the socket on oversized replays; stop looping after 2 drops. */
+const SESSION_OVERSIZED_DROP_LIMIT = 2;
+
+function parseCursorSeq(cursor: string | undefined): number | null {
+  if (!cursor) return null;
+  const idx = cursor.lastIndexOf(":");
+  if (idx < 0) return null;
+  const n = Number(cursor.slice(idx + 1));
+  return Number.isFinite(n) ? n : null;
+}
 
 export class WorkspaceRpcClient {
   private readonly rpc: PortableRpcClient;
@@ -1594,6 +1612,8 @@ export class WorkspaceRpcClient {
   private resuming = 0;
   /** The runtime process each known terminal belongs to. */
   private readonly ptyEpochs = new Map<string, string>();
+  /** Consecutive mid-flight disconnects per subscription key (persists across unsubscribe/resubscribe on reconnect). */
+  private readonly midFlightDrops = new Map<string, number>();
   private state: WorkspaceConnectionState = { state: "idle" };
   private linkEpoch = 0;
   private nextLocal = 0;
@@ -1993,14 +2013,23 @@ export class WorkspaceRpcClient {
   /** An agent tab's events, replayed after the last cursor seen. */
   subscribeSession(sessionId: string, tabId: string, onEvent: (event: unknown) => void, options: SessionSubscribeOptions = {}): Promise<() => void> {
     let cursor: string | undefined = options.sinceCursor;
-    const moved = (next: string | undefined) => {
+    const moved = (next: string | undefined, monotonic = false) => {
+      if (monotonic && next !== undefined && cursor !== undefined) {
+        const curSeq = parseCursorSeq(cursor);
+        const nextSeq = parseCursorSeq(next);
+        if (curSeq !== null && nextSeq !== null && nextSeq < curSeq) return;
+      }
       cursor = next;
       options.onCursor?.(next);
     };
     return this.subscribe({
       method: "session.subscribe",
-      params: { sessionId, tabId },
+      params: { sessionId, tabId, maxBytes: SESSION_REPLAY_MAX_BYTES },
       resumeParams: () => (cursor ? { sinceCursor: cursor } : {}),
+      onPage: (result) => {
+        for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
+        if (typeof result.cursor === "string") moved(result.cursor);
+      },
       onReplay: (result) => {
         for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
         if (typeof result.cursor === "string") moved(result.cursor);
@@ -2013,12 +2042,20 @@ export class WorkspaceRpcClient {
           return;
         }
         if (notification.event !== "session.event") return;
-        moved(String(notification.params.cursor));
+        moved(String(notification.params.cursor), true);
         onEvent(notification.params.event);
       },
       // Another runtime generation: the snapshot that follows starts over.
       onCursorExpired: () => moved(undefined),
+      dropKey: `session.subscribe:${sessionId}:${tabId}`,
+      maxMidFlightDrops: SESSION_OVERSIZED_DROP_LIMIT,
+      onOversized: options.onOversized,
     });
+  }
+
+  /** Clear the oversized-history circuit breaker for a tab (e.g. on explicit user Retry). */
+  resetSessionOversized(sessionId: string, tabId: string): void {
+    this.midFlightDrops.delete(`session.subscribe:${sessionId}:${tabId}`);
   }
 
   /** Every agent tab on the runtime, with its turn and process state. */
@@ -2983,6 +3020,7 @@ export class WorkspaceRpcClient {
     this.rpc.close("Workspace connection closed");
     for (const subscription of this.subscriptions.values()) this.clearRetryTimer(subscription);
     this.subscriptions.clear();
+    this.midFlightDrops.clear();
     this.notificationListeners.clear();
     for (const input of this.inputs.values()) for (const entry of input.pending.splice(0)) entry.reject(new Error("Workspace connection closed"));
     this.inputs.clear();
@@ -3044,13 +3082,25 @@ export class WorkspaceRpcClient {
     resumeParams: () => Record<string, unknown>;
     /** The runtime ended the stream; call this to resume it. */
     listener: (notification: WorkspaceNotification, resubscribe: () => void) => void;
+    onPage?: (result: Record<string, unknown>) => void;
     onReplay: (result: Record<string, unknown>) => void;
     onCursorExpired?: () => void;
     /** False: the subscription is over and is dropped instead of resumed. */
     beforeResume?: () => boolean;
     /** True: the refusal was handled and ends the subscription quietly. */
     onRefused?: (error: WorkspaceRpcError) => boolean;
+    /** Break reconnect loops after this many consecutive mid-flight drops (older-VM oversized replay fallback). */
+    dropKey?: string;
+    maxMidFlightDrops?: number;
+    onOversized?: (error: WorkspaceRpcError) => void;
   }): Promise<() => void> {
+    const dropKey = spec.dropKey ?? spec.method;
+    if (spec.maxMidFlightDrops && (this.midFlightDrops.get(dropKey) ?? 0) >= spec.maxMidFlightDrops) {
+      spec.onOversized?.(
+        new WorkspaceRpcError("frame_too_large", "Conversation history exceeds the runtime frame limit", spec.method),
+      );
+      return () => {};
+    }
     const localId = `local-${++this.nextLocal}`;
     const subscription: Subscription = {
       method: spec.method,
@@ -3069,46 +3119,65 @@ export class WorkspaceRpcClient {
           this.subscriptions.delete(localId);
           return;
         }
-        let result: RpcCallResult<Record<string, unknown>>;
-        this.resuming++;
-        try {
-          result = await this.rpc.request(spec.method, { ...spec.params, ...spec.resumeParams() });
-        } finally {
-          this.resuming--;
-        }
-        if (!result.ok && result.refusal.code === "cursor_expired") {
-          // Another runtime generation: resync from a full snapshot.
-          spec.onCursorExpired?.();
+        const requestOnce = async (params: Record<string, unknown>): Promise<RpcCallResult<Record<string, unknown>>> => {
           this.resuming++;
           try {
-            result = await this.rpc.request(spec.method, spec.params);
+            return await this.untilDropped(this.rpc.request(spec.method, params));
+          } catch (error) {
+            if (spec.maxMidFlightDrops && this.state.state !== "connected") {
+              const drops = (this.midFlightDrops.get(dropKey) ?? 0) + 1;
+              this.midFlightDrops.set(dropKey, drops);
+              if (drops >= spec.maxMidFlightDrops) {
+                this.clearRetryTimer(subscription);
+                this.subscriptions.delete(localId);
+                spec.onOversized?.(
+                  new WorkspaceRpcError("frame_too_large", "Conversation history exceeds the runtime frame limit", spec.method),
+                );
+              }
+            }
+            throw error;
           } finally {
             this.resuming--;
           }
-        }
-        if (!result.ok && spec.onRefused?.(refusalError(spec.method, result.refusal))) {
-          this.clearRetryTimer(subscription);
-          this.subscriptions.delete(localId);
-          return;
-        }
-        const value = unwrap(spec.method, result);
-        const serverId = String(value.subscriptionId);
-        // The subscription was ended or superseded by a newer link while in flight.
-        if (this.closed || this.subscriptions.get(localId) !== subscription || link !== this.linkEpoch) {
-          if (!this.closed && link === this.linkEpoch && this.state.state === "connected") {
-            void this.rpc.request(unsubscribeMethod(spec.method), { subscriptionId: serverId }).catch(() => undefined);
+        };
+        while (this.subscriptions.get(localId) === subscription && this.state.state === "connected" && link === this.linkEpoch) {
+          let result = await requestOnce({ ...spec.params, ...spec.resumeParams() });
+          if (!result.ok && result.refusal.code === "cursor_expired") {
+            // Another runtime generation: resync from a full snapshot.
+            spec.onCursorExpired?.();
+            result = await requestOnce(spec.params);
           }
+          this.midFlightDrops.delete(dropKey);
+          if (!result.ok && spec.onRefused?.(refusalError(spec.method, result.refusal))) {
+            this.clearRetryTimer(subscription);
+            this.subscriptions.delete(localId);
+            return;
+          }
+          const value = unwrap(spec.method, result);
+          if (value.hasMore === true && typeof value.cursor === "string") {
+            if (this.closed || this.subscriptions.get(localId) !== subscription || link !== this.linkEpoch) return;
+            spec.onPage?.(value);
+            continue;
+          }
+          const serverId = String(value.subscriptionId);
+          // The subscription was ended or superseded by a newer link while in flight.
+          if (this.closed || this.subscriptions.get(localId) !== subscription || link !== this.linkEpoch) {
+            if (!this.closed && link === this.linkEpoch && this.state.state === "connected") {
+              void this.rpc.request(unsubscribeMethod(spec.method), { subscriptionId: serverId }).catch(() => undefined);
+            }
+            return;
+          }
+          this.clearRetryTimer(subscription);
+          subscription.serverId = serverId;
+          spec.onReplay(value);
+          const early = this.unrouted.filter((notification) => notification.params.subscriptionId === subscription.serverId);
+          if (early.length) {
+            this.unrouted = this.unrouted.filter((notification) => notification.params.subscriptionId !== subscription.serverId);
+            for (const notification of early) subscription.listener(notification);
+          }
+          if (this.resuming === 0) this.unrouted = [];
           return;
         }
-        this.clearRetryTimer(subscription);
-        subscription.serverId = serverId;
-        spec.onReplay(value);
-        const early = this.unrouted.filter((notification) => notification.params.subscriptionId === subscription.serverId);
-        if (early.length) {
-          this.unrouted = this.unrouted.filter((notification) => notification.params.subscriptionId !== subscription.serverId);
-          for (const notification of early) subscription.listener(notification);
-        }
-        if (this.resuming === 0) this.unrouted = [];
       },
     };
     this.assertGranted(spec.method);

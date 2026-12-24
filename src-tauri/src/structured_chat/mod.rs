@@ -4044,7 +4044,7 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 usage: None,
                 duration_ms: None,
                 head: None,
-                auth_failed: false,
+                auth_failed: crate::recovery::sign_in_refused(message),
                 detail: Some(message.clone()),
             },
         ],
@@ -5425,5 +5425,28 @@ done
         );
 
         engine.stop_session("sess-pw", "tab-pw").unwrap();
+    }
+
+    #[test]
+    fn turn_failed_with_sign_in_refused_sets_auth_failed_true() {
+        let payloads = structured_event_to_payloads(&StructuredEvent::TurnFailed {
+            turn_id: None,
+            message: "Authentication required. Please sign in again.".into(),
+            recoverable: false,
+        });
+        assert!(payloads.iter().any(|p| matches!(
+            p,
+            crate::events::Payload::TurnCompleted { auth_failed: true, .. }
+        )));
+
+        let non_auth = structured_event_to_payloads(&StructuredEvent::TurnFailed {
+            turn_id: None,
+            message: "Network timeout".into(),
+            recoverable: false,
+        });
+        assert!(non_auth.iter().any(|p| matches!(
+            p,
+            crate::events::Payload::TurnCompleted { auth_failed: false, .. }
+        )));
     }
 }

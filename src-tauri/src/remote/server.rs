@@ -94,6 +94,11 @@ pub const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 /// `session.subscribe` replay read is in flight.
 const MAX_BUFFERED_SESSION_EVENTS: usize = 1024;
 const MAX_BUFFERED_SESSION_BYTES: usize = MAX_QUEUED_OUTPUT;
+/// Maximum JSON replay bytes per `session.subscribe` page when the client requests pagination.
+/// Base64 expansion (~4/3) keeps the wire frame well below the 4 MB WebSocket cap.
+const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 1_500_000;
+/// Bounded window of delivered live seq numbers per subscription for out-of-order dedupe.
+const MAX_SENT_LIVE_SEQS: usize = 2048;
 
 struct CountingWriter(usize);
 
@@ -562,7 +567,29 @@ struct SessionSubscription {
     buffered: Option<Vec<AgentEvent>>,
     buffered_bytes: usize,
     buffer_overflowed: bool,
+    /// Highest event seq included in the initial replay snapshot.
+    replay_max_seq: u64,
+    /// Highest event seq delivered so far (never regresses, used for cursor reporting).
     last_seq: u64,
+    /// Bounded set of live seqs already delivered (> `replay_max_seq`) so late
+    /// out-of-order numbered events (such as `TurnCheckpoint`) are delivered
+    /// without duplicates.
+    sent_live_seqs: std::collections::BTreeSet<u64>,
+}
+
+impl SessionSubscription {
+    fn record_live_seq(&mut self, seq: u64) -> bool {
+        if seq <= self.replay_max_seq || !self.sent_live_seqs.insert(seq) {
+            return false;
+        }
+        if self.sent_live_seqs.len() > MAX_SENT_LIVE_SEQS {
+            if let Some(oldest) = self.sent_live_seqs.pop_first() {
+                self.replay_max_seq = self.replay_max_seq.max(oldest);
+            }
+        }
+        self.last_seq = self.last_seq.max(seq);
+        true
+    }
 }
 
 enum Subscription {
@@ -6759,6 +6786,10 @@ impl WorkspaceRpc {
             Some(cursor) => Some(self.parse_cursor(cursor)?),
             None => None,
         };
+        let max_bytes = params
+            .get("maxBytes")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, MAX_SESSION_REPLAY_PAGE_BYTES));
         let subscription_id = Self::subscription_id();
         // Register first and buffer, so an event emitted during the replay
         // read is neither lost nor sent twice.
@@ -6771,7 +6802,9 @@ impl WorkspaceRpc {
                 buffered: Some(Vec::new()),
                 buffered_bytes: 0,
                 buffer_overflowed: false,
+                replay_max_seq: 0,
                 last_seq: 0,
+                sent_live_seqs: std::collections::BTreeSet::new(),
             },
         );
         self.subscriptions.lock().unwrap().insert(subscription_id.clone(), Subscription::Session { peer: peer.id });
@@ -6783,31 +6816,55 @@ impl WorkspaceRpc {
                 return Err(error);
             }
         };
-        let replay: Vec<Value> = events
-            .into_iter()
-            .filter(|event| since.is_none_or(|since| event.seq > since))
-            .map(|event| json!({ "cursor": self.cursor(event.seq), "event": event }))
-            .collect();
+        let mut replay: Vec<Value> = Vec::new();
+        let mut has_more = false;
+        let mut used_bytes: usize = 256;
+        for event in events.into_iter().filter(|event| since.is_none_or(|since| event.seq > since)) {
+            let entry = json!({ "cursor": self.cursor(event.seq), "event": event });
+            if let Some(budget) = max_bytes {
+                let entry_bytes = serialized_bytes(&entry) + 1;
+                if !replay.is_empty() && used_bytes.saturating_add(entry_bytes) > budget {
+                    has_more = true;
+                    break;
+                }
+                used_bytes = used_bytes.saturating_add(entry_bytes);
+            }
+            replay.push(entry);
+        }
         let last_seq = replay
             .last()
             .and_then(|last| last["event"]["seq"].as_u64())
             .unwrap_or(since.unwrap_or(0));
+        if has_more {
+            self.session_subs.lock().unwrap().remove(&subscription_id);
+            self.subscriptions.lock().unwrap().remove(&subscription_id);
+            return Ok(json!({
+                "subscriptionId": Value::Null,
+                "sessionId": session.id,
+                "tabId": tab_id,
+                "events": replay,
+                "cursor": self.cursor(last_seq),
+                "hasMore": true,
+            }));
+        }
         let mut lagged = false;
         {
             let mut subs = self.session_subs.lock().unwrap();
             if let Some(sub) = subs.get_mut(&subscription_id) {
+                sub.replay_max_seq = last_seq;
                 sub.last_seq = last_seq;
                 if sub.buffer_overflowed {
                     subs.remove(&subscription_id);
                     lagged = true;
                 } else {
                     sub.buffered_bytes = 0;
-                    for event in sub.buffered.take().unwrap_or_default() {
-                        if event.seq > sub.last_seq {
-                            sub.last_seq = event.seq;
+                    let mut buffered = sub.buffered.take().unwrap_or_default();
+                    buffered.sort_by_key(|event| event.seq);
+                    for event in buffered {
+                        if sub.record_live_seq(event.seq) {
                             if !sub.peer.try_notify(
                                 "session.event",
-                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(event.seq), "event": event }),
+                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
                             ) {
                                 subs.remove(&subscription_id);
                                 lagged = true;
@@ -6830,6 +6887,7 @@ impl WorkspaceRpc {
             "tabId": tab_id,
             "events": replay,
             "cursor": self.cursor(last_seq),
+            "hasMore": false,
         }))
     }
 
@@ -7417,16 +7475,16 @@ impl WorkspaceRpc {
                             buffer.push(event.clone());
                         }
                     }
-                    None if event.seq > sub.last_seq => {
-                        sub.last_seq = event.seq;
-                        if !sub.peer.try_notify(
-                            "session.event",
-                            json!({ "subscriptionId": subscription_id, "cursor": self.cursor(event.seq), "event": event }),
-                        ) {
-                            lagged_peers.push(sub.peer.clone());
+                    None => {
+                        if sub.record_live_seq(event.seq) {
+                            if !sub.peer.try_notify(
+                                "session.event",
+                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
+                            ) {
+                                lagged_peers.push(sub.peer.clone());
+                            }
                         }
                     }
-                    None => {}
                 }
             }
         }
@@ -7686,7 +7744,9 @@ mod environment_tests {
                 buffered: None,
                 buffered_bytes: 0,
                 buffer_overflowed: false,
+                replay_max_seq: 0,
                 last_seq: 0,
+                sent_live_seqs: std::collections::BTreeSet::new(),
             },
         );
         rpc.subscriptions.lock().unwrap().insert(sub_id.clone(), Subscription::Session { peer: peer.id });
@@ -7734,7 +7794,9 @@ mod environment_tests {
                 buffered: Some(Vec::new()),
                 buffered_bytes: 0,
                 buffer_overflowed: false,
+                replay_max_seq: 0,
                 last_seq: 0,
+                sent_live_seqs: std::collections::BTreeSet::new(),
             },
         );
 
@@ -7757,5 +7819,64 @@ mod environment_tests {
         assert!(sub.buffer_overflowed, "buffered overflow must be flagged");
         assert!(sub.buffered.as_ref().unwrap().is_empty(), "overflowed buffer must be cleared to bound memory");
         assert_eq!(sub.buffered_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn on_agent_event_delivers_late_out_of_order_turn_checkpoint_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let rpc = WorkspaceRpc::new(
+            dir.path(),
+            1,
+            Arc::new(crate::sink::BroadcastSink::new(64)),
+            Arc::new(Terminals::new()),
+            None,
+        )
+        .unwrap();
+        let (peer, mut events) = Peer::new("late-ev-peer".into(), Authority::Manage);
+        let sub_id = "sub-late".to_string();
+        rpc.session_subs.lock().unwrap().insert(
+            sub_id.clone(),
+            SessionSubscription {
+                peer: peer.clone(),
+                session_id: "sess-late".into(),
+                tab_id: "tab-late".into(),
+                buffered: None,
+                buffered_bytes: 0,
+                buffer_overflowed: false,
+                replay_max_seq: 10,
+                last_seq: 10,
+                sent_live_seqs: std::collections::BTreeSet::new(),
+            },
+        );
+        rpc.subscriptions.lock().unwrap().insert(sub_id.clone(), Subscription::Session { peer: peer.id });
+
+        let make = |seq: u64, payload: crate::events::Payload| AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: "sess-late".into(),
+            tab_id: "tab-late".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload,
+        };
+
+        // Duplicate from replay (seq <= 10) must be skipped.
+        rpc.on_agent_event(make(10, crate::events::Payload::AssistantText { block: None, text: "old".into() }));
+        // Higher seq 12 arrives before late seq 11 TurnCheckpoint.
+        rpc.on_agent_event(make(12, crate::events::Payload::AssistantText { block: None, text: "next".into() }));
+        rpc.on_agent_event(make(11, crate::events::Payload::TurnCheckpoint { seq: 11, base: "aaa".into(), head: "bbb".into() }));
+        // Exact duplicate of live seq 11 must be skipped.
+        rpc.on_agent_event(make(11, crate::events::Payload::TurnCheckpoint { seq: 11, base: "aaa".into(), head: "bbb".into() }));
+
+        let first = events.recv().await.unwrap();
+        let second = events.recv().await.unwrap();
+        assert_eq!(first["params"]["event"]["seq"], 12);
+        assert_eq!(first["params"]["cursor"], rpc.cursor(12));
+        assert_eq!(second["params"]["event"]["seq"], 11);
+        assert_eq!(second["params"]["cursor"], rpc.cursor(12), "cursor must not regress on late event");
+        assert!(events.receiver.try_recv().is_err(), "duplicates must not be emitted");
     }
 }

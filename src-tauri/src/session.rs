@@ -4320,14 +4320,15 @@ impl SessionManager {
     /// prompt sent to it would be refused the same way. The next prompt starts
     /// a new one with whatever sign-in there is then, resuming the saved
     /// conversation.
-    /// Claude only: its sign-in rides in the process's environment. A pooled
-    /// Codex server is released, not ended, so ending it would change nothing.
+    /// Applies to every per-tab structured/ACP provider (Claude, Antigravity,
+    /// etc.) that caches login state in its child process; excludes pooled
+    /// Codex servers which are released rather than ended.
     /// `queued_next`: a queued prompt goes out right after, and starts the new
     /// agent itself, so the tab keeps its engine for that prompt to be claimed.
     /// True when the caller is to end the process, after letting go of the tab.
     fn set_aside_signed_out_structured(&self, rt: &mut TabRuntime, queued_next: bool) -> bool {
         use crate::structured_chat::provider::ProviderKind;
-        if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider == ProviderKind::Claude) {
+        if rt.turn_open || !matches!(&rt.engine, Engine::StructuredStdio(state) if state.provider != ProviderKind::Codex) {
             return false;
         }
         if !queued_next {
@@ -17474,6 +17475,73 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+
+    #[test]
+    fn set_aside_signed_out_structured_retires_antigravity_and_non_codex_providers() {
+        use crate::structured_chat::provider::ProviderKind;
+        use crate::structured_chat::TabStructuredState;
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let entry_id = "sess-auth-retire";
+        let tab_id = "tab-auth-retire";
+        index::save(&[serde_json::from_value(json!({
+            "id": entry_id,
+            "projectPath": tmp.path(),
+            "cwd": tmp.path(),
+            "title": "auth-retire",
+            "created": index::now(),
+            "modified": index::now(),
+            "tabs": [{"id": tab_id, "harness": "claude", "model": "", "permissionMode": "manual", "created": index::now()}]
+        }))
+        .unwrap()])
+        .unwrap();
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let rt_arc = manager.runtime(entry_id, tab_id).unwrap();
+        let mut rt = rt_arc.lock().unwrap();
+
+        let structured = |provider: ProviderKind| {
+            Engine::StructuredStdio(TabStructuredState {
+                session_key: format!("{entry_id}:{tab_id}"),
+                provider,
+                provider_session_id: None,
+            })
+        };
+
+        // Antigravity, Claude, and other ACP providers must be retired when turn is closed.
+        for provider in [ProviderKind::Antigravity, ProviderKind::Claude, ProviderKind::Gemini] {
+            rt.turn_open = false;
+            rt.engine = structured(provider.clone());
+            assert!(
+                manager.set_aside_signed_out_structured(&mut rt, false),
+                "{provider:?} must be retired on sign-in refusal"
+            );
+            assert!(matches!(rt.engine, Engine::None), "{provider:?} engine must be cleared when !queued_next");
+
+            // With queued_next = true, still returns true to stop old process while keeping engine for queued claim.
+            rt.engine = structured(provider.clone());
+            assert!(manager.set_aside_signed_out_structured(&mut rt, true));
+            assert!(matches!(rt.engine, Engine::StructuredStdio(_)));
+
+            // Must not retire while a turn is still open.
+            rt.turn_open = true;
+            assert!(!manager.set_aside_signed_out_structured(&mut rt, false));
+        }
+
+        // Pooled Codex servers are excluded.
+        rt.turn_open = false;
+        rt.engine = structured(ProviderKind::Codex);
+        assert!(!manager.set_aside_signed_out_structured(&mut rt, false));
+        assert!(matches!(rt.engine, Engine::StructuredStdio(_)));
+    }
 
     #[test]
     fn structured_acp_mcp_servers_populated_for_acp_providers_when_enabled() {
