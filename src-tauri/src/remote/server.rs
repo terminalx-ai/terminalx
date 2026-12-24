@@ -6468,6 +6468,13 @@ impl WorkspaceRpc {
                 self.close_selected_ptys_waiting(&agent_ids, std::time::Duration::from_secs(5)).map_err(RpcError::internal)?;
             }
             let _delivery = crate::store::workstreams::lock_portfolio_delivery().map_err(RpcError::internal)?;
+            // While its session goes on, a closed chat is kept as the desktop keeps one: its log stays, and can be read.
+            if closing.len() < session.tabs.len() {
+                for tab_id in &closing {
+                    crate::session_ops::close_tab_entry(&session.id, tab_id).map_err(RpcError::internal)?;
+                }
+                self.sink.emit("tab_state_changed", &index::tab_state().map_err(RpcError::internal)?);
+            }
             index::update(|sessions| {
                 if let Some(entry) = sessions.iter_mut().find(|entry| entry.id == session.id) {
                     entry.tabs.retain(|tab| !closing.contains(&tab.id));
@@ -6744,7 +6751,8 @@ impl WorkspaceRpc {
     fn session_subscribe(&self, peer: &Arc<Peer>, params: Value) -> Result<Value, RpcError> {
         let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
         let tab_id = required_str(&params, "tabId")?.to_string();
-        if !session.tabs.iter().any(|tab| tab.id == tab_id) {
+        // A closed tab is still read by the chat that goes on from it.
+        if !session.tabs.iter().any(|tab| tab.id == tab_id) && !index::is_closed_tab(&session.id, &tab_id).map_err(RpcError::internal)? {
             return Err(RpcError::not_found("no such tab"));
         }
         let since = match params.get("sinceCursor").and_then(Value::as_str) {
