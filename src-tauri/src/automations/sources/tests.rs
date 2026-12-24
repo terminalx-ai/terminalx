@@ -1644,46 +1644,72 @@ fn debounced_event_persists_holds_cursor_does_not_reset_on_rediscovery_and_deliv
     assert_eq!(state3.last_read_at.as_deref(), Some(stamp(at(15)).as_str()));
 }
 
-/// One rule for a ticket opened on GitHub: the owner's own new one starts, and
-/// anyone else's, an update, and one whose author is in doubt wait for approval.
+/// Who opened a GitHub issue starts nothing by itself: agents work under the
+/// owner's login too. What waits for approval keeps nothing else from starting.
 #[test]
-fn a_new_github_issue_starts_by_itself_only_when_the_signed_in_account_opened_it() {
+fn every_github_issue_waits_for_approval_and_an_approved_one_starts_past_those_that_wait() {
     let _home = crate::store::temp_home();
-    let source = AutomationEventSource::GithubIssue(GithubIssueSource { repo: "acme/widgets".into(), events: vec![IssueEvent::Created, IssueEvent::Updated], ..Default::default() });
+    let source = AutomationEventSource::GithubIssue(GithubIssueSource { repo: "acme/widgets".into(), events: vec![IssueEvent::Created], ..Default::default() });
     let mut automation = stored(source);
-    automation.id = "auto-own-tickets".into();
+    automation.id = "auto-held-tickets".into();
     automation.unknown.remove("taintPolicy");
+    automation.event_trigger.as_mut().unwrap().max_runs_per_tick = 2;
     resave(&automation);
-    let ticket = |number: i64, author: Option<&str>, minute: i64| -> crate::issues::Issue {
+    let ticket = |number: i64| -> crate::issues::Issue {
         serde_json::from_value(json!({
             "provider": "github", "id": number.to_string(), "identifier": format!("#{number}"), "number": number, "title": format!("Ticket {number}"),
             "url": format!("https://github.com/acme/widgets/issues/{number}"), "state": "Open", "stateType": "open", "labels": [],
-            "updatedAt": stamp(at(minute)), "authorLogin": author,
+            "updatedAt": stamp(at(1)), "authorLogin": "octo-owner",
         }))
         .unwrap()
     };
-    let shows = |issues: Vec<crate::issues::Issue>| Snapshot::GithubIssues { issues, deleted: Vec::new() };
-    let numbers = |woken: Vec<WakeSubject>| woken.iter().map(|what| match what { WakeSubject::Issue { issue, .. } => issue.number, other => panic!("{other:?}") }).collect::<Vec<_>>();
-    let held = || list_pending_reviews(&automation.id).unwrap().into_iter().map(|review| (review.subject, review.assessment.provenance.actor)).collect::<Vec<_>>();
-    let mine = ticket(1, Some("Octo-Owner"), 4);
-    let theirs = ticket(2, Some("stranger"), 4);
-    let unnamed = ticket(3, None, 4);
+    // Newest first, as the read lists them.
+    let shows = || Snapshot::GithubIssues { issues: (1..=5).rev().map(ticket).collect(), deleted: Vec::new() };
+    let waiting = || list_pending_reviews(&automation.id).unwrap();
+    assert!(tick(&automation, 0, Snapshot::GithubIssues { issues: Vec::new(), deleted: Vec::new() }).is_empty());
+    for minute in [5, 10, 15] {
+        assert!(tick(&automation, minute, shows()).is_empty());
+    }
+    let mut names: Vec<_> = waiting().into_iter().map(|review| review.subject).collect();
+    names.sort();
+    assert_eq!(names, ["ghissue:1", "ghissue:2", "ghissue:3", "ghissue:4", "ghissue:5"], "all of them come to be listed, two at a time");
+    assert!(waiting()[0].payload_summary.contains("octo-owner"), "the reader is told who opened it");
 
-    assert!(tick(&automation, 0, shows(Vec::new())).is_empty());
-    // Nobody can say who is signed in: every one of them waits.
-    assert!(tick(&automation, 5, shows(vec![mine.clone(), theirs.clone(), unnamed.clone()])).is_empty());
-    assert_eq!(held().len(), 3);
+    let oldest = waiting().into_iter().find(|review| review.subject == "ghissue:1").unwrap();
+    approve_pending_review_version(&automation.id, &oldest.review_id, &oldest.version).unwrap();
+    let woken = tick(&automation, 20, shows());
+    assert!(matches!(woken.as_slice(), [WakeSubject::Issue { issue, .. }] if issue.number == 1), "{woken:?}");
+}
 
-    test_reads::sign_in(&automation.id, "octo-owner");
-    assert_eq!(numbers(tick(&automation, 10, shows(vec![mine.clone(), theirs.clone(), unnamed.clone()]))), vec![1]);
-    let mut waiting = held();
-    waiting.sort();
-    assert_eq!(waiting, vec![("ghissue:2".to_string(), Some("stranger".to_string())), ("ghissue:3".to_string(), None)], "the owner's own waits no longer");
-    finish_runs(&automation);
-
-    // An update may be anyone's: the owner's own ticket waits then.
-    assert!(tick(&automation, 15, shows(vec![ticket(1, Some("octo-owner"), 14), theirs, unnamed])).is_empty());
-    assert!(held().iter().any(|(subject, actor)| subject == "ghissue:1" && actor.is_none()), "{:?}", held());
+/// Autopilot goes on with a ticket after its run's first turn: an update
+/// meanwhile waits, and the run's own last change is no update at all.
+#[test]
+fn an_update_waits_while_autopilot_carries_the_issue() {
+    let _home = crate::store::temp_home();
+    let mut source = linear_source();
+    if let AutomationEventSource::LinearIssue(linear) = &mut source {
+        linear.events = vec![IssueEvent::Created, IssueEvent::Updated];
+    }
+    let mut automation = stored(source);
+    automation.id = "auto-carried-linear".into();
+    resave(&automation);
+    let changed = |minute: i64| Snapshot::Linear(vec![crate::issues::Issue { updated_at: stamp(at(minute)), ..issue("1") }]);
+    assert!(tick(&automation, 0, Snapshot::Linear(Vec::new())).is_empty());
+    assert_eq!(tick(&automation, 5, changed(4)).len(), 1);
+    let pipeline = json!({
+        "id": "carries", "projectPath": "/project", "branch": "b", "author": { "sessionId": "s", "tabId": "t" }, "stage": "review", "state": "working",
+        "maxRounds": 3, "created": stamp(at(5)), "modified": stamp(at(6)), "pr": { "number": 4, "url": "https://github.com/acme/widgets/pull/4", "base": "main" },
+    });
+    crate::issue_pipeline::store::insert(&serde_json::from_value(pipeline).unwrap()).unwrap();
+    let update_run = |change: &dyn Fn(&mut AutomationRun)| {
+        let run = automation_store::list_runs(&automation.id).unwrap().remove(0);
+        automation_store::replace_run(&automation.id, &run.run_id, |value| { change(value); Ok(()) }).unwrap();
+    };
+    update_run(&|run| { run.status = AutomationRunStatus::Completed; run.awaits_pipeline = Some("carries".into()); });
+    assert!(tick(&automation, 10, changed(9)).is_empty(), "no second run beside it");
+    update_run(&|run| { run.awaits_pipeline = None; run.issue_left_at = Some(stamp(at(12))); });
+    assert!(tick(&automation, 15, changed(12)).is_empty(), "its own comment and state move");
+    assert_eq!(tick(&automation, 20, changed(18)).len(), 1, "somebody else's change");
 }
 
 /// A Linear issue Autopilot carried hears that it was merged, not what the author's first turn said.

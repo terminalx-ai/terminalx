@@ -1166,30 +1166,6 @@ fn read_pull_requests(cwd: &Path, source: &PullRequestSource, since: Option<Date
     Ok(pull_request_read(source, parse_pull_requests(&value), since, limit))
 }
 
-/// The GitHub login this computer is signed in as now; `None` when it cannot be read.
-#[cfg(not(test))]
-fn signed_in_login(automation: &Automation) -> Option<String> {
-    read_viewer(Path::new(&automation.project_path))
-        .map_err(|error| log::warn!("automation {}: read the GitHub login: {}", automation.id, error.message))
-        .ok()
-        .filter(|login| !login.is_empty())
-}
-
-#[cfg(test)]
-fn signed_in_login(automation: &Automation) -> Option<String> {
-    test_reads::login(&automation.id)
-}
-
-/// An automation's policy, with the login that vouches for tickets its owner opened.
-fn policy_with(automation: &Automation, viewer: Option<String>) -> Result<super::precheck::taint::TaintPolicy> {
-    Ok(super::precheck::taint::TaintPolicy { viewer, ..super::precheck::taint::taint_policy_from_automation(automation)? })
-}
-
-/// [`policy_with`] the login the last read found, for a wake already on its way.
-fn policy_as_read(automation: &Automation) -> Result<super::precheck::taint::TaintPolicy> {
-    policy_with(automation, load_seen(&automation.id).ok().flatten().and_then(|state| state.viewer))
-}
-
 fn read_viewer(cwd: &Path) -> Result<String, SourceError> {
     let _request = crate::github_process::scope();
     let out = crate::issues::run_gh(cwd, &["api", "user", "--jq", ".login"]).map_err(|error| gh_error(&error))?;
@@ -1287,6 +1263,8 @@ pub struct Wake {
 #[derive(Debug, Default)]
 pub struct PlanContext {
     pub active: BTreeSet<String>,
+    /// Issues a run has let go of, and when: a change up to then is that run's own.
+    pub left: BTreeMap<String, String>,
     pub own_heads: BTreeSet<String>,
     /// Pull requests whose failed checks an Autopilot run sees to itself.
     pub fixing: BTreeSet<String>,
@@ -1378,6 +1356,15 @@ struct IssueLifecycle<'a> {
     deleted: &'a [DeletedIssue],
 }
 
+/// Whether the event `key` may be planned within the per-tick cap. What waits
+/// for approval is planned again at each read, to stay in sight, and starts
+/// nothing: it is not counted, or it would keep everything behind it, and what
+/// was approved, from ever starting.
+fn has_room(out: &Plan, state: &SourceSeen, context: &PlanContext, key: &str) -> bool {
+    let held = |key: &str| state.pending_reviews.get(key).is_some_and(|review| !review.approved);
+    held(key) || out.wakes.iter().filter(|wake| !held(&wake_review_id(wake))).count() < context.cap
+}
+
 fn plan_issue_lifecycle(
     spec: &IssueLifecycle<'_>,
     wants: impl Fn(&IssueEvent) -> bool,
@@ -1405,6 +1392,10 @@ fn plan_issue_lifecycle(
             }
             continue;
         }
+        if !created_fresh && updated_fresh && context.left.get(&created_key).is_some_and(|left| !super::issue_was_updated(&updated_val, left)) {
+            out.record.push((updated_key, updated_val));
+            continue;
+        }
         if context.active.contains(&created_key) {
             if (created_fresh && wants(&IssueEvent::Created)) || (!created_fresh && updated_fresh && wants(&IssueEvent::Updated)) {
                 out.pending.push(issue.updated_at.clone());
@@ -1417,7 +1408,7 @@ fn plan_issue_lifecycle(
                 rec.push((updated_key.clone(), updated_val));
             }
             if wants(&IssueEvent::Created) {
-                if out.wakes.len() < context.cap {
+                if has_room(out, state, context, &created_key) {
                     let what = if spec.use_legacy_linear_wake {
                         WakeSubject::Linear(Box::new(issue.clone()))
                     } else {
@@ -1432,7 +1423,7 @@ fn plan_issue_lifecycle(
             }
         } else if updated_fresh {
             if wants(&IssueEvent::Updated) {
-                if out.wakes.len() < context.cap {
+                if has_room(out, state, context, &updated_key) {
                     out.wakes.push(Wake {
                         subject: created_key,
                         record: vec![(updated_key, updated_val)],
@@ -1567,7 +1558,7 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
                     out.pending.push(pr.updated_at.clone());
                     continue;
                 }
-                if out.wakes.len() >= context.cap {
+                if !has_room(&out, state, context, &waiting[0].1) {
                     out.pending.push(pr.updated_at.clone());
                     continue;
                 }
@@ -1644,15 +1635,24 @@ const LEFT_HEADS: &str = "leftHeads";
 /// The subjects with a run still going, and the heads the automation's runs left.
 fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanContext> {
     let mut context = PlanContext { cap, now, fixing: crate::issue_pipeline::engine::pull_requests_being_fixed(), ..PlanContext::default() };
-    for run in automation_store::list_runs(automation_id)? {
+    let runs = automation_store::list_runs(automation_id)?;
+    let pipelines = super::carrying(&runs)?;
+    for run in runs {
         let awaiting_approval = run
             .unknown
             .get("awaitingHumanApproval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if !run.status.is_terminal() && !awaiting_approval {
-            if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
+        if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
+            let claim = super::claim_of(&run, &pipelines);
+            if (!run.status.is_terminal() && !awaiting_approval) || claim == super::Claim::Held {
                 context.active.insert(subject.into());
+            }
+            if let super::Claim::LetGo(at) = claim {
+                let left = context.left.entry(subject.into()).or_insert_with(|| at.clone());
+                if super::issue_was_updated(&at, left) {
+                    *left = at;
+                }
             }
         }
         for head in run.unknown.get(LEFT_HEADS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
@@ -2072,11 +2072,6 @@ fn poll<G: Into<Gated>>(
         state.viewer = Some(viewer.clone());
     }
     let mut plan = plan(&trigger.source, &snapshot, &state, &context(&automation.id, trigger.max_runs_per_tick as usize, now)?);
-    if plan.wakes.iter().any(|wake| matches!(&wake.what, WakeSubject::Issue { event: IssueEvent::Created, issue, .. } if issue.author_login.is_some())) {
-        // Whose tickets start by themselves is read afresh for each new one: another account may be signed in by
-        // now. A login that cannot be read vouches for nobody, and the ticket waits for approval.
-        state.viewer = signed_in_login(automation);
-    }
     if let Err(policy_err) = apply_deterministic_filters_with_state(
         automation,
         &mut plan,
@@ -2525,7 +2520,7 @@ fn insert_run(automation: &Automation, wake: &Wake) -> Result<AutomationRun> {
         }
     };
     pending.unknown.insert(SUBJECT.into(), json!(wake.subject));
-    let policy = policy_as_read(automation)?;
+    let policy = super::precheck::taint::taint_policy_from_automation(automation)?;
     let assessment = super::precheck::taint::assess_wake(automation, wake, &policy);
     if let Ok(taint_val) = serde_json::to_value(&assessment) {
         pending.unknown.insert("taint".into(), taint_val);
@@ -2611,6 +2606,7 @@ pub(crate) fn wake_to_payload(automation: &Automation, wake: &Wake) -> Value {
                     "url": issue.url,
                     "state": issue.state,
                     "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "author": issue.author_login.as_ref().map(|login| json!({ "login": login })),
                     "labels": label_objs,
                 }
             })
@@ -2720,11 +2716,12 @@ pub(crate) fn apply_deterministic_filters_with_state(
                 "Invalid automation `throttle` configuration; autonomous dispatch paused until fixed."
             )
         })?;
-    let taint_policy = policy_with(automation, state.viewer.clone()).map_err(|_| {
-        anyhow::anyhow!(
-            "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
-        )
-    })?;
+    let taint_policy =
+        super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
+            anyhow::anyhow!(
+                "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
+            )
+        })?;
 
     if plan.wakes.is_empty() {
         return Ok(());
@@ -2796,10 +2793,7 @@ pub(crate) fn apply_deterministic_filters_with_state(
                 }
                 human_approved = true;
             }
-            super::precheck::taint::ExecutionGate::AutoExecute => {
-                // Held at an earlier read (the login could not be read then), it waits for nobody now.
-                state.pending_reviews.remove(&wake_review_id(&wake));
-            }
+            super::precheck::taint::ExecutionGate::AutoExecute => {}
         }
 
         if let Some(ref cfg) = throttle_cfg {
@@ -2887,7 +2881,7 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
     // Defense in depth: enforce resolved default OR explicit taint policy BEFORE
     // ANY `start_run` dispatch — including bot duties — so `ReviewBeforeSend`
     // and `Deny` can never be bypassed.
-    let policy = policy_as_read(automation).map_err(|_| {
+    let policy = super::precheck::taint::taint_policy_from_automation(automation).map_err(|_| {
         anyhow::anyhow!(
             "Invalid automation `taintPolicy` configuration; autonomous dispatch paused until fixed."
         )
@@ -3195,6 +3189,7 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
     }
     let run = automation_store::replace_run(automation_id, run_id, |value| {
         value.reported = Some(reported);
+        value.issue_left_at = Some(crate::store::index::now());
         if !errors.is_empty() {
             value.error = Some(format!("Reporting failed: {}", errors.join("; ")));
         }
@@ -3305,18 +3300,6 @@ pub(crate) mod test_reads {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn during_next_read(automation_id: &str, happen: impl FnOnce() + Send + 'static) {
         DURING.lock().unwrap_or_else(|error| error.into_inner()).insert(automation_id.to_owned(), Box::new(happen));
-    }
-
-    static LOGINS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-
-    /// The GitHub login `gh` is signed in as, for one automation's reads. Without one, it cannot be read.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn sign_in(automation_id: &str, login: &str) {
-        LOGINS.lock().unwrap_or_else(|error| error.into_inner()).insert(automation_id.to_owned(), login.to_owned());
-    }
-
-    pub(super) fn login(automation_id: &str) -> Option<String> {
-        LOGINS.lock().unwrap_or_else(|error| error.into_inner()).get(automation_id).cloned()
     }
 
     pub(super) fn take(automation_id: &str) -> Option<Queued> {

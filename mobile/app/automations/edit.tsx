@@ -81,7 +81,7 @@ function triggerApprovalNote(kind: FormTriggerKind, desktopIssueSearch: boolean)
     case "githubIssue":
       return desktopIssueSearch
         ? "Every matching issue starts without asking, whoever opened it."
-        : "A new issue you opened starts right away. Anyone else\u2019s, and any update, waits for your approval on the Automations page on your computer.";
+        : "Each issue waits for your approval on the Automations page on your computer. To have issues start without asking, make the automation there.";
     case "linearIssue":
     case "jiraIssue":
       return "Each issue waits for your approval on the Automations page on your computer before it starts.";

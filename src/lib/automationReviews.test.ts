@@ -571,18 +571,18 @@ describe("what a held event is about", () => {
     pendingReviewSubject({ subject: key, reviewId: key, payloadSummary: typeof payload === "string" ? payload : JSON.stringify(payload) });
 
   it("names the ticket or pull request by its number and title, with its page", () => {
-    expect(subject({ issue: { identifier: "#12", number: 12, title: "Add due dates to tasks", url: "https://github.com/acme/widgets/issues/12" } }))
-      .toEqual({ title: "#12 Add due dates to tasks", url: "https://github.com/acme/widgets/issues/12" });
+    expect(subject({ issue: { identifier: "#12", number: 12, title: "Add due dates to tasks", url: "https://github.com/acme/widgets/issues/12", author: { login: "octo-guest" } } }))
+      .toEqual({ title: "#12 Add due dates to tasks", url: "https://github.com/acme/widgets/issues/12", author: "octo-guest" });
     expect(subject({ issue: { identifier: "ENG-4", title: "Slow list", url: "https://linear.app/acme/issue/ENG-4" } }, "linear:9f").title).toBe("ENG-4 Slow list");
     // A pull request's event has an issue part without a page of its own.
     expect(subject({ pull_request: { number: 7, title: "Faster list", url: "https://github.com/acme/widgets/pull/7" }, issue: { number: 7, title: "Faster list" } }, "pr:7"))
-      .toEqual({ title: "#7 Faster list", url: "https://github.com/acme/widgets/pull/7" });
+      .toEqual({ title: "#7 Faster list", url: "https://github.com/acme/widgets/pull/7", author: null });
   });
 
   it("spells out the engine's key where the event cannot be read, and links only to web pages", () => {
-    expect(subject('{"issue":{"title":"Cut sho...')).toEqual({ title: "GitHub issue #12", url: null });
+    expect(subject('{"issue":{"title":"Cut sho...')).toEqual({ title: "GitHub issue #12", url: null, author: null });
     expect(subject({ number: 1 }, "pr:7").title).toBe("Pull request #7");
     expect(subject({}, "PR #108: External webhook parser tweak").title).toBe("PR #108: External webhook parser tweak");
-    expect(subject({ issue: { identifier: "#12", title: "Click \u202Eme\u001b[31m", url: "javascript:alert(1)" } })).toEqual({ title: "#12 Click me", url: null });
+    expect(subject({ issue: { identifier: "#12", title: "Click \u202Eme\u001b[31m", url: "javascript:alert(1)" } })).toEqual({ title: "#12 Click me", url: null, author: null });
   });
 });

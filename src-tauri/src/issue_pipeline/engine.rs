@@ -419,6 +419,15 @@ pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
     }
 }
 
+/// Whether a pipeline no longer keeps the issue it carries from being started
+/// anew: a person stopped it, or it is parked on a person with no pull request
+/// yet (its author asked something, had nothing to change, or was cut off).
+/// Nobody may ever come back to it. With a pull request there, a second start
+/// would only open a second one.
+pub(crate) fn leaves_its_issue(pipeline: &Pipeline) -> bool {
+    pipeline.stopped || pipeline.state == State::Stopped || (pipeline.state == State::NeedsYou && pipeline.pr.is_none())
+}
+
 /// Whether a pipeline still waits on its pull request: it has not merged
 /// and was not closed. One stopped is over, but the pull request it opened
 /// may still be open, so it waits as long as it has one; stopped before it

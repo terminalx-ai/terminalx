@@ -561,6 +561,8 @@ export interface PendingReviewSubject {
   title: string;
   /** Its own page, where the reader can see all of it before deciding. */
   url: string | null;
+  /** Who opened it, as the tracker names them: for the reader to weigh, never proof of anything. */
+  author: string | null;
 }
 
 const SUBJECT_KINDS: Record<string, string> = { ghissue: "GitHub issue #", pr: "Pull request #", jira: "Jira issue " };
@@ -586,14 +588,15 @@ export function pendingReviewSubject(review: Pick<PendingReviewEvent, "subject" 
   const title = text(about?.title);
   const url = text(about?.url);
   const link = url && /^https:\/\//i.test(url) ? url : null;
+  const author = text(record(about?.author)?.login);
   if (about && title) {
     const name = text(about.identifier) ?? (typeof about.number === "number" ? `#${about.number}` : null);
-    return { title: name ? `${name} ${title}` : title, url: link };
+    return { title: name ? `${name} ${title}` : title, url: link, author };
   }
   const subject = sanitizeInlineText(review.subject) ?? sanitizeInlineText(review.reviewId) ?? "Event";
   const key = /^([a-z]+):([\w-]+)$/i.exec(subject);
   const kind = key ? SUBJECT_KINDS[key[1].toLowerCase()] : undefined;
-  return { title: kind ? `${kind}${key![2]}` : subject, url: link };
+  return { title: kind ? `${kind}${key![2]}` : subject, url: link, author };
 }
 
 /** Format a `TriggerTrust` value for UI badges. */

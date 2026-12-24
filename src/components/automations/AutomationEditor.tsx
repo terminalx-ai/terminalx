@@ -479,7 +479,7 @@ export function AutomationEditor({
   const pipelineLaunch = {
     ...pipelineChoice,
     // Saved before its project went into Trial, an automation that merged now starts its runs in Trial.
-    value: input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
+    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
     change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(input.pipeline ?? pipelineChoice.value), ...value } }),
   };
   const selection = useSessionAgent(store.harnesses, true, null, {

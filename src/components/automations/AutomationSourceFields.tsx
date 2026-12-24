@@ -188,7 +188,7 @@ export function eventTriggerReady(trigger: AutomationEventTrigger): boolean {
 
 /** What starts by itself and what waits under Pending approvals, as the runtime decides it (`assess_wake` in automations/taint.rs). */
 const APPROVAL_RULE: Record<AutomationEventTrigger["source"]["kind"], string> = {
-  githubIssue: "A new issue you opened starts right away. Anyone else’s, and any update, waits for your approval on this page.",
+  githubIssue: "Each issue waits for your approval on this page before it starts.",
   linearIssue: "Each issue waits for your approval on this page before it starts.",
   jiraIssue: "Each issue waits for your approval on this page before it starts.",
   githubPullRequest: "Each pull request waits for your approval on this page before it starts.",

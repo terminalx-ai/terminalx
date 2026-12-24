@@ -710,6 +710,13 @@ function PendingReviewCard({
           </h3>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {!provenance.actorLabel && subject.author && (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <UserRound aria-hidden className="size-3 shrink-0 text-faint" />
+                <span className="text-faint">Opened by:</span>
+                <span className="truncate font-medium text-foreground">{subject.author}</span>
+              </span>
+            )}
             {provenance.actorLabel && (
               <span className="inline-flex min-w-0 items-center gap-1">
                 <UserRound aria-hidden className="size-3 shrink-0 text-faint" />
