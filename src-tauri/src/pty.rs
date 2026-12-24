@@ -3622,9 +3622,10 @@ impl Terminals {
     }
 
     /// Whether the shell in `id` is running something: the terminal's
-    /// foreground process group is no longer the shell's own, or the shell
-    /// tab was launched directly into a command rather than a prompt. `false` for a
-    /// pane that has exited, and wherever that cannot be told.
+    /// foreground process group is no longer the shell's own (on Windows, the
+    /// shell has a process of its own running), or the shell tab was launched
+    /// directly into a command rather than a prompt. `false` for a pane that
+    /// has exited, and wherever that cannot be told.
     pub fn is_busy(&self, id: &str) -> bool {
         let panes = self.panes.lock().unwrap();
         let Some(pane) = panes.get(id) else { return false };
@@ -3636,7 +3637,13 @@ impl Terminals {
         {
             matches!((pane.master.process_group_leader(), pane.pid), (Some(leader), Some(shell)) if leader > 0 && leader as u32 != shell)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let shell = pane.pid;
+            drop(panes);
+            shell.is_some_and(crate::foreground::windows::runs_command)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             false
         }
@@ -4879,6 +4886,33 @@ time.sleep(60)
         terminals.write("session-a:1", b"sleep 600\n").unwrap();
         assert!(until(true), "a shell running a command is busy");
         // Ctrl+C ends the command; the shell is at its prompt again.
+        terminals.write("session-a:1", &[3]).unwrap();
+        assert!(!until(false), "the shell is not busy once the command has ended");
+        terminals.kill_all();
+        assert!(!terminals.is_busy("session-a:1"));
+    }
+
+    /// Closing a terminal asks first only when this says so, and on Windows it never did.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_shell_is_busy_while_it_runs_a_command_and_not_at_its_prompt() {
+        let terminals = Terminals::new();
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(64));
+        let dir = tempfile::tempdir().unwrap();
+        let until = |wanted: bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while terminals.is_busy("session-a:1") != wanted && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            terminals.is_busy("session-a:1")
+        };
+        // No command: the reader's own shell, as a terminal tab opens.
+        let spec = PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: None, env: &[] };
+        terminals.spawn(sink, "session-a:1", spec).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!until(false), "a shell at its prompt is not busy");
+        terminals.write("session-a:1", b"ping -t 127.0.0.1\r").unwrap();
+        assert!(until(true), "a shell running a command is busy");
         terminals.write("session-a:1", &[3]).unwrap();
         assert!(!until(false), "the shell is not busy once the command has ended");
         terminals.kill_all();
