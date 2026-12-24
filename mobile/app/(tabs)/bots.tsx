@@ -774,7 +774,7 @@ function ExpandableBotCard({
       testID={`bot-card-${bot.id}`}
       style={selected ? { borderColor: palette.accent, backgroundColor: palette.selected } : undefined}
     >
-      <View style={styles.teamOuter}>
+      <View style={[styles.teamOuter, compact && styles.teamOuterCompact]}>
         <Pressable
           testID={`bot-expand-${bot.id}`}
           accessibilityRole="button"
@@ -786,12 +786,12 @@ function ExpandableBotCard({
           accessibilityState={{ expanded }}
           onPress={onToggleExpand}
           hitSlop={6}
-          style={({ pressed }) => [styles.chevronBtn, pressed && { opacity: 0.6 }]}
+          style={({ pressed }) => [styles.chevronBtn, compact && styles.chevronBtnCompact, pressed && { opacity: 0.6 }]}
         >
           {expanded ? (
-            <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
+            <ChevronDown size={compact ? 14 : 16} color={palette.muted} strokeWidth={2} />
           ) : (
-            <ChevronRight size={16} color={palette.muted} strokeWidth={2} />
+            <ChevronRight size={compact ? 14 : 16} color={palette.muted} strokeWidth={2} />
           )}
         </Pressable>
 
@@ -799,9 +799,9 @@ function ExpandableBotCard({
           accessibilityRole="button"
           accessibilityLabel={`${bot.name}, ${bot.roleTitle}. ${status.text}`}
           onPress={onPressBot}
-          style={({ pressed }) => [styles.team, pressed && { backgroundColor: palette.selected }]}
+          style={({ pressed }) => [styles.team, compact && styles.teamCompact, pressed && { backgroundColor: palette.selected }]}
         >
-          <BotAvatar bot={bot} size={compact ? 32 : 38} dot={avatarDot} />
+          <BotAvatar bot={bot} size={compact ? 28 : 38} dot={avatarDot} />
           <View style={styles.teamText}>
             <Text numberOfLines={1} style={[styles.teamName, { color: palette.ink }]}>
               {bot.name}
@@ -984,19 +984,29 @@ const styles = StyleSheet.create({
   agentSession: { fontSize: 13 },
   botCardStack: { gap: 10 },
   teamOuter: { flexDirection: "row", alignItems: "center", paddingLeft: 6, paddingRight: 10 },
+  teamOuterCompact: { paddingLeft: 4, paddingRight: 6 },
   chevronBtn: {
     width: 28,
     height: 36,
     alignItems: "center",
     justifyContent: "center",
   },
+  chevronBtnCompact: {
+    width: 22,
+  },
   team: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
     paddingHorizontal: 6,
     paddingVertical: 12,
+  },
+  teamCompact: {
+    gap: 7,
+    paddingHorizontal: 4,
+    paddingVertical: 10,
   },
   rowActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   rowActionsCompact: { gap: 4 },
@@ -1008,11 +1018,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   manageBtnCompact: {
-    width: 28,
-    height: 28,
+    width: 26,
+    height: 26,
     borderRadius: 8,
   },
-  teamText: { flex: 1, gap: 3 },
+  teamText: { flex: 1, minWidth: 0, gap: 3 },
   teamName: { fontSize: 15, fontWeight: "600" },
   teamRole: { fontSize: 13, fontWeight: "400" },
   statusLineRow: { flexDirection: "row", alignItems: "center", gap: 6 },

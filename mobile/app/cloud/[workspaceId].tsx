@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
+import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ScrollViewInstance } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -204,6 +204,8 @@ function useNowUntil(at: number | null): number {
 
 function Workspace({ catalog, session, orgId, workspaceId, listedState, initialTabId, isEmbedded = false }: { catalog: CloudCatalog; session: CloudWorkspaceSession; orgId: string; workspaceId: string; listedState: string | null; initialTabId: string | null; isEmbedded?: boolean }) {
   const { palette } = useTheme();
+  const { width: windowWidth } = useWindowDimensions();
+  const useSubHeaderSwitcher = isEmbedded || windowWidth < 520;
   const router = useRouter();
   const nameOf = useNames(catalog);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
@@ -390,7 +392,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         >
           <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
           <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
-            {isEmbedded ? "Terminal" : "Term"}
+            {useSubHeaderSwitcher ? "Terminal" : "Term"}
           </Text>
         </Pressable>
       ) : null}
@@ -404,7 +406,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
           style={[styles.viewToggleTab, view === "desktop" ? { backgroundColor: palette.ink } : null]}
         >
           <Monitor size={14} color={view === "desktop" ? palette.page : palette.muted} strokeWidth={2} />
-          {isEmbedded || !canToggleTerminal ? (
+          {useSubHeaderSwitcher || !canToggleTerminal ? (
             <Text style={[styles.viewToggleText, { color: view === "desktop" ? palette.page : palette.muted, fontWeight: view === "desktop" ? "600" : "500" }]}>
               Desktop
             </Text>
@@ -420,7 +422,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
       trailing={<>
-        {!isEmbedded && viewSwitcher ? viewSwitcher : !viewSwitcher && stopped && !unshared && (manager || roleNow === "driver") ? (
+        {!useSubHeaderSwitcher && viewSwitcher ? viewSwitcher : !viewSwitcher && stopped && !unshared && (manager || roleNow === "driver") ? (
           <GlassIconButton
             testID="cloud-stopped-terminal-button"
             label="Terminal"
@@ -433,7 +435,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         {sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}
         <WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} />
       </>} />
-    {isEmbedded && viewSwitcher ? (
+    {useSubHeaderSwitcher && viewSwitcher ? (
       <View testID="cloud-embedded-view-bar" style={[styles.embeddedViewBar, { borderBottomColor: palette.border }]}>
         {viewSwitcher}
       </View>

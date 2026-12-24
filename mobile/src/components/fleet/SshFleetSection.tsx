@@ -341,6 +341,7 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
@@ -348,7 +349,7 @@ const styles = StyleSheet.create({
   },
   headerTitles: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 140,
     gap: 2,
   },
   sectionTitle: {

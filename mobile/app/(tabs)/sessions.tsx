@@ -805,6 +805,8 @@ function SessionsScreen() {
     !bannerDismissed &&
     mergedCandidates.length >= MERGED_CLEANUP_THRESHOLD;
 
+  const compactTopBar = !layout.isSplit && layout.width < 460;
+  const splitIconSize = layout.isSplit ? 32 : 40;
   const issuesShortcut = hasIssuesPipeline ? (
     <Pressable
       testID="sessions-issues-button"
@@ -813,11 +815,12 @@ function SessionsScreen() {
       onPress={openIssues}
       style={({ pressed }) => [
         styles.issuesPill,
+        layout.isSplit && styles.issuesPillCompact,
         { backgroundColor: palette.raised, borderColor: palette.border, opacity: pressed ? 0.72 : 1 },
       ]}
     >
-      <CircleDot size={14} color={palette.accent} strokeWidth={2} />
-      <Text style={[styles.issuesPillText, { color: palette.ink }]}>Issues</Text>
+      <CircleDot size={layout.isSplit ? 13 : 14} color={palette.accent} strokeWidth={2} />
+      <Text style={[styles.issuesPillText, layout.isSplit && styles.issuesPillTextCompact, { color: palette.ink }]}>Issues</Text>
     </Pressable>
   ) : null;
 
@@ -832,8 +835,8 @@ function SessionsScreen() {
     <GlassIconButton
       testID="sessions-automations-button"
       label="Automations"
-      size={layout.isSplit ? 36 : 40}
-      icon={<CalendarClock size={layout.isSplit ? 17 : 19} color={palette.ink} strokeWidth={1.7} />}
+      size={layout.isSplit ? splitIconSize : compactTopBar ? 36 : 40}
+      icon={<CalendarClock size={layout.isSplit ? 15 : compactTopBar ? 17 : 19} color={palette.ink} strokeWidth={1.7} />}
       onPress={() => router.push("/automations")}
     />
   ) : null;
@@ -841,11 +844,13 @@ function SessionsScreen() {
   const transferShortcut = canTransfer && host && app.sessions.length > 0 ? (
     <GlassIconButton
       label="Transfer workspace"
-      size={layout.isSplit ? 36 : 40}
-      icon={<ArrowRightLeft size={layout.isSplit ? 16 : 18} color={palette.ink} strokeWidth={1.7} />}
+      size={layout.isSplit ? splitIconSize : compactTopBar ? 36 : 40}
+      icon={<ArrowRightLeft size={layout.isSplit ? 15 : compactTopBar ? 16 : 18} color={palette.ink} strokeWidth={1.7} />}
       onPress={() => openTransferForSession(app.sessions[0]?.id ?? null)}
     />
   ) : null;
+
+  const hasSecondaryShortcuts = Boolean(issuesShortcut || automationsShortcut || transferShortcut);
 
   const offlineBannerCount = unifiedModel?.hostBanners.filter(
     (b) => b.stage !== "connecting" && b.stage !== "reconnecting",
@@ -919,17 +924,24 @@ function SessionsScreen() {
           {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. */}
           {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" onPress={app.retryConnection} style={styles.retry} /> : null}
           {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" onPress={() => app.connection.restart("reconnect was chosen", true)} style={styles.retry} /> : null}
-          {!layout.isSplit ? issuesShortcut : null}
-          {!layout.isSplit ? automationsShortcut : null}
-          {!layout.isSplit ? transferShortcut : null}
-          {!layout.isSplit ? <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={20} color={palette.ink} strokeWidth={1.6} /> : <Search size={20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} /> : null}
-          {!layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={40} icon={<Plus size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} /> : null}
-          {!isUnified && host ? <GlassIconButton label="Machine options" size={layout.isSplit ? 36 : 40} icon={<MoreHorizontal size={layout.isSplit ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
+          {!layout.isSplit && !compactTopBar ? issuesShortcut : null}
+          {!layout.isSplit && !compactTopBar ? automationsShortcut : null}
+          {!layout.isSplit && !compactTopBar ? transferShortcut : null}
+          {!layout.isSplit ? <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={compactTopBar ? 36 : 40} icon={searching ? <X size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.6} /> : <Search size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} /> : null}
+          {!layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={compactTopBar ? 36 : 40} icon={<Plus size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} /> : null}
+          {!isUnified && host ? <GlassIconButton label="Machine options" size={layout.isSplit || compactTopBar ? 36 : 40} icon={<MoreHorizontal size={layout.isSplit || compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
         </View>
+        {compactTopBar && hasSecondaryShortcuts ? (
+          <View testID="sessions-compact-shortcuts-row" style={styles.splitShortcutsRow}>
+            {issuesShortcut}
+            {automationsShortcut}
+            {transferShortcut}
+          </View>
+        ) : null}
         {layout.isSplit ? (
           <View testID="sessions-split-actions-row" style={styles.splitShortcutsRow}>
-            <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={36} icon={searching ? <X size={18} color={palette.ink} strokeWidth={1.6} /> : <Search size={18} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
-            <GlassIconButton testID="new-session" label="New session" size={36} prominent icon={<Plus size={18} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />
+            <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={splitIconSize} icon={searching ? <X size={16} color={palette.ink} strokeWidth={1.6} /> : <Search size={16} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
+            <GlassIconButton testID="new-session" label="New session" size={splitIconSize} prominent icon={<Plus size={16} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />
             {issuesShortcut}
             {automationsShortcut}
             {transferShortcut}
@@ -1425,7 +1437,7 @@ const styles = StyleSheet.create({
   header: { gap: 10, paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8 },
   topBar: { flexDirection: "row", alignItems: "center", gap: 10 },
   topBarWrap: { flexWrap: "wrap" },
-  splitShortcutsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  splitShortcutsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 },
   hostName: { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
   hostTitles: { flexShrink: 1, gap: 1 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
@@ -1435,7 +1447,9 @@ const styles = StyleSheet.create({
   unifiedDot: { width: 7, height: 7, borderRadius: 3.5 },
   unifiedSubtitleText: { flexShrink: 1, fontSize: 12.5, fontVariant: ["tabular-nums"] },
   issuesPill: { minHeight: 36, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
+  issuesPillCompact: { minHeight: 32, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 5, gap: 4 },
   issuesPillText: { fontSize: 13, fontWeight: "600" },
+  issuesPillTextCompact: { fontSize: 12 },
   search: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 40, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 8 },
   filters: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

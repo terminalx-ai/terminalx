@@ -1170,6 +1170,7 @@ function EditIssueSheet({
     setSelectedAssigneeId(issue.assignees[0]?.id ?? null);
   }, [issue, visible]);
 
+  const caps = issue.capabilities;
   const isClosed = issue.stateType === "completed" || issue.state.toLowerCase() === "closed";
   const priorityChoices = useMemo(() => {
     if (options?.priorities?.length) return options.priorities;
@@ -1177,6 +1178,8 @@ function EditIssueSheet({
   }, [issue.provider, options?.priorities]);
   const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
   const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
+
+  if (!visible) return null;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -1265,7 +1268,7 @@ function EditIssueSheet({
                 />
               </View>
 
-              {issue.capabilities.priority ? (
+              {caps?.priority ? (
                 <View style={styles.fieldGroup}>
                   <Text style={[styles.fieldLabel, { color: palette.muted }]}>PRIORITY</Text>
                   <View style={styles.priorityRow}>
@@ -1300,7 +1303,7 @@ function EditIssueSheet({
                 </View>
               ) : null}
 
-              {issue.capabilities.workflowStates && options && options.states.length > 0 ? (
+              {caps?.workflowStates && options && options.states.length > 0 ? (
                 <View style={styles.fieldGroup}>
                   <Text style={[styles.fieldLabel, { color: palette.muted }]}>STATUS</Text>
                   <View style={styles.priorityRow}>
@@ -1392,7 +1395,7 @@ function EditIssueSheet({
                 </View>
               ) : null}
 
-              {issue.capabilities.closeReasons ? (
+              {caps?.closeReasons ? (
                 <View style={styles.stateToggleRow}>
                   <Button
                     label={isClosed ? "Reopen issue" : "Close as completed"}
@@ -1424,7 +1427,7 @@ function EditIssueSheet({
                 onPress={() => {
                   const initialPriority = issue.priority ?? 0;
                   const includePriority =
-                    issue.capabilities.priority
+                    Boolean(caps?.priority)
                     && priority !== initialPriority
                     && (issue.provider !== "jira" || priority > 0);
                   void onSave({
@@ -1432,7 +1435,7 @@ function EditIssueSheet({
                     description,
                     labels: parseCommaTags(labelsInput),
                     ...(includePriority ? { priority } : {}),
-                    ...(issue.capabilities.workflowStates && selectedStateId && selectedStateId !== issue.stateId
+                    ...(caps?.workflowStates && selectedStateId && selectedStateId !== issue.stateId
                       ? { state: { kind: "workflow_state", stateId: selectedStateId } }
                       : {}),
                     ...(options && options.members.length > 0 && selectedAssigneeId !== (issue.assignees[0]?.id ?? null)

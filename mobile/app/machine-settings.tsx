@@ -531,7 +531,7 @@ function ConnectedMachineSettingsScreen() {
                     const isDefault =
                       account.isDefault || account.id === group.defaultAccountId;
                     const roomLeft =
-                      account.highestUsedPercent !== null
+                      typeof account.highestUsedPercent === "number" && Number.isFinite(account.highestUsedPercent)
                         ? Math.max(0, Math.round(100 - account.highestUsedPercent))
                         : null;
                     const resetText = formatResetCountdown(account.nextResetAt);
@@ -1090,12 +1090,13 @@ const styles = StyleSheet.create({
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 4,
+    gap: 4,
   },
   sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, paddingHorizontal: 4 },
-  sectionMeta: { fontSize: 12 },
+  sectionMeta: { fontSize: 12, paddingHorizontal: 4 },
   emptyCard: { padding: 14 },
   pickerRow: {
     minHeight: 52,

@@ -215,7 +215,7 @@ function MachinesScreen() {
   const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
       {errorCard}
-      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);
           return;
@@ -227,7 +227,7 @@ function MachinesScreen() {
       {session && app.installationState === "reauthentication-required" ? <StateCard title="Sign in again to see your account’s machines" detail="For your security, pairing needs a recent sign-in." action="Sign in again" onPress={() => void app.signIn()} /> : null}
       {session && app.installationState === "approval-required" ? <StateCard title="Waiting for approval" detail="Approve this phone from your TerminalX account, then retry." action="Retry" onPress={() => void app.refreshMachines()} /> : null}
       {session && app.loadingMachines && !paired.length && !shownAvailable.length ? <EmptyState title="Loading" detail="Looking for machines on your account." /> : null}
-      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);
           return;
@@ -564,7 +564,7 @@ function MachinesScreen() {
 }
 
 /** One machine: tap to use it (or pair it); "…" or a long press for its menu. */
-function MachineRow({ machine, connection, divided, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
+function MachineRow({ machine, connection, divided, compact = false, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; compact?: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
   const { palette } = useTheme();
   const active = machine.kind === "paired" && machine.active;
   const pairable = machine.kind === "available" && machine.pairBlocked === null;
@@ -575,11 +575,14 @@ function MachineRow({ machine, connection, divided, selected = false, onPress, o
       <View style={styles.rowCopy}>
         <View style={styles.nameLine}>
           <Text numberOfLines={1} style={[styles.rowTitle, styles.shrink, { color: palette.ink }]}>{machine.name}</Text>
-          {active ? <View style={[styles.badge, { backgroundColor: `${palette.success}26` }]}><Text style={[styles.badgeText, { color: palette.success }]}>Active</Text></View> : null}
+          {active && !compact ? <View style={[styles.badge, { backgroundColor: `${palette.success}26` }]}><Text style={[styles.badgeText, { color: palette.success }]}>Active</Text></View> : null}
         </View>
         {/* The machine this phone is using says its connection in the words every screen uses (#983); disconnected on the Mac keeps its own line and action. Connected reads in green (22.05). */}
-        {active && connection && connection !== "none" && connection !== "held" && connection !== "connected" ? <ConnectionLine state={connection} />
-          : <Text numberOfLines={1} style={[styles.rowDetail, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text>}
+        <View style={styles.nameLine}>
+          {active && connection && connection !== "none" && connection !== "held" && connection !== "connected" ? <ConnectionLine state={connection} />
+            : <Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text>}
+          {active && compact ? <View style={[styles.badge, { backgroundColor: `${palette.success}26` }]}><Text style={[styles.badgeText, { color: palette.success }]}>Active</Text></View> : null}
+        </View>
       </View>
     </Pressable>
     {pairable ? <Pressable accessibilityRole="button" accessibilityLabel={`Pair ${machine.name}`} hitSlop={5} onPress={onPress} style={({ pressed }) => [styles.pairButton, { backgroundColor: palette.raised, opacity: pressed ? 0.7 : 1 }]}><Text style={[styles.pairLabel, { color: palette.accent }]}>Pair</Text></Pressable> : null}
