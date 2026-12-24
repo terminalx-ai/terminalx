@@ -35,7 +35,9 @@ pub(super) enum Answer<T> {
     NotShared { not_connected: bool },
     /// The token is not accepted.
     SignedOut,
-    /// Nobody knows: unreachable, over its limit, failing, or unreadable.
+    /// It is there, and was asked too often: not now. It says nothing of the ticket.
+    Busy { retry_after: Option<Duration> },
+    /// Nobody knows: unreachable, failing, or unreadable.
     Silent { retry_after: Option<Duration> },
 }
 
@@ -157,7 +159,8 @@ impl Client {
                 Some(body) if body["error"] == "ticket_finished" => Answer::Finished { released_at: moment(&body["releasedAt"]).map(super::stamp) },
                 body => Answer::Taken(body.map(|body| holder(&body["holder"])).unwrap_or_default()),
             },
-            Err(ureq::Error::Status(status, response)) if status == 408 || status == 429 || status >= 500 => Answer::Silent { retry_after: retry_after(&response) },
+            Err(ureq::Error::Status(429, response)) => Answer::Busy { retry_after: retry_after(&response) },
+            Err(ureq::Error::Status(status, response)) if status == 408 || status >= 500 => Answer::Silent { retry_after: retry_after(&response) },
             Err(ureq::Error::Status(status, response)) => {
                 Answer::NotShared { not_connected: status == 404 && bounded_json(response).is_some_and(|body| body["error"] == "ticket_repository_unknown") }
             }
@@ -175,6 +178,7 @@ impl<T> Answer<T> {
             Self::Finished { released_at } => Answer::Finished { released_at },
             Self::NotShared { not_connected } => Answer::NotShared { not_connected },
             Self::SignedOut => Answer::SignedOut,
+            Self::Busy { retry_after } => Answer::Busy { retry_after },
             Self::Silent { retry_after } => Answer::Silent { retry_after },
         }
     }

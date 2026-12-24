@@ -186,7 +186,7 @@ impl Keeper {
             }
             // A server without the route, or one that failed: asked again, less often each time.
             answer => {
-                let asked = if let Answer::Silent { retry_after } = answer { retry_after.and_then(|wait| TimeDelta::from_std(wait).ok()) } else { None };
+                let asked = if let Answer::Busy { retry_after } | Answer::Silent { retry_after } = answer { retry_after.and_then(|wait| TimeDelta::from_std(wait).ok()) } else { None };
                 let wait = (FIRST_WAIT * (1 << self.failures.min(6))).min(LONGEST_WAIT).max(asked.unwrap_or_default());
                 self.failures = self.failures.saturating_add(1);
                 self.wait_until = Some(now + wait);

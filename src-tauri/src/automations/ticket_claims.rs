@@ -12,6 +12,8 @@
 //! - somebody else has it: it stays unseen and is asked about again later;
 //! - somebody else was done with it after its last change: it counts as seen,
 //!   and a later change may start it, as after a run of this computer's own;
+//! - the service was asked too often: it waits, however long that lasts, since
+//!   the service is there and somebody else may have the ticket;
 //! - no answer: it waits for the next poll, and after [`PATIENCE`] of silence
 //!   it starts anyway, with a note on the run.
 //!
@@ -49,9 +51,12 @@ const PATIENCE: TimeDelta = TimeDelta::minutes(30);
 /// How long the service keeps a claim nobody renews.
 const LEASE: TimeDelta = TimeDelta::hours(48);
 const RENEW_EVERY: TimeDelta = TimeDelta::hours(1);
-/// A ticket somebody else has is asked about again after this, then twice as long each time.
-const ASK_AGAIN: TimeDelta = TimeDelta::minutes(15);
-const ASK_AGAIN_AT_LEAST: TimeDelta = TimeDelta::hours(2);
+/// A ticket somebody else has is asked about again after this, so many times,
+/// and from then on after the longer one. Whoever had it may have given it back
+/// a moment after we asked, and until we ask again we say that it is worked on.
+const ASK_AGAIN: TimeDelta = TimeDelta::minutes(5);
+const ASK_OFTEN: u32 = 12;
+const ASK_AGAIN_LATER: TimeDelta = TimeDelta::minutes(15);
 const FIRST_RETRY: TimeDelta = TimeDelta::minutes(1);
 const LONGEST_RETRY: TimeDelta = TimeDelta::hours(1);
 /// The schedule waits for this answer, so it is short.
@@ -148,7 +153,7 @@ fn claim(access: &dyn Access, timeout: Duration, ticket: &Ticket, changed_at: Op
         Answer::Yes(_) | Answer::Taken(_) | Answer::Finished { .. } => Some(true),
         Answer::NotShared { not_connected: true } => Some(false),
         // Nothing was said of the repository.
-        Answer::NotShared { .. } | Answer::SignedOut | Answer::Silent { .. } => None,
+        Answer::NotShared { .. } | Answer::SignedOut | Answer::Busy { .. } | Answer::Silent { .. } => None,
     };
     if let Err(error) = connected.map_or(Ok(()), |connected| ledger::note_connected(&ticket.repository, connected, now)) {
         log::warn!("ticket claims: note whether a repository is connected: {error:#}");
@@ -209,6 +214,9 @@ pub struct Waits {
     /// The silence the service is in, as far as this trigger asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     silence: Option<Silence>,
+    /// Asked too often: nothing is asked before this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    busy_until: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +282,9 @@ impl Waits {
         if finished.len() > NAMED {
             lines.push(format!("{} more were worked on elsewhere.", finished.len() - NAMED));
         }
+        if let Some(until) = self.busy(now) {
+            lines.push(format!("TerminalX asked about too many tickets at once. It asks about the rest at {}, and they wait until then.", sources::when(&stamp(until))));
+        }
         // Past that time nothing waits for an answer any more.
         if let Some(starts) = self.silence.as_ref().and_then(|silence| parse(Some(&silence.since))).map(|since| since + PATIENCE).filter(|starts| now < *starts) {
             lines.push(format!(
@@ -288,6 +299,19 @@ impl Waits {
         self.taken.remove(key);
         self.finished.remove(key);
         self.silence = None;
+        self.busy_until = None;
+    }
+
+    /// Until when the service is not to be asked, if that is still to come.
+    fn busy(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        parse(self.busy_until.as_deref()).filter(|until| now < *until)
+    }
+
+    /// The service is there and asks for patience. That ends a silence, and is
+    /// none itself: no ticket starts because of it.
+    fn told_to_wait(&mut self, retry_after: Option<Duration>, now: DateTime<Utc>) {
+        self.silence = None;
+        self.busy_until = Some(stamp(now + retry_after.and_then(|wait| TimeDelta::from_std(wait).ok()).unwrap_or(ASK_AGAIN)));
     }
 
     fn told_finished(&mut self, key: &str, found: &Found, released_at: Option<String>, now: DateTime<Utc>) {
@@ -298,6 +322,7 @@ impl Waits {
 
     fn told_taken(&mut self, key: &str, identifier: &str, holder: Holder, now: DateTime<Utc>) {
         self.silence = None;
+        self.busy_until = None;
         self.finished.remove(key);
         let asked = self.taken.get(key).map_or(0, |taken| taken.asked);
         self.taken.insert(
@@ -325,7 +350,7 @@ impl Waits {
 }
 
 fn again_after(asked: u32) -> TimeDelta {
-    (ASK_AGAIN * (1 << asked.min(4))).min(ASK_AGAIN_AT_LEAST)
+    if asked < ASK_OFTEN { ASK_AGAIN } else { ASK_AGAIN_LATER }
 }
 
 impl Holder {
@@ -369,11 +394,18 @@ pub(super) enum Taking {
     Finished,
 }
 
-/// One poll's asking. Once the service was silent it is not asked again in the
-/// same poll: each question could take as long as the first.
+/// One poll's asking. Once the service was silent, or asked for patience, it is
+/// not asked again in the same poll: the next question would fare no better,
+/// and could take as long as the first.
 pub(super) struct Asking {
-    silent: bool,
+    stopped: Option<Stopped>,
     interval: TimeDelta,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    Silent,
+    Busy,
 }
 
 impl Asking {
@@ -382,7 +414,7 @@ impl Asking {
         if !waits.is_empty() && key::KeyFile.token().is_none() {
             *waits = Waits::default();
         }
-        Self { silent: false, interval: TimeDelta::minutes(i64::from(poll_interval_minutes)) }
+        Self { stopped: None, interval: TimeDelta::minutes(i64::from(poll_interval_minutes)) }
     }
 }
 
@@ -418,7 +450,14 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
     let Some(ticket) = Ticket::of(found.issue) else { return Taking::Start(Leave::default()) };
     // Only a time says when it changed; anything else is not sent.
     let changed_at = Some(found.changed_at).filter(|at| parse(Some(at)).is_some());
-    let answer = if asking.silent { Answer::Silent { retry_after: None } } else { claim_unattended(&ticket, &key::KeyFile, changed_at, now) };
+    if asking.stopped.is_none() && waits.busy(now).is_some() {
+        asking.stopped = Some(Stopped::Busy);
+    }
+    let answer = match asking.stopped {
+        Some(Stopped::Busy) => return Taking::Later,
+        Some(Stopped::Silent) => Answer::Silent { retry_after: None },
+        None => claim_unattended(&ticket, &key::KeyFile, changed_at, now),
+    };
     let (claim_id, note) = match answer {
         Answer::Yes(granted) => {
             waits.answered(key);
@@ -442,8 +481,13 @@ pub(super) fn take(waits: &mut Waits, asking: &mut Asking, key: &str, found: &Fo
             // the window closed perhaps, learns it from the run.
             return Taking::Start(Leave { entry: None, note: key::ran_out(now).then_some(SIGN_IN_RAN_OUT) });
         }
+        Answer::Busy { retry_after } => {
+            asking.stopped = Some(Stopped::Busy);
+            waits.told_to_wait(retry_after, now);
+            return Taking::Later;
+        }
         Answer::Silent { .. } => {
-            asking.silent = true;
+            asking.stopped = Some(Stopped::Silent);
             if !waits.unanswered(key, asking, now) {
                 return Taking::Later;
             }
@@ -470,7 +514,7 @@ pub(crate) fn take_by_hand(access: &dyn Access, issue: &index::IssueRef, now: Da
             None
         }
         Answer::Taken(holder) => Some(holder),
-        Answer::Finished { .. } | Answer::NotShared { .. } | Answer::SignedOut | Answer::Silent { .. } => None,
+        Answer::Finished { .. } | Answer::NotShared { .. } | Answer::SignedOut | Answer::Busy { .. } | Answer::Silent { .. } => None,
     }
 }
 
@@ -566,7 +610,7 @@ struct Later {
 impl Later {
     fn of<T>(answer: &Answer<T>) -> Self {
         match answer {
-            Answer::Silent { retry_after } => Self { after: retry_after.and_then(|wait| TimeDelta::from_std(wait).ok()).unwrap_or_default(), silent: true },
+            Answer::Busy { retry_after } | Answer::Silent { retry_after } => Self { after: retry_after.and_then(|wait| TimeDelta::from_std(wait).ok()).unwrap_or_default(), silent: true },
             _ => Self { after: TimeDelta::zero(), silent: false },
         }
     }
@@ -584,7 +628,7 @@ fn keep(access: &dyn Access, entry: &Entry, now: DateTime<Utc>, noted: &dyn Fn(&
             Answer::Yes(()) => return Ok(renewed(entry, claim_id.clone(), now)),
             // Gone there: asked for again below.
             Answer::NotShared { .. } | Answer::Taken(_) | Answer::Finished { .. } => {}
-            answer @ (Answer::SignedOut | Answer::Silent { .. }) => return Err(Later::of(&answer)),
+            answer @ (Answer::SignedOut | Answer::Busy { .. } | Answer::Silent { .. }) => return Err(Later::of(&answer)),
         }
     } else if entry.refused {
         return Ok(Ok(()));
@@ -611,7 +655,7 @@ fn keep(access: &dyn Access, entry: &Entry, now: DateTime<Utc>, noted: &dyn Fn(&
             Ok(ledger::edit(&entry.id, refused))
         }
         Answer::NotShared { .. } | Answer::Finished { .. } => Ok(ledger::edit(&entry.id, refused)),
-        answer @ (Answer::SignedOut | Answer::Silent { .. }) => Err(Later::of(&answer)),
+        answer @ (Answer::SignedOut | Answer::Busy { .. } | Answer::Silent { .. }) => Err(Later::of(&answer)),
     }
 }
 
@@ -633,7 +677,7 @@ fn give_back(access: &dyn Access, entry: &Entry, outcome: Outcome, shared: bool,
     }
     match ask(access, TIMEOUT, |client, token| client.release(token, claim_id, outcome)) {
         Answer::Yes(()) | Answer::NotShared { .. } | Answer::Taken(_) | Answer::Finished { .. } => Ok(()),
-        answer @ (Answer::SignedOut | Answer::Silent { .. }) => Err(Later::of(&answer)),
+        answer @ (Answer::SignedOut | Answer::Busy { .. } | Answer::Silent { .. }) => Err(Later::of(&answer)),
     }
 }
 

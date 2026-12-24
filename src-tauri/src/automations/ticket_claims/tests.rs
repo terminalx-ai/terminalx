@@ -261,6 +261,18 @@ fn woken_by(id: &str, source: Value) -> Automation {
     automation
 }
 
+/// The same, looking every minute: more often than a taken ticket is asked about.
+fn every_minute(mut automation: Automation) -> Automation {
+    if let Some(trigger) = automation.issue_trigger.as_mut() {
+        trigger.poll_interval_minutes = 1;
+    }
+    if let Some(trigger) = automation.event_trigger.as_mut() {
+        trigger.poll_interval_minutes = 1;
+    }
+    automation_store::save(std::slice::from_ref(&automation)).unwrap();
+    automation
+}
+
 /// The ticket as it stands: read again, it has not changed.
 fn ticket(number: u64) -> crate::issues::Issue {
     static CHANGED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| stamp(Utc::now() - TimeDelta::minutes(30)));
@@ -355,7 +367,7 @@ fn two_installations_that_find_one_ticket_start_one_run() {
     let first = searching("claims-one");
     sign_in();
     let other = Computer::new();
-    let second = searching("claims-other");
+    let second = every_minute(searching("claims-other"));
     sign_in();
     service.asked();
 
@@ -369,7 +381,7 @@ fn two_installations_that_find_one_ticket_start_one_run() {
     assert_eq!(notice(&second), "#7: Another computer or cloud machine is working on this (Studio) since 2026-12-24 10:05 UTC.");
 
     // Not asked about on every poll, and what nobody has starts all the same.
-    search(&second, &[ticket(7), ticket(8)], now + TimeDelta::minutes(5));
+    search(&second, &[ticket(7), ticket(8)], now + TimeDelta::minutes(4));
     let asked = service.asked();
     assert_eq!(asked.iter().map(|asked| asked.body["issue"].as_u64().unwrap()).collect::<Vec<_>>(), [8]);
     assert_eq!(runs(&second).len(), 1);
@@ -423,6 +435,19 @@ fn a_ticket_finished_while_this_computer_was_away_is_not_done_again() {
 }
 
 #[test]
+fn a_ticket_somebody_has_is_asked_about_every_five_minutes_for_an_hour_and_then_every_fifteen() {
+    let (start, mut waits, mut asked) = (Utc::now(), Waits::default(), Vec::new());
+    for minute in 0..=120 {
+        let now = start + TimeDelta::minutes(minute);
+        if waits.held(now).next().is_none() {
+            waits.told_taken("ghissue:7", "#7", Holder::default(), now);
+            asked.push(minute);
+        }
+    }
+    assert_eq!(asked, [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 75, 90, 105, 120]);
+}
+
+#[test]
 fn asking_again_never_takes_the_place_of_a_ticket_nobody_was_said_to_have() {
     let _home = crate::store::temp_home();
     let service = Service::start();
@@ -447,7 +472,7 @@ fn a_held_ticket_approved_after_somebody_else_took_it_waits_with_its_approval() 
     let _home = crate::store::temp_home();
     let service = Service::start();
     let now = Utc::now();
-    let automation = woken_by("claims-approved", json!({ "kind": "githubIssue", "repo": REPOSITORY, "events": ["created"] }));
+    let automation = every_minute(woken_by("claims-approved", json!({ "kind": "githubIssue", "repo": REPOSITORY, "events": ["created"] })));
     sign_in();
     service.asked();
     let poll = |found: Vec<crate::issues::Issue>, minute: i64| {
@@ -471,7 +496,8 @@ fn a_held_ticket_approved_after_somebody_else_took_it_waits_with_its_approval() 
     assert!(seen().pending_reviews[&waiting[0].review_id].approved, "nobody has to approve it twice");
     assert!(parse(seen().last_read_at.as_deref()) < parse(Some(&found.updated_at)), "the next read goes back to it");
 
-    poll(vec![found.clone()], 15);
+    poll(vec![found.clone()], 14);
+    assert!(parse(seen().last_polled_at.as_deref()).is_some_and(|at| at > now + TimeDelta::minutes(13)), "it did look");
     assert!(service.asked().is_empty(), "not on every poll");
     assert!(parse(seen().last_read_at.as_deref()) < parse(Some(&found.updated_at)));
     service.freed(7);
@@ -638,7 +664,7 @@ fn without_an_answer_a_ticket_waits_half_an_hour_and_then_starts_with_a_note() {
     let silences: [(&str, Said); 7] = [
         ("a server that fails", Some((500, "", r#"{"error":"internal"}"#))),
         ("a proxy that finds no server", Some((502, "", "<html>"))),
-        ("a server asked too often", Some((429, "Retry-After: 60\r\n", r#"{"error":"rate_limited"}"#))),
+        ("a server that is being replaced", Some((503, "Retry-After: 60\r\n", "<html>"))),
         ("a network's own sign-in page", Some((302, "Location: https://portal.example.com/\r\n", ""))),
         ("a page where the answer should be", Some((200, "", "<html>welcome</html>"))),
         ("an answer without a claim", Some((200, "", r#"{"v":1}"#))),
@@ -673,6 +699,64 @@ fn without_an_answer_a_ticket_waits_half_an_hour_and_then_starts_with_a_note() {
 }
 
 #[test]
+fn a_service_that_asks_for_patience_starts_nothing_however_long_that_lasts() {
+    const LIMITED: &str = r#"{"error":"rate_limited"}"#;
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let at = |minutes: i64| now + TimeDelta::minutes(minutes);
+    let automation = every_minute(searching("claims-busy"));
+    sign_in();
+    service.asked();
+    let found = [ticket(7), ticket(8)];
+    let asked_at = |minutes: i64| {
+        search(&automation, &found, at(minutes));
+        assert!(runs(&automation).is_empty(), "after {minutes} minutes: somebody else may have it");
+        service.asked().len()
+    };
+
+    // Its own time is kept to, and one question of a poll is enough to know.
+    service.instead(429, "Retry-After: 120\r\n", LIMITED);
+    assert_eq!((asked_at(0), asked_at(1), asked_at(2), asked_at(3)), (1, 0, 1, 0));
+    assert!(notice(&automation).starts_with("TerminalX asked about too many tickets at once. It asks about the rest at "));
+    assert!((4..=64).all(|minutes| asked_at(minutes) <= 1), "an hour and more of it");
+    // Without a time of its own: as long as for a ticket somebody has.
+    service.instead(429, "", LIMITED);
+    assert_eq!((asked_at(70), asked_at(74), asked_at(75)), (1, 0, 1));
+
+    // A silence is ended by it, and another one begins from its start.
+    service.instead(503, "", "<html>");
+    assert_eq!((asked_at(80), asked_at(105)), (1, 1));
+    service.instead(429, "Retry-After: 60\r\n", LIMITED);
+    assert_eq!(asked_at(108), 1);
+    service.instead(503, "", "<html>");
+    assert_eq!((asked_at(111), asked_at(140)), (1, 1), "31 and 60 minutes after the first silence began");
+    search(&automation, &found, at(141));
+    let started = runs(&automation);
+    assert_eq!(started.len(), 2);
+    assert!(started.iter().all(|run| run.ticket_note.as_deref() == Some(UNANSWERED)));
+}
+
+#[test]
+fn once_the_service_has_time_again_a_ticket_that_waited_for_it_starts_as_any_other() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = every_minute(searching("claims-busy-no-more"));
+    sign_in();
+    service.held_elsewhere(8);
+    service.instead(429, "Retry-After: 60\r\n", r#"{"error":"rate_limited"}"#);
+    search(&automation, &[ticket(7), ticket(8)], now);
+    assert!(runs(&automation).is_empty());
+    service.works_again();
+    search(&automation, &[ticket(7), ticket(8)], now + TimeDelta::minutes(1));
+    let started = runs(&automation);
+    assert_eq!((started.len(), started[0].ticket_note.as_deref()), (1, None));
+    assert!(service.holds(7));
+    assert_eq!(notice(&automation), "#8: Another computer or cloud machine is working on this (Studio) since 2026-12-24 10:05 UTC.");
+}
+
+#[test]
 fn an_unreachable_service_is_silence_and_an_answer_ends_the_waiting() {
     let _home = crate::store::temp_home();
     let service = Service::start();
@@ -692,7 +776,7 @@ fn an_unreachable_service_is_silence_and_an_answer_ends_the_waiting() {
 fn the_half_hour_counts_one_silence_and_a_taken_ticket_waits_as_long_as_a_claim_lasts() {
     let now = Utc::now();
     let at = |minutes: i64| now + TimeDelta::minutes(minutes);
-    let asking = Asking { silent: true, interval: TimeDelta::minutes(5) };
+    let asking = Asking { stopped: Some(Stopped::Silent), interval: TimeDelta::minutes(5) };
     let mut waits = Waits::default();
     assert!(!waits.unanswered("a", &asking, at(0)));
     // Hours later it is another silence, not the end of the first one's half hour.
@@ -700,7 +784,7 @@ fn the_half_hour_counts_one_silence_and_a_taken_ticket_waits_as_long_as_a_claim_
     assert!(!waits.unanswered("b", &asking, at(269)));
     assert!(waits.unanswered("b", &asking, at(270)));
     // An automation that polls less often than that still counts one silence.
-    let hourly = Asking { silent: true, interval: TimeDelta::minutes(60) };
+    let hourly = Asking { stopped: Some(Stopped::Silent), interval: TimeDelta::minutes(60) };
     let mut waits = Waits::default();
     assert!(!waits.unanswered("a", &hourly, at(0)));
     assert!(waits.unanswered("a", &hourly, at(60)));
@@ -710,21 +794,6 @@ fn the_half_hour_counts_one_silence_and_a_taken_ticket_waits_as_long_as_a_claim_
     assert!(!waits.unanswered("a", &asking, at(20)));
     assert!(!waits.unanswered("a", &asking, at(60)), "the last anyone heard, somebody has it");
     assert!(waits.unanswered("a", &asking, now + LEASE));
-}
-
-#[test]
-fn a_taken_ticket_is_asked_about_less_often_each_time() {
-    let mut waits = Waits::default();
-    let mut now = Utc::now();
-    let mut gaps = Vec::new();
-    for _ in 0..6 {
-        waits.told_taken("a", "#1", Holder::default(), now);
-        let next = parse(Some(&waits.taken["a"].ask_after)).unwrap();
-        assert!(waits.held(now).any(|key| key == "a") && waits.held(next).next().is_none());
-        gaps.push((next - now).num_minutes());
-        now = next;
-    }
-    assert!(gaps.iter().zip([15, 30, 60, 120, 120, 120]).all(|(gap, wanted)| (gap - wanted).abs() <= 1), "{gaps:?}");
 }
 
 /// What the service answers, word for word, with invented names: its own tests wrote these down.
