@@ -84,11 +84,11 @@ pub struct PrCheck {
     /// a commit status's description. Untrusted text, shown as such.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// A check suite an App other than Actions opened and put nothing in.
-    /// GitHub opens one for every App that may write checks, also for one
-    /// that never does: it then stays `queued` for good.
+    /// The App, when this is a check suite it opened and put nothing in;
+    /// never Actions. GitHub opens one for every App that may write checks,
+    /// also for one that never does: it then stays `queued` for good.
     #[serde(skip)]
-    pub silent: bool,
+    pub silent: Option<String>,
 }
 
 /// A time GitHub gave, unless it is its stand-in for none (`0001-01-01…`).
@@ -181,7 +181,7 @@ pub(crate) fn parse_pr(v: &Value) -> PullRequest {
                     // A commit status's time is when its latest state was posted, not when it ran.
                     let timed = c["__typename"] != "StatusContext";
                     let time = |key: &str| timed.then(|| github_time(&c[key])).flatten();
-                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None, silent: false }
+                    PrCheck { name, state, url, actions, started_at: time("startedAt"), completed_at: time("completedAt"), summary: None, silent: None }
                 })
                 .collect()
         })
@@ -849,7 +849,7 @@ impl PrSnapshot {
     /// that has not begun yet.
     pub fn leave_out_silent_suites(&mut self) {
         if let Some(validation) = self.validation.as_mut() {
-            validation.retain(|check| !check.silent);
+            validation.retain(|check| check.silent.is_none());
         }
     }
 }
@@ -1173,7 +1173,7 @@ fn assemble_validation_checks(
             started_at: github_time(&child["started_at"]),
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
-            silent: false,
+            silent: None,
         });
     }
     for status in statuses {
@@ -1186,7 +1186,7 @@ fn assemble_validation_checks(
             started_at: None,
             completed_at: None,
             summary: check_summary(&status["description"]),
-            silent: false,
+            silent: None,
         });
     }
     let mut validation = Vec::new();
@@ -1197,13 +1197,13 @@ fn assemble_validation_checks(
             if item["head_sha"].as_str() != Some(&pr.head_sha) { bail!("GitHub returned validation for a different commit"); }
             let id = item["id"].as_u64().context("GitHub omitted validation identity")?;
             let mut state = validation_state(&item)?;
-            let mut silent = false;
+            let mut silent = None;
             let suite = if key == "check_suites" { Some(id) } else { item["check_suite_id"].as_u64() };
             if key == "check_suites" {
                 suites.insert(id);
                 let expected = item["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
                 let observed = children.iter().filter(|child| child["check_suite"]["id"].as_u64() == Some(id)).count() as u64;
-                silent = observed == 0 && silent_suite(&item);
+                silent = silent_suite(&item).filter(|_| observed == 0).map(String::from);
                 if observed != expected { state = "pending"; }
             } else {
                 workflow_suites.push(suite.context("GitHub omitted the workflow's check suite")?);
@@ -1382,7 +1382,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             started_at: github_time(&child["started_at"]),
             completed_at: github_time(&child["completed_at"]),
             summary: check_summary(&child["output"]["title"]),
-            silent: false,
+            silent: None,
         });
     }
     for status in statuses {
@@ -1397,7 +1397,7 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             started_at: None,
             completed_at: None,
             summary: check_summary(&status["description"]),
-            silent: false,
+            silent: None,
         });
     }
     let mut validation = Vec::new();
@@ -1408,13 +1408,13 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
             if item["head_sha"].as_str() != Some(&pr.head_sha) { bail!("GitHub returned validation for a different commit"); }
             let id = item["id"].as_u64().context("GitHub omitted validation identity")?;
             let mut state = validation_state(&item)?;
-            let mut silent = false;
+            let mut silent = None;
             let suite = if key == "check_suites" { Some(id) } else { item["check_suite_id"].as_u64() };
             if key == "check_suites" {
                 suites.insert(id);
                 let expected = item["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
                 let observed = children.iter().filter(|child| child["check_suite"]["id"].as_u64() == Some(id)).count() as u64;
-                silent = observed == 0 && silent_suite(&item);
+                silent = silent_suite(&item).filter(|_| observed == 0).map(String::from);
                 if observed != expected { state = "pending"; }
             } else {
                 workflow_suites.push(suite.context("GitHub omitted the workflow's check suite")?);
@@ -1441,11 +1441,12 @@ fn validation_with(cwd: &Path, pr: &PrSnapshot, run: &mut impl FnMut(&Path, &[&s
     Ok((validation, checks))
 }
 
-/// Whether this check suite is one [`PrCheck::silent`] speaks of. Actions'
-/// own is not, since its runs are about to come, nor is one GitHub does not
-/// name the App of.
-fn silent_suite(suite: &Value) -> bool {
-    suite["latest_check_runs_count"].as_u64() == Some(0) && suite["app"]["slug"].as_str().is_some_and(|slug| slug != "github-actions")
+/// The App of this check suite, if it is one [`PrCheck::silent`] speaks of.
+/// Actions' own is not, since its runs are about to come, nor is one GitHub
+/// does not name the App of.
+fn silent_suite(suite: &Value) -> Option<&str> {
+    let app = suite["app"]["slug"].as_str().filter(|slug| *slug != "github-actions")?;
+    (suite["latest_check_runs_count"].as_u64() == Some(0)).then_some(app)
 }
 
 fn validation_state(item: &Value) -> Result<&str> {

@@ -117,10 +117,32 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
                 _ => Err(error),
             },
         },
-        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: format!("Checks are still running on {}: {}.", short(&pr.head_sha), names.join(", ")) }),
+        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: match only_announced(&pr, &names) {
+            Some(apps) => not_begun(&apps, &pr.head_sha),
+            None => format!("Checks are still running on {}: {}.", short(&pr.head_sha), names.join(", ")),
+        } }),
         Gate::Wait(Wait::Mergeability) => Ok(CloudMerge::NotMerged { reason: "GitHub has not worked out yet whether the branch merges. Try again in a moment.".into() }),
         Gate::ReadyToMerge(reason) | Gate::NeedsYou(reason) => not_merged(reason),
     }
+}
+
+/// The Apps whose suites are all that `names` waits for, when nothing was put
+/// in any of them.
+fn only_announced<'a>(pr: &'a PrSnapshot, names: &[String]) -> Option<Vec<&'a str>> {
+    let mut apps = names
+        .iter()
+        .map(|name| pr.validation.iter().flatten().find(|check| check.name == *name)?.silent.as_deref())
+        .collect::<Option<Vec<_>>>()?;
+    apps.sort_unstable();
+    apps.dedup();
+    (!apps.is_empty()).then_some(apps)
+}
+
+/// GitHub does not say whether such an App ever begins. It may be a CI with a
+/// long queue, so nothing is merged here; the person may know better.
+fn not_begun(apps: &[&str], commit: &str) -> String {
+    let (has, does) = if apps.len() == 1 { ("has", "it never does") } else { ("have", "they never do") };
+    format!("{} {has} announced a check on {} and not begun it. If {does} in this repository, merge the pull request on GitHub.", apps.join(", "), short(commit))
 }
 
 #[cfg(test)]
@@ -311,6 +333,32 @@ mod tests {
         // Merged meanwhile by someone else: said as that, not as this person's merge.
         let merged = { let mut pr = clean_pr(); pr.state = "MERGED".into(); pr };
         assert_eq!(merge(&FakeGithub::new(merged), &ready(), "acme/widgets", &settings()).unwrap(), CloudMerge::AlreadyMerged { commit: HEAD.into() });
+    }
+
+    /// A suite of `app` that nothing was put in, as GitHub reports it.
+    fn announced(app: &str, id: u64) -> crate::github::PrCheck {
+        crate::github::PrCheck { silent: Some(app.into()), ..check(&format!("{app} (check_suites #{id})"), "queued") }
+    }
+
+    #[test]
+    fn a_check_that_was_announced_and_never_begun_is_named_with_the_way_on() {
+        let refused = |change: &dyn Fn(&mut PrSnapshot)| {
+            let mut pr = clean_pr();
+            change(&mut pr);
+            let github = FakeGithub::new(pr);
+            let outcome = merge(&github, &ready(), "acme/widgets", &settings()).unwrap();
+            assert!(github.merges.lock().unwrap().is_empty());
+            match outcome { CloudMerge::NotMerged { reason } => reason, other => panic!("{other:?}") }
+        };
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().push(announced("code-insight", 10))),
+            "code-insight has announced a check on 1111111111 and not begun it. If it never does in this repository, merge the pull request on GitHub.");
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().extend([announced("other-ci", 11), announced("code-insight", 10), announced("other-ci", 12)])),
+            "code-insight, other-ci have announced a check on 1111111111 and not begun it. If they never do in this repository, merge the pull request on GitHub.");
+        // Something else is on its way too: that is what is waited for.
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().extend([announced("code-insight", 10), check("CI (check_suites #9)", "in_progress")])),
+            "Checks are still running on 1111111111: code-insight (check_suites #10), CI (check_suites #9).");
+        assert_eq!(refused(&|pr| { pr.checks = vec![check("build", "in_progress")]; pr.validation.as_mut().unwrap().push(announced("code-insight", 10)); }),
+            "Checks are still running on 1111111111: build.");
     }
 
     #[test]
