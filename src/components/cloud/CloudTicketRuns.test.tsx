@@ -356,10 +356,22 @@ describe("setting one up", () => {
   };
   const save = (name = /Create automation/) => fireEvent.click(screen.getByRole("button", { name }));
 
+  it("names the repositories a ticket's VM could not reach, and keeps what was written", async () => {
+    await newTicketForm();
+    fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
+    await agree();
+    mocks.create.mockRejectedValueOnce({ code: "cloud_ticket_repository_not_connected", repositories: ["acme/tools", "acme/docs"] });
+    save();
+    expect(await screen.findByText("Connect acme/tools and acme/docs through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.")).toBeTruthy();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Prompt").value).toBe("Fix the ticket.");
+  });
+
   it("needs the label, explains who can start one, and then sends the whole of it", async () => {
     await newTicketForm();
     const trigger = screen.getByRole("group", { name: "Ticket trigger" });
     expect(trigger.textContent).toContain("only if a member of the repository wrote it or a member adds the label");
+    const reach = screen.getByRole("group", { name: "What a ticket's agent can reach" });
+    expect(reach.textContent).toMatch(/writes to this repository alone.*can use every secret of the workspace.*can push to the default branch, whoever merges/);
     expect(screen.queryByRole("combobox", { name: "Workspace mode" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "After a run" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /forks/ })).toBeNull();
@@ -541,15 +553,22 @@ describe("setting one up", () => {
     expect(mocks.estimate).toHaveBeenCalled();
   });
 
-  it("says beside merging without a person that the branch is not protected", async () => {
+  it("says that the branch is not protected, whoever merges", async () => {
     const autopilot = { merge: "verified", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] };
     listed = ticketAutomation({ defaultBranchProtected: false, autopilot });
     edit(configuration({ autopilot }));
     expect((await screen.findByTestId("branch-protection-note")).textContent).toContain("only GitHub can prevent it");
+    expect(screen.getByTestId("ticket-verified-rules").textContent).toContain("Workflows that run on pull requests should have a read-only token");
     fireEvent.click(screen.getByRole("radio", { name: "I merge" }));
+    expect(screen.getByTestId("branch-protection-note")).toBeTruthy();
+    // Said of the saved repository, so not of another one.
+    fireEvent.click(screen.getByRole("combobox", { name: "GitHub repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "acme/docs" }));
     expect(screen.queryByTestId("branch-protection-note")).toBeNull();
+    expect(screen.getByRole("group", { name: "What a ticket's agent can reach" }).textContent).toContain("Only branch protection on GitHub prevents that");
     cleanup();
-    await showTickets();
+    listed = ticketAutomation({ defaultBranchProtected: false, withheld: [{ kind: "secret", name: "DEPLOY_PAT" }] });
+    expect((await showTickets()).parentElement!.textContent).toContain("Held back from its VMs: DEPLOY_PAT");
     expect(screen.getByTestId("branch-protection-note").textContent).toContain("does not protect the default branch");
     cleanup();
     // The server could not read it: said as well, not taken for protected.

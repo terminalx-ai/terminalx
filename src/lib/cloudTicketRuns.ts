@@ -52,6 +52,24 @@ export const ACCEPT_EDITS_WARNING = "The agent asks before it runs commands, so 
 /** Who may start a run, in the one sentence beside the label. */
 export const TICKET_LABEL_RULE = "An open issue with this label starts a run, and only if a member of the repository wrote it or a member adds the label.";
 
+/** What a ticket's agent gets its hands on, whoever merges. `isProtected` is undefined while the server has not said. */
+export function ticketReachLines(isProtected: boolean | null | undefined): string[] {
+  return [
+    "It writes to this repository alone, and can read the workspace's others.",
+    "It can use every secret of the workspace. GitHub tokens are held back where TerminalX recognizes them.",
+    ...(isProtected === undefined ? ["It can push to the default branch, whoever merges. Only branch protection on GitHub prevents that."] : []),
+  ];
+}
+/** What follows from those, for whoever wants to know more. */
+export const TICKET_REACH_MORE = [
+  "Private packages from GitHub's registry need a GitHub token, so a ticket's VM cannot fetch them.",
+  "MCP servers that are signed in as a person are held back too.",
+  "A push to the default branch that nobody decided pauses the automation and says which commit it was.",
+];
+
+/** Beside "Merge when verified": GitHub runs these with a token of its own, which no rule here sees. */
+export const WORKFLOW_TOKEN_NOTE = "Workflows that run on pull requests should have a read-only token: one that may write can push past these rules.";
+
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
 /** The settings as the form shows them: what the server left out reads as its default, without being added to what is sent. */
@@ -167,14 +185,14 @@ export function verifiedRules({ acceptLocalChecks, requiredChecks = [] }: Pick<C
 }
 
 /**
- * Beside "Merge when verified": what stands behind it on GitHub. The VM can
- * push, and no check of ours can keep it from the default branch; only
+ * What stands behind every ticket automation on GitHub, whoever merges. The VM
+ * can push, and no check of ours can keep it from the default branch; only
  * GitHub's own protection does. Null where the server did not say.
  */
 export function branchProtectionNote(isProtected: boolean | null | undefined): string | null {
   if (isProtected === undefined) return null;
-  if (isProtected === null) return "TerminalX could not read whether GitHub protects the default branch. Protect it: a merge that nobody decided is noticed here, but only GitHub can prevent it.";
-  return isProtected ? null : "GitHub does not protect the default branch of this repository. Protect it: a merge that nobody decided is noticed here, but only GitHub can prevent it.";
+  if (isProtected === null) return "TerminalX could not read whether GitHub protects the default branch. Protect it: the agent can push, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it.";
+  return isProtected ? null : "GitHub does not protect the default branch of this repository. Protect it: the agent can push to it, whoever merges. A push that nobody decided is noticed here, but only GitHub can prevent it.";
 }
 
 type Billing = { label: string; offering?: { suspendedBilling?: string } } | null | undefined;
@@ -222,7 +240,7 @@ export function verifiedMergeConfirm(acceptLocalChecks: boolean): ConfirmRequest
       acceptLocalChecks
         ? "The review and your check command both run in the VM that wrote the change. With no GitHub check, nothing outside that VM has tested it."
         : "The review runs in the VM that wrote the change. That is why a GitHub check has to pass as well.",
-      "Protect the default branch on GitHub. Only that prevents a push past these rules; TerminalX can only notice it.",
+      `Protect the default branch on GitHub. Only that prevents a push past these rules; TerminalX can only notice it. ${WORKFLOW_TOKEN_NOTE}`,
       "It counts for tickets that start from now on. Going back to “I merge” holds for every ticket at once.",
     ].join("\n\n"),
     action: "Merge when verified",

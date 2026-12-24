@@ -6,6 +6,7 @@ import {
   deleteTicketsWarning,
   moneyText,
   outsideMerge,
+  notConnectedText,
   outsideMergeText,
   pausedTicketsNotice,
   plainWords,
@@ -21,6 +22,7 @@ import {
   ticketUse,
   ticketWhy,
   waitingFirst,
+  withheldText,
 } from "./ticketRuns";
 
 const run = (fields: Record<string, unknown> = {}) =>
@@ -156,6 +158,22 @@ describe("something nobody decided", () => {
     // It never points at a pull request: there may be none.
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
+  });
+});
+
+describe("what a ticket's VM does not get", () => {
+  it("names what was held back and why, and never more than a name", () => {
+    expect(withheldText([{ kind: "secret", name: "DEPLOY_PAT", value: "ghp_canary" }])).toBe("Held back from its VMs: DEPLOY_PAT (secret that holds a GitHub token).");
+    expect(withheldText([{ kind: "secret", name: "A" }, { kind: "mcp-server", name: "tracker" }, { kind: "secret", name: "B" }, { kind: "moon", name: "C" }]))
+      .toBe("Held back from its VMs: A, B (secrets that hold a GitHub token); tracker (MCP server signed in as a person); C (other).");
+    // Whoever may not manage it gets no names.
+    expect(withheldText([{ kind: "secret" }, { kind: "secret" }, { kind: "mcp-server" }])).toBe("Held back from its VMs: 2 secrets that hold a GitHub token; 1 MCP server signed in as a person.");
+    for (const none of [undefined, null, [], "DEPLOY_PAT"]) expect(withheldText(none)).toBeNull();
+  });
+
+  it("asks for the connection by name where there is one", () => {
+    expect(notConnectedText("acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
+    expect(notConnectedText()).toContain("Connect every repository of this workspace through");
   });
 });
 

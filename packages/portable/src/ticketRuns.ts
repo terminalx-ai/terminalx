@@ -207,6 +207,33 @@ export function outsideMergeText(value: unknown): string {
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
+/** The refusal `cloud_ticket_repository_not_connected`, with the repositories where the server named them. */
+export function notConnectedText(repositories = "every repository of this workspace"): string {
+  return `Connect ${repositories} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
+}
+
+/**
+ * What the workspace has and a ticket's VM does not get; null where nothing is
+ * held back. By name for whoever may manage the automation: everybody else
+ * gets the entries without one, and reads how many there are.
+ */
+export function withheldText(value: unknown): string | null {
+  const items = (Array.isArray(value) ? value : []).filter(isObject);
+  const part = (wanted: (kind: unknown) => boolean, one: string, many: string) => {
+    const found = items.filter((item) => wanted(item.kind));
+    const names = found.flatMap((item) => text(item.name) ?? []);
+    if (!found.length) return null;
+    const what = found.length === 1 ? one : many;
+    return names.length === found.length ? `${names.join(", ")} (${what})` : `${found.length} ${what}`;
+  };
+  const parts = [
+    part((kind) => kind === "secret", "secret that holds a GitHub token", "secrets that hold a GitHub token"),
+    part((kind) => kind === "mcp-server", "MCP server signed in as a person", "MCP servers signed in as a person"),
+    part((kind) => kind !== "secret" && kind !== "mcp-server", "other", "others"),
+  ].filter(Boolean);
+  return parts.length ? `Held back from its VMs: ${parts.join("; ")}.` : null;
+}
+
 /** Start now skips the wait for a free place and nothing else, so it is offered for that wait alone. */
 export function canStartTicketNow(run: TicketRun): boolean {
   return !run.over && run.waitReason === "parallel";

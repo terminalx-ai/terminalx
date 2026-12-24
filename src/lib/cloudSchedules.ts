@@ -1,8 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
-import { liveTickets, outsideMergeText, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
+import { liveTickets, notConnectedText, outsideMergeText, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
 import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
+import { joinNames } from "@/lib/projectSearch";
 
 /**
  * Scheduled tasks of a cloud workspace (PRO-37, saas contract §24): what the
@@ -211,6 +212,7 @@ const RUN_CATEGORY: Record<string, string> = {
   "file-mention-forbidden": "its prompt mentions a file outside the project",
   "stopped-by-user": "a person stopped it",
   "pull-request-closed": "its pull request was closed without a merge",
+  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
 };
 
 const WEBHOOK_RUN_CATEGORY: Record<string, string> = {
@@ -270,6 +272,7 @@ const ERRORS: Record<string, string> = {
   cloud_ticket_held: "Somebody else is working on this ticket, so it cannot start here now.",
   cloud_ticket_provider_bills_asleep: "This workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
   cloud_ticket_label_required: "Name the label that starts a ticket. Without one, every new issue would start a VM.",
+  cloud_ticket_repository_not_connected: notConnectedText(),
   cloud_ticket_run_over: "This run is already over.",
   cloud_ticket_running_limit_reached: "The organization has as many workspaces running as it allows. Stop one, or raise the limit under Cloud compute in the organization's settings.",
   cloud_ticket_runs_disabled: "Ticket runs are turned off on this server. A run that had started can still be stopped.",
@@ -288,7 +291,10 @@ export function scheduleErrorMessage(code: string): string {
  * that could not be reached.
  */
 export function scheduleFailureMessage(error: unknown): string {
-  const { code, refusedCode } = (error && typeof error === "object" ? error : {}) as { code?: unknown; refusedCode?: unknown };
+  const { code, refusedCode, repositories } = (error && typeof error === "object" ? error : {}) as { code?: unknown; refusedCode?: unknown; repositories?: unknown };
+  if (code === "cloud_ticket_repository_not_connected" && Array.isArray(repositories) && repositories.length) {
+    return notConnectedText(joinNames(repositories.map(String)));
+  }
   if (typeof refusedCode === "string" && refusedCode) return ERRORS[refusedCode] ?? `The server refused this (${refusedCode}).`;
   return scheduleErrorMessage(code !== undefined ? String(code) : error instanceof Error ? error.message : String(error));
 }

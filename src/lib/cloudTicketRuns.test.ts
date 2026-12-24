@@ -24,6 +24,7 @@ import {
   capText,
   patchAutopilot,
   ticketCostLines,
+  ticketReachLines,
   ticketSettingsErrors,
   branchProtectionNote,
   capBelowHour,
@@ -239,7 +240,7 @@ describe("what is said", () => {
     for (const words of ["second session has reviewed", "there must be at least one", "without write access to the repository", "migrations", "test setup", "agent instructions", "in the VM that wrote the change"]) expect(body).toContain(words);
     expect(verifiedMergeConfirm(true).body).toContain("nothing outside that VM has tested it");
     // Said to everybody: a new automation cannot know yet whether the branch is protected.
-    for (const local of [true, false]) expect(verifiedMergeConfirm(local).body).toContain("Protect the default branch on GitHub. Only that prevents a push past these rules");
+    for (const local of [true, false]) expect(verifiedMergeConfirm(local).body).toMatch(/Protect the default branch on GitHub\. Only that prevents a push past these rules.*Workflows that run on pull requests should have a read-only token/);
   });
 
   it("names the checks that have to be there", () => {
@@ -270,6 +271,11 @@ describe("what is said", () => {
     expect(branchProtectionNote(undefined)).toBeNull();
     expect(branchProtectionNote(false)).toContain("does not protect the default branch");
     expect(branchProtectionNote(null)).toContain("could not read");
+    // It is not about who merges: the agent can push either way.
+    for (const known of [false, null]) expect(branchProtectionNote(known)).toMatch(/the agent can push.*, whoever merges.*only GitHub can prevent it/);
+    // Asked for in general until the server has said how this branch stands, and never said twice.
+    expect(ticketReachLines(undefined).join(" ")).toContain("Only branch protection on GitHub prevents that");
+    for (const known of [true, false, null]) expect(ticketReachLines(known).join(" ")).not.toContain("default branch");
   });
 
   it("names a provider that charges for a stopped machine, and no other", () => {
@@ -312,6 +318,12 @@ describe("what is said", () => {
     expect(scheduleFailureMessage({ code: "cloud_workspace_unavailable" })).toContain("could not be reached");
     expect(scheduleFailureMessage({ code: "cloud_ticket_spend_cap_reached" })).toContain("spending cap");
     expect(scheduleFailureMessage(new Error("cloud_ticket_run_over"))).toBe("This run is already over.");
+    // Named where the server names them, and still a whole sentence where it does not.
+    const notConnected = (repositories?: unknown) => ticketFailureMessage({ code: "cloud_ticket_repository_not_connected", repositories });
+    expect(notConnected(["acme/tools"])).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
+    expect(notConnected(["acme/tools", "acme/docs"])).toContain("Connect acme/tools and acme/docs through");
+    for (const none of [undefined, [], "acme/tools"]) expect(notConnected(none)).toContain("Connect every repository of this workspace through the GitHub App first.");
+    expect(runEndText("repository-not-connected")).toContain("not connected through the GitHub App");
   });
 
   it("says what two shared codes mean for tickets, and leaves them as they are for a schedule", () => {

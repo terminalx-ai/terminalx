@@ -7,7 +7,7 @@
  */
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { plainWords, TICKET_EVENT } from "@terminalx/portable/ticketRuns";
+import { notConnectedText, plainWords, TICKET_EVENT } from "@terminalx/portable/ticketRuns";
 import { CloudApiError, ORG_SCHEDULE_GITHUB_EVENTS } from "../cloud/api";
 import type {
   CloudApi,
@@ -530,7 +530,8 @@ export function useAutomations(options: UseAutomationsOptions): UseAutomationsRe
         setOrgSchedules((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
         return { ok: true, value: normalizeOrgSchedule(updated, targetOrgId) };
       } catch (cause) {
-        return { ok: false, message: errorMessage(cause) };
+        const unconnected = cause instanceof CloudApiError && cause.code === "cloud_ticket_repository_not_connected";
+        return { ok: false, message: unconnected ? notConnectedText() : errorMessage(cause) };
       } finally {
         setMutating(false);
       }

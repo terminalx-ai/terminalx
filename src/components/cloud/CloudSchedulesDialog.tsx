@@ -50,9 +50,9 @@ import { WebhookSecretDialog, WebhookDetails, WebhookPayloadHint } from "./Webho
 import { GithubTriggerEditor } from "./GithubTriggerEditor";
 import { CloudAutomationTriggerPicker } from "./CloudAutomationTriggerPicker";
 import { TicketTriggerEditor } from "./TicketTriggerEditor";
-import { TicketAutopilotSettings, TicketLimitFields } from "./TicketRunSettings";
+import { TicketAutopilotSettings, TicketLimitFields, TicketReach } from "./TicketRunSettings";
 import { TicketAutomationSummary, TicketRunRow, WebLink } from "./TicketRuns";
-import { COMPUTE_ONLY, deleteTicketsWarning, outsideMerge, pausedTicketsNotice, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, deleteTicketsWarning, outsideMerge, pausedTicketsNotice, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst, withheldText } from "@terminalx/portable/ticketRuns";
 import { retireAutomationTargetScope, useAutomationFence, useAutomationScope } from "./CloudAutomationScope";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -664,11 +664,13 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
   }
   const ofTickets = detail.schedule.githubTrigger?.event === TICKET_EVENT;
   const spend = ticketSpend(detail.schedule.spend) ?? (detail.schedule.estimate.currency ? { currency: detail.schedule.estimate.currency, mixed: false } : null);
-  const branchNote = ofTickets && detail.schedule.autopilot?.merge === "verified" ? branchProtectionNote(detail.schedule.defaultBranchProtected) : null;
+  const branchNote = ofTickets ? branchProtectionNote(detail.schedule.defaultBranchProtected) : null;
+  const withheld = ofTickets ? withheldText(detail.schedule.withheld) : null;
   return (
     <>
     {actionError && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive">{actionError}</p>}
     {branchNote && <p data-testid="branch-protection-note" className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-2xs text-foreground">{branchNote}</p>}
+    {withheld && <p className="px-1 text-2xs leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
     <ul aria-label={ofTickets ? "Tickets" : "Runs"} className="flex flex-col gap-1.5">
       {detail.runs.length === 0 && (
         <li className="rounded-lg border border-dashed border-hairline px-3 py-2 text-2xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
@@ -937,6 +939,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   const errors = automationFormErrors(form, repositories);
   // The price of the machine does not change with the form: the last one read holds while another quote is on its way.
   const price = answered?.quote.estimate ?? initialDraft?.schedule.estimate;
+  // What the server said about the branch was said of the saved repository.
+  const sameRepository = form.githubTrigger.repositoryId === initialDraft?.configuration.githubTrigger?.repositoryId;
   const lowCap = form.triggerKind === "ticket" ? capBelowHour(form.ticketSpendCap, price) : null;
   if (lowCap) errors.spendCap = lowCap;
   const agents = tickets && ticketsAvailable
@@ -1170,7 +1174,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       {tickets && ticketsAvailable && (
         <>
           <TicketTriggerEditor value={form.githubTrigger} repositories={repositories} error={shown.githubTrigger ?? null} onChange={(value) => update("githubTrigger", value)} />
-          <TicketAutopilotSettings value={form.autopilot} branchNote={branchProtectionNote(initialDraft?.schedule.defaultBranchProtected)} errors={errors} onChange={(value) => update("autopilot", value)} />
+          <TicketReach isProtected={sameRepository ? initialDraft?.schedule.defaultBranchProtected : undefined} withheld={withheldText(initialDraft?.schedule.withheld)} />
+          <TicketAutopilotSettings value={form.autopilot} errors={errors} onChange={(value) => update("autopilot", value)} />
           <TicketLimitFields
             value={form.ticketLimits}
             spendCap={form.ticketSpendCap}
