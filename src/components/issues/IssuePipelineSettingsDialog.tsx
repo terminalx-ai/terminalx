@@ -351,7 +351,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           <Section title="Before the merge">
           <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
             control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
-          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
+          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="They run as they are in the change itself. Required GitHub checks and repository rules still apply. Requires a local check command."
             control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
           </Section>
 

@@ -402,6 +402,11 @@ describe("a cloud project's issue pipeline settings", () => {
   });
 });
 
+it("says that a change brings its own local checks", () => {
+  render(<IssuePipelineSettingsDialog project={project()} open onOpenChange={() => {}} />);
+  expect(screen.getByText(/They run as they are in the change itself\./)).toBeTruthy();
+});
+
 describe("automations saved while the project was in Trial", () => {
   const saved = (name: string, change: Record<string, unknown> = {}) => ({ id: name, name, projectPath: "/repo", prompt: "Work.", pipeline: { autoMerge: false, resolveConflicts: false, trial: true }, ...change });
   afterEach(() => { automations.list = []; });
