@@ -2464,7 +2464,13 @@ impl Step<'_> {
         Ok(true)
     }
 
-    fn evaluate_snapshot(&mut self, pr: PrSnapshot, merger: Merger) -> Result<()> {
+    fn evaluate_snapshot(&mut self, mut pr: PrSnapshot, merger: Merger) -> Result<()> {
+        // The server leaves these out as well, or keeps waiting when it knows
+        // better: it reads GitHub again and makes the merge. A pipeline that
+        // merges by itself waits for them, and then asks a person.
+        if self.p.ticket_run.is_some() {
+            pr.leave_out_silent_suites();
+        }
         // Reopened on GitHub after this run ended with it, while another run
         // carries it: this one stays ended.
         if pr.state == "OPEN" && ending_of(&self.p) == Some(Ending::Closed) && refuse_taken(self.host, &pr.url, Some(&self.p.id)).is_err() { return Ok(()); }

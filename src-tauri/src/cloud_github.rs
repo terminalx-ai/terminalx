@@ -21,8 +21,9 @@
 //! - `terminalx-github-auth`, the credential helper Git runs;
 //! - `gh`, which puts `GH_TOKEN` in its environment and `exec`s the real
 //!   `gh`. It asks for the repository the current directory's `origin`
-//!   points at, falling back to the workspace default. `<dir>/bin` goes first on the `PATH` of everything the runtime
-//!   spawns ([`crate::binpath::set_priority_dir`]).
+//!   points at, falling back to the workspace default. `<dir>/bin` goes first
+//!   on the `PATH` of everything the runtime spawns
+//!   ([`crate::binpath::set_priority_dir`]).
 //!
 //! Git is configured for `https://github.com` only (an empty helper first
 //! resets inherited ones, such as `gh auth setup-git`):
@@ -622,6 +623,40 @@ pub fn find_real_gh(search: impl IntoIterator<Item = PathBuf>, shim_dir: &Path) 
     })
 }
 
+/// The first release of the GitHub CLI a pipeline can work with: `gh pr checks
+/// --json` came with it, and `gh api --paginate --slurp` just before. Ubuntu
+/// 24.04 packages an older one.
+const OLDEST_GH: (u32, u32, u32) = (2, 50, 0);
+const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Whether the workspace has a GitHub CLI a ticket's work can be handed in
+/// with, or why not. Asked before the agent starts: without one its pull
+/// request could never be opened, whatever it did until then. The `gh` asked
+/// is the one the pipeline runs, the shim, which alone decides on the real one.
+pub fn github_cli() -> Result<()> {
+    usable_gh(crate::binpath::resolve(GH_SCRIPT).as_deref(), std::ffi::OsStr::new(&crate::binpath::login_path()))
+}
+
+fn usable_gh(gh: Option<&Path>, path: &std::ffi::OsStr) -> Result<()> {
+    let gh = gh.context("the GitHub CLI is not installed in this cloud workspace")?;
+    let mut command = std::process::Command::new(gh);
+    command.arg("--version").env("PATH", path).env("GH_NO_UPDATE_NOTIFIER", "1");
+    let said = crate::git::output_within(command, GH_VERSION_TIMEOUT).map_err(|error| anyhow!("{} does not run: {error:?}", gh.display()))?;
+    let version = gh_version(&said).with_context(|| format!("{} does not say its version", gh.display()))?;
+    if version < OLDEST_GH {
+        let dotted = |(major, minor, patch): (u32, u32, u32)| format!("{major}.{minor}.{patch}");
+        bail!("{} is version {}, and pull requests need {} or newer", gh.display(), dotted(version), dotted(OLDEST_GH));
+    }
+    Ok(())
+}
+
+/// `gh version 2.50.0 (2024-05-29)`.
+fn gh_version(said: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = said.split_once("gh version ")?.1.split(|sign: char| !sign.is_ascii_digit() && sign != '.').next()?.split('.');
+    let mut next = || parts.next()?.parse().ok();
+    Some((next()?, next()?, next().unwrap_or(0)))
+}
+
 fn default_gh_search() -> Vec<PathBuf> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&inherited).chain(crate::binpath::known_dirs()).collect()
@@ -686,33 +721,35 @@ pub fn install(state_dir: &Path, origin: &str, cache_dir: Option<PathBuf>, exe: 
     )?;
     let gh = find_real_gh(gh_search, &bin_dir);
     let bin_str = bin_dir.to_str().ok_or_else(|| anyhow!("{} is not UTF-8", bin_dir.display()))?;
-    // The gh found at boot, else whichever is on PATH now (one installed
-    // after boot), never this shim.
+    // The first gh on PATH now, since the one a workspace is given may come
+    // after boot and an image's older one was there before it; else the one
+    // found at boot. Never a shim, which the helper beside it gives away: two
+    // of them would run each other for ever. A version needs no token.
     let gh_body = format!(
         r#"#!/bin/sh
 # Written by terminalx-serve on every boot: runs the real gh with a GitHub
 # token for this cloud workspace. `gh auth login` is not needed.
 shim={shim}
-real={real}
+real=
+set -f
+IFS=:
+for dir in $PATH; do
+    if [ -n "$dir" ] && [ -f "$dir/gh" ] && [ -x "$dir/gh" ] && [ ! "$dir/gh" -ef "$shim" ] && [ ! -e "$dir/{HELPER_SCRIPT}" ]; then
+        real="$dir/gh"
+        break
+    fi
+done
+unset IFS
+set +f
+[ -n "$real" ] || real={real}
 if [ ! -x "$real" ]; then
-    real=
-    set -f
-    IFS=:
-    for dir in $PATH; do
-        if [ -n "$dir" ] && [ -x "$dir/gh" ] && [ ! "$dir/gh" -ef "$shim" ]; then
-            real="$dir/gh"
-            break
-        fi
-    done
-    unset IFS
-    set +f
-fi
-if [ -z "$real" ]; then
     echo 'gh: the GitHub CLI is not installed in this cloud workspace' >&2
     exit 127
 fi
-GH_TOKEN=$({exe} {SUBCOMMAND} --dir {dir} token) || exit 1
-export GH_TOKEN
+if [ "$*" != --version ]; then
+    GH_TOKEN=$({exe} {SUBCOMMAND} --dir {dir} token) || exit 1
+    export GH_TOKEN
+fi
 exec "$real" "$@"
 "#,
         shim = shell_quote(&format!("{bin_str}/{GH_SCRIPT}")),
@@ -1300,14 +1337,67 @@ mod tests {
         let bin = state.join(DIR_NAME).join(BIN_DIR);
         let installed = install(&state, "http://127.0.0.1:1", None, &exe, vec![bin, real.clone()], &git).unwrap();
         assert_eq!(installed.gh.as_deref(), Some(crate::paths::canonicalize(&real).unwrap().join("gh").as_path()));
-        let output = std::process::Command::new(installed.bin_dir.join("gh")).args(["pr", "list"]).env("GH_TOKEN", "user_set").output().unwrap();
+        // Only the shim is on this PATH: it runs the one found at boot.
+        let path = installed.bin_dir.clone();
+        let output = std::process::Command::new(installed.bin_dir.join("gh")).args(["pr", "list"]).env("PATH", &path).env("GH_TOKEN", "user_set").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "token=ghs_from_helper args=pr list");
 
         // A helper failure stops gh before it runs.
         write_script(&exe, "#!/bin/sh\necho 'terminalx: no GitHub access' >&2\nexit 1\n").unwrap();
-        let output = std::process::Command::new(installed.bin_dir.join("gh")).arg("status").output().unwrap();
+        let output = std::process::Command::new(installed.bin_dir.join("gh")).arg("status").env("PATH", &path).output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
+    }
+
+    /// An image brings an old one, and the right one is put there once the
+    /// runtime is up. The check before a ticket and the work then use the same.
+    #[test]
+    fn the_gh_shim_and_the_check_before_a_ticket_take_the_one_that_came_after_boot() {
+        let home = tempfile::tempdir().unwrap();
+        let (ours, image) = (home.path().join("ours"), home.path().join("image"));
+        fs::create_dir_all(&ours).unwrap();
+        fs::create_dir_all(&image).unwrap();
+        let says = |dir: &Path, version: &str| write_script(&dir.join("gh"), &format!("#!/bin/sh\necho 'gh version {version}'\n")).unwrap();
+        says(&image, "2.45.0 (2025-07-18 Ubuntu 2.45.0-1ubuntu0.3)");
+        // No token to be had: asking for the version does not need one.
+        let exe = home.path().join("fake-serve");
+        write_script(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+        let git = GitTarget { program: None, global_config: Some(home.path().join("gitconfig")) };
+        let shim = |state: &str| install(&home.path().join(state), "http://127.0.0.1:1", None, &exe, vec![ours.clone(), image.clone()], &git).unwrap().bin_dir;
+        // Another runtime's shim on the same PATH is not a real one either.
+        let (bin, other) = (shim("state"), shim("other"));
+        let path = std::env::join_paths([&bin, &other, &ours, &image]).unwrap();
+        let version = || {
+            let output = std::process::Command::new(bin.join("gh")).arg("--version").env("PATH", &path).output().unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let check = || usable_gh(Some(&bin.join("gh")), &path).map_err(|error| format!("{error:#}"));
+        assert!(version().contains("2.45.0"));
+        assert!(check().unwrap_err().contains("version 2.45.0"));
+        says(&ours, "2.108.0 (2026-12-10)");
+        assert!(version().contains("2.108.0"));
+        assert_eq!(check(), Ok(()));
+    }
+
+    #[test]
+    fn only_a_gh_that_can_hand_in_a_ticket_is_usable() {
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            write_script(&path, body).unwrap();
+            path
+        };
+        for (version, usable) in [("2.50.0 (2024-05-29)", true), ("2.70.0 (2025-04-11)", true), ("3.0", true), ("2.49.2 (2024-05-13)", false), ("2.45.0 (2025-07-18 Ubuntu 2.45.0-1ubuntu0.3)", false), ("1.14.0", false)] {
+            let path = gh("gh", &format!("#!/bin/sh\necho 'gh version {version}'\necho https://github.com/cli/cli/releases\n"));
+            assert_eq!(usable_gh(Some(&path), OsStr::new("/usr/bin:/bin")).is_ok(), usable, "{version}");
+        }
+        let why = |path: Option<&Path>| format!("{:#}", usable_gh(path, OsStr::new("/usr/bin:/bin")).unwrap_err());
+        assert!(why(None).contains("not installed"));
+        assert!(why(Some(&gh("old", "#!/bin/sh\necho 'gh version 2.45.0'\n"))).contains("version 2.45.0, and pull requests need 2.50.0"));
+        assert!(why(Some(&gh("silent", "#!/bin/sh\nexit 0\n"))).contains("does not say its version"));
+        assert!(why(Some(&gh("broken", "#!/bin/sh\necho nope >&2\nexit 3\n"))).contains("does not run"));
+        assert!(why(Some(&dir.path().join("gone"))).contains("does not run"));
     }
 
     #[test]

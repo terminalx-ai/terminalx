@@ -142,6 +142,8 @@ struct FakeAgent {
     /// What the ticket's checkout is said to be, in order; then it is there.
     unready: Mutex<VecDeque<Unready>>,
     ticket_fails: bool,
+    /// Looks at the GitHub CLI until there is one a ticket can be handed in with.
+    github_cli_comes_after: AtomicUsize,
 }
 
 impl FakeAgent {
@@ -171,6 +173,7 @@ impl FakeAgent {
             pipelines: Arc::default(),
             unready: Mutex::default(),
             ticket_fails: false,
+            github_cli_comes_after: AtomicUsize::new(0),
         }
     }
 }
@@ -182,6 +185,13 @@ impl Agent for FakeAgent {
 
     fn sign_in_required(&self, _agent: &str) -> bool {
         self.sign_in_required
+    }
+
+    fn github_cli(&self) -> anyhow::Result<()> {
+        let left = self.github_cli_comes_after.load(Ordering::SeqCst);
+        if left == 0 { return Ok(()); }
+        self.github_cli_comes_after.store(left - 1, Ordering::SeqCst);
+        Err(anyhow!("the GitHub CLI is not installed"))
     }
 
     fn start(&self, run: &Run, _title: &str) -> Result<(String, String), StartError> {
@@ -277,7 +287,7 @@ struct Rig {
 
 fn fast() -> Timing {
     let ms = Duration::from_millis;
-    Timing { claim_every: ms(30_000), not_offered_every: ms(300_000), minute: ms(60_000), interrupt_grace: ms(40), start_grace: ms(60_000), heartbeat: ms(60_000), approval_grace: ms(60_000), checkout_grace: ms(40), tick: ms(2) }
+    Timing { claim_every: ms(30_000), not_offered_every: ms(300_000), minute: ms(60_000), interrupt_grace: ms(40), start_grace: ms(60_000), heartbeat: ms(60_000), approval_grace: ms(60_000), checkout_grace: ms(40), github_cli_grace: ms(40), tick: ms(2) }
 }
 
 fn rig_in(dir: tempfile::TempDir, api: Arc<FakeApi>, agent: FakeAgent, timing: Timing) -> Rig {
@@ -903,6 +913,32 @@ fn a_ticket_that_does_not_add_up_is_refused_before_anything_is_started() {
     }
     // A branch or a repository without a ticket says nothing: an ordinary run.
     let plain = rig(vec![Run { work_branch: Some("x".into()), ..run("run_1") }], finished());
+    plain.runner.pass().unwrap();
+    assert_eq!(plain.api.ends(), [end("completed", None)]);
+}
+
+#[test]
+fn a_ticket_that_could_not_be_handed_in_is_refused_before_its_agent_starts() {
+    let without = || FakeAgent { github_cli_comes_after: AtomicUsize::new(usize::MAX), ..finished() };
+    let rig = rig(vec![ticket("run_1")], without());
+    let began = Instant::now();
+    rig.runner.pass().unwrap();
+    assert!(began.elapsed() >= fast().github_cli_grace, "it may still be on its way");
+    assert_eq!(rig.api.reports(), [end("failed", Some("github-cli-missing"))]);
+    assert!(rig.agent.started.lock().unwrap().is_empty() && rig.runner.tickets.get().is_none() && rig.runner.store.get().is_none());
+    // A server from before that category hears one it knows, once.
+    let api = FakeApi::with(vec![ticket("run_1")]);
+    *api.unknown_category.lock().unwrap() = Some("github-cli-missing".into());
+    let old = rig_in(tempfile::tempdir().unwrap(), api, without(), fast());
+    old.runner.pass().unwrap();
+    assert_eq!(old.api.reports(), [end("failed", Some("runtime-error"))]);
+    assert!(old.runner.store.get().is_none());
+    // One that comes while the ticket waits for it is in time.
+    let late = self::rig(vec![ticket("run_1")], FakeAgent { github_cli_comes_after: AtomicUsize::new(3), ..finished() });
+    late.runner.pass().unwrap();
+    assert_eq!(late.api.ends(), [end("handed-over", None)]);
+    // A run without a ticket needs none.
+    let plain = self::rig(vec![run("run_1")], without());
     plain.runner.pass().unwrap();
     assert_eq!(plain.api.ends(), [end("completed", None)]);
 }

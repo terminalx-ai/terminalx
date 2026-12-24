@@ -62,6 +62,8 @@ const AGENT_START_FAILED: &str = "agent-start-failed";
 const AGENT_UNAVAILABLE: &str = "agent-unavailable";
 const CREDENTIAL_REQUIRED: &str = "agent-credential-required";
 const PROJECT_UNAVAILABLE: &str = "project-unavailable";
+/// No GitHub CLI here that could open a ticket's pull request.
+const GITHUB_CLI_MISSING: &str = "github-cli-missing";
 /// The turn stopped at a permission request and nobody who could answer it
 /// was attached.
 const NEEDS_APPROVAL: &str = "needs-approval";
@@ -291,6 +293,10 @@ pub trait Agent: Send + Sync {
     /// Create the session and tab and send the prompt. Returns
     /// `(session id, tab id)`.
     fn start(&self, run: &Run, title: &str) -> Result<(String, String), StartError>;
+    /// Whether the work on a ticket could be handed in from here, or why not.
+    fn github_cli(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// The folder a ticket is worked on in, on the run's branch.
     fn checkout(&self, _job: &Job<'_>) -> Result<PathBuf, Unready> {
         Err(Unready::Missing("tickets are not worked on here".into()))
@@ -398,6 +404,10 @@ pub struct Timing {
     /// a workspace that just started asks for its work and for its
     /// repositories at the same time.
     pub checkout_grace: Duration,
+    /// How long a workspace may take to get a GitHub CLI a ticket can be
+    /// handed in with. It is put there once the runtime is up, so that no
+    /// other workspace starts later for it.
+    pub github_cli_grace: Duration,
     pub tick: Duration,
 }
 
@@ -412,6 +422,7 @@ impl Default for Timing {
             heartbeat: Duration::from_secs(60),
             approval_grace: Duration::from_secs(3 * 60),
             checkout_grace: Duration::from_secs(2 * 60),
+            github_cli_grace: Duration::from_secs(2 * 60),
             tick: Duration::from_secs(1),
         }
     }
@@ -698,7 +709,17 @@ impl Runner {
 
     /// Start a ticket once its repository is there, or the report to end the run with.
     fn start_ticket(&self, run: &Run, job: &Job<'_>, deadline: Instant) -> Result<StartedTicket, Box<Report>> {
+        // Not after the agent's turn, which somebody pays for. An old one is
+        // waited out like none: an image may bring it, and the right one comes.
         let mut missing_since = Instant::now();
+        while let Err(error) = self.agent.github_cli() {
+            if missing_since.elapsed() >= self.timing.github_cli_grace || Instant::now() >= deadline {
+                log::error!("scheduled run {}: its ticket could not be handed in: {error:#}", run.run_id);
+                return Err(Box::new(failed(&run.run_id, GITHUB_CLI_MISSING, None)));
+            }
+            std::thread::sleep(self.timing.tick);
+        }
+        missing_since = Instant::now();
         let place = loop {
             let why = match self.agent.checkout(job) {
                 Ok(place) => break place,
@@ -848,11 +869,12 @@ impl Runner {
             match self.api.report(&report) {
                 // No server to tell right now: the record waits.
                 Ok(Reported::NotOffered) => return log::warn!("scheduled run {}: the server takes no reports now; {} stays on record", report.run_id, report.outcome),
-                // A server from before `needs-approval` refuses a report
-                // that names it, as it refuses any malformed one. The run
-                // is then reported as stopped, which it was.
-                Err(CallError::Rejected) if report.category.as_deref() == Some(NEEDS_APPROVAL) => {
-                    report.category = Some(CANCELED.into());
+                // A server from before one of these categories refuses a
+                // report that names it, as it refuses any malformed one. The
+                // run is then reported in words it knows: as stopped, which
+                // it was, or as this workspace's failure.
+                Err(CallError::Rejected) if matches!(report.category.as_deref(), Some(NEEDS_APPROVAL | GITHUB_CLI_MISSING)) => {
+                    report.category = Some(if report.category.as_deref() == Some(NEEDS_APPROVAL) { CANCELED } else { RUNTIME_ERROR }.into());
                     if let Err(error) = self.store.put(&Record::Done { report: report.clone() }) {
                         log::error!("record the scheduled run's end: {error:#}");
                     }
@@ -976,6 +998,10 @@ impl Agent for ManagerAgent {
 
     fn sign_in_required(&self, agent: &str) -> bool {
         crate::cloud_grants::sign_in_required_at_launch(agent).is_some()
+    }
+
+    fn github_cli(&self) -> anyhow::Result<()> {
+        crate::cloud_github::github_cli()
     }
 
     fn start(&self, run: &Run, title: &str) -> Result<(String, String), StartError> {

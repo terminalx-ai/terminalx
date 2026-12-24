@@ -130,6 +130,11 @@ impl Vm {
         std::fs::canonicalize(self.home.path()).unwrap().join(name)
     }
 
+    /// The `PATH` with this VM's `gh` before any other.
+    fn search_path(&self) -> String {
+        format!("{}:{}", self.path("real-bin").display(), std::env::var("PATH").unwrap_or_default())
+    }
+
     fn gitconfig(&self) -> PathBuf {
         self.path("gitconfig")
     }
@@ -138,7 +143,6 @@ impl Vm {
     fn boot(&self) -> Child {
         let token = self.path("bootstrap-token");
         std::fs::write(&token, TOKEN).unwrap();
-        let path = format!("{}:{}", self.path("real-bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut child = Command::new(env!("CARGO_BIN_EXE_terminalx-serve"))
             .args(["--runtime-kind", "cloud-workspace", "--project-root"])
             .arg(self.path("p"))
@@ -150,7 +154,7 @@ impl Vm {
             .env("HOME", self.home.path())
             .env("GIT_CONFIG_GLOBAL", self.gitconfig())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("PATH", path)
+            .env("PATH", self.search_path())
             .env("SHELL", "/bin/sh")
             .env_remove("TERMINALX_HOME")
             .stdout(Stdio::piped())
@@ -244,7 +248,7 @@ fn boot_installs_the_helper_and_git_and_gh_get_brokered_tokens() {
 
     // gh: the default token, in GH_TOKEN, over whatever the user set.
     // Outside a clone it asks for the workspace default.
-    let output = Command::new(vm.shim_dir().join("gh")).args(["repo", "view"]).current_dir(vm.path("p")).env("GH_TOKEN", "user_token").output().unwrap();
+    let output = Command::new(vm.shim_dir().join("gh")).args(["repo", "view"]).current_dir(vm.path("p")).env("PATH", vm.search_path()).env("GH_TOKEN", "user_token").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "GH_TOKEN=ghs_2 args=repo view");
     assert_eq!(state.lock().unwrap().minted[1].1, json!({ "v": 1 }));
 
@@ -252,7 +256,7 @@ fn boot_installs_the_helper_and_git_and_gh_get_brokered_tokens() {
     let clone = vm.path("clone");
     assert!(Command::new("git").arg("init").arg("-q").arg(&clone).status().unwrap().success());
     assert!(Command::new("git").args(["remote", "add", "origin", "https://github.com/other-org/web.git"]).current_dir(&clone).status().unwrap().success());
-    let output = Command::new(vm.shim_dir().join("gh")).args(["pr", "list"]).current_dir(&clone).env("GIT_CONFIG_GLOBAL", vm.gitconfig()).output().unwrap();
+    let output = Command::new(vm.shim_dir().join("gh")).args(["pr", "list"]).current_dir(&clone).env("PATH", vm.search_path()).env("GIT_CONFIG_GLOBAL", vm.gitconfig()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "GH_TOKEN=ghs_3 args=pr list");
     assert_eq!(state.lock().unwrap().minted[2].1, json!({ "v": 1, "repository": "other-org/web" }));
 
