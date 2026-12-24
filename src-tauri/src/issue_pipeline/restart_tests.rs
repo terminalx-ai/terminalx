@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::super::awake::{self, Sleep};
-use super::super::engine::{handed_over, recover_except, take_up, turn_failed_or_slept};
+use super::super::engine::{handed_over, recover_except, step_under_way, take_up, turn_failed_or_slept};
 use super::*;
 use crate::automations::{taken_up, AutomationHost, AutomationRun, AutomationRunStatus};
 use crate::sink::EventSink;
@@ -482,4 +482,21 @@ fn work_that_went_on_by_itself_after_an_update_is_not_pushed_again() {
     work.go_on_with(&app(), &ticket.run.host);
     assert_eq!(ticket.run.host.prompts_to(&reviewer.session_id).len(), 1);
     assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::Working, AutomationRunStatus::Completed), "and its run ended with the turn");
+}
+
+/// Taking work up again is a step with steps in it. An update that wants to
+/// begin between the two gives up after its time; neither waits for the other.
+#[cfg(unix)]
+#[test]
+fn an_update_that_begins_inside_a_step_gives_way_to_it() {
+    use std::time::Duration;
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _outer = step_under_way();
+        let update = std::thread::spawn(|| super::super::engine::pause_steps(Duration::from_millis(400)).is_none());
+        std::thread::sleep(Duration::from_millis(100));
+        let _inner = step_under_way();
+        done.send(update.join().unwrap()).unwrap();
+    });
+    assert_eq!(finished.recv_timeout(Duration::from_secs(20)), Ok(true));
 }
