@@ -242,7 +242,7 @@ fn pipeline_check(pipeline: &Value) -> PrCheck {
         started_at: None,
         completed_at: None,
         summary: None,
-        silent: false,
+        silent: None,
     }
 }
 

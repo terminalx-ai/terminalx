@@ -180,7 +180,7 @@ fn a_ticket_whose_automation_leaves_the_merge_to_a_person_asks_nobody() {
 
 #[test]
 fn a_suite_nothing_was_put_in_holds_up_no_ticket_but_a_pipeline_that_merges_by_itself() {
-    let silent = || vec![check("CI (check_suites #9)", "success"), PrCheck { silent: true, ..check("code-insight (check_suites #10)", "queued") }];
+    let silent = || vec![check("CI (check_suites #9)", "success"), PrCheck { silent: Some("code-insight".into()), ..check("code-insight (check_suites #10)", "queued") }];
     let run = ticket(verified(), 3);
     run.to_review();
     run.host.world().pr.as_mut().unwrap().validation = Some(silent());

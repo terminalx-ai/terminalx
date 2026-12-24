@@ -41,6 +41,9 @@ impl Github for PausedGithub {
         }
         Ok(snapshot)
     }
+    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
+        ReadersGh.apps_that_never_check(repository, branch)
+    }
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
         if self.after_merge {
             // A physical refusal followed by the outer merge's reconciliation.

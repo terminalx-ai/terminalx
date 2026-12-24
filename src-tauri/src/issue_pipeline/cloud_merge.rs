@@ -8,6 +8,8 @@
 //! read again from GitHub first, and the merge is pinned to the reviewed
 //! commit, as a merge of a pipeline on this computer is.
 
+use std::collections::BTreeSet;
+
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
@@ -20,6 +22,8 @@ use super::{Pipeline, State};
 /// GitHub as the reader's own `gh` sees it.
 pub trait Github {
     fn pull_request(&self, repository: &str, number: u64) -> Result<PrSnapshot>;
+    /// The Apps that open check suites on `branch` and never put anything in.
+    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>>;
     /// Merge only if the head is still `commit`.
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge>;
 }
@@ -29,6 +33,10 @@ pub struct ReadersGh;
 impl Github for ReadersGh {
     fn pull_request(&self, repository: &str, number: u64) -> Result<PrSnapshot> {
         crate::github::pr_snapshot_in(repository, number)
+    }
+
+    fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
+        crate::github::apps_that_never_check_in(repository, branch)
     }
 
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
@@ -75,7 +83,7 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
         bail!("The pull request is {}, which is not in {repository}, this project's repository. Nothing was merged.", link.url);
     }
 
-    let pr = github.pull_request(&named, number)?;
+    let mut pr = github.pull_request(&named, number)?;
     // Only the branch the pipeline opened it from is the change that was reviewed.
     if pr.state == "OPEN" && pr.head != pipeline.branch {
         return Ok(CloudMerge::NotMerged { reason: format!("Pull request #{number} is from {}, not from {}, the branch this issue's pipeline opened it from.", pr.head, pipeline.branch) });
@@ -90,12 +98,12 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
     }
     // As for a person pressing Merge on this computer: everything that makes
     // a merge wrong applies, none of the holds that wait for a person.
-    let decision = gate::decide_with_local(&Facts {
+    let decide = |pr: &PrSnapshot| gate::decide_with_local(&Facts {
         auto_merge: true,
         require_person: false,
         cloud: false,
         verdict: Some(verdict),
-        pr: &pr,
+        pr,
         security_areas: &pipeline.security_areas,
         protected: &[],
         ignored_checks: &settings.ignored_checks,
@@ -103,6 +111,18 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
         // A person is merging: theirs is the judgement a review by reading alone waits for.
         checks_vouched: true,
     }, settings.local_checks_only && local_passed);
+    let mut decision = decide(&pr);
+    // What an App did on the base branch tells one that never checks anything
+    // from a CI that has not begun. Not read: it is waited for.
+    if matches!(&decision, Gate::Wait(Wait::Checks(names)) if only_announced(&pr, names).is_some()) {
+        match github.apps_that_never_check(&named, &pr.base) {
+            Ok(apps) => {
+                pr.leave_out_silent_suites_of(&apps);
+                decision = decide(&pr);
+            }
+            Err(error) => log::warn!("which Apps check {named}: {error:#}"),
+        }
+    }
     let not_merged = |reason: StopReason| Ok(CloudMerge::NotMerged { reason: reason.describe() });
     match decision {
         Gate::Merged => Ok(CloudMerge::AlreadyMerged { commit: pr.head_sha }),
@@ -117,10 +137,32 @@ pub fn merge(github: &dyn Github, pipeline: &Pipeline, repository: &str, setting
                 _ => Err(error),
             },
         },
-        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: format!("Checks are still running on {}: {}.", short(&pr.head_sha), names.join(", ")) }),
+        Gate::Wait(Wait::Checks(names)) => Ok(CloudMerge::NotMerged { reason: match only_announced(&pr, &names) {
+            Some(apps) => not_begun(&apps, &pr.head_sha),
+            None => format!("Checks are still running on {}: {}.", short(&pr.head_sha), names.join(", ")),
+        } }),
         Gate::Wait(Wait::Mergeability) => Ok(CloudMerge::NotMerged { reason: "GitHub has not worked out yet whether the branch merges. Try again in a moment.".into() }),
         Gate::ReadyToMerge(reason) | Gate::NeedsYou(reason) => not_merged(reason),
     }
+}
+
+/// The Apps whose suites are all that `names` waits for, when nothing was put
+/// in any of them.
+fn only_announced<'a>(pr: &'a PrSnapshot, names: &[String]) -> Option<Vec<&'a str>> {
+    let mut apps = names
+        .iter()
+        .map(|name| pr.validation.iter().flatten().find(|check| check.name == *name)?.silent.as_deref())
+        .collect::<Option<Vec<_>>>()?;
+    apps.sort_unstable();
+    apps.dedup();
+    (!apps.is_empty()).then_some(apps)
+}
+
+/// Such an App may be a CI with a long queue, or new here, so nothing is merged
+/// by us; the person may know better.
+fn not_begun(apps: &[&str], commit: &str) -> String {
+    let (has, does) = if apps.len() == 1 { ("has", "it never does") } else { ("have", "they never do") };
+    format!("{} {has} announced a check on {} and not begun it. If {does} in this repository, merge the pull request on GitHub.", apps.join(", "), short(commit))
 }
 
 #[cfg(test)]
@@ -143,11 +185,14 @@ mod tests {
         then: Mutex<Option<String>>,
         asked: Mutex<Vec<String>>,
         merges: Mutex<Vec<(String, u64, String, String)>>,
+        /// Apps known never to check anything on the base branch; `None`: it cannot be read.
+        never: Mutex<Option<Vec<&'static str>>>,
+        branches: Mutex<Vec<String>>,
     }
 
     impl FakeGithub {
         fn new(pr: PrSnapshot) -> Self {
-            Self { pr: Mutex::new(pr), answer: Mutex::new(None), fail: Mutex::new(None), then: Mutex::new(None), asked: Mutex::new(Vec::new()), merges: Mutex::new(Vec::new()) }
+            Self { pr: Mutex::new(pr), answer: Mutex::new(None), fail: Mutex::new(None), then: Mutex::new(None), asked: Mutex::new(Vec::new()), merges: Mutex::new(Vec::new()), never: Mutex::new(None), branches: Mutex::new(Vec::new()) }
         }
     }
 
@@ -155,6 +200,12 @@ mod tests {
         fn pull_request(&self, repository: &str, number: u64) -> Result<PrSnapshot> {
             self.asked.lock().unwrap().push(format!("{repository}#{number}"));
             Ok(self.pr.lock().unwrap().clone())
+        }
+
+        fn apps_that_never_check(&self, repository: &str, branch: &str) -> Result<BTreeSet<String>> {
+            self.branches.lock().unwrap().push(format!("{repository}@{branch}"));
+            let never = self.never.lock().unwrap().clone().context("gh api: HTTP 502")?;
+            Ok(never.into_iter().map(String::from).collect())
         }
 
         fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
@@ -246,6 +297,7 @@ mod tests {
         let merged = merge(&github, &ready(), "Acme/Widgets", &settings()).unwrap();
         assert_eq!(merged, CloudMerge::Merged { commit: HEAD.into() });
         assert_eq!(*github.asked.lock().unwrap(), ["acme/widgets#7"]);
+        assert!(github.branches.lock().unwrap().is_empty(), "nothing was only announced, so nothing more is asked");
         assert_eq!(*github.merges.lock().unwrap(), [("acme/widgets".to_string(), 7, "squash".to_string(), HEAD.to_string())]);
         // A merge queue takes it and merges later.
         let queued = FakeGithub::new(clean_pr());
@@ -311,6 +363,79 @@ mod tests {
         // Merged meanwhile by someone else: said as that, not as this person's merge.
         let merged = { let mut pr = clean_pr(); pr.state = "MERGED".into(); pr };
         assert_eq!(merge(&FakeGithub::new(merged), &ready(), "acme/widgets", &settings()).unwrap(), CloudMerge::AlreadyMerged { commit: HEAD.into() });
+    }
+
+    /// A suite of `app` that nothing was put in, as GitHub reports it.
+    fn announced(app: &str, id: u64) -> crate::github::PrCheck {
+        crate::github::PrCheck { silent: Some(app.into()), ..check(&format!("{app} (check_suites #{id})"), "queued") }
+    }
+
+    #[test]
+    fn a_check_that_was_announced_and_never_begun_is_named_with_the_way_on() {
+        let refused = |change: &dyn Fn(&mut PrSnapshot)| {
+            let mut pr = clean_pr();
+            change(&mut pr);
+            let github = FakeGithub::new(pr);
+            let outcome = merge(&github, &ready(), "acme/widgets", &settings()).unwrap();
+            assert!(github.merges.lock().unwrap().is_empty());
+            match outcome { CloudMerge::NotMerged { reason } => reason, other => panic!("{other:?}") }
+        };
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().push(announced("code-insight", 10))),
+            "code-insight has announced a check on 1111111111 and not begun it. If it never does in this repository, merge the pull request on GitHub.");
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().extend([announced("other-ci", 11), announced("code-insight", 10), announced("other-ci", 12)])),
+            "code-insight, other-ci have announced a check on 1111111111 and not begun it. If they never do in this repository, merge the pull request on GitHub.");
+        // Something else is on its way too: that is what is waited for.
+        assert_eq!(refused(&|pr| pr.validation.as_mut().unwrap().extend([announced("code-insight", 10), check("CI (check_suites #9)", "in_progress")])),
+            "Checks are still running on 1111111111: code-insight (check_suites #10), CI (check_suites #9).");
+        assert_eq!(refused(&|pr| { pr.checks = vec![check("build", "in_progress")]; pr.validation.as_mut().unwrap().push(announced("code-insight", 10)); }),
+            "Checks are still running on 1111111111: build.");
+    }
+
+    #[test]
+    fn an_app_that_never_checks_anything_holds_up_no_merge_and_a_ci_that_has_not_begun_does() {
+        let with = |apps: &[&str], never: Option<Vec<&'static str>>| {
+            let mut pr = clean_pr();
+            pr.validation.as_mut().unwrap().extend(apps.iter().zip(10..).map(|(app, id)| announced(app, id)));
+            let github = FakeGithub::new(pr);
+            *github.never.lock().unwrap() = never;
+            let outcome = merge(&github, &ready(), "acme/widgets", &settings()).unwrap();
+            assert_eq!(*github.branches.lock().unwrap(), ["acme/widgets@main"]);
+            assert_eq!(github.merges.lock().unwrap().len(), usize::from(matches!(outcome, CloudMerge::Merged { .. })));
+            outcome
+        };
+        let waits_for = |app: &str| CloudMerge::NotMerged { reason: not_begun(&[app], HEAD) };
+        assert_eq!(with(&["code-insight"], Some(vec!["code-insight", "another"])), CloudMerge::Merged { commit: HEAD.into() });
+        assert_eq!(with(&["code-insight", "other-ci"], Some(vec!["code-insight"])), waits_for("other-ci"));
+        // New here, or not read: nothing says that it never will.
+        assert_eq!(with(&["other-ci"], Some(vec![])), waits_for("other-ci"));
+        assert_eq!(with(&["code-insight"], None), waits_for("code-insight"));
+    }
+
+    #[test]
+    fn leaving_out_an_app_that_never_checks_hides_nothing_else_a_merge_waits_for() {
+        type Change = fn(&mut PrSnapshot);
+        let cases: [(&str, usize, Change); 6] = [
+            ("Checks are still running on 1111111111: build", 0, |pr| pr.checks = vec![check("build", "in_progress")]),
+            ("CI (check_suites #9)", 0, |pr| pr.validation = Some(vec![check("CI (check_suites #9)", "queued")])),
+            ("scan", 0, |pr| pr.required_checks = Some(vec!["scan".into()])),
+            ("failed on the reviewed commit", 0, |pr| pr.checks = vec![check("build", "failure")]),
+            // As in a repository without that App: no check at all, and only a commit status.
+            ("checks on the reviewed commit", 1, |pr| { pr.checks.clear(); pr.validation = Some(Vec::new()); }),
+            (gate::MORE_CHECKS, 1, |pr| pr.validation = Some(Vec::new())),
+        ];
+        for (says, asked, change) in cases {
+            let mut pr = clean_pr();
+            change(&mut pr);
+            pr.validation.as_mut().unwrap().push(announced("code-insight", 10));
+            let github = FakeGithub::new(pr);
+            *github.never.lock().unwrap() = Some(vec!["code-insight"]);
+            match merge(&github, &ready(), "acme/widgets", &settings()).unwrap() {
+                CloudMerge::NotMerged { reason } => assert!(reason.contains(says), "{says}: {reason}"),
+                other => panic!("{says}: {other:?}"),
+            }
+            assert!(github.merges.lock().unwrap().is_empty(), "{says}");
+            assert_eq!(github.branches.lock().unwrap().len(), asked, "{says}");
+        }
     }
 
     #[test]
