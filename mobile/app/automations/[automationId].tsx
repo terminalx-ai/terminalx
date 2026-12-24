@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
-import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
+import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, ticketsMayChange, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
@@ -66,7 +66,7 @@ import {
   type TriggerBadgeIcon,
 } from "@mobile/components/automations/automation-format";
 
-/** How often tickets on screen are read again while one is at work or a VM is still on. */
+/** How often tickets on screen are read again while one is at work, may come, or a VM is still on. */
 const TICKETS_REFRESH_MS = 30_000;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -202,16 +202,20 @@ export function AutomationDetailView({
   }, [app.api, automation, automationId, linked, preferredSource, state.localSupported]);
 
   const loadRuns = useCallback(
-    async (target: UnifiedAutomation) => {
-      setRunsLoading(true);
-      setRunsError(null);
+    // `quiet`: nobody asked for this look, so what was read last stays on screen until there is something newer.
+    async (target: UnifiedAutomation, quiet = false) => {
+      if (!quiet) {
+        setRunsLoading(true);
+        setRunsError(null);
+      }
       try {
         const loaded = await state.loadRunHistory(target, 50);
         setRuns(loaded);
+        setRunsError(null);
       } catch (cause: unknown) {
-        setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
+        if (!quiet) setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
       } finally {
-        setRunsLoading(false);
+        if (!quiet) setRunsLoading(false);
       }
     },
     [state.loadRunHistory],
@@ -229,13 +233,14 @@ export function AutomationDetailView({
   );
 
   // Phases change, and a VM is switched off, without anybody here doing anything.
-  const watching = runs.some((run) => { const ticket = run.organization ? ticketRun(run.organization) : null; return ticket !== null && ticketActive(ticket); });
+  // Also before the first ticket has come, while the automation is active.
+  const watching = (automation?.organization ? ticketsMayChange(automation.organization) : false) || runs.some((run) => { const ticket = run.organization ? ticketRun(run.organization) : null; return ticket !== null && ticketActive(ticket); });
   useFocusEffect(
     useCallback(() => {
       if (!watching || !automation) return undefined;
       const timer = setInterval(() => {
         void state.refresh();
-        void loadRuns(automation);
+        void loadRuns(automation, true);
       }, TICKETS_REFRESH_MS);
       return () => clearInterval(timer);
     }, [watching, automation?.key, state.refresh, loadRuns]),

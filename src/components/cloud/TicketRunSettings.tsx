@@ -170,7 +170,7 @@ export function TicketAutopilotSettings({ value, errors, onChange }: {
           />
           <label className="flex flex-col gap-1 py-2 text-xs">
             <span className="text-sm font-medium">Checks that must pass</span>
-            <span className="leading-relaxed text-muted-foreground">For “Merge when verified”: the full name of a check on GitHub, one per line. Empty: at least one GitHub check, whichever it is. Naming the check that runs your tests is safer, since a preview deployment also reports a passed check.</span>
+            <span className="leading-relaxed text-muted-foreground">For “Merge when verified”: the full name of a check on GitHub, one per line. Empty: at least one GitHub check, whichever it is. Naming the check that runs your tests is safer, since a preview deployment also reports a passed check. If your tests run outside GitHub Actions, name them here; to be sure that a merge waits for them, also make them required on GitHub.</span>
             <textarea aria-label="Checks that must pass" rows={2} spellCheck={false} placeholder="At least one GitHub check" value={checks}
               onChange={(event) => {
                 setChecks(event.target.value);

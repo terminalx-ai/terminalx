@@ -221,6 +221,15 @@ export function outsideMergeText(value: unknown): string {
   return `${what} The automation is paused. Look at ${seen?.commit ? "that commit" : "it"} before you resume.`;
 }
 
+/**
+ * Whether an automation's tickets can change while somebody looks: a new one may
+ * come at any moment while it is active, and those at work go on after a pause.
+ */
+export function ticketsMayChange(automation: { githubTrigger?: { event: string } | null; state?: string | null; tickets?: unknown }): boolean {
+  if (automation.githubTrigger?.event !== TICKET_EVENT) return false;
+  return automation.state === "active" || liveTickets(ticketCounts(automation.tickets)) > 0;
+}
+
 /** Beside "Merge when verified": the rule people meet most often, so it is said where that is chosen. */
 export const EXISTING_TEST_RULE = "A ticket that changes an existing test waits for you; one that only adds tests does not.";
 

@@ -23,6 +23,7 @@ import {
   ticketSpendText,
   ticketUse,
   ticketWhy,
+  ticketsMayChange,
   waitingFirst,
   withheldText,
 } from "./ticketRuns";
@@ -167,6 +168,14 @@ describe("something nobody decided", () => {
     for (const none of [undefined, null, {}, { ref: 3 }]) expect(outsideMergeText(none)).toBe("Something reached the default branch or a tag that TerminalX did not decide. The automation is paused. Look at it before you resume.");
     expect(outsideMerge({ ...detail, url: "javascript:alert(1)" })?.url).toBeNull();
   });
+});
+
+it("knows whose tickets can change by themselves: an active one's, and a paused one's that are at work", () => {
+  const github = (event: string) => ({ githubTrigger: { event } });
+  expect(ticketsMayChange({ ...github("issueReady"), state: "active" })).toBe(true);
+  expect(ticketsMayChange({ ...github("issueReady"), state: "paused", tickets: { working: 0, asleep: 1, needsYou: 0, queued: 0 } })).toBe(true);
+  expect(ticketsMayChange({ ...github("issueReady"), state: "paused", tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })).toBe(false);
+  for (const other of [{ ...github("push"), state: "active" }, { githubTrigger: null, state: "active" }, { state: "active" }]) expect(ticketsMayChange(other)).toBe(false);
 });
 
 it("knows an automation that merges without a person, and takes nothing else for one", () => {

@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAutomationFence, useAutomationScope } from "@/components/cloud/CloudAutomationScope";
 import { OrganizationAutomationEditor, openSchedulesDialog, type OrganizationAutomationDraft } from "@/components/cloud/CloudSchedulesDialog";
 import { Segmented } from "@/components/ui/controls";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { describeTiming, runText, scheduleFailureMessage, whenText } from "@/lib/cloudSchedules";
-import { COMPUTE_ONLY, TICKET_EVENT, ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, TICKET_EVENT, ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText, ticketsMayChange } from "@terminalx/portable/ticketRuns";
+import { useTicketRefresh } from "@/lib/ticketRefresh";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -104,6 +105,16 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
     });
     return () => { active = false; };
   }, [capture, cloudAllowed, organizationId, listVersion, refreshVersion]);
+  const lookAgain = useCallback(async () => {
+    const current = capture();
+    try {
+      const { schedules } = await api.cloudAutomations(null, organizationId);
+      if (current()) setCloud(schedules);
+    } catch {
+      /* what was read last stays; the next look tries again */
+    }
+  }, [capture, organizationId]);
+  useTicketRefresh(cloudAllowed && loaded && cloud.some(ticketsMayChange), lookAgain);
 
   const [running, setRunning] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

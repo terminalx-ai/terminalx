@@ -47,7 +47,8 @@ vi.mock("@/lib/cloudCatalog", async (original) => ({ ...(await original<typeof i
 import { rememberCloudProviders } from "@/lib/cloudProviders";
 import type { CloudProviderSummary } from "@/lib/api";
 import { describedAs } from "@/test/cloudProviderDescriptors";
-import { CloudSchedulesDialog, ESTIMATE_DELAY_MS, OrganizationAutomationEditor, TICKETS_REFRESH_MS } from "./CloudSchedulesDialog";
+import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
+import { CloudSchedulesDialog, ESTIMATE_DELAY_MS, OrganizationAutomationEditor } from "./CloudSchedulesDialog";
 
 const OLD_SERVER = ["cloud.automations.organization.v1", "cloud.automations.fresh-workspace.v1", "cloud.automations.github-trigger.v1"];
 const NEW_SERVER = [...OLD_SERVER, "cloud.automations.tickets.v1"];
@@ -322,15 +323,38 @@ describe("the tickets", () => {
     expect(document.body.textContent).not.toContain("scheduled tasks as allowed");
   });
 
-  it("reads the tickets again while some are at work, and rests once all are over", async () => {
+  it("shows the first ticket to whoever has looked since before it came, and what the automation counts", async () => {
+    runs = [];
+    listed = ticketAutomation({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } });
+    openDialog();
+    const row = await screen.findByTestId(`cloud-schedule-${ID}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Show tickets" }));
+    expect(await screen.findByText("No ticket has started yet.")).toBeTruthy();
+    expect(row.textContent).toContain("No tickets at work");
+    runs = [run("r1")];
+    listed = ticketAutomation({ tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(await screen.findByTestId("automation-run-r1")).toBeTruthy();
+    expect(screen.getByTestId(`cloud-schedule-${ID}`).textContent).toContain("1 working");
+    // A look that fails says nothing and takes nothing away.
+    mocks.list.mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
+    mocks.detail.mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+    expect(screen.getByTestId("automation-run-r1")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("could not be reached");
+  });
+
+  it("reads the tickets again while some are at work, and rests once it is paused and all are over", async () => {
+    listed = ticketAutomation({ state: "paused", pausedReason: "by-user", tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } });
     await showTickets();
     expect(mocks.detail).toHaveBeenCalledTimes(1);
     runs = [run("r1", { state: "completed", phase: "merged" })];
+    listed = ticketAutomation({ state: "paused", pausedReason: "by-user", tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } });
     await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
     expect(await screen.findByText("Merged")).toBeTruthy();
-    const reads = mocks.detail.mock.calls.length;
+    const reads = [mocks.detail.mock.calls.length, mocks.list.mock.calls.length];
     await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS * 3); });
-    expect(mocks.detail).toHaveBeenCalledTimes(reads);
+    expect([mocks.detail.mock.calls.length, mocks.list.mock.calls.length]).toEqual(reads);
   });
 });
 

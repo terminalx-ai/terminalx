@@ -77,10 +77,9 @@ vi.mock("expo-router", async () => {
       replace: mocks.replace,
       back: mocks.back,
     }),
-    useFocusEffect: (cb: () => void) => {
-      useEffect(() => {
-        cb();
-      }, []);
+    // As the real one on a screen in front: again for each new callback, after the last one's clean-up.
+    useFocusEffect: (cb: () => void | (() => void)) => {
+      useEffect(() => cb(), [cb]);
     },
   };
 });
@@ -1274,6 +1273,26 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(container.textContent).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
     await act(async () => { byId("stop-ticket-r1")!.click(); });
     expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
+  });
+
+  it("shows the first ticket to whoever has looked since before it came", async () => {
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })], runs: [] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("run-row-r1")).toBeNull();
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1")]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+      // A look that fails says nothing and takes nothing away.
+      cloudApi.listOrgScheduleRuns.mockRejectedValueOnce(new Error("The network was lost."));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(byId("run-row-r1")).not.toBeNull();
+      expect(container.textContent).not.toContain("The network was lost.");
+    } finally { vi.useRealTimers(); }
   });
 
   it("says why a run ended without a result", async () => {
