@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
-import { plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
+import { liveTickets, plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
 import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_CLEANUP, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
 
@@ -510,13 +510,15 @@ export interface AutomationForm extends ScheduleForm {
   ticketLimits: CloudTicketLimits | null;
   /** The automation's own daily cap, as typed. */
   ticketSpendCap: string;
+  /** The saved ticket automation came without a word on archiving after days: a blank field then stays unsaid. */
+  archiveUnsaid: boolean;
   /** The saved automation had ticket settings: another trigger must clear them. */
   hadTicketSettings: boolean;
 }
 export function blankAutomationForm(): AutomationForm {
   return { ...blankScheduleForm(), triggerKind: "timer", workspaceMode: "existing", archiveAfterDays: "", archiveOnPrMerge: false,
     githubTrigger: { repositoryId: "", event: "opened", filters: [], allowForkPullRequests: false },
-    savedEvent: null, autopilot: DEFAULT_AUTOPILOT, ticketLimits: DEFAULT_TICKET_LIMITS, ticketSpendCap: "", hadTicketSettings: false };
+    savedEvent: null, autopilot: DEFAULT_AUTOPILOT, ticketLimits: DEFAULT_TICKET_LIMITS, ticketSpendCap: "", archiveUnsaid: false, hadTicketSettings: false };
 }
 
 /** What the ticket trigger decides by itself. */
@@ -565,6 +567,7 @@ export function automationFormFromConfiguration(input: CloudAutomationCreateInpu
     autopilot: duplicate && input.autopilot ? { ...input.autopilot, merge: "person" } : input.autopilot ?? (githubTrigger?.event === TICKET_EVENT && !duplicate ? null : defaults.autopilot),
     ticketLimits: input.ticketLimits ?? (githubTrigger?.event === TICKET_EVENT && !duplicate ? null : defaults.ticketLimits),
     ticketSpendCap: capText(input.ticketLimits?.maxDailySpendMicros),
+    archiveUnsaid: !duplicate && githubTrigger?.event === TICKET_EVENT && input.archiveAfterDays === undefined,
     hadTicketSettings: !duplicate && (input.autopilot != null || input.ticketLimits != null),
     workspaceMode: input.workspaceMode ?? "existing",
     archiveAfterDays: input.archiveAfterDays?.toString() ?? "",
@@ -614,7 +617,7 @@ export function automationFormErrors(form: AutomationForm, repositories: CloudSe
 export function heldByTickets(form: AutomationForm, saved: Pick<CloudAutomationCreateInput, "githubTrigger">, counts: TicketCounts | null): string | null {
   if (saved.githubTrigger?.event !== TICKET_EVENT) return null;
   const field = form.triggerKind !== "ticket" ? "trigger" : form.githubTrigger.repositoryId !== saved.githubTrigger.repositoryId ? "repository" : null;
-  const live = counts ? counts.working + counts.asleep + counts.needsYou + counts.queued : 0;
+  const live = liveTickets(counts);
   if (!field || !live) return null;
   return `Stop its ${live === 1 ? "ticket" : `${live} tickets`} first: the ${field} cannot change while ${live === 1 ? "it is" : "they are"} queued or at work.`;
 }
@@ -638,7 +641,9 @@ export function automationInput(form: AutomationForm, workspaceId: string, repos
   const estimate = automationEstimateInput(form, workspaceId, repositories);
   if (!estimate || Object.keys(automationFormErrors(form, repositories)).length) return null;
   const workspace = form.workspaceMode === "fresh"
-    ? { workspaceMode: "fresh" as const, ...(form.archiveAfterDays !== "" ? { archiveAfterDays: Number(form.archiveAfterDays) } : {}), archiveOnPrMerge: form.archiveOnPrMerge }
+    ? { workspaceMode: "fresh" as const, ...(form.archiveAfterDays !== "" ? { archiveAfterDays: Number(form.archiveAfterDays) }
+      // For tickets a blank is a choice, "never", and saying nothing would be the server's default.
+      : form.triggerKind === "ticket" && !form.archiveUnsaid ? { archiveNever: true as const } : {}), archiveOnPrMerge: form.archiveOnPrMerge }
     : { workspaceMode: "existing" as const };
   // Neither is sent where neither was read or touched: the server then leaves both as they are.
   const tickets = takesTicketSettings(form)

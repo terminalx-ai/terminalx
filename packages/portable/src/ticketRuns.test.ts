@@ -3,6 +3,7 @@ import {
   awakeText,
   canStartTicketNow,
   canStopTicket,
+  deleteTicketsWarning,
   moneyText,
   plainWords,
   ticketCapReached,
@@ -149,6 +150,13 @@ describe("time, money and counts", () => {
     expect(ticketCountsText(ticketCounts({ working: 2, asleep: 3, needsYou: 1, queued: 4 })!)).toBe("1 needs you · 2 working · 3 asleep · 4 queued");
     expect(ticketCountsText(ticketCounts({ needsYou: 2, working: "many" })!)).toBe("2 need you");
     expect(ticketCountsText(ticketCounts({})!)).toBe("No tickets at work");
+  });
+
+  it("warns before a delete that tickets stop, with their number", () => {
+    expect(deleteTicketsWarning(ticketCounts({ working: 1, asleep: 2, needsYou: 1, queued: 1 }))).toBe("Its 5 tickets stop. VMs are switched off and archived.");
+    expect(deleteTicketsWarning(ticketCounts({ queued: 1 }))).toBe("Its ticket stops. VMs are switched off and archived.");
+    expect(deleteTicketsWarning(ticketCounts({}))).toBeNull();
+    expect(deleteTicketsWarning(null)).toBeNull();
   });
 
   it("shows the spend against the automation's own cap", () => {

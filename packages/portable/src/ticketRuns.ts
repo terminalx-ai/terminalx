@@ -213,6 +213,17 @@ export function ticketCounts(value: unknown): TicketCounts | null {
   return { working: count("working"), asleep: count("asleep"), needsYou: count("needsYou"), queued: count("queued") };
 }
 
+/** Every ticket that is not over: at work, asleep, waiting for a person or queued. */
+export function liveTickets(counts: TicketCounts | null): number {
+  return counts ? counts.working + counts.asleep + counts.needsYou + counts.queued : 0;
+}
+
+/** Said before an automation is deleted while it has tickets; null while it has none. */
+export function deleteTicketsWarning(counts: TicketCounts | null): string | null {
+  const live = liveTickets(counts);
+  return live ? `Its ${live === 1 ? "ticket stops" : `${live} tickets stop`}. VMs are switched off and archived.` : null;
+}
+
 /** "1 needs you · 2 working · 3 asleep · 4 queued", what needs a person first; without the zeros. */
 export function ticketCountsText(counts: TicketCounts): string {
   const parts = [

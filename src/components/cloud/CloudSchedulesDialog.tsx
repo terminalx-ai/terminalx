@@ -51,7 +51,7 @@ import { CloudAutomationTriggerPicker } from "./CloudAutomationTriggerPicker";
 import { TicketTriggerEditor } from "./TicketTriggerEditor";
 import { TicketAutopilotSettings, TicketLimitFields } from "./TicketRunSettings";
 import { TicketAutomationSummary, TicketRunRow } from "./TicketRuns";
-import { COMPUTE_ONLY, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, deleteTicketsWarning, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { retireAutomationTargetScope, useAutomationFence, useAutomationScope } from "./CloudAutomationScope";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { findCloudWorkspace, liveCloudOrgIds, relistCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
@@ -532,7 +532,11 @@ function ScheduleRow({
       )}
       {confirming === "delete" && (
         <p className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground" data-testid="cloud-schedule-delete-confirm">
-          <span className="min-w-0 flex-1">Delete this task, its prompt and its run history? Pending workspace cleanup may prevent deletion.</span>
+          <span className="min-w-0 flex-1">
+            {tickets
+              ? `Delete this automation, its prompt and its tickets' history? ${deleteTicketsWarning(ticketCounts(schedule.tickets)) ?? ""}`.trim()
+              : "Delete this task, its prompt and its run history? Pending workspace cleanup may prevent deletion."}
+          </span>
           <Button size="xs" variant="destructive" disabled={busy} onClick={onDelete}>
             Delete
           </Button>

@@ -119,6 +119,23 @@ describe("saving an automation again", () => {
     expect(automationInput(automationFormFromConfiguration(configuration, false), "ws-1", repositories)).toEqual(configuration);
   });
 
+  it("keeps the three answers on archiving after days apart: a number, never, and nothing said", () => {
+    const send = (archiveAfterDays: number | null | undefined, change = {}) => {
+      const { archiveAfterDays: _none, ...rest } = saved();
+      const configuration = { ...rest, ...(archiveAfterDays === undefined ? {} : { archiveAfterDays }) } as CloudAutomationCreateInput;
+      const input = automationInput({ ...automationFormFromConfiguration(configuration, false), ...change }, "ws-1", repositories)!;
+      return [input.archiveAfterDays, input.archiveNever];
+    };
+    expect(send(5)).toEqual([5, undefined]);
+    expect(send(null)).toEqual([undefined, true]);
+    expect(send(undefined)).toEqual([undefined, undefined]);
+    // Emptied by a person it is "never", not the server's default again.
+    expect(send(5, { archiveAfterDays: "" })).toEqual([undefined, true]);
+    expect(automationInput(ticketForm({ archiveAfterDays: "" }), "ws-1", repositories)).toMatchObject({ archiveNever: true });
+    // Another kind of automation is sent as before.
+    expect(Object.keys(automationInput({ ...withTrigger(ticketForm(), "webhook"), workspaceMode: "fresh", archiveAfterDays: "" }, "ws-1", repositories)!)).not.toContain("archiveNever");
+  });
+
   it("changes only the setting that was changed", () => {
     const form = automationFormFromConfiguration(saved(), false);
     const input = automationInput({ ...form, autopilot: patchAutopilot(form.autopilot, { mergeMethod: "squash" }), ticketSpendCap: "8" }, "ws-1", repositories)!;

@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
-import { canStopTicket, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { canStopTicket, deleteTicketsWarning, ticketCounts, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
@@ -291,7 +291,7 @@ export function AutomationDetailView({
     if (!automation || !canMutate) return;
     Alert.alert(
       `Delete "${automation.name}"?`,
-      "This removes the automation schedule and stops future runs.",
+      ["This removes the automation schedule and stops future runs.", ofTickets ? deleteTicketsWarning(ticketCounts(orgAuto?.tickets)) : null].filter(Boolean).join(" "),
       [
         { text: "Cancel", style: "cancel" },
         { text: "Delete", style: "destructive", onPress: () => void performDelete() },

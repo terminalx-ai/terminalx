@@ -2187,7 +2187,7 @@ export type CloudAutomationTriggerInput =
 
 export type CloudAutomationWorkspaceInput =
   | { workspaceMode?: "existing"; archiveAfterDays?: never; archiveOnPrMerge?: false }
-  | { workspaceMode: "fresh"; archiveAfterDays?: number; archiveOnPrMerge?: boolean };
+  | { workspaceMode: "fresh"; archiveAfterDays?: number | null; archiveOnPrMerge?: boolean };
 
 export type CloudAutomationEstimateInput = Omit<CloudScheduleEstimateInput, "schedule"> &
   CloudAutomationTriggerInput & { workspaceMode?: "existing" | "fresh" };
@@ -2196,6 +2196,8 @@ export type CloudAutomationCreateInput = Omit<CloudScheduleCreateInput, "schedul
     /** Both or neither. Left out of an edit they stay as they are; null, sent when the trigger is no longer a ticket, clears them. */
     autopilot?: CloudAutopilotSettings | null;
     ticketLimits?: CloudTicketLimits | null;
+    /** A ticket automation whose VMs are not archived after some days. Read as `archiveAfterDays: null`; left out, it stays as it is. */
+    archiveNever?: true;
   };
 
 /** Existing timer UI only. No fabricated timer or fresh workspace identity. */

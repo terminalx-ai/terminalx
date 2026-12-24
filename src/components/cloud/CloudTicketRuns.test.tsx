@@ -150,6 +150,13 @@ describe("an automation that tickets start", () => {
     expect(row.textContent).toContain("at most 2 VMs awake at once");
   });
 
+  it("says before it is deleted that its tickets stop, with their number", async () => {
+    openDialog();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Take ready tickets" }));
+    expect(screen.getByTestId("cloud-schedule-delete-confirm").textContent).toContain("Its 9 tickets stop. VMs are switched off and archived.");
+    expect(screen.getByTestId("cloud-schedule-delete-confirm").textContent).not.toContain("may prevent deletion");
+  });
+
   it("says when its cap is reached, and what that means", async () => {
     listed = ticketAutomation({ spend: { currency: "EUR", last24hMicros: 5_100_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 } });
     openDialog();
