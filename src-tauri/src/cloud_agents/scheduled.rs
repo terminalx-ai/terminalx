@@ -404,6 +404,10 @@ pub struct Timing {
     /// a workspace that just started asks for its work and for its
     /// repositories at the same time.
     pub checkout_grace: Duration,
+    /// How long a workspace may take to get a GitHub CLI a ticket can be
+    /// handed in with. It is put there once the runtime is up, so that no
+    /// other workspace starts later for it.
+    pub github_cli_grace: Duration,
     pub tick: Duration,
 }
 
@@ -418,6 +422,7 @@ impl Default for Timing {
             heartbeat: Duration::from_secs(60),
             approval_grace: Duration::from_secs(3 * 60),
             checkout_grace: Duration::from_secs(2 * 60),
+            github_cli_grace: Duration::from_secs(2 * 60),
             tick: Duration::from_secs(1),
         }
     }
@@ -704,7 +709,17 @@ impl Runner {
 
     /// Start a ticket once its repository is there, or the report to end the run with.
     fn start_ticket(&self, run: &Run, job: &Job<'_>, deadline: Instant) -> Result<StartedTicket, Box<Report>> {
+        // Not after the agent's turn, which somebody pays for. An old one is
+        // waited out like none: an image may bring it, and the right one comes.
         let mut missing_since = Instant::now();
+        while let Err(error) = self.agent.github_cli() {
+            if missing_since.elapsed() >= self.timing.github_cli_grace || Instant::now() >= deadline {
+                log::error!("scheduled run {}: its ticket could not be handed in: {error:#}", run.run_id);
+                return Err(Box::new(failed(&run.run_id, GITHUB_CLI_MISSING, None)));
+            }
+            std::thread::sleep(self.timing.tick);
+        }
+        missing_since = Instant::now();
         let place = loop {
             let why = match self.agent.checkout(job) {
                 Ok(place) => break place,
@@ -825,13 +840,6 @@ impl Runner {
         // A prompt sent to an agent at its sign-in screen is never read.
         if self.agent.sign_in_required(&run.agent) {
             return Some(CREDENTIAL_REQUIRED);
-        }
-        // Not after the agent's turn, which somebody pays for.
-        if run.issue.is_some() {
-            if let Err(error) = self.agent.github_cli() {
-                log::error!("scheduled run {}: its ticket could not be handed in: {error:#}", run.run_id);
-                return Some(GITHUB_CLI_MISSING);
-            }
         }
         None
     }
