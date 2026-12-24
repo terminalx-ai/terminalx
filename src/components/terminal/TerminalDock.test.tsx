@@ -183,13 +183,29 @@ it("shows the terminal moved into a populated dock and keeps its exited history"
   expect(shown()).toEqual([pty.spawn.mock.calls.at(-1)![0]]);
 });
 
+it("picks a shell by its icon, and has its close button after its tab for the keyboard", async () => {
+  render(<TerminalDock sessionId="s1" cwd="/repo" />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
+  const [first] = pty.spawn.mock.calls.map(([id]) => id as string);
+  const tab = screen.getByRole("tab", { name: "Terminal 1" });
+  const close = screen.getByRole("button", { name: "Close Terminal 1" });
+  expect(tab.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Hidden until it is called for, and out of the way of the icon beneath it.
+  expect(close.className).toMatch(/(^| )opacity-0( |$)/);
+  expect(close.className).toMatch(/(^| )pointer-events-none( |$)/);
+  await act(async () => fireEvent.click(tab.querySelector("svg")!));
+  expect(shown()).toEqual([first]);
+  expect(pty.kill).not.toHaveBeenCalled();
+});
+
 it("supports the split terminal toggle without duplicating Clear in the dock header", async () => {
   render(<TerminalDock sessionId="s1" cwd="/repo" />);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "New terminal" })));
   expect(screen.getByRole("tablist", { name: "Terminals" }).className).toContain("scrollbar-thin");
   // One opaque ground with the shell in it: glass makes --card a veil, which framed the canvas in grey.
   expect(screen.getByTestId("panel-terminal").className).toContain("bg-chat");
-  expect(screen.getByTestId("panel-terminal").querySelector(":scope > .bg-card, [role=tablist] .bg-card")).toBeNull();
+  expect(screen.getByTestId("panel-terminal").querySelector(":scope > .bg-card")).toBeNull();
 
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split terminal" })));
   expect(shown()).toHaveLength(2);

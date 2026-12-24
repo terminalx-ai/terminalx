@@ -24,6 +24,13 @@ describe("glass mode", () => {
     expect(tokens).toMatch(/--composer: var\(--surface-card\);/);
   });
 
+  it("never veils the ground a terminal's canvas is painted in, which would frame the canvas in another colour", () => {
+    expect(veiled).toContain("card");
+    expect(veiled).not.toContain("surface-chat");
+    expect(veiled).not.toContain("surface-page");
+    for (const [, value] of tokens.matchAll(/--surface-chat:([^;]+);/g)) expect(value).not.toMatch(/transparent|veil|\/\s*[\d.]+%?\s*\)/);
+  });
+
   it("has no translucent floating veil or blur utility left to reach for", () => {
     expect(tokens).not.toMatch(/--veil-float/);
     expect(app).not.toMatch(/--veil-float|\.glass\s*\{/);

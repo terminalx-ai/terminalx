@@ -30,8 +30,9 @@ export const dockTabClass = (selected: boolean) =>
 export const dockTabIconClass = "hidden size-3 shrink-0 @[440px]:block";
 
 /**
- * A shell's tab. Its icon turns into the close button while the tab is pointed
- * at or the button has the focus, so the tab is as wide either way.
+ * A shell's tab. The close button lies over its icon and stands in for it when
+ * `dock-close` (app.css) says so, so the tab is as wide either way. Until then
+ * the icon is part of the tab: pressing it picks the shell, never ends it.
  */
 export function DockShellTab({ label, selected, secondary = false, tabIndex, onSelect, onClose }: {
   label: string;
@@ -45,36 +46,40 @@ export function DockShellTab({ label, selected, secondary = false, tabIndex, onS
 }) {
   return (
     <div
-      className={cn(
-        "group/tab flex h-6 shrink-0 items-center gap-0.5 rounded-[6px] pr-1.5 pl-1 transition-colors has-[[role=tab]:focus-visible]:ring-2 has-[[role=tab]:focus-visible]:ring-ring/50 has-[[role=tab]:focus-visible]:ring-inset @[440px]:pr-2 @[440px]:pl-1.5",
-        selected ? TAB_TONE.selected : secondary ? TAB_TONE.secondary : TAB_TONE.idle,
-      )}
+      data-dock-tab={selected ? "selected" : ""}
+      className={cn("relative flex h-6 shrink-0 rounded-[6px] transition-colors", selected ? TAB_TONE.selected : secondary ? TAB_TONE.secondary : TAB_TONE.idle)}
     >
-      {onClose ? (
-        <button
-          type="button"
-          aria-label={`Close ${label}`}
-          onClick={onClose}
-          className="group/close flex size-4 shrink-0 items-center justify-center rounded outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-        >
-          <SquareTerminal aria-hidden className="size-3 group-hover/tab:hidden group-focus-visible/close:hidden" />
-          <X aria-hidden className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
-        </button>
-      ) : (
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          <SquareTerminal aria-hidden className="size-3" />
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        tabIndex={tabIndex}
+        onClick={onSelect}
+        className={cn("flex items-center gap-0.5 rounded-[6px] pr-1.5 pl-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @[440px]:pr-2 @[440px]:pl-1.5", TAB_TEXT)}
+      >
+        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+          <SquareTerminal className={cn("size-3", onClose && "dock-close:invisible")} />
         </span>
-      )}
-      <button type="button" role="tab" aria-selected={selected} tabIndex={tabIndex} onClick={onSelect} className={cn("flex h-full items-center whitespace-nowrap", TAB_TEXT)}>
         {label}
       </button>
+      {onClose && (
+        <button
+          type="button"
+          data-dock-close=""
+          aria-label={`Close ${label}`}
+          onClick={onClose}
+          className="pointer-events-none absolute top-1 left-1 flex size-4 items-center justify-center rounded opacity-0 outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset dock-close:pointer-events-auto dock-close:opacity-100 @[440px]:left-1.5"
+        >
+          <X aria-hidden className="size-3" />
+        </button>
+      )}
     </div>
   );
 }
 
-/** The dock's buttons, joined in one outlined group. */
+/** The dock's buttons, joined in one outlined group. Not clipped: a focus outline is drawn outside its button. */
 export function DockActions({ children }: { children: ReactNode }) {
-  return <div role="group" aria-label="Terminal actions" className="flex shrink-0 items-center overflow-hidden rounded-[6px] border border-hairline-strong">{children}</div>;
+  return <div role="group" aria-label="Terminal actions" className="flex shrink-0 items-center rounded-[6px] border border-hairline-strong">{children}</div>;
 }
 
 /** One button of the group, with a hairline between it and the one before. */
@@ -86,7 +91,7 @@ export function DockAction({ label, tooltip = label, className, ...props }: { la
         size="icon-xs"
         aria-label={label}
         className={cn(
-          "relative h-[22px] rounded-none border-0 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
+          "relative h-[22px] rounded-none border-0 first:rounded-l-[5px] last:rounded-r-[5px] focus-visible:z-10 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
           "before:absolute before:inset-y-[3px] before:left-0 before:w-px before:bg-hairline-strong first:before:hidden",
           className,
         )}

@@ -348,7 +348,7 @@ export function TerminalView({
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const drop = useTerminalDrop({ id, frame, enabled: visible, refusal: dropRefusal ?? (create ? REMOTE_DROP_REFUSAL : undefined) });
-  const { theme, resolvedMode } = useTheme();
+  const { theme, resolvedMode, contrast } = useTheme();
   // Hidden-window overflow may retire a local parser. Showing the page must
   // reacquire its instance even when the selected tab has not changed.
   const pageShown = useSyncExternalStore(subscribeVisibility, pageVisible, () => true);
@@ -423,7 +423,7 @@ export function TerminalView({
   useEffect(() => {
     const inst = peekInstance(id);
     if (inst) inst.term.options.theme = themeFor(resolvedMode);
-  }, [id, theme, resolvedMode]);
+  }, [id, theme, resolvedMode, contrast]);
 
   // Before paint, so a terminal that is shown is never a blank frame first.
   useLayoutEffect(() => {
