@@ -57,7 +57,7 @@ export interface DashboardFilters {
   harnesses: string[];
   columns: ColumnId[];
   owners?: string[];
-  /** Sessions an automation started. Absent: hidden, as the toolbar's "Hiding automations" says. */
+  /** Sessions an automation started. Absent: hidden, as the toolbar's "Hiding automations" says, but for those `automationStaysInSight` names. */
   automations?: Inclusion;
   /** Archived sessions. Absent: hidden. */
   archived?: Inclusion;
@@ -135,6 +135,16 @@ export function matchesQuery(session: DashboardSession, projectName: string, que
   return normalized.split(/\s+/).every((word) => haystack.includes(word));
 }
 
+/**
+ * An automation's session that is shown even while automations are hidden: one
+ * that waits for the reader, and one whose Autopilot run is still going. Hiding
+ * automations clears away finished chores, not work somebody has to answer or
+ * a ticket on its way to a merge.
+ */
+export function automationStaysInSight(session: SessionActivityInput & Pick<DashboardSession, "archived">): boolean {
+  return !session.archived && (sessionColumn(session) === "needs" || session.pipeline?.group === "working");
+}
+
 export function matchesFilters(session: DashboardSession, filters: DashboardFilters): boolean {
   if (filters.projects.length && !filters.projects.includes(session.projectPath)) return false;
   if (filters.harnesses.length && !session.tabs.some((tab) => filters.harnesses.includes(tab.harness))) return false;
@@ -142,7 +152,7 @@ export function matchesFilters(session: DashboardSession, filters: DashboardFilt
   if (session.archived ? archived === "hide" : archived === "only") return false;
   if (!session.archived && filters.columns.length && !filters.columns.includes(sessionColumn(session))) return false;
   const automations = filters.automations ?? "hide";
-  if (session.automation ? automations === "hide" : automations === "only") return false;
+  if (session.automation ? automations === "hide" && !automationStaysInSight(session) : automations === "only") return false;
   if (filters.owners?.length && (!session.ownerId || !filters.owners.includes(session.ownerId))) return false;
   return true;
 }

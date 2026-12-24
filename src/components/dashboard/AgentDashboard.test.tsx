@@ -145,6 +145,17 @@ it("explains when hidden automations are the only running sessions", async () =>
   fireEvent.click(working.getByRole("button", { name: "Show all sessions" }));
   expect(working.getByText("Automated")).toBeTruthy();
 });
+it("shows an automation's session that waits for the reader while automations are hidden", async () => {
+  const automation = { id: "auto", name: "Tickets", runId: "run", runNumber: 1 };
+  const asking = session("#12 Add due dates", { automation });
+  state.sessions = [{ ...asking, tabs: [{ ...asking.tabs[0], status: "waiting" }] }, session("Nightly digest", { automation })];
+  render(<AgentDashboard />);
+  expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("#12 Add due dates")).toBeTruthy();
+  expect(screen.queryByText("Nightly digest")).toBeNull();
+  openMenu("Hiding automations");
+  expect((await screen.findByRole("menu")).textContent).toContain("one that needs you is shown");
+});
+
 /** The view lives in the Display menu (02.15). */
 async function showView(name: "Table" | "Board") {
   openMenu("Display");
