@@ -662,6 +662,30 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
   expireNotice(id);
 }
 
+/**
+ * An automation on a paired machine failed. `run` is missing for one that
+ * failed while this computer was away: what is known then is that it did.
+ */
+export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string) {
+  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
+}
+
+/**
+ * An Autopilot run on a paired machine came to rest: it waits for a person,
+ * or its pull request was merged. Nobody sits in front of that machine, so a
+ * merge is news here, unlike one on this computer.
+ */
+export function noteMachinePipeline(pipeline: IssuePipeline, previous: IssuePipeline | undefined, machineName: string) {
+  const subject = pipeline.issue?.title ?? pipeline.branch;
+  if (pipeline.state !== "merged") {
+    notePipelineState({ ...pipeline, note: `${pipeline.note ?? subject} (${machineName})` }, previous);
+    return;
+  }
+  if (previous?.state === "merged") return;
+  readySeen.delete(pipeline.id);
+  raisePipelineNotice(pipeline, "done", `${pipeline.issue?.identifier ?? pipeline.branch} was merged`, `${subject} (${machineName})`);
+}
+
 /** Ready to merge as last said, or as first seen: pipeline id → what a person would merge. */
 const readySeen = new Map<string, string>();
 const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeline.reviewCommit ?? "";
@@ -685,9 +709,10 @@ export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipel
     readySeen.set(pipeline.id, readyFor(pipeline));
     if (!getPrefs().readyToMergeNotifications) return;
   }
-  const kind: NoticeKind = "waiting";
-  const title = `${(pipeline.issue?.identifier ?? pipeline.branch)} ${ready ? "is ready to merge" : "needs you"}`;
-  const body = pipeline.note ?? (pipeline.issue?.title ?? pipeline.branch);
+  raisePipelineNotice(pipeline, "waiting", `${(pipeline.issue?.identifier ?? pipeline.branch)} ${ready ? "is ready to merge" : "needs you"}`, pipeline.note ?? (pipeline.issue?.title ?? pipeline.branch));
+}
+
+function raisePipelineNotice(pipeline: IssuePipeline, kind: AttentionKind, title: string, body: string) {
   const { sessionId, tabId } = pipeline.author;
   if (!looking()) {
     if (!sendsBanner()) return;

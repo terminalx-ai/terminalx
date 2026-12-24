@@ -723,6 +723,15 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     } else {
         project_root.as_deref().map(crate::cloud_agents::interrupted_tabs).unwrap_or_default()
     };
+    if options.runs_local_work() && !guest_mode && !handed_over {
+        if let Err(error) = crate::startup::forget_before_boot() { log::warn!("let go of the local checks a reboot ended: {error:#}"); }
+    }
+    // Read while the tabs still say what they were doing.
+    let taken_up = match options.runs_local_work() && !guest_mode {
+        true if handed_over => crate::automations::taken_up::after_handover(),
+        true => crate::automations::taken_up::after_restart(),
+        false => Vec::new(),
+    };
     crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
     // The runtime is the one writer of activity history (#767). Recover
     // local history before hooks can publish live activity.
@@ -843,9 +852,11 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         pipelines.attach(pipeline_host.clone());
         let automation_host = crate::automations::RuntimeHost { sink: sink.clone(), sessions: manager.clone() };
         pipelines.attach_local_automations(automation_host.clone());
+        // Neither the run nor its pipeline is ended here: a ticket's work goes on.
+        let going_on = going_on.into_iter().chain(taken_up.iter().map(|work| work.session_id.clone())).collect();
         crate::automations::recover_open_runs_except(&automation_host, &going_on);
-        crate::issue_pipeline::runtime::start_local(pipeline_host, handed_over);
-        crate::automations::start_recovered_scheduler(automation_host);
+        crate::issue_pipeline::runtime::start_local(pipeline_host, handed_over, &taken_up.iter().map(|work| work.pipeline_id.clone()).collect());
+        crate::automations::start_recovered_scheduler(automation_host, taken_up);
         // Agents nobody is using are stopped, here where they run (#696).
         crate::idle_agents::start(manager.clone());
             std::thread::spawn(|| {

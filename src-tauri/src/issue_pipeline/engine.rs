@@ -33,7 +33,7 @@ pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks
 
 #[path = "ticket_steps.rs"]
 mod ticket_steps;
-pub use ticket_steps::{end_ticket, start_ticket, ticket_begun, ticket_woke, turn_unanswered};
+pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_woke, turn_unanswered};
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
@@ -138,6 +138,9 @@ pub trait Host: Send + Sync {
     fn holds_message(&self, _who: &SessionRef) -> bool { false }
     /// Whether the turn a conversation is in began with a message known to be a person's.
     fn asked_by_person(&self, _who: &SessionRef) -> bool { false }
+    /// Whether nobody but its automation had a hand in this pipeline of a
+    /// ticket on a computer, so that it goes on by itself after a sleep.
+    fn unattended(&self, _pipeline: &Pipeline) -> bool { false }
     /// Whether `commit` is on no remote branch the checkout knows of.
     fn unpushed(&self, _cwd: &Path, _commit: &str) -> bool { false }
     /// Stop a conversation's agent, and whatever it left running in the
@@ -309,7 +312,7 @@ pub(crate) fn under_way() -> usize {
     UNDER_WAY.load(Ordering::SeqCst)
 }
 
-struct Running;
+pub(crate) struct Running;
 
 /// Set while the runtime is handed to its successor (#765): no step starts,
 /// since a step's thread would not go over with the runtime.
@@ -325,6 +328,13 @@ impl Running {
         STEPS.fetch_add(1, Ordering::Relaxed);
         Running
     }
+}
+
+/// Counted as a step until it is dropped, for work that is a step's before and
+/// after it runs one: a handover waits for all of it.
+#[must_use]
+pub(crate) fn step_under_way() -> Running {
+    Running::start()
 }
 
 /// How many steps are running now: a handover picks a moment when none is,
@@ -3150,6 +3160,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         author_followed: false,
         cloud,
         ticket_run: None,
+        continued: 0,
         issue_body,
         stopped: false,
         stage: Stage::Work,
@@ -3364,6 +3375,7 @@ pub fn turn_completed(host: &dyn Host, session_id: &str, tab_id: &str, final_mes
         if step.p.role_of(session_id, tab_id) != Some(role) { return Ok(()); }
         if step.reconcile_resolver().is_err() { return Ok(()); }
         // A turn that came to its end: the next sleep to cut one off is a new one.
+        step.p.continued = 0;
         if let Some(ticket) = step.p.ticket_run.as_mut() { ticket.continued = 0; }
         let ended = ending_of(&step.p);
         match role {
@@ -3536,9 +3548,22 @@ pub fn turn_failure(interrupted: bool) -> &'static str {
 
 /// A turn ended without finishing: interrupted, or the agent's process went.
 pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) {
+    turn_broke(host, session_id, tab_id, detail, false);
+}
+
+/// [`turn_failed`], for whoever can ask whether a ticket is still this
+/// computer's. Yes where the computer slept in the turn: the pipeline is left
+/// at work then, and [`take_up`] goes on with it once that is known.
+#[must_use]
+pub fn turn_failed_or_slept(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) -> bool {
+    turn_broke(host, session_id, tab_id, detail, true)
+}
+
+fn turn_broke(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str, can_ask: bool) -> bool {
     let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else {
-        return;
+        return false;
     };
+    let mut slept = false;
     // A resolver a person interrupted leaves its merge to them; one whose
     // agent went leaves it to the pipeline.
     let interrupted = detail.contains("interrupted") || detail.contains("tab was closed");
@@ -3553,7 +3578,16 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
             Role::Resolver => step.p.stage == Stage::Resolve,
         };
         let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
-        if waiting_on_it && step.broke_asleep(role, &who) { return step.go_on(Some(&who), true); }
+        if waiting_on_it && step.broke_asleep(role, &who) {
+            // A cloud workspace is its ticket's alone. A computer's claim may
+            // have run out in its sleep.
+            if step.p.ticket_run.is_some() { return step.go_on(Some(&who), true); }
+            if can_ask {
+                step.record("note", format!("The computer slept during the {} session's turn. TerminalX asks whether the ticket is still its own before it goes on.", role.label()));
+                slept = true;
+                return Ok(());
+            }
+        }
         // Termination releases the checkout even if Stop changed the state
         // while the resolver was still running. Stop itself must not release it.
         let resolution = if role == Role::Resolver { step.p.resolution.take() } else { None };
@@ -3573,9 +3607,10 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
         }
         Ok(())
     });
-    if let Err(error) = result {
+    if let Err(error) = &result {
         log::warn!("issue pipeline {}: {error:#}", pipeline.id);
     }
+    slept && result.is_ok()
 }
 
 fn taking_part(session_id: &str, tab_id: &str) -> Option<(Pipeline, Role)> {
@@ -4019,17 +4054,36 @@ fn recover_reservations(host: &dyn Host, pipelines: &[Pipeline], interrupted: bo
     }
 }
 
+/// [`recover_except`] where nobody takes any pipeline up again.
+#[cfg(test)]
+pub fn recover(host: &dyn Host) {
+    recover_except(host, &std::collections::HashSet::new());
+}
+
 /// After the app starts: whatever a pipeline was in the middle of did not
 /// survive the restart, and it says so rather than showing "working" for ever.
-pub fn recover(host: &dyn Host) {
-    let Ok(pipelines) = store::list() else {
+/// `taken_up` are the pipelines that go on by themselves instead ([`take_up`]):
+/// nobody sits in front of a ticket an automation started.
+pub fn recover_except(host: &dyn Host, taken_up: &std::collections::HashSet<String>) {
+    let Ok(mut pipelines) = store::list() else {
         return;
     };
+    pipelines.retain(|pipeline| !taken_up.contains(&pipeline.id));
     recover_reservations(host, &pipelines, true);
 
+    park(host, pipelines, "TerminalX was closed before it finished.");
+}
+
+/// What [`recover_except`] does, for one that a person had a hand in after it
+/// was to be taken up. `closed` says what cut it off.
+pub fn leave_to_a_person(host: &dyn Host, pipeline: &Pipeline, closed: &str) {
+    recover_reservations(host, std::slice::from_ref(pipeline), true);
+    park(host, vec![pipeline.clone()], closed);
+}
+
+fn park(host: &dyn Host, pipelines: Vec<Pipeline>, closed: &str) {
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
         let result = run(host, &pipeline.id, false, OnError::NeedsYou, |step| {
-            let closed = "TerminalX was closed before it finished.";
             let reason = match step.p.stage {
                 // The turn a person's answer started, at whatever stage it was answered.
                 _ if step.p.answered.is_some() => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },

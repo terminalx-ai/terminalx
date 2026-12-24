@@ -2979,6 +2979,13 @@ pub async fn automation_delete(window: tauri::WebviewWindow, state: State<'_, Ap
     tauri::async_runtime::spawn_blocking(move || sessions.delete_automation(&id).map_err(err)).await.map_err(err)?
 }
 
+/// What this computer still needs before the automation can be switched on.
+#[tauri::command]
+pub async fn automation_readiness(state: State<'_, AppState>, input: crate::automations::AutomationInput) -> CmdResult<serde_json::Value> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.automation_readiness(input).map_err(err)).await.map_err(err)?
+}
+
 /// The editor's Try it for an automation's first check (PRO-484). The owner
 /// runs it, with the environment an automation session would get.
 #[tauri::command]

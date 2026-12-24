@@ -238,6 +238,53 @@ SSH. After that,
 start a session on the server from TerminalX as you would locally. (A later
 version signs the agents in from the machine's page in TerminalX.)
 
+## Let it work on GitHub tickets
+
+An automation on the server can start an agent for each GitHub issue with a
+label, and Autopilot takes it from there: pull request, review, checks and
+merge. It runs in the server's background service, with your own computer
+asleep or away.
+
+**Once per server,** in a terminal on it, as the user TerminalX runs as:
+
+```sh
+# The GitHub CLI: installation for your system is at https://cli.github.com
+gh auth login                                        # automations use this sign-in
+gh auth setup-git                                    # git may push with it, over HTTPS
+git config --global user.name  "Your Name"           # whose name its commits carry
+git config --global user.email "you@example.com"
+terminalx-serve login                                # so that no other computer takes the same ticket
+```
+
+A token saved under Settings on your computer stays on your computer: the
+server uses its own `gh` sign-in, and commits, pull requests and merges appear
+as that GitHub account.
+
+**Then on your computer:** Automations → New → **Runs on**: the server. Choose
+one of its projects, *GitHub issues* as the trigger, the search (for example
+`label:ready state:open`), and Autopilot with automatic merge. TerminalX asks
+the server whether everything above is there and names what is missing, with the
+command. Until then the automation can be saved, but not switched on.
+
+A project you add starts in **Trial**: Autopilot opens the pull request and has
+it reviewed, then stops at *Ready to merge*. To let it merge by itself, open
+*Autopilot settings* in the automation and choose *Switch to Auto*. The command
+that checks a change on the server before its merge is set there too.
+
+What to know about it:
+
+- **It starts on every issue that matches, whoever opened it.** Match on a
+  label only people you trust can add.
+- **Root:** Claude Code refuses to run as root without asking for permissions
+  ("Bypass permissions"). Choose the *Auto* mode, or run TerminalX as another
+  user.
+- **A restart of the server** does not leave a ticket behind: the work is taken
+  up again where it was, up to three times in a row. If another computer took
+  the ticket meanwhile, the work here ends and says so. A run you wrote in
+  yourself waits for you.
+- **Your computer tells you** when a ticket needs you, failed or was merged. If
+  it was away, it tells you when it is connected to the server again.
+
 ## Pair your phone
 
 ```sh

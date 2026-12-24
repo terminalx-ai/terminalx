@@ -1,3 +1,4 @@
+import { isMachineKey } from "@/types/target";
 import { useState } from "react";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -34,7 +35,8 @@ export function PipelineLaunchControls({ launch, disabled, plain = false }: { la
       : launch.value.autoMerge ? "TerminalX opens a pull request, reviews it, and merges it once its checks pass."
       : "TerminalX opens a pull request and reviews it, then stops at Ready to merge."}</p>}
     {(unavailable || launch.mergeUnavailable || launch.settings.requirePerson) && <p className="text-faint">{unavailable ?? launch.mergeUnavailable ?? "This project requires a person to merge."}</p>}
-    {plain
+    {/* A machine cleans up as it is set up there; this computer's settings say nothing of it. */}
+    {isMachineKey(launch.projectPath) ? null : plain
       ? <p className="text-faint">{keeps ? "Workspace kept after merge" : `Workspace deleted ${cleanup.settings.graceMinutes} min after merge`} · <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setSettingsOpen(true)}>Change</button></p>
       : <p className="text-faint">Delete the workspace after merge: {keeps ? "off; workspace will be kept" : `on, after ${cleanup.settings.graceMinutes} min`}. <button type="button" className="underline" onClick={() => setSettingsOpen(true)}>Change project cleanup settings</button></p>}
     <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}><DialogContent><DialogHeader><DialogTitle>Merged workspace cleanup</DialogTitle></DialogHeader><MergedCleanupSettings /></DialogContent></Dialog>

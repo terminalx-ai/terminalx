@@ -92,6 +92,21 @@ impl SessionObserver for RuntimeObserver {
     }
 
     fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+        awake::beat();
+        // The computer slept since it started: the turn may be taken up again,
+        // which is known only once the pipeline has looked at it.
+        if let Some(app) = self.local_automations.get().filter(|_| awake::wakes() > 0 && self.host.get().is_some() && store::takes_part(session_id, tab_id)).cloned() {
+            let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
+            return self.off_thread(session_id, tab_id, move |host| {
+                use crate::automations::{taken_up, ticket_claims};
+                let step = || {
+                    if ticket_claims::asks() { return engine::turn_failed_or_slept(host, &session, &tab, &detail); }
+                    engine::turn_failed(host, &session, &tab, &detail);
+                    false
+                };
+                taken_up::turn_failed(&app, &session, &tab, &detail, step, taken_up::ask_about);
+            });
+        }
         if let Some(host) = self.local_automations.get() {
             crate::automations::fail_from_hook(host, session_id, tab_id, message);
         }
@@ -116,7 +131,10 @@ impl SessionObserver for RuntimeObserver {
     /// pipeline's own step: the answer is taken once that step is done.
     fn answered(&self, session_id: &str, tab_id: &str) {
         let (session, tab) = (session_id.to_string(), tab_id.to_string());
-        self.off_thread(session_id, tab_id, move |host| engine::answered(host, &session, &tab));
+        self.off_thread(session_id, tab_id, move |host| {
+            crate::automations::taken_up::person_wrote(&session, &tab);
+            engine::answered(host, &session, &tab);
+        });
     }
 
     fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
@@ -184,8 +202,19 @@ pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>, sleeper: 
 /// never enters this path. Preserve interrupted work for explicit recovery.
 /// `handed_over`: this runtime took over from the one it replaced (#765), so
 /// nothing it ran was cut short and every pipeline goes on where it was.
-pub(crate) fn start_local(host: Arc<LocalHost>, handed_over: bool) {
-    if handed_over { engine::handed_over(&*host) } else { engine::recover(&*host) }
+/// `taken_up`: the pipelines of tickets, which go on without a person once it
+/// is known that their ticket is still this computer's (`automations::taken_up`).
+pub(crate) fn start_local(host: Arc<LocalHost>, handed_over: bool, taken_up: &std::collections::HashSet<String>) {
+    if handed_over { engine::handed_over(&*host) } else {
+        super::locks::began();
+        engine::recover_except(&*host, taken_up);
+    }
+    awake::begin_on_a_computer();
+    let watched = std::thread::Builder::new().name("local-awake".into()).spawn(|| loop {
+        std::thread::sleep(BEAT_EVERY);
+        awake::beat();
+    });
+    if let Err(error) = watched { log::warn!("watch whether this computer sleeps: {error}"); }
     let spawned = std::thread::Builder::new().name("local-issue-pipeline-poll".into()).spawn(move || loop {
         std::thread::sleep(engine::POLL_EVERY);
         engine::poll(&*host);
@@ -223,6 +252,7 @@ mod tests {
             ci_fix: None,
             cloud: true,
             ticket_run: None,
+            continued: 0,
             issue_body: None,
             stopped: false,
             stage: Stage::Work,

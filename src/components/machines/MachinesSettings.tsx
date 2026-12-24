@@ -623,6 +623,10 @@ export function activityText(entry: MachineActivityEntry): string {
       return detail ? `Project ${detail} was removed while a computer was connected` : `A project was removed while a computer was connected`;
     case "update":
       return detail ? `${who} asked to update TerminalX to ${detail}` : `${who} asked to update TerminalX`;
+    case "automationChanged":
+      return detail ? `${who} changed an automation in ${detail}` : `${who} changed an automation`;
+    case "automationRun":
+      return detail ? `${who} started an automation in ${detail}` : `${who} started an automation`;
     case "revoked":
       return `${who}’s access was revoked`;
     case "expired":

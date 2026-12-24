@@ -29,6 +29,7 @@ mod ledger;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -194,7 +195,7 @@ pub(super) fn key_is_coming(automation: &Automation, now: DateTime<Utc>) -> bool
 
 /// Whether an account was ever signed in here: the window keeps who it was
 /// beside its pairings, a self-hosted runtime has the session itself.
-fn somebody_signed_in() -> bool {
+pub(super) fn somebody_signed_in() -> bool {
     let window = crate::phone::registry::load_account_mirror().ok().flatten().is_some_and(|mirror| !mirror.user_id.is_empty());
     window || crate::store::root().and_then(|root| crate::machine_account::load(&root)).is_ok_and(|session| session.is_some())
 }
@@ -681,18 +682,129 @@ fn give_back(access: &dyn Access, entry: &Entry, outcome: Outcome, shared: bool,
     }
 }
 
-/// The runtime's own look, on a thread of its own: the schedule does not wait for it.
-pub(super) fn start(app: impl AutomationHost) {
+/// Whether work that a restart cut off may go on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub(super) enum Ours {
+    Yes,
+    /// Nobody can say yet, and somebody else may have the ticket by now.
+    Later,
+    /// Somebody else has it, in the words for a person.
+    Lost(String),
+}
+
+/// Ask, before a run's agent goes on after a restart or a sleep, whether its
+/// ticket is still this installation's. A claim that has not lapsed cannot be anybody
+/// else's, so silence holds nothing up then. One that has lapsed waits for an
+/// answer as a ticket does that is about to start: [`PATIENCE`] after
+/// `asked_since`, and then it goes on with a note.
+pub(super) fn still_ours(access: &dyn Access, automation_id: &str, run_id: &str, asked_since: DateTime<Utc>, now: DateTime<Utc>) -> Ours {
+    let its = |entry: &Entry| entry.run.as_ref().is_some_and(|run| run.automation_id == automation_id && run.run_id == run_id);
+    // Never claimed: signed out, not on GitHub, or nobody connected its repository.
+    let Some(entry) = ledger::entries().into_iter().find(its) else { return Ours::Yes };
+    let kept = |claim_id: String| {
+        let saved = ledger::edit(&entry.id, |entry| entry.refused = false).and_then(|()| renewed(&entry, claim_id, now));
+        if let Err(error) = saved {
+            log::warn!("ticket claims: note a renewed claim: {error:#}");
+        }
+        Ours::Yes
+    };
+    let unknown = |silent: bool| {
+        if entry.claim_id.is_some() && entry.lapses_at().is_some_and(|at| now < at) {
+            return Ours::Yes;
+        }
+        if !silent || now - asked_since < PATIENCE {
+            return Ours::Later;
+        }
+        let noted = automation_store::replace_run(automation_id, run_id, |run| {
+            run.ticket_note = Some(UNANSWERED.into());
+            Ok(())
+        });
+        if let Err(error) = noted {
+            log::warn!("ticket claims: note that nobody answered: {error:#}");
+        }
+        Ours::Yes
+    };
+    // Who is not signed in claims nothing, as at a start. But the key may only
+    // have run out while the computer was away, and then nobody was asked
+    // whether somebody else took what was claimed.
+    let signed_out = || if entry.claim_id.is_some() || entry.refused { unknown(true) } else { Ours::Yes };
+    if let Some(claim_id) = &entry.claim_id {
+        match ask(access, TIMEOUT, |client, token| client.renew(token, claim_id)) {
+            Answer::Yes(()) => return kept(claim_id.clone()),
+            // Gone there: asked for again below.
+            Answer::NotShared { .. } | Answer::Taken(_) | Answer::Finished { .. } => {}
+            Answer::SignedOut => return signed_out(),
+            Answer::Busy { .. } => return unknown(false),
+            Answer::Silent { .. } => return unknown(true),
+        }
+    }
+    // Also where the service said no before: whoever had it then may be gone.
+    let words = match claim_unattended(&entry.ticket, access, None, now) {
+        Answer::Yes(granted) => return kept(granted.id),
+        Answer::NotShared { .. } => return Ours::Yes,
+        Answer::SignedOut => return signed_out(),
+        Answer::Busy { .. } => return unknown(false),
+        Answer::Silent { .. } => return unknown(true),
+        Answer::Taken(holder) => holder.words(),
+        Answer::Finished { .. } => "Another computer or cloud machine finished its work on this.".into(),
+    };
+    let lost = ledger::edit(&entry.id, |entry| {
+        entry.claim_id = None;
+        entry.refused = true;
+    });
+    if let Err(error) = lost {
+        log::warn!("ticket claims: note a lost claim: {error:#}");
+    }
+    Ours::Lost(words)
+}
+
+/// Where work that a sleep cut off is handed to the thread of [`start`].
+static CUT_OFF: Mutex<Option<mpsc::Sender<super::taken_up::TakenUp>>> = Mutex::new(None);
+
+/// Whether somebody is there to be asked: [`ask_about`] would be heard.
+pub(crate) fn asks() -> bool {
+    CUT_OFF.lock().unwrap_or_else(|error| error.into_inner()).is_some()
+}
+
+/// Ask about `work` as about what a restart cut off, and go on with it or not.
+pub(super) fn ask_about(work: super::taken_up::TakenUp) -> bool {
+    CUT_OFF.lock().unwrap_or_else(|error| error.into_inner()).as_ref().is_some_and(|thread| thread.send(work).is_ok())
+}
+
+/// The runtime's own look, on a thread of its own: the schedule does not wait
+/// for it. The work a restart or a sleep cut off is asked about first, with a
+/// key that is as new as it can be, and again at each look until it is known.
+pub(super) fn start(app: impl AutomationHost, taken_up: Vec<super::taken_up::TakenUp>) {
+    let (thread, cut_off) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("ticket-claims".into()).spawn(move || {
         let mut keeper = Keeper::default();
+        // Each with when it was first asked about.
+        let mut waiting: Vec<_> = taken_up.into_iter().map(|work| (work, Utc::now())).collect();
         loop {
             keep_own_key(&mut keeper, Utc::now());
+            waiting.retain(|(work, since)| match still_ours(&key::KeyFile, &work.automation_id, &work.run_id, *since, Utc::now()) {
+                Ours::Later => true,
+                Ours::Yes => {
+                    work.clone().go_on(app.clone());
+                    false
+                }
+                Ours::Lost(who) => {
+                    work.lost(&app, &who);
+                    false
+                }
+            });
             look_after(&key::KeyFile, Whose::All, Utc::now(), &|run| super::emit_run(&app, run));
-            std::thread::sleep(LOOK_EVERY);
+            match cut_off.recv_timeout(LOOK_EVERY) {
+                Ok(work) => waiting.push((work, Utc::now())),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(LOOK_EVERY),
+            }
         }
     });
-    if let Err(error) = spawned {
-        log::warn!("ticket claims: could not start looking after them: {error}");
+    match spawned {
+        Ok(_) => *CUT_OFF.lock().unwrap_or_else(|error| error.into_inner()) = Some(thread),
+        Err(error) => log::warn!("ticket claims: could not start looking after them: {error}"),
     }
 }
 

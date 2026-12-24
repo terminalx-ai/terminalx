@@ -62,13 +62,18 @@ import {
   updateAutomation,
   useAutomationStore,
 } from "@/lib/automations";
+import { automationInput } from "@/lib/automationInput";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
+import { machineTickets, setMachineAutomationEnabled, useMachineAutomations } from "@/lib/machineAutomations";
+import { useMachineConnections } from "@/lib/machineConnections";
+import { openMachineSession } from "@/lib/machineDashboard";
+import { parseMachineKey } from "@/types/target";
 import { cn } from "@/lib/cn";
 import { PERMISSION_MODES } from "@/lib/models";
 import { ThisComputer } from "@/lib/platform";
 import { openNewSessionWithPrompt, selectSession, useSessionStore } from "@/lib/sessions";
-import { formatDuration, relativeTime } from "@/lib/time";
-import type { Automation, AutomationInput, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
+import { ago, formatDuration, relativeTime } from "@/lib/time";
+import type { Automation, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
 
 type StatusFilter = "all" | "active" | "paused";
 type TriggerFilter = "all" | "schedule" | "issues" | "linear" | "pullRequests";
@@ -100,6 +105,29 @@ function statusDotClass(status: AutomationRunStatus | null | undefined, waiting 
 function StatusDot({ status, waiting = false }: { status: AutomationRunStatus | null | undefined; waiting?: boolean }) {
   if (!waiting && (status === "pending" || status === "running")) return <StatusPinwheel state="working" decorative className="size-3" />;
   return <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(status, waiting))} />;
+}
+
+/** A run's session, here or on the machine the run is on. */
+function openRunSession(sessionId: string) {
+  if (parseMachineKey(sessionId)) openMachineSession(sessionId);
+  else selectSession(sessionId);
+}
+
+/** A run's outcome as a list shows it. */
+interface Outcome {
+  label: string;
+  tone: string;
+  status: AutomationRunStatus | null;
+  waiting?: boolean;
+}
+
+function OutcomePill({ outcome }: { outcome: Outcome }) {
+  return (
+    <span className={cn("tx-status-pill text-2xs", outcome.tone)}>
+      <StatusDot status={outcome.status} waiting={outcome.waiting} />
+      {outcome.label}
+    </span>
+  );
 }
 
 function statusPillTone(status: AutomationRunStatus | null | undefined, waiting = false): string {
@@ -145,32 +173,6 @@ function triggerBadgeMeta(automation: Automation): { label: string; Icon: typeof
   if (kind === "pullRequests") return { label: "GitHub PR", Icon: GitPullRequest };
   if (automation.schedule.kind === "once") return { label: "One-time", Icon: CalendarClock };
   return { label: "Schedule", Icon: CalendarClock };
-}
-
-function toInput(automation: Automation): AutomationInput {
-  return {
-    name: automation.name,
-    enabled: automation.enabled,
-    projectPath: automation.projectPath,
-    harness: automation.harness,
-    model: automation.model,
-    effort: automation.effort ?? null,
-    mode: automation.mode,
-    prompt: automation.prompt,
-    workspace: automation.workspace,
-    sessionId: automation.sessionId ?? null,
-    reuseSession: automation.reuseSession,
-    archiveOnComplete: automation.archiveOnComplete,
-    keepLatestRunVisible: automation.keepLatestRunVisible,
-    baseRef: automation.baseRef ?? null,
-    schedule: automation.schedule,
-    precheck: automation.precheck ?? null,
-    missedRunGraceMinutes: automation.missedRunGraceMinutes,
-    runTimeoutMinutes: automation.runTimeoutMinutes ?? null,
-    issueTrigger: automation.issueTrigger ?? null,
-    eventTrigger: automation.eventTrigger ?? null,
-    pipeline: automation.pipeline,
-  };
 }
 
 function formatAutomationNext(automation: Automation, nowMs?: number): string {
@@ -240,8 +242,41 @@ export function AutomationsView({
   const store = useAutomationStore();
   const botStore = useBotStore();
   // A bot's duties are listed on its bot's Duties tab (PRO-471); one whose bot was deleted is listed here.
-  const owned = store.automations.filter((automation) => shownOnAutomations(automation, botStore));
-  const automationStore = { ...store, automations: owned };
+  // Those of paired machines stand among them (`@/lib/machineAutomations`): each says where it runs.
+  const machines = useMachineAutomations().machines;
+  const paired = useMachineConnections().machines;
+  const owned = [...store.automations.filter((automation) => shownOnAutomations(automation, botStore)), ...Object.values(machines).flatMap((entry) => entry.automations)];
+  const automationStore = {
+    ...store,
+    automations: owned,
+    runs: Object.assign({ ...store.runs }, ...Object.values(machines).map((entry) => entry.runs)) as typeof store.runs,
+    issueStates: Object.assign({ ...store.issueStates }, ...Object.values(machines).map((entry) => entry.issueStates)) as typeof store.issueStates,
+  };
+  /** The machine an automation runs on; null for this computer's. */
+  const placeOf = (automation: Automation) => {
+    if (!automation.machine) return null;
+    const { machineId } = automation.machine;
+    const entry = machines[machineId];
+    const tickets = machineTickets(entry, automation.id);
+    return { name: paired.find((machine) => machine.machineId === machineId)?.name ?? "Machine", live: entry?.source === "live", syncedAt: entry?.syncedAt ?? null, ...tickets };
+  };
+  /** How the last run stands: a ticket's goes on with Autopilot after its first turn, and a machine that is away is not known to run anything. */
+  const outcomeOf = (automation: Automation): Outcome | null => {
+    const place = placeOf(automation);
+    if (place?.needsYou) return { label: place.needsYou === 1 ? "1 needs you" : `${place.needsYou} need you`, tone: statusPillTone(null, true), status: null, waiting: true };
+    if (place?.live && place.working) return { label: "Autopilot at work", tone: statusPillTone("running"), status: "running" };
+    const status = automation.lastOutcome;
+    if (!status) return null;
+    if (place && !place.live && (status === "running" || status === "pending")) return { label: "Was running", tone: statusPillTone(null), status: null };
+    return { label: STATUS_LABEL[status], tone: statusPillTone(status), status };
+  };
+  const heard = (place: { name: string; syncedAt: number | null }) => (place.syncedAt ? `Last heard from ${place.name} ${ago(place.syncedAt)}` : `${place.name} has not answered yet`);
+  const projectNameOf = (automation: Automation) => automation.machine?.projectName ?? sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
+  const awayFrom = (automation: Automation) => placeOf(automation)?.live === false;
+  const lastRunOf = (automation: Automation) => {
+    const outcome = outcomeOf(automation);
+    return outcome ? { label: outcome.label, at: automation.lastRunAt ? relativeTime(automation.lastRunAt) : undefined, tone: outcome.tone } : undefined;
+  };
   const sessionStore = useSessionStore();
   const catalog = useCloudCatalog();
   const account = useAccount();
@@ -362,7 +397,7 @@ export function AutomationsView({
         )
       ) return false;
       if (!query) return true;
-      const projectName = sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
+      const projectName = `${projectNameOf(automation)} ${placeOf(automation)?.name ?? ""}`;
       const triggerText = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
       const haystack = `${automation.name} ${automation.prompt} ${triggerText} ${projectName}`.toLowerCase();
       return haystack.includes(query);
@@ -378,17 +413,17 @@ export function AutomationsView({
     }
     return [...map.entries()].map(([path, automations]) => ({
       path,
-      name: sessionStore.projects.find((project) => project.path === path)?.name ?? projectBasename(path),
+      name: [projectNameOf(automations[0]!), placeOf(automations[0]!)?.name].filter(Boolean).join(" · "),
       automations: automations.sort((a, b) => a.name.localeCompare(b.name)),
     }));
-  }, [filteredAutomations, sessionStore.projects]);
+  }, [filteredAutomations, sessionStore.projects, machines, paired]);
 
   const activeCount = useMemo(() => automationStore.automations.filter((item) => item.enabled).length, [automationStore.automations]);
   const pausedCount = automationStore.automations.length - activeCount;
   const hasActiveFilters = search.trim().length > 0 || statusFilter !== "all" || triggerFilter !== "all" || attentionOnly;
 
   useEffect(() => {
-    if (selected) void loadAutomationRuns(selected.id).catch((cause) => setError(errorMessage(cause)));
+    if (selected && !awayFrom(selected)) void loadAutomationRuns(selected.id).catch((cause) => setError(errorMessage(cause)));
   }, [selected?.id]);
 
   // Keyboard shortcuts: `/` focuses search in list; `Escape` returns from detail to list when no modal/menu is open.
@@ -435,7 +470,7 @@ export function AutomationsView({
     setError(null);
     try {
       await Promise.all([refreshAutomations(), pendingReviews.refresh()]);
-      if (selected) await loadAutomationRuns(selected.id);
+      if (selected && !awayFrom(selected)) await loadAutomationRuns(selected.id);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -491,7 +526,9 @@ export function AutomationsView({
     setTogglingId(automation.id);
     setError(null);
     try {
-      await updateAutomation(automation.id, { ...toInput(automation), enabled });
+      // Of a machine's, only the switch is sent, so nothing changed there meanwhile is undone.
+      if (automation.machine) await setMachineAutomationEnabled(automation.id, enabled);
+      else await updateAutomation(automation.id, { ...automationInput(automation), enabled });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -553,6 +590,7 @@ export function AutomationsView({
         automation={duplicating || editingDraft ? null : (editing ?? null)}
         duplicateFrom={duplicating}
         draft={editingDraft}
+        cloudPlaces={organizationId ? orgCloudWorkspaces.map((ws) => ({ id: `cloud:${ws.id}`, name: `Cloud · ${ws.name.trim() || ws.id}`, open: () => openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud workspace" }) })) : []}
         onOpenChange={(open) => {
           if (!open) {
             setEditing(undefined);
@@ -572,7 +610,10 @@ export function AutomationsView({
 
   if (selected) {
     const { Icon: TriggerIcon, label: triggerKindLabel } = triggerBadgeMeta(selected);
-    const projectLabel = sessionStore.projects.find((project) => project.path === selected.projectPath)?.name ?? projectBasename(selected.projectPath);
+    const projectLabel = projectNameOf(selected);
+    const place = placeOf(selected);
+    // Away, it goes on there; what this computer shows is what the machine last said.
+    const away = !!place && !place.live;
     const harnessName = sessionStore.harnesses.find((harness) => harness.id === selected.harness)?.name ?? selected.harness;
     const isRunningNow = runningId === selected.id;
     const pollState = automationStore.issueStates[selected.id];
@@ -607,7 +648,7 @@ export function AutomationsView({
                   <Switch
                     size="sm"
                     checked={selected.enabled}
-                    disabled={togglingId === selected.id}
+                    disabled={togglingId === selected.id || away}
                     onCheckedChange={(value) => void toggleAutomationEnabled(selected, value)}
                     aria-label={selected.enabled ? "Disable automation" : "Enable automation"}
                   />
@@ -616,6 +657,13 @@ export function AutomationsView({
                 <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <FolderGit2 className="size-3 shrink-0 text-faint" />
                   <span className="truncate">{projectLabel}</span>
+                  {place && (
+                    <>
+                      <span aria-hidden className="text-faint">·</span>
+                      <Monitor className="size-3 shrink-0 text-faint" />
+                      <span className="truncate" data-testid="automation-place">{place.name}</span>
+                    </>
+                  )}
                   <span aria-hidden className="text-faint">·</span>
                   <span className="shrink-0 text-faint">{triggerKindLabel}</span>
                   {selected.runTimeoutMinutes != null && (
@@ -637,19 +685,19 @@ export function AutomationsView({
                 </Button>
               </WithTooltip>
               <WithTooltip label="Duplicate automation">
-                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Duplicate automation" onClick={() => openDuplicate(selected)}>
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Duplicate automation" disabled={away} onClick={() => openDuplicate(selected)}>
                   <Copy />
                 </Button>
               </WithTooltip>
-              <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>
+              <Button variant="ghost" size="sm" className="rounded-full" disabled={away} onClick={() => setEditing(selected)}>
                 <Pencil /> Edit
               </Button>
               <WithTooltip label="Delete automation">
-                <Button variant="ghost" size="icon-sm" className="rounded-full hover:text-destructive" aria-label="Delete automation" onClick={() => void removeAutomation(selected)}>
+                <Button variant="ghost" size="icon-sm" className="rounded-full hover:text-destructive" aria-label="Delete automation" disabled={away} onClick={() => void removeAutomation(selected)}>
                   <Trash2 />
                 </Button>
               </WithTooltip>
-              {activeRun?.sessionId && (
+              {activeRun?.sessionId && !place && (
                 <Button
                   variant="destructive"
                   size="sm"
@@ -661,13 +709,18 @@ export function AutomationsView({
                   {stoppingRunId === activeRun.runId ? <ProcessingMark size="icon" tone="current" decorative /> : <Square className="size-3" />} Stop run
                 </Button>
               )}
-              <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={isRunningNow} onClick={() => void runAutomation(selected)}>
+              <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={isRunningNow || away} onClick={() => void runAutomation(selected)}>
                 {isRunningNow ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Run now
               </Button>
             </div>
           </div>
 
           {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mt-3" />}
+          {place && away && (
+            <p role="note" className="mt-3 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-muted-foreground">
+              {place.name} is not connected. {heard(place)}. The automation goes on there. {selected.prompt ? `What shows here is from the last connection; it can be changed once ${place.name} is back.` : `Its instructions show, and it can be changed, once ${place.name} is back.`}
+            </p>
+          )}
 
           <AutomationPendingReviewsPanel
             items={selectedPendingReviews}
@@ -710,7 +763,7 @@ export function AutomationsView({
                 </button>
               </summary>
               <p className="mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-words pr-2 text-sm leading-relaxed text-foreground scrollbar-thin">
-                {selected.prompt}
+                {selected.prompt || (place && away ? `Shows once ${place.name} is connected.` : null)}
               </p>
             </details>
 
@@ -779,7 +832,7 @@ export function AutomationsView({
                   <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
                   <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
                     {filteredRuns.length === runs.length
-                      ? `${runs.length} run${runs.length === 1 ? "" : "s"}`
+                      ? (away && !runs.length ? "Not connected" : `${runs.length} run${runs.length === 1 ? "" : "s"}`)
                       : `${filteredRuns.length} of ${runs.length}`}
                   </span>
                 </div>
@@ -801,6 +854,7 @@ export function AutomationsView({
                 <RunTable
                   runs={filteredRuns}
                   totalCount={runs.length}
+                  emptyText={place && away ? `Its runs show once ${place.name} is connected.` : "No runs yet. Run it now to create an ordinary session."}
                   nowMs={nowMs}
                   loading={!!automationStore.loadingRuns[selected.id]}
                   expandedRun={expandedRun}
@@ -908,18 +962,15 @@ export function AutomationsView({
                 name: automation.name,
                 trigger: issueTriggerSentence(automation) ?? describeSchedule(automation.schedule),
                 paused: !automation.enabled,
-                lastRun: automation.lastOutcome
-                  ? {
-                      label: STATUS_LABEL[automation.lastOutcome],
-                      at: automation.lastRunAt ? relativeTime(automation.lastRunAt) : undefined,
-                      tone: statusPillTone(automation.lastOutcome),
-                    }
-                  : undefined,
-                onRunNow: () => void runAutomation(automation, true),
-                onEdit: () => setEditing(automation),
-                onDuplicate: () => openDuplicate(automation),
-                onToggleEnabled: () => void toggleAutomationEnabled(automation, !automation.enabled),
-                onDelete: () => void removeAutomation(automation),
+                lastRun: lastRunOf(automation),
+                place: placeOf(automation)?.name,
+                ...(awayFrom(automation) ? {} : {
+                  onRunNow: () => void runAutomation(automation, true),
+                  onEdit: () => setEditing(automation),
+                  onDuplicate: () => openDuplicate(automation),
+                  onToggleEnabled: () => void toggleAutomationEnabled(automation, !automation.enabled),
+                  onDelete: () => void removeAutomation(automation),
+                }),
               }))}
               localLoading={!automationStore.loaded}
               onSelectLocal={setSelectedId}
@@ -1134,15 +1185,18 @@ export function AutomationsView({
                       </div>
                       <div className="flex flex-col gap-2">
                         {group.automations.map((automation) => {
+                          const cardPlace = placeOf(automation);
+                          const cardAway = !!cardPlace && !cardPlace.live;
                           const triggerSentence = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
                           const { label: triggerLabel, Icon: TriggerIcon } = triggerBadgeMeta(automation);
                           const pollState = automationStore.issueStates[automation.id];
-                          const timingText = automation.issueTrigger || automation.eventTrigger
+                          const timingText = cardAway ? "Not connected" : automation.issueTrigger || automation.eventTrigger
                             ? (pollState?.lastPolledAt ? `Checked ${relativeTime(pollState.lastPolledAt)}` : "Waiting for check")
                             : formatAutomationNext(automation, nowMs);
                           const showSubtitle = triggerSentence.trim().length > 0
                             && triggerSentence.trim().toLowerCase() !== triggerLabel.trim().toLowerCase();
                           const isBusy = runningId === automation.id;
+                          const outcome = outcomeOf(automation);
 
                           return (
                             <div
@@ -1186,14 +1240,10 @@ export function AutomationsView({
                                   )}
                                   {/* Narrow container metadata row: keeps outcome pill & timing reachable below 620px */}
                                   <div className="mt-1.5 flex flex-wrap items-center gap-2 @[620px]:hidden">
-                                    {automation.lastOutcome && (
-                                      <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
-                                        <StatusDot status={automation.lastOutcome} />
-                                        {STATUS_LABEL[automation.lastOutcome]}
-                                      </span>
-                                    )}
+                                    {outcome && <OutcomePill outcome={outcome} />}
                                     <span className="text-2xs tabular-nums text-faint">{timingText}</span>
                                   </div>
+                                  {cardPlace && cardAway && <div className="mt-1 truncate text-2xs text-faint">{heard(cardPlace)}. It goes on there.</div>}
                                   {pollState?.lastPollError && (
                                     <div className="mt-1 flex items-center gap-1 truncate text-2xs text-destructive">
                                       <CircleAlert className="size-3 shrink-0" />
@@ -1211,12 +1261,7 @@ export function AutomationsView({
                                 <div className="relative hidden min-w-32 items-center justify-end @[620px]:flex">
                                   <div className="flex flex-col items-end gap-1 text-right transition-opacity group-hover/card:opacity-0 group-focus-within/card:opacity-0">
                                     <span className="whitespace-nowrap text-2xs tabular-nums text-muted-foreground">{timingText}</span>
-                                    {automation.lastOutcome && (
-                                      <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
-                                        <StatusDot status={automation.lastOutcome} />
-                                        {STATUS_LABEL[automation.lastOutcome]}
-                                      </span>
-                                    )}
+                                    {outcome && <OutcomePill outcome={outcome} />}
                                   </div>
                                   <div
                                     role="group"
@@ -1228,7 +1273,7 @@ export function AutomationsView({
                                         variant="secondary"
                                         size="icon-xs"
                                         aria-label="Run now"
-                                        disabled={isBusy}
+                                        disabled={isBusy || cardAway}
                                         onClick={() => void runAutomation(automation, true)}
                                       >
                                         {isBusy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}
@@ -1239,6 +1284,7 @@ export function AutomationsView({
                                         variant="ghost"
                                         size="icon-xs"
                                         aria-label="Edit"
+                                        disabled={cardAway}
                                         onClick={() => setEditing(automation)}
                                       >
                                         <Pencil />
@@ -1249,6 +1295,7 @@ export function AutomationsView({
                                         variant="ghost"
                                         size="icon-xs"
                                         aria-label="Duplicate"
+                                        disabled={cardAway}
                                         onClick={() => openDuplicate(automation)}
                                       >
                                         <Copy />
@@ -1260,6 +1307,7 @@ export function AutomationsView({
                                         size="icon-xs"
                                         className="hover:text-destructive"
                                         aria-label="Delete"
+                                        disabled={cardAway}
                                         onClick={() => void removeAutomation(automation)}
                                       >
                                         <Trash2 />
@@ -1289,7 +1337,7 @@ export function AutomationsView({
                                 <Switch
                                   size="sm"
                                   checked={automation.enabled}
-                                  disabled={togglingId === automation.id}
+                                  disabled={togglingId === automation.id || cardAway}
                                   aria-label={automation.enabled ? `Pause ${automation.name}` : `Resume ${automation.name}`}
                                   onCheckedChange={(value) => void toggleAutomationEnabled(automation, value)}
                                 />
@@ -1344,6 +1392,7 @@ function SummaryItem({ label, value }: { label: string; value: string }) {
 function RunTable({
   runs,
   totalCount,
+  emptyText,
   nowMs,
   loading,
   expandedRun,
@@ -1354,6 +1403,7 @@ function RunTable({
 }: {
   runs: AutomationRun[];
   totalCount: number;
+  emptyText: string;
   nowMs: number;
   loading: boolean;
   expandedRun: string | null;
@@ -1395,7 +1445,7 @@ function RunTable({
                   <Button variant="secondary" size="xs" onClick={onResetFilter}>Show all runs</Button>
                 </div>
               ) : (
-                "No runs yet. Run it now to create an ordinary session."
+                emptyText
               )}
             </td>
           </tr>
@@ -1606,7 +1656,7 @@ function RunDetails({ run }: { run: AutomationRun }) {
     <div className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {run.sessionId && (
-          <Button variant="secondary" size="xs" onClick={() => selectSession(run.sessionId!)}>
+          <Button variant="secondary" size="xs" onClick={() => openRunSession(run.sessionId!)}>
             Open run session
           </Button>
         )}

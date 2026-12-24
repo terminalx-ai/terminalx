@@ -1495,3 +1495,95 @@ fn a_duty_answers_a_ticket_and_does_not_take_it() {
     automation_store::save(std::slice::from_ref(&automation)).unwrap();
     assert!(!starts_from_github_issues());
 }
+
+// ------------------------------------------------------------------ after a restart
+
+fn asks_whether_ours(run: &AutomationRun, since: DateTime<Utc>, now: DateTime<Utc>) -> Ours {
+    still_ours(&key::KeyFile, &run.automation_id, &run.run_id, since, now)
+}
+
+#[test]
+fn work_cut_off_goes_on_once_its_claim_is_renewed_or_taken_anew() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart");
+    sign_in();
+    let run = at_work(&automation, now);
+    service.asked();
+    assert_eq!(asks_whether_ours(&run, now, now + TimeDelta::minutes(5)), Ours::Yes);
+    assert!(service.paths().last().unwrap().ends_with("/renew"), "asked, however short the restart was");
+    // Down for three days, and nobody took it meanwhile.
+    service.freed(7);
+    let later = now + TimeDelta::days(3);
+    assert_eq!(asks_whether_ours(&run, later, later), Ours::Yes);
+    assert!(service.holds(7));
+}
+
+#[test]
+fn work_cut_off_ends_when_somebody_else_took_its_ticket_meanwhile() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart-lost");
+    sign_in();
+    let run = at_work(&automation, now);
+    service.freed(7);
+    service.held_elsewhere(7);
+    let later = now + TimeDelta::days(3);
+    let lost = |answer: Ours| matches!(answer, Ours::Lost(words) if words.starts_with(TAKEN));
+    assert!(lost(asks_whether_ours(&run, later, later)));
+    // The look beside it may have heard so first. The answer is the same.
+    assert!(lost(asks_whether_ours(&run, later, later)));
+    ends(&run, AutomationRunStatus::Failed);
+    look(later);
+    assert!(service.outcomes().is_empty(), "what somebody else holds is not given back from here");
+}
+
+#[test]
+fn a_silent_service_holds_up_only_a_claim_that_may_have_lapsed() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart-silent");
+    sign_in();
+    let run = at_work(&automation, now);
+    service.instead(503, "", "{}");
+    // A reboot with the network not up yet: nobody else can have it.
+    assert_eq!(asks_whether_ours(&run, now, now + TimeDelta::hours(47)), Ours::Yes);
+    let since = now + TimeDelta::hours(49);
+    assert_eq!(asks_whether_ours(&run, since, since), Ours::Later);
+    assert_eq!(asks_whether_ours(&run, since, since + TimeDelta::minutes(29)), Ours::Later);
+    assert!(runs(&automation)[0].ticket_note.is_none());
+    assert_eq!(asks_whether_ours(&run, since, since + TimeDelta::minutes(30)), Ours::Yes);
+    assert_eq!(runs(&automation)[0].ticket_note.as_deref(), Some(UNANSWERED));
+}
+
+/// The key ran out while the computer was away, and no new one can be made yet.
+#[test]
+fn a_key_that_ran_out_says_nothing_about_a_claim_that_may_have_lapsed() {
+    let _home = crate::store::temp_home();
+    let _service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart-signed-out");
+    sign_in();
+    let run = at_work(&automation, now);
+    std::fs::remove_file(key_path()).unwrap();
+    assert_eq!(asks_whether_ours(&run, now, now + TimeDelta::hours(47)), Ours::Yes);
+    let since = now + TimeDelta::hours(49);
+    assert_eq!(asks_whether_ours(&run, since, since), Ours::Later);
+    assert!(runs(&automation)[0].ticket_note.is_none());
+    assert_eq!(asks_whether_ours(&run, since, since + TimeDelta::minutes(30)), Ours::Yes);
+    assert_eq!(runs(&automation)[0].ticket_note.as_deref(), Some(UNANSWERED));
+}
+
+#[test]
+fn work_that_never_had_a_claim_goes_on_unasked() {
+    let _home = crate::store::temp_home();
+    let service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart-none");
+    let run = automation_store::insert_run(crate::automations::new_run(&automation.id, AutomationTrigger::Issue, None, AutomationRunStatus::Running)).unwrap();
+    assert_eq!(asks_whether_ours(&run, now, now), Ours::Yes);
+    assert!(service.asked().is_empty());
+}

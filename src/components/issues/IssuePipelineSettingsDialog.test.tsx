@@ -22,6 +22,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) =
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ updateProject, leaveProjectTrial }));
+const automations = vi.hoisted(() => ({ list: [] as unknown[], update: vi.fn() }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: automations.list }), updateAutomation: automations.update }));
 
 const { CloudIssuePipelineSettingsDialog, IssuePipelineSettingsDialog } = await import("./IssuePipelineSettingsDialog");
 const { getPrefs, setPrefs } = await import("@/lib/prefs");
@@ -397,5 +399,32 @@ describe("a cloud project's issue pipeline settings", () => {
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "From issues" }));
     await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("From issues"));
     expect(getPrefs().cloudIssuePipelines[cloud.key].resolveConflicts).toBeUndefined();
+  });
+});
+
+it("says that a change brings its own local checks", () => {
+  render(<IssuePipelineSettingsDialog project={project()} open onOpenChange={() => {}} />);
+  expect(screen.getByText(/They run as they are in the change itself\./)).toBeTruthy();
+});
+
+describe("automations saved while the project was in Trial", () => {
+  const saved = (name: string, change: Record<string, unknown> = {}) => ({ id: name, name, projectPath: "/repo", prompt: "Work.", pipeline: { autoMerge: false, resolveConflicts: false, trial: true }, ...change });
+  afterEach(() => { automations.list = []; });
+
+  it("are named once it has left, and switched over by a click alone", async () => {
+    automations.list = [saved("Tickets"), saved("Nightly"), saved("Elsewhere", { projectPath: "/other" }), saved("A duty", { bot: { botId: "b" } }), saved("Merges", { pipeline: { autoMerge: true, resolveConflicts: true } })];
+    automations.update.mockReset().mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("It was changed meanwhile."));
+    const { rerender } = render(<IssuePipelineSettingsDialog project={project({ ...defaults, trial: true, autoMerge: false })} open onOpenChange={() => {}} />);
+    expect(screen.queryByTestId("automations-in-trial")).toBeNull();
+    rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, requirePerson: true })} open onOpenChange={() => {}} />);
+    expect(screen.queryByTestId("automations-in-trial")).toBeNull();
+    rerender(<IssuePipelineSettingsDialog project={project(defaults)} open onOpenChange={() => {}} />);
+    const note = screen.getByTestId("automations-in-trial");
+    expect(note.textContent).toContain("2 automations still start their runs in Trial");
+    expect(note.textContent).toContain("Tickets, Nightly.");
+    expect(automations.update).not.toHaveBeenCalled();
+    fireEvent.click(within(note).getByRole("button", { name: "Switch them to Auto" }));
+    await waitFor(() => expect(within(note).getByRole("alert").textContent).toContain("changed meanwhile"));
+    expect(automations.update.mock.calls.map(([id, input]) => [id, input.pipeline])).toEqual([["Tickets", { autoMerge: true, resolveConflicts: false, trial: false }], ["Nightly", { autoMerge: true, resolveConflicts: false, trial: false }]]);
   });
 });

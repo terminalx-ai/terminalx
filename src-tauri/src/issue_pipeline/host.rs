@@ -474,7 +474,7 @@ impl Host for LocalHost {
     }
 
     fn clear_dead_locks(&self, cwd: &Path, branch: &str) -> Vec<String> {
-        if self.cloud() { super::locks::clear(cwd, branch) } else { Vec::new() }
+        if self.cloud() { super::locks::clear(cwd, branch) } else { super::locks::clear_worktree(cwd, branch) }
     }
 
     fn broken_turn(&self, who: &SessionRef) -> Option<DateTime<Utc>> {
@@ -492,6 +492,10 @@ impl Host for LocalHost {
 
     fn asked_by_person(&self, who: &SessionRef) -> bool {
         self.manager.turn_by_person(&who.session_id, &who.tab_id)
+    }
+
+    fn unattended(&self, pipeline: &Pipeline) -> bool {
+        !self.cloud() && crate::automations::taken_up::is_unattended(pipeline)
     }
 
     fn unpushed(&self, cwd: &Path, commit: &str) -> bool {

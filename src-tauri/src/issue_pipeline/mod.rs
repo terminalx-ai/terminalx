@@ -227,6 +227,11 @@ pub struct Pipeline {
     /// shows a cloud workspace's pipeline, which a person merges.
     #[serde(default, deserialize_with = "ticket::record", skip_serializing_if = "Option::is_none")]
     pub ticket_run: Option<ticket::TicketRun>,
+    /// How often in a row a restart of this computer's runtime cut off a turn
+    /// that was then taken up again. A cloud ticket counts its own
+    /// ([`ticket::TicketRun::continued`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub continued: u32,
     /// The issue's text as the session was started with it, for the
     /// reviewer, where the tracker cannot be read again (a cloud workspace
     /// has no Linear key, and its GitHub token no access to issues).

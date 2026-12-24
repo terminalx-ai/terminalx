@@ -60,7 +60,10 @@ impl AutomationHost for RuntimeHost {
 
 use crate::store::{automations as automation_store, index};
 
+pub(crate) mod manage;
+pub(crate) mod readiness;
 pub(crate) mod sources;
+pub(crate) mod taken_up;
 pub(crate) mod ticket_claims;
 pub(crate) mod ticket_folder;
 pub use sources::PendingReviewEvent;
@@ -579,6 +582,14 @@ pub struct AutomationRun {
     /// What to know about its ticket and the other computers and cloud machines that watch it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_note: Option<String>,
+    /// A person wrote in one of its conversations, or answered one there. After
+    /// a restart it is theirs to go on with (`taken_up`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_wrote: bool,
+    /// Its work was cut off, and whether the ticket is still ours is being
+    /// asked. Taken away with the answer, before anything is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_about: Option<taken_up::AskedAbout>,
     #[serde(default = "one")]
     pub repeat_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -877,6 +888,8 @@ fn new_run(
         awaits_pipeline: None,
         issue_left_at: None,
         ticket_note: None,
+        person_wrote: false,
+        asked_about: None,
         repeat_count: 1,
         last_repeat_at: None,
         unknown: BTreeMap::new(),
@@ -1205,6 +1218,11 @@ fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
     use crate::harness::CliKind;
     use index::AgentTransport::{Pty, StructuredStdio};
 
+    // Claude stays in a terminal. There the agent and its command end with the
+    // runtime, however that ends; over pipes both lived on after a crash of the
+    // runtime alone, and a run that is taken up again (`taken_up`) would have
+    // had two agents in one checkout.
+    //
     // Codex's interactive folder choice can block the very first prompt in a
     // fresh worktree. Use the same app server as chat unless PTY was requested.
     let transport = match crate::session::pty_first(&automation.harness) {
@@ -2957,8 +2975,9 @@ pub(crate) fn enforce_run_timeouts(
 }
 
 /// Local owners recover synchronously before accepting external commands.
-pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
-    ticket_claims::start(app.clone());
+/// `taken_up`: the tickets that go on after a restart, once their claims are asked about.
+pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<taken_up::TakenUp>) {
+    ticket_claims::start(app.clone(), taken_up);
     std::thread::Builder::new()
         .name("automation-scheduler".into())
         .spawn(move || {
