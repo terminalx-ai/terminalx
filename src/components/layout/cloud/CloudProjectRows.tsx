@@ -8,7 +8,7 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
+import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
@@ -48,7 +48,8 @@ import { errorMessage, type CloudWorkspaceListItem } from "@/lib/api";
 import { useAccount } from "@/lib/account";
 import { refreshCloudWorkspaces } from "@/lib/cloudCatalog";
 import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
-import { useCloudConnection } from "@/lib/cloudConnections";
+import { connectedCloudClient, useCloudConnection } from "@/lib/cloudConnections";
+import { getCloudAgents, stopCloudAgent } from "@/lib/cloudAgents";
 import { cloudSessionMark, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
 import { offerCustomArchiveUndo } from "@/lib/archiveNotices";
 import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
@@ -75,7 +76,7 @@ import { useReducedMotion } from "@/lib/reducedMotion";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { getSessionStore, selectCloudSession, selectCloudWorkspace, openWelcome, startCloudSessionIn, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
-import { parseCloudWorkspaceKey, type CloudProject, type CloudWorkspaceNode } from "@/types/target";
+import { cloudSessionKey, parseCloudWorkspaceKey, type CloudProject, type CloudWorkspaceNode } from "@/types/target";
 import type { TabStatus } from "@/types/session";
 import { useTerminals } from "@/lib/terminal";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
@@ -761,6 +762,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(row.title);
   const [error, setError] = useState<string | null>(null);
+  const conn = useCloudConnection(node.key);
+  const client = conn.state === "connected" ? connectedCloudClient(node.key) : null;
+  const scope = useMemo(() => ({ organizationId: row.orgId, workspaceId: row.workspaceId }), [row.orgId, row.workspaceId]);
+  const runningTabIds = useMemo(() => {
+    const active = row.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting").map((tab) => tab.tabId);
+    if (active.length) return active;
+    return (status === "in_progress" || status === "waiting") && frontTabId ? [frontTabId] : [];
+  }, [row.tabs, status, frontTabId]);
+  const canFork = Boolean(manage && client && client.hasCapability("checkpoints/1") && frontTabId);
   const act = async (work: () => Promise<unknown>) => {
     setError(null);
     try {
@@ -768,6 +778,23 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
     } catch (e) {
       setError(errorCode(e) === "cloud_workspace_stopped" ? "The workspace is stopped. Resume it to change its sessions." : errorMessage(e));
     }
+  };
+  const forkSession = () => {
+    if (!client || !frontTabId) return;
+    void act(async () => {
+      let endSeq = getCloudAgents(scope).tabs.find((t) => t.tabId === frontTabId)?.info.lastSeq ?? 0;
+      if (endSeq <= 0 && typeof client.listAgentTabs === "function") {
+        const listed = await client.listAgentTabs();
+        endSeq = listed.find((t) => t.tabId === frontTabId)?.lastSeq ?? 0;
+      }
+      if (endSeq <= 0) throw new Error("Nothing to fork in this chat yet.");
+      const created = await client.forkAgentTab({ sessionId: row.sessionId, tabId: frontTabId, endSeq, into: "session" });
+      selectCloudSession(cloudSessionKey(row.orgId, row.workspaceId, created.sessionId));
+    });
+  };
+  const stopSession = () => {
+    if (!runningTabIds.length) return;
+    void act(() => Promise.all(runningTabIds.map((tabId) => stopCloudAgent(scope, tabId, client))));
   };
   const commitRename = () => {
     setRenaming(false);
@@ -952,6 +979,16 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
               <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
                 <Pin /> {row.pinned ? "Unpin" : "Pin"}
               </DropdownMenuItem>
+              {canFork && (
+                <DropdownMenuItem onSelect={forkSession}>
+                  <GitFork /> Fork
+                </DropdownMenuItem>
+              )}
+              {runningTabIds.length > 0 && (
+                <DropdownMenuItem onSelect={stopSession}>
+                  <Square /> Stop
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => void copyText(row.title)}>
                 <Copy /> Copy name
@@ -989,6 +1026,16 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             <ContextMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
               <Pin /> {row.pinned ? "Unpin" : "Pin"}
             </ContextMenuItem>
+            {canFork && (
+              <ContextMenuItem onSelect={forkSession}>
+                <GitFork /> Fork
+              </ContextMenuItem>
+            )}
+            {runningTabIds.length > 0 && (
+              <ContextMenuItem onSelect={stopSession}>
+                <Square /> Stop
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={() => void copyText(row.title)}>
               <Copy /> Copy name

@@ -42,6 +42,10 @@ export interface AgentModelMenuAgent {
   hint?: string;
   setup?: boolean;
   disabled?: boolean;
+  /** Cloud workspace agent needs sign-in on the VM (A4). */
+  signInRequired?: boolean;
+  /** Open the VM sign-in flow for this agent (A4). */
+  onSignIn?: () => void;
 }
 
 export interface AgentModelMenuProps {
@@ -98,6 +102,12 @@ export interface AgentModelMenuProps {
    * Other providers' favourites and search results are shown but cannot be picked.
    */
   pickableProviders?: readonly string[] | null;
+  /** Remote workspace agent discovery is still connecting or retrying (A9). */
+  workspaceConnecting?: boolean;
+  /** Remote workspace agent discovery failed with an error (A9). */
+  workspaceError?: string | null;
+  /** Retry remote workspace agent discovery (A9). */
+  onRetryWorkspace?: () => void;
 }
 
 /** Shared DropdownMenuContent / DropdownMenuSubContent sizing for the 3-pane model picker. */
@@ -187,6 +197,9 @@ export function AgentModelMenu({
   modelGroupLabel,
   effortGroupLabel,
   pickableProviders = null,
+  workspaceConnecting = false,
+  workspaceError = null,
+  onRetryWorkspace,
 }: AgentModelMenuProps) {
   const [uncontrolledQuery, setUncontrolledQuery] = useState("");
   const internalSearchRef = useRef<HTMLInputElement>(null);
@@ -205,6 +218,10 @@ export function AgentModelMenu({
   const browsingOtherInRunning = context === "running" && browsedProvider !== currentProvider;
   const currentAgentLabel = resolveAgentDisplayName(currentProvider, agents);
   const browsedAgentLabel = resolveAgentDisplayName(browsedProvider, agents);
+  const browsedAgent = useMemo(
+    () => agents.find((a) => a.id.trim().toLowerCase() === browsedProvider) ?? null,
+    [agents, browsedProvider],
+  );
   const currentModelInfo = useMemo(
     () => (current.model != null ? models.find((m) => m.id === current.model) ?? null : null),
     [models, current.model],
@@ -457,7 +474,8 @@ export function AgentModelMenu({
     const isBrowsed = lower === browsedProvider;
     const opensNewTab = context === "running" && !isCurrent;
     const tooltipParts = [agent.name];
-    if (agent.hint) tooltipParts.push(agent.hint);
+    if (agent.signInRequired) tooltipParts.push("Sign in required");
+    else if (agent.hint) tooltipParts.push(agent.hint);
     else if (isUninstalled) tooltipParts.push("Not installed");
     if (opensNewTab) tooltipParts.push(`Opens in a new tab (this tab runs ${currentAgentLabel})`);
 
@@ -483,12 +501,17 @@ export function AgentModelMenu({
       >
         <AgentMark id={agent.id} decorative brand className="size-4" />
         <span className="sr-only">{agent.name}</span>
-        {isCurrent && (
+        {isCurrent ? (
           <span
             aria-hidden
             className="absolute right-1 top-1 size-1.5 rounded-full bg-accent"
           />
-        )}
+        ) : agent.signInRequired ? (
+          <span
+            aria-hidden
+            className="absolute right-1 top-1 size-1.5 rounded-full bg-warning"
+          />
+        ) : null}
       </button>
     );
   };
@@ -790,6 +813,29 @@ export function AgentModelMenu({
                 )}
               </div>
 
+              {browsedAgent?.signInRequired && (
+                <div
+                  data-testid={`${testIdPrefix}-signin-required`}
+                  className="mb-1 flex items-center justify-between gap-2 rounded-lg bg-pill-warning-bg px-2 py-1 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+                >
+                  <span className="min-w-0 truncate">Sign in required</span>
+                  {browsedAgent.onSignIn && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        browsedAgent.onSignIn?.();
+                        onClose?.();
+                      }}
+                      className="shrink-0 font-medium underline underline-offset-2 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/40"
+                    >
+                      Sign in
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="flex max-h-[15rem] min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
                 {browsingOtherInRunning ? (
                   browsedChoices.length > 0 ? (
@@ -960,6 +1006,28 @@ export function AgentModelMenu({
               </div>
             )}
           </div>
+
+          {(workspaceConnecting || workspaceError) && (
+            <div
+              data-testid={`${testIdPrefix}-workspace-status`}
+              className="mt-1 flex items-center justify-between gap-2 border-t border-hairline px-2 pt-1.5 pb-0.5 text-xs text-muted-foreground"
+            >
+              <span className="min-w-0 truncate">Connecting to the workspace…</span>
+              {onRetryWorkspace && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onRetryWorkspace();
+                  }}
+                  className="shrink-0 font-medium text-foreground underline underline-offset-2 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
 
           {context === "new" && accountSection && (
             <>

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { PendingCloudMessage } from "@/lib/cloudPendingMessages";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { CloudPendingMessages, pendingTracksCount, usePendingCloudMessages } from "./CloudPendingMessages";
 
 afterEach(cleanup);
@@ -119,5 +120,45 @@ describe("CloudPendingMessages (P0-8 & P2)", () => {
     rerender({ entries: [] });
     unmount();
     expect(pendingTracksCount()).toBe(0);
+  });
+
+  it("renders newly sent non-held cloud messages as a normal user bubble with resuming status, keeping dashed QueuedCard for held follow-ups (A1)", () => {
+    render(
+      <TooltipProvider>
+        <CloudPendingMessages
+          messages={[
+            pendingMessage({
+              id: "c-resuming",
+              phase: "waiting",
+              text: "Ship the fix",
+              entry: entry("c-resuming", { state: "queued", category: null, text: "Ship the fix" }),
+            }),
+            pendingMessage({
+              id: "c-held",
+              phase: "held",
+              text: "Follow-up after turn",
+              entry: entry("c-held", { state: "queued", category: null, text: "Follow-up after turn" }),
+            }),
+          ]}
+          workspace="resuming"
+          nameOf={() => "Teammate"}
+          onSendNow={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    // Newly sent waiting message renders as a normal user bubble (sending-message), NOT a dashed queued card.
+    const sending = screen.getByTestId("sending-message");
+    expect(sending.textContent).toContain("Ship the fix");
+    expect(sending.textContent).toContain("Resuming the workspace…");
+    expect(sending.textContent).not.toContain("Queued");
+    expect(sending.querySelector(".prompt-bubble")).not.toBeNull();
+
+    // Held follow-up still renders as a dashed QueuedCard.
+    const heldCards = screen.getAllByTestId("queued-message");
+    expect(heldCards).toHaveLength(1);
+    expect(heldCards[0]!.getAttribute("data-phase")).toBe("held");
+    expect(heldCards[0]!.textContent).toContain("Follow-up after turn");
+    expect(heldCards[0]!.textContent).toContain("Queued");
   });
 });

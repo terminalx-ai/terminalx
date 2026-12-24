@@ -90,4 +90,100 @@ describe("CrossAgentSwitchDialog (P6)", () => {
     expect(screen.getByRole("alert").textContent).toBe("The chat's history could not be read.");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Continue this chat in Codex · GPT-5.4" }));
   });
+
+  it("renders exact reasons for old-runtime and need-admin when handoff is unavailable (A13)", () => {
+    const { rerender } = render(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Claude Code"
+        toAgent="Antigravity"
+        canContinue={false}
+        handoffOffReason="old-runtime"
+        onContinue={vi.fn()}
+        onNewTab={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("dialog").textContent).toContain("too old");
+    expect(screen.getByRole("dialog").textContent).not.toContain("This chat's context can't be carried to Antigravity here.");
+
+    rerender(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Claude Code"
+        toAgent="Antigravity"
+        canContinue={false}
+        handoffOffReason="need-admin"
+        onContinue={vi.fn()}
+        onNewTab={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("dialog").textContent).toContain("admin");
+    expect(screen.getByRole("dialog").textContent).not.toContain("This chat's context can't be carried to Antigravity here.");
+  });
+
+  it("shows waking progress on button and keeps dialog open with Retry when waking fails (A14)", () => {
+    const onNewTab = vi.fn();
+    const { rerender } = render(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Claude Code"
+        toAgent="Antigravity"
+        canContinue={false}
+        waking
+        busy
+        busyAction="new-tab"
+        onContinue={vi.fn()}
+        onNewTab={onNewTab}
+        onCancel={vi.fn()}
+      />,
+    );
+    const newTabBtn = screen.getByTestId("cross-agent-new-tab");
+    expect(newTabBtn.textContent).toContain("Waking the workspace…");
+    expect((newTabBtn as HTMLButtonElement).disabled).toBe(true);
+
+    rerender(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Claude Code"
+        toAgent="Antigravity"
+        canContinue={false}
+        waking={false}
+        busy={false}
+        error="Workspace failed to wake."
+        onContinue={vi.fn()}
+        onNewTab={onNewTab}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("Workspace failed to wake.");
+    const retryBtn = screen.getByTestId("cross-agent-new-tab");
+    expect(retryBtn.textContent).toMatch(/Retry/i);
+    fireEvent.click(retryBtn);
+    expect(onNewTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes Back to your <Agent> chat the primary button when that tab already exists (A11)", () => {
+    const onBack = vi.fn();
+    render(
+      <CrossAgentSwitchDialog
+        open
+        fromAgent="Antigravity"
+        toAgent="Claude Code"
+        fromProvider="antigravity"
+        toProvider="claude"
+        onBackToExistingTab={onBack}
+        onContinue={vi.fn()}
+        onNewTab={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const backBtn = screen.getByTestId("cross-agent-back-to-existing");
+    expect(backBtn.textContent).toContain("Back to your Claude Code chat");
+    expect(document.activeElement).toBe(backBtn);
+    fireEvent.click(backBtn);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
 });

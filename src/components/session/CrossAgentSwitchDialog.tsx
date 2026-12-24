@@ -21,11 +21,21 @@ export interface CrossAgentSwitchDialogProps {
   toProvider?: string;
   toModel?: string | null;
   canContinue?: boolean;
+  /** Structured reason why carrying context is unavailable (`"offline" | "old-runtime" | "need-admin"`). */
+  handoffOffReason?: "offline" | "old-runtime" | "need-admin" | null;
+  /** Optional explicit message explaining why carrying context is unavailable. */
+  handoffOffMessage?: string | null;
   /** Context carry-over mode shown directly in the dialog so switching takes 1 click (no 2nd modal). */
   contextMode?: ContextMode;
   onContextModeChange?: (mode: ContextMode) => void;
   busy?: boolean;
+  /** True while waking a stopped/asleep workspace before switching or opening a new tab. */
+  waking?: boolean;
+  /** Which action is currently in flight (`"continue"` | `"new-tab"`), so the matching button shows progress. */
+  busyAction?: "continue" | "new-tab" | null;
   error?: string | null;
+  /** When this session already has an open chat tab for `toAgent`, return to it directly as the primary action. */
+  onBackToExistingTab?: () => void;
   onContinue: () => void;
   onNewTab: () => void;
   onCancel: () => void;
@@ -44,22 +54,37 @@ export function CrossAgentSwitchDialog({
   toProvider,
   toModel,
   canContinue = true,
+  handoffOffReason = null,
+  handoffOffMessage = null,
   contextMode = "focused",
   onContextModeChange,
   busy = false,
+  waking = false,
+  busyAction = null,
   error = null,
+  onBackToExistingTab,
   onContinue,
   onNewTab,
   onCancel,
 }: CrossAgentSwitchDialogProps) {
   const primaryRef = useRef<HTMLButtonElement>(null);
   const targetLabel = toModel?.trim() ? `${toAgent} · ${toModel.trim()}` : toAgent;
+  const isBusy = busy || waking;
+  const wakingContinue = waking && (busyAction === "continue" || (busyAction == null && canContinue));
+  const wakingNewTab = waking && (busyAction === "new-tab" || (busyAction == null && !canContinue));
+  const unavailableDescription =
+    handoffOffMessage?.trim() ||
+    (handoffOffReason === "old-runtime"
+      ? `This workspace's runtime is too old to carry context to ${toAgent}. Update or restart the workspace, or start a new empty ${toAgent} chat instead.`
+      : handoffOffReason === "need-admin"
+        ? `Only a workspace admin can carry context to ${toAgent} here.`
+        : `This chat's context can't be carried to ${toAgent} here. Start a new empty ${toAgent} chat instead.`);
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onCancel();
+        if (!next && !isBusy) onCancel();
       }}
     >
       <DialogContent
@@ -97,7 +122,7 @@ export function CrossAgentSwitchDialog({
             ? `This chat is still on ${fromAgent}. Try again, or start a new empty ${toAgent} chat.`
             : canContinue
               ? `This chat runs ${fromAgent}. Continue here with handoff context to keep everything in one session.`
-              : `This chat's context can't be carried to ${toAgent} here. Start a new empty ${toAgent} chat instead.`}
+              : unavailableDescription}
         </DialogDescription>
 
         {canContinue && onContextModeChange && (
@@ -144,43 +169,70 @@ export function CrossAgentSwitchDialog({
         )}
 
         <div className="mt-4 flex flex-col gap-2">
-          {canContinue && (
+          {onBackToExistingTab && (
             <Button
               ref={primaryRef}
               variant="default"
               size="sm"
-              disabled={busy}
+              className="w-full justify-start gap-2 text-left"
+              onClick={onBackToExistingTab}
+              data-testid="cross-agent-back-to-existing"
+            >
+              {toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative />}
+              <span className="min-w-0 truncate">Back to your {toAgent} chat</span>
+            </Button>
+          )}
+          {canContinue && (
+            <Button
+              ref={onBackToExistingTab ? undefined : primaryRef}
+              variant={onBackToExistingTab ? "secondary" : "default"}
+              size="sm"
+              disabled={isBusy}
               className="w-full justify-start gap-2 text-left"
               onClick={onContinue}
               data-testid="cross-agent-continue"
             >
-              {busy ? (
+              {wakingContinue || (isBusy && busyAction !== "new-tab") ? (
                 <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
               ) : (
                 toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative />
               )}
               <span className="min-w-0 truncate">
-                {busy ? `Continuing in ${targetLabel}…` : `Continue this chat in ${targetLabel}`}
+                {wakingContinue
+                  ? "Waking the workspace…"
+                  : isBusy && busyAction !== "new-tab"
+                    ? `Continuing in ${targetLabel}…`
+                    : `Continue this chat in ${targetLabel}`}
               </span>
             </Button>
           )}
           <Button
-            ref={canContinue ? undefined : primaryRef}
-            variant="secondary"
+            ref={!onBackToExistingTab && !canContinue ? primaryRef : undefined}
+            variant={onBackToExistingTab ? "outline" : "secondary"}
             size="sm"
-            disabled={busy}
+            disabled={isBusy}
             className="w-full justify-start gap-2 text-left"
             onClick={onNewTab}
             data-testid="cross-agent-new-tab"
           >
-            {toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />}
-            <span className="min-w-0 truncate">New empty {toAgent} chat</span>
+            {wakingNewTab || (isBusy && busyAction === "new-tab") ? (
+              <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
+            ) : (
+              toProvider && <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />
+            )}
+            <span className="min-w-0 truncate">
+              {wakingNewTab
+                ? "Waking the workspace…"
+                : error && !canContinue
+                  ? `Retry new empty ${toAgent} chat`
+                  : `New empty ${toAgent} chat`}
+            </span>
           </Button>
           <div className="mt-1 flex justify-end">
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy}
+              disabled={isBusy}
               onClick={onCancel}
               data-testid="cross-agent-cancel"
             >
