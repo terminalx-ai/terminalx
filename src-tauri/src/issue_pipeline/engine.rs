@@ -3538,9 +3538,22 @@ pub fn turn_failure(interrupted: bool) -> &'static str {
 
 /// A turn ended without finishing: interrupted, or the agent's process went.
 pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) {
+    turn_broke(host, session_id, tab_id, detail, false);
+}
+
+/// [`turn_failed`], for whoever can ask whether a ticket is still this
+/// computer's. Yes where the computer slept in the turn: the pipeline is left
+/// at work then, and [`take_up`] goes on with it once that is known.
+#[must_use]
+pub fn turn_failed_or_slept(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) -> bool {
+    turn_broke(host, session_id, tab_id, detail, true)
+}
+
+fn turn_broke(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str, can_ask: bool) -> bool {
     let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else {
-        return;
+        return false;
     };
+    let mut slept = false;
     // A resolver a person interrupted leaves its merge to them; one whose
     // agent went leaves it to the pipeline.
     let interrupted = detail.contains("interrupted") || detail.contains("tab was closed");
@@ -3555,7 +3568,16 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
             Role::Resolver => step.p.stage == Stage::Resolve,
         };
         let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
-        if waiting_on_it && step.broke_asleep(role, &who) { return step.go_on(Some(&who), true); }
+        if waiting_on_it && step.broke_asleep(role, &who) {
+            // A cloud workspace is its ticket's alone. A computer's claim may
+            // have run out in its sleep.
+            if step.p.ticket_run.is_some() { return step.go_on(Some(&who), true); }
+            if can_ask {
+                step.record("note", format!("The computer slept during the {} session's turn. TerminalX asks whether the ticket is still its own before it goes on.", role.label()));
+                slept = true;
+                return Ok(());
+            }
+        }
         // Termination releases the checkout even if Stop changed the state
         // while the resolver was still running. Stop itself must not release it.
         let resolution = if role == Role::Resolver { step.p.resolution.take() } else { None };
@@ -3575,9 +3597,10 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
         }
         Ok(())
     });
-    if let Err(error) = result {
+    if let Err(error) = &result {
         log::warn!("issue pipeline {}: {error:#}", pipeline.id);
     }
+    slept && result.is_ok()
 }
 
 fn taking_part(session_id: &str, tab_id: &str) -> Option<(Pipeline, Role)> {
@@ -4038,9 +4061,19 @@ pub fn recover_except(host: &dyn Host, taken_up: &std::collections::HashSet<Stri
     pipelines.retain(|pipeline| !taken_up.contains(&pipeline.id));
     recover_reservations(host, &pipelines, true);
 
+    park(host, pipelines, "TerminalX was closed before it finished.");
+}
+
+/// What [`recover_except`] does, for one that a person had a hand in after it
+/// was to be taken up. `closed` says what cut it off.
+pub fn leave_to_a_person(host: &dyn Host, pipeline: &Pipeline, closed: &str) {
+    recover_reservations(host, std::slice::from_ref(pipeline), true);
+    park(host, vec![pipeline.clone()], closed);
+}
+
+fn park(host: &dyn Host, pipelines: Vec<Pipeline>, closed: &str) {
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
         let result = run(host, &pipeline.id, false, OnError::NeedsYou, |step| {
-            let closed = "TerminalX was closed before it finished.";
             let reason = match step.p.stage {
                 // The turn a person's answer started, at whatever stage it was answered.
                 _ if step.p.answered.is_some() => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },

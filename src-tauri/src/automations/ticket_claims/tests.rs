@@ -1559,6 +1559,24 @@ fn a_silent_service_holds_up_only_a_claim_that_may_have_lapsed() {
     assert_eq!(runs(&automation)[0].ticket_note.as_deref(), Some(UNANSWERED));
 }
 
+/// The key ran out while the computer was away, and no new one can be made yet.
+#[test]
+fn a_key_that_ran_out_says_nothing_about_a_claim_that_may_have_lapsed() {
+    let _home = crate::store::temp_home();
+    let _service = Service::start();
+    let now = Utc::now();
+    let automation = searching("claims-restart-signed-out");
+    sign_in();
+    let run = at_work(&automation, now);
+    std::fs::remove_file(key_path()).unwrap();
+    assert_eq!(asks_whether_ours(&run, now, now + TimeDelta::hours(47)), Ours::Yes);
+    let since = now + TimeDelta::hours(49);
+    assert_eq!(asks_whether_ours(&run, since, since), Ours::Later);
+    assert!(runs(&automation)[0].ticket_note.is_none());
+    assert_eq!(asks_whether_ours(&run, since, since + TimeDelta::minutes(30)), Ours::Yes);
+    assert_eq!(runs(&automation)[0].ticket_note.as_deref(), Some(UNANSWERED));
+}
+
 #[test]
 fn work_that_never_had_a_claim_goes_on_unasked() {
     let _home = crate::store::temp_home();

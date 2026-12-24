@@ -1,4 +1,5 @@
-//! Tickets that go on after a restart of this computer's runtime.
+//! Tickets that go on after a restart of this computer's runtime, or after the
+//! computer slept in the middle of a turn.
 //!
 //! An automation starts work on a ticket where nobody sits in front of it. A
 //! reboot or a crash that cut it off used to leave it to a person, who may
@@ -16,7 +17,7 @@ use super::{amend_run, end_run, finish_from_hook, forget_carried, index, ticket_
 use crate::issue_pipeline::{engine, host::LocalHost, store as pipelines, Pipeline, SessionRef, State};
 use crate::store::automations as automation_store;
 
-/// One ticket's work that a restart cut off.
+/// One ticket's work that a restart or a sleep cut off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TakenUp {
     pub automation_id: String,
@@ -27,6 +28,8 @@ pub(crate) struct TakenUp {
     tab_id: String,
     /// The pipeline's tabs that were in a turn.
     cut_off: Vec<(String, String)>,
+    /// By a sleep, not by a restart.
+    asleep: bool,
 }
 
 /// What goes on by itself. Read before the tabs of the runtime that is gone
@@ -54,12 +57,36 @@ pub(crate) fn is_unattended(pipeline: &Pipeline) -> bool {
 }
 
 /// A turn of a pipeline's tab ended on an error, and `step` is what the
-/// pipeline makes of it. Where the computer slept in that turn, it is taken up
-/// again and the run stays open. Else the run ends as any other does.
-pub(crate) fn turn_failed(app: &impl AutomationHost, session_id: &str, tab_id: &str, message: &str, step: impl FnOnce()) {
-    step();
+/// pipeline makes of it. It answers whether the computer slept in that turn:
+/// then the run stays open, and `ask` is given the work, to find out whether
+/// its ticket is still ours before anything is sent. Whoever the lid was closed
+/// on for a weekend may have lost it. Else the run ends as any other does.
+pub(crate) fn turn_failed(app: &impl AutomationHost, session_id: &str, tab_id: &str, message: &str, step: impl FnOnce() -> bool, ask: impl FnOnce(TakenUp) -> bool) {
+    if step() && broke_asleep(session_id, tab_id).is_some_and(ask) { return; }
     let goes_on = pipelines::for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.state == State::Working && pipeline.role_of(session_id, tab_id).is_some());
     if !goes_on { super::fail_from_hook(app, session_id, tab_id, message); }
+}
+
+/// Hand work that a sleep cut off to whoever asks about the claims.
+pub(crate) fn ask_about(work: TakenUp) -> bool {
+    super::ticket_claims::ask_about(work)
+}
+
+fn broke_asleep(session_id: &str, tab_id: &str) -> Option<TakenUp> {
+    let pipeline = pipelines::for_session(session_id).ok().flatten()?;
+    let entry = index::get(&pipeline.author.session_id).ok()?;
+    // Named by the engine as nobody's but its automation's. Where that changed
+    // since, `go_on_with` leaves it to the person.
+    let stamp = entry.automation.as_ref()?;
+    Some(TakenUp {
+        automation_id: stamp.id.clone(),
+        run_id: stamp.run_id.clone(),
+        pipeline_id: pipeline.id.clone(),
+        session_id: entry.id.clone(),
+        tab_id: pipeline.author.tab_id.clone(),
+        cut_off: vec![(session_id.to_owned(), tab_id.to_owned())],
+        asleep: true,
+    })
 }
 
 /// A person wrote in this conversation, or answered a question in it.
@@ -96,6 +123,7 @@ fn cut_off(pipeline: &Pipeline, sessions: &[index::SessionEntry]) -> Option<Take
         session_id: entry.id.clone(),
         tab_id: run.tab_id.unwrap_or_else(|| author.id.clone()),
         cut_off: tabs.into_iter().filter(|(_, status)| *status == index::TabStatus::InProgress).map(|(who, _)| (who.session_id.clone(), who.tab_id.clone())).collect(),
+        asleep: false,
     })
 }
 
@@ -116,6 +144,15 @@ impl TakenUp {
 
     /// [`Self::go_on`] with `host` for the pipeline's hands.
     pub(crate) fn go_on_with(&self, app: &impl AutomationHost, host: &dyn engine::Host) {
+        // Asked again now: a person may have written in it, or stopped it,
+        // while the claim was asked about, which can take half an hour. A
+        // message on top of theirs would land in their turn, and a reviewer
+        // would work in the checkout in which the author works for them.
+        match pipelines::get(&self.pipeline_id) {
+            Ok(pipeline) if !is_unattended(&pipeline) => return self.leave_to_a_person(app, host, &pipeline),
+            Ok(_) => {}
+            Err(error) => return self.end(app, &format!("{error:#}")),
+        }
         let author_cut_off = self.cut_off.iter().any(|(session, tab)| *session == self.session_id && *tab == self.tab_id);
         let open = self.run().is_some_and(|run| run.status == AutomationRunStatus::Running && run.deferred_completion.is_none());
         // Its turn was over, and only the word of it was lost. Said before the
@@ -126,22 +163,40 @@ impl TakenUp {
                 finish_from_hook(app, &self.session_id, &self.tab_id, Some(reply), None, None);
             }
         }
-        let why = match engine::take_up(host, &self.pipeline_id, &self.cut_off) {
+        self.end_if_at_rest(app, engine::take_up(host, &self.pipeline_id, &self.cut_off));
+    }
+
+    /// Nothing is sent. A turn that is running by now is that person's, and the
+    /// pipeline hears of its end as of any other's. With none, it waits for them.
+    fn leave_to_a_person(&self, app: &impl AutomationHost, host: &dyn engine::Host, pipeline: &Pipeline) {
+        let running = pipeline.at_work().and_then(|who| index::get(&who.session_id).ok()?.tab(&who.tab_id).map(|tab| tab.status));
+        if matches!(running, Some(index::TabStatus::InProgress | index::TabStatus::Waiting)) { return; }
+        engine::leave_to_a_person(host, pipeline, if self.asleep { "The computer slept before it finished." } else { "TerminalX was closed before it finished." });
+        self.end_if_at_rest(app, pipelines::get(&self.pipeline_id));
+    }
+
+    /// End the run where its pipeline came to rest: no turn will end it now.
+    fn end_if_at_rest(&self, app: &impl AutomationHost, pipeline: anyhow::Result<Pipeline>) {
+        match pipeline {
             Ok(pipeline) if pipeline.stopped || matches!(pipeline.state, State::NeedsYou | State::Stopped) => {
-                pipeline.reason.as_ref().map(|reason| reason.describe()).or(pipeline.note).unwrap_or_else(|| "It could not go on after a restart.".into())
+                let why = pipeline.reason.as_ref().map(|reason| reason.describe()).or(pipeline.note).unwrap_or_else(|| "It could not go on after a restart.".into());
+                self.end(app, &why);
             }
-            Ok(_) => return,
-            Err(error) => format!("{error:#}"),
-        };
-        // No turn will end this run now. One that is over already is left as it ended.
-        end_run(app, &self.automation_id, &self.run_id, index::get(&self.session_id).ok(), &why, AutomationRunStatus::Failed);
+            Ok(_) => {}
+            Err(error) => self.end(app, &format!("{error:#}")),
+        }
+    }
+
+    /// One that is over already is left as it ended.
+    fn end(&self, app: &impl AutomationHost, why: &str) {
+        end_run(app, &self.automation_id, &self.run_id, index::get(&self.session_id).ok(), why, AutomationRunStatus::Failed);
     }
 
     /// Somebody else took the ticket while this computer was away. The work
     /// here ends and says so, here only: the ticket is theirs, and what we
     /// wrote or labelled there would be news to them.
     pub(super) fn lost(&self, app: &impl AutomationHost, who: &str) {
-        let why = format!("{who} This run was cut off by a restart and does not go on.");
+        let why = format!("{who} This run was cut off {} and does not go on.", if self.asleep { "when the computer slept" } else { "by a restart" });
         match app.sessions() {
             Ok(sessions) => self.lost_with(app, &LocalHost::new(app.sink(), sessions), who, &why),
             Err(error) => log::error!("end ticket run {}: {error:#}", self.run_id),

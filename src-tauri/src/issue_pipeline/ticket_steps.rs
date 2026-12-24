@@ -148,13 +148,7 @@ fn go_on_after_restart(host: &dyn Host, pipeline: &Pipeline, interrupted: &[(Str
         if pipeline.resolution.is_some() { recover_reservations(host, std::slice::from_ref(pipeline), true); }
         return;
     }
-    let at_work = match pipeline.stage {
-        _ if pipeline.answered.is_some() => Some(pipeline.author.clone()),
-        Stage::Work | Stage::Address => Some(pipeline.author.clone()),
-        Stage::Review => pipeline.reviewer.clone(),
-        Stage::Resolve => pipeline.resolver.clone(),
-        Stage::PullRequest | Stage::Merge => None,
-    };
+    let at_work = pipeline.at_work();
     let cut_off = at_work.as_ref().is_some_and(|who| interrupted.iter().any(|(session_id, tab_id)| *session_id == who.session_id && *tab_id == who.tab_id));
     // Its turn had ended, and only the step that would have read it was lost.
     if let Some(who) = at_work.as_ref().filter(|_| !cut_off) {
@@ -172,11 +166,25 @@ fn go_on_after_restart(host: &dyn Host, pipeline: &Pipeline, interrupted: &[(Str
 
 /// What cut the work off, as the start of a sentence.
 fn restarted(host: &dyn Host) -> &'static str {
-    if host.cloud() { "The workspace slept" } else { "TerminalX was closed" }
+    if host.cloud() { "The workspace slept" } else { "TerminalX was closed or the computer slept" }
 }
 
 fn log_failure(id: &str, result: Result<Pipeline>) {
     if let Err(error) = result { log::warn!("issue pipeline {id}: {error:#}"); }
+}
+
+impl Pipeline {
+    /// The conversation whose turn the pipeline waits for.
+    pub(crate) fn at_work(&self) -> Option<SessionRef> {
+        match self.stage {
+            // At whatever stage it was answered.
+            _ if self.answered.is_some() => Some(self.author.clone()),
+            Stage::Work | Stage::Address => Some(self.author.clone()),
+            Stage::Review => self.reviewer.clone(),
+            Stage::Resolve => self.resolver.clone(),
+            Stage::PullRequest | Stage::Merge => None,
+        }
+    }
 }
 
 impl Step<'_> {
@@ -252,7 +260,7 @@ impl Step<'_> {
         let continued = *count;
         if continued > CONTINUES {
             let role = at_work.and_then(|who| self.p.role_of(&who.session_id, &who.tab_id)).unwrap_or(Role::Author);
-            self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: format!("{} {continued} times in a row before it could finish.", if self.host.cloud() { "The workspace was stopped" } else { "TerminalX was closed" }) });
+            self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: format!("{} {continued} times in a row before it could finish.", if self.host.cloud() { "The workspace was stopped" } else { "TerminalX was closed or the computer slept" }) });
             return Ok(());
         }
         self.doing = if self.host.cloud() { "Going on after the workspace slept" } else { "Going on after a restart" };

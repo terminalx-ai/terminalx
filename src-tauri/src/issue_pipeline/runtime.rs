@@ -98,7 +98,13 @@ impl SessionObserver for RuntimeObserver {
         if let Some(app) = self.local_automations.get().filter(|_| awake::wakes() > 0 && self.host.get().is_some() && store::takes_part(session_id, tab_id)).cloned() {
             let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
             return self.off_thread(session_id, tab_id, move |host| {
-                crate::automations::taken_up::turn_failed(&app, &session, &tab, &detail, || engine::turn_failed(host, &session, &tab, &detail));
+                use crate::automations::{taken_up, ticket_claims};
+                let step = || {
+                    if ticket_claims::asks() { return engine::turn_failed_or_slept(host, &session, &tab, &detail); }
+                    engine::turn_failed(host, &session, &tab, &detail);
+                    false
+                };
+                taken_up::turn_failed(&app, &session, &tab, &detail, step, taken_up::ask_about);
             });
         }
         if let Some(host) = self.local_automations.get() {

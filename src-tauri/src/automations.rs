@@ -1213,6 +1213,11 @@ fn run_tab(automation: &Automation) -> crate::session_ops::NewTab {
     use crate::harness::CliKind;
     use index::AgentTransport::{Pty, StructuredStdio};
 
+    // Claude stays in a terminal. There the agent and its command end with the
+    // runtime, however that ends; over pipes both lived on after a crash of the
+    // runtime alone, and a run that is taken up again (`taken_up`) would have
+    // had two agents in one checkout.
+    //
     // Codex's interactive folder choice can block the very first prompt in a
     // fresh worktree. Use the same app server as chat unless PTY was requested.
     let transport = match crate::session::pty_first(&automation.harness) {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::super::awake::{self, Sleep};
-use super::super::engine::{recover_except, take_up};
+use super::super::engine::{recover_except, take_up, turn_failed_or_slept};
 use super::*;
 use crate::automations::{taken_up, AutomationHost, AutomationRun, AutomationRunStatus};
 use crate::sink::EventSink;
@@ -106,7 +106,7 @@ fn an_author_cut_off_at_work_is_asked_to_go_on() {
     assert_eq!((p.stage, p.state, p.continued), (Stage::Work, State::Working, 1), "{:?}", p.note);
     let prompts = ticket.run.host.prompts_to("author");
     assert!(prompts.len() == 1 && prompts[0].contains("go on from where you stopped"), "{prompts:?}");
-    assert!(p.events.iter().any(|event| event.message.starts_with("TerminalX was closed during the author session's turn")));
+    assert!(p.events.iter().any(|event| event.message.starts_with("TerminalX was closed or the computer slept during the author session's turn")));
     assert_eq!(ticket.row().status, AutomationRunStatus::Running, "its ticket is not given away while it is worked on");
     // And from there to the merge with nobody asked.
     assert_eq!((ticket.run.to_gate().state, ticket.run.pipeline().continued), (State::Merged, 0));
@@ -288,14 +288,22 @@ impl Restarted {
     /// The author's turn, which began now, ends on an error after a night with
     /// the lid closed, or without one.
     fn breaks(&self, asleep: bool) -> Pipeline {
+        // The claim is asked about, and it is still ours.
+        if let Some(work) = self.breaks_after(8, asleep) { work.go_on_with(&app(), &self.run.host); }
+        self.run.pipeline()
+    }
+
+    /// [`Self::breaks`] after `hours`, up to the question whether the ticket is still ours.
+    fn breaks_after(&self, hours: i64, asleep: bool) -> Option<taken_up::TakenUp> {
         self.run.host.world().asks_the_store = true;
         let began = self.run.host.world().now;
-        self.run.host.world().now += TimeDelta::hours(8);
+        self.run.host.world().now += TimeDelta::hours(hours);
         if asleep { awake::record(Sleep { from: began + TimeDelta::minutes(5), to: self.run.host.world().now }); }
         self.run.host.world().server.broken.insert(key(&tab("author")), began);
         let detail = "API Error: Connection error.";
-        taken_up::turn_failed(&app(), "author", "t1", detail, || turn_failed(&self.run.host, "author", "t1", detail));
-        self.run.pipeline()
+        let mut asked = None;
+        taken_up::turn_failed(&app(), "author", "t1", detail, || turn_failed_or_slept(&self.run.host, "author", "t1", detail), |work| { asked = Some(work); true });
+        asked
     }
 }
 
@@ -327,4 +335,66 @@ fn a_turn_that_broke_awake_or_that_a_person_had_a_hand_in_is_theirs() {
     assert_eq!(person(json!({}), true, true, "a person wrote in it"), AutomationRunStatus::Failed);
     person(json!({"automation": null}), true, false, "started by hand");
     person(json!({"cwd": "/", "worktreeName": null}), true, false, "not in its own worktree");
+}
+
+/// The lid closed on Friday and opened on Monday: the claim has run out.
+#[test]
+fn after_a_sleep_nothing_is_sent_before_the_ticket_is_known_to_be_ours() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let work = ticket.breaks_after(49, true).expect("it is asked about");
+    assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::Working, AutomationRunStatus::Running), "open while it is asked about");
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    work.lost_with(&app(), &ticket.run.host, "Another computer is working on this.", "Another computer is working on this. It does not go on.");
+    assert!(ticket.run.host.prompts_to("author").is_empty() && ticket.run.pipeline().stopped);
+    let row = ticket.row();
+    assert!(row.status == AutomationRunStatus::Failed && row.reported.is_some(), "nothing is written on a ticket that is theirs");
+}
+
+/// With nobody to ask about the claim, a broken turn is a person's as before.
+#[test]
+fn a_sleep_with_nobody_to_ask_about_the_claim_is_a_persons() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let began = ticket.run.host.world().now;
+    ticket.run.host.world().asks_the_store = true;
+    ticket.run.host.world().now += TimeDelta::hours(8);
+    awake::record(Sleep { from: began + TimeDelta::minutes(5), to: ticket.run.host.world().now });
+    ticket.run.host.world().server.broken.insert(key(&tab("author")), began);
+    turn_failed(&ticket.run.host, "author", "t1", "API Error: Connection error.");
+    assert_eq!(ticket.run.pipeline().state, State::NeedsYou);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+}
+
+/// Asking about the claim can take half an hour, and a person may write meanwhile.
+#[test]
+fn a_message_that_comes_while_the_claim_is_asked_about_keeps_the_run_with_that_person() {
+    // At work, with their turn still running: it is left alone.
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    let work = taken_up::after_restart().remove(0);
+    taken_up::person_wrote("author", "t1");
+    work.go_on_with(&app(), &ticket.run.host);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::Working, AutomationRunStatus::Running));
+    // And with their turn over, it waits for them.
+    ticket.left(&[], json!({}));
+    work.go_on_with(&app(), &ticket.run.host);
+    assert!(ticket.run.host.prompts_to("author").is_empty());
+    assert_eq!((ticket.run.pipeline().state, ticket.row().status), (State::NeedsYou, AutomationRunStatus::Failed));
+
+    // At the review stage, in the author's tab: no reviewer beside them.
+    let ticket = Restarted::new();
+    let reviewer = ticket.run.to_review().reviewer.unwrap();
+    ticket.row_is(AutomationRunStatus::Completed);
+    ticket.left(&[(&reviewer.session_id, "in_progress")], json!({}));
+    let work = taken_up::after_restart().remove(0);
+    let before = ticket.run.host.prompts_to(&reviewer.session_id).len();
+    taken_up::person_wrote("author", "t1");
+    ticket.left(&[("author", "in_progress")], json!({}));
+    work.go_on_with(&app(), &ticket.run.host);
+    assert_eq!(ticket.run.host.prompts_to(&reviewer.session_id).len(), before);
+    let p = ticket.run.pipeline();
+    assert!(p.state == State::NeedsYou && matches!(&p.reason, Some(StopReason::SessionStopped { role, .. }) if role == "reviewer"), "{:?}", p.reason);
+    assert_eq!(ticket.row().status, AutomationRunStatus::Completed, "it had ended well before");
 }
