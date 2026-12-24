@@ -243,7 +243,8 @@ describe("Organization automations list", () => {
     const row = (await screen.findByText("Ready tickets")).closest("tr")!;
     expect(row.textContent).toContain("A ticket is ready");
     expect(row.textContent).toContain("1 needs you · 2 working · 1 asleep");
-    expect(row.textContent).toContain("€5.00 of €5.00 in the last 24 hours, computer time only");
+    expect(row.textContent).toContain("€5.00 of €5.00 in the last 24 hours");
+    expect(screen.getAllByText(/computer time only\. Storage and model usage are not included/)).toHaveLength(1);
     expect(row.textContent).toContain("Daily cap reached");
     // The newest of many runs would misreport the automation.
     expect(row.textContent).not.toContain("Failed");

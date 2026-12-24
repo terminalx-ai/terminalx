@@ -34,6 +34,21 @@ export const TICKET_BOUNDS = {
 
 export const TICKET_HOLD = "Ticket runs are turned off on this server. Nothing new starts; a run that had started can still be stopped.";
 
+export const NO_TICKET_AGENT = "This server names no agent that can finish a ticket with nobody there.";
+/** At an agent that is shown for tickets and cannot be chosen. */
+export const TICKET_AGENT_LIMIT = "Asks before it commits, so it cannot finish a ticket alone.";
+
+/** The same for all that are shown so, under the field: a button that is off has no hint to hover. */
+export function ticketAgentLimits(names: readonly string[]): string | null {
+  if (!names.length) return null;
+  return names.length === 1 ? `${names[0]} asks before it commits, so it cannot finish a ticket alone.` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} ask before they commit, so they cannot finish a ticket alone.`;
+}
+
+/** The mode tickets start in, and the only other one that can bring a ticket to a pull request at all. */
+export const TICKET_MODE = "auto";
+export const TICKET_MODES = [TICKET_MODE, "acceptEdits"];
+export const ACCEPT_EDITS_WARNING = "The agent asks before it runs commands, so most tickets will stop and wait for you.";
+
 /** Who may start a run, in the one sentence beside the label. */
 export const TICKET_LABEL_RULE = "An open issue with this label starts a run, and only if a member of the repository wrote it or a member adds the label.";
 
@@ -144,7 +159,7 @@ export function verifiedRules({ acceptLocalChecks, requiredChecks = [] }: Pick<C
     requiredChecks.length
       ? `Every GitHub check has passed, among them: ${requiredChecks.join(", ")}.`
       : acceptLocalChecks
-        ? "Every GitHub check has passed. If the repository has none, your check command has passed on this commit in the VM."
+        ? "Your check command has passed on this commit, in the VM that wrote it. That is enough where GitHub has no check; a GitHub check that is there has to pass too."
         : "Every GitHub check has passed, and there is at least one.",
     "GitHub allows the merge: no conflict, no missing required review.",
     "TerminalX's server reads the checks, the commit and the changed files on GitHub itself before it merges. Only the review is the VM's own report.",

@@ -621,6 +621,8 @@ it("shows and saves what ticket automations may spend, in the server's currency 
   api.updatePolicy.mockResolvedValue(view(spending, { ...capped, version: 4 }));
   render(<OrganizationCompute contextRevision="rev-1" />);
   const caps = await screen.findByRole("group", { name: "Spending caps of ticket automations" });
+  expect(screen.getByLabelText("Billing responsibility").textContent).toContain("Only the caps for ticket automations are about money.");
+  expect(screen.getByLabelText("Billing responsibility").textContent).not.toContain("not a spending cap");
   expect(caps.textContent).toContain("€4.10 in the last 24 hours, €32.00 this month");
   expect(caps.textContent).toContain("Computer time only. Storage and model usage are not included.");
   expect(caps.textContent).toContain("Spend per day (EUR)");

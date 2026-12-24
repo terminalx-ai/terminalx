@@ -84,12 +84,25 @@ describe("a new ticket automation", () => {
     }
   });
 
-  it("gives the workspace settings back when the ticket trigger is left again", () => {
-    const before = { ...blankAutomationForm(), workspaceMode: "existing" as const, completionPolicy: "keep" as const };
-    const there = withTrigger(before, "ticket", before);
-    expect([there.workspaceMode, there.completionPolicy]).toEqual(["fresh", "suspend"]);
+  it("gives back what the ticket trigger replaced when it is left again", () => {
+    const before = { ...blankAutomationForm(), workspaceMode: "existing" as const, completionPolicy: "keep" as const, mode: "manual", agent: "codex", model: "some-model", effort: "high" };
+    const there = withTrigger(before, "ticket", before, ["claude"]);
+    expect([there.workspaceMode, there.completionPolicy, there.mode, there.agent, there.model, there.effort]).toEqual(["fresh", "suspend", "auto", "claude", "", ""]);
     const back = withTrigger(there, "timer", before);
-    expect([back.workspaceMode, back.completionPolicy, back.githubTrigger.event]).toEqual(["existing", "keep", "opened"]);
+    expect([back.workspaceMode, back.completionPolicy, back.mode, back.agent, back.model, back.githubTrigger.event]).toEqual(["existing", "keep", "manual", "codex", "some-model", "opened"]);
+  });
+
+  it("keeps an agent that can work on tickets, with its model", () => {
+    const form = withTrigger({ ...blankAutomationForm(), agent: "claude", model: "opus", effort: "high" }, "ticket", null, ["claude"]);
+    expect([form.agent, form.model, form.effort, form.mode]).toEqual(["claude", "opus", "high", "auto"]);
+  });
+
+  it("is not sent in a mode that cannot bring a ticket to a pull request", () => {
+    for (const mode of ["plan", "manual", "bypassPermissions"]) {
+      expect(automationFormErrors(ticketForm({ mode }), repositories).mode).toBeTruthy();
+      expect(automationInput(ticketForm({ mode }), "ws-1", repositories)).toBeNull();
+    }
+    for (const mode of ["auto", "acceptEdits"]) expect(automationInput(ticketForm({ mode }), "ws-1", repositories)?.mode).toBe(mode);
   });
 });
 
@@ -205,7 +218,7 @@ describe("what is said", () => {
   it("names the checks that have to be there", () => {
     expect(verifiedRules({ acceptLocalChecks: false })[1]).toContain("at least one");
     expect(verifiedRules({ acceptLocalChecks: false, requiredChecks: ["test", "lint"] })[1]).toBe("Every GitHub check has passed, among them: test, lint.");
-    expect(verifiedRules({ acceptLocalChecks: true })[1]).toContain("your check command");
+    expect(verifiedRules({ acceptLocalChecks: true })[1]).toBe("Your check command has passed on this commit, in the VM that wrote it. That is enough where GitHub has no check; a GitHub check that is there has to pass too.");
   });
 
   it("bounds the cost by the VMs awake at once and by the cap, never by the runs of a timer", () => {
@@ -237,11 +250,11 @@ describe("what is said", () => {
   });
 
   it("does not call a ticket that waits for an answer a failed run", () => {
-    for (const mode of ["manual", "auto", "acceptEdits"]) {
+    for (const mode of ["auto", "acceptEdits"]) {
       expect(modeNote(mode, true)).toContain("Needs you");
       expect(modeNote(mode, true)).not.toContain("failed");
     }
-    expect(modeNote("plan", true)).toContain("no ticket ends in a pull request");
+    expect(modeNote("auto", true)).toContain("A model without Auto stops at once and says so");
   });
 
   it("says why a run ended and why an automation was paused after a merge nobody decided", () => {

@@ -5,7 +5,7 @@ import { Segmented } from "@/components/ui/controls";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { describeTiming, runText, scheduleFailureMessage, whenText } from "@/lib/cloudSchedules";
-import { TICKET_EVENT, ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText } from "@terminalx/portable/ticketRuns";
+import { COMPUTE_ONLY, TICKET_EVENT, ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText } from "@terminalx/portable/ticketRuns";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -440,7 +440,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                         {row.tickets ? (
                           <span className="flex min-w-0 flex-col gap-0.5" data-testid="automation-tickets">
                             {row.tickets.counts && <span className={cn(row.tickets.needsYou && "font-medium text-foreground")}>{row.tickets.counts}</span>}
-                            {row.tickets.spend && <span className="text-2xs tabular-nums" title="Computer time only. Storage and model usage are not included.">{row.tickets.spend}, computer time only</span>}
+                            {row.tickets.spend && <span className="text-2xs tabular-nums">{row.tickets.spend}</span>}
                             {row.tickets.capped && <span className="tx-status-pill tx-pill-waiting self-start text-2xs">Daily cap reached</span>}
                           </span>
                         ) : row.latestRun ? (
@@ -487,6 +487,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
             </table>
           </div>
         )}
+        {rows.some((row) => row.tickets?.spend) && <p className="mt-2 px-1 text-2xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>}
         {loading && <SkeletonRows rows={rows.length ? 1 : 4} className="mt-2" />}
         {rows.length === 0 && !loading && hasFilters && allRows.length > 0 && (
           <div className="mt-4 flex min-h-40 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-hairline bg-card/40 px-6 py-8 text-center">

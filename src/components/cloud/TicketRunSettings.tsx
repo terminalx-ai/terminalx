@@ -118,7 +118,7 @@ export function TicketAutopilotSettings({ value, branchNote, errors, onChange }:
       <SettingRow stacked="narrow"
         disabled={!hasCommand}
         label="Its result is enough without a GitHub check"
-        description="For a repository that has no checks on GitHub. A check that is there still has to pass. Requires a local check command."
+        description="Weaker proof: the VM that wrote the change also runs this check. For a repository without checks on GitHub; one that is there still has to pass. Requires a local check command."
         control={<Switch aria-label="Its result is enough without a GitHub check" disabled={!hasCommand} checked={settings.acceptLocalChecks} onCheckedChange={(checked) => void acceptLocal(checked)} />}
       />
       <details open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)} data-testid="ticket-more-options" className="mt-1.5 rounded-xl py-2.5 @[480px]:border @[480px]:border-hairline @[480px]:bg-card @[480px]:px-3.5">
@@ -204,7 +204,7 @@ export function TicketLimitFields({ value, spendCap, currency, errors, onChange,
           <input aria-label="Spend per day" inputMode="decimal" placeholder="No cap" className={cn(AUTOMATION_INPUT, "tabular-nums")} value={spendCap} aria-invalid={errors.spendCap ? true : undefined} onChange={(event) => onSpendCap(event.target.value)} />
           {errors.spendCap
             ? <span role="status" className="text-2xs font-normal text-destructive">{errors.spendCap}</span>
-            : <span className="text-2xs font-normal text-muted-foreground">Computer time only. Model usage is not included.</span>}
+            : <span className="text-2xs font-normal text-muted-foreground">Computer time in any 24 hours.</span>}
         </label>
       </div>
     </Section>

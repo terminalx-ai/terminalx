@@ -1,8 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 import {
   COMPUTE_ONLY,
-  awakeText,
-  spendMoney,
   plainWords,
   ticketCapReached,
   ticketCounts,
@@ -10,6 +8,7 @@ import {
   ticketPhase,
   ticketSpend,
   ticketSpendText,
+  ticketUse,
   ticketWhy,
   type TicketRun,
   type TicketTone,
@@ -42,8 +41,7 @@ export function TicketSummary({ schedule }: { schedule: Pick<CloudOrgSchedule, "
 export function ticketLines(ticket: TicketRun, spend: { currency: string; mixed: boolean } | null, category: string | null | undefined): { why: string | null; facts: string | null } {
   const facts = [
     ticket.pr ? `Pull request #${ticket.pr.number}` : null,
-    ticket.awakeSeconds !== null ? `Awake ${awakeText(ticket.awakeSeconds)}` : null,
-    ticket.costMicros !== null && spend ? `${spendMoney(ticket.costMicros, spend)}${spend.mixed ? " USD or EUR" : ""}` : null,
+    ticketUse(ticket, spend),
   ].filter(Boolean).join(" · ");
   return { why: ticketWhy(ticket) ?? (ticket.over && category ? `${plainWords(category)}.` : null), facts: facts || null };
 }

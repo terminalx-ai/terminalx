@@ -35,7 +35,7 @@ document.documentElement.dataset.mode = params.get('mode');
 const calls = window.ticketCalls = [];
 const estimate = {currency:'EUR',hourlyMicros:120000,perRunMaxMinutes:105,createPerRunMinutes:20,perRunMaxMicros:210000,monthlyRuns:720,monthlyMaxMicros:151200000,keepsMachineRunning:false,runningSlots:1,maxRunsPerDay:24};
 const capped = params.has('capped');
-const automation = {id:'schedule_1',defaultBranchProtected:false,workspaceId:'w1',name:'Take tickets that are ready',createdBy:'u1',creator:{userId:'u1',displayName:'Robin Vale'},updatedAt:5,agent:'claude',mode:'acceptEdits',promptBytes:60,workspaceMode:'fresh',archiveOnPrMerge:true,
+const automation = {id:'schedule_1',defaultBranchProtected:false,workspaceId:'w1',name:'Take tickets that are ready',createdBy:'u1',creator:{userId:'u1',displayName:'Robin Vale'},updatedAt:5,agent:'claude',mode:'auto',promptBytes:60,workspaceMode:'fresh',archiveOnPrMerge:true,
   githubTrigger:{repositoryId:'row1',event:'issueReady',filters:[{field:'label',operator:'is',value:'agent-ready'},{field:'label',operator:'is-not',value:'blocked'}],allowForkPullRequests:false},
   schedule:null,missedRunPolicy:'skip',completionPolicy:'suspend',maxRunMinutes:60,state:'active',nextRunAt:null,estimate,lastRun:null,
   autopilot:{merge:'verified',mergeMethod:'squash',maxReviewRounds:3,acceptLocalChecks:false,protectedPaths:[],requiredChecks:['test']},
@@ -55,7 +55,7 @@ const runs = [
   {...base,id:'r-new',workspaceId:'vm-5',phase:'rehearsing-merge',waitReason:'moon-phase',issue:issue(201,'A_very_long_identifier_without_any_space_that_has_to_wrap_somewhere_or_it_would_push_the_row_out_of_the_window'),awakeSeconds:600,costMicros:20000},
   {...base,id:'r-merged',state:'completed',workspaceId:'vm-6',phase:'merged',issue:issue(190,'Fix the typo on the sign-in page'),pr:{number:222,url:'https://github.com/acme/app/pull/222'},awakeSeconds:1500,costMicros:50000,archivedAt:1798000000000},
 ];
-api.accountStatus = async () => ({state:'signed-in',identity:{email:'fixture@example.test',name:'Fixture',organization:'Acme',organizationId:'o1'},context:{account:'fixture',scope:'profile',revision:'r1'},organizations:[{id:'o1',name:'Acme',role:'owner',isPersonal:false,cloud:{enabled:true,flags:{}}}],phase2Readiness:{o1:['cloud.automations.organization.v1','cloud.automations.fresh-workspace.v1','cloud.automations.github-trigger.v1','cloud.automations.tickets.v1']},expiresAt:null,lastError:null});
+api.accountStatus = async () => ({state:'signed-in',identity:{email:'fixture@example.test',name:'Fixture',organization:'Acme',organizationId:'o1'},context:{account:'fixture',scope:'profile',revision:'r1'},organizations:[{id:'o1',name:'Acme',role:'owner',isPersonal:false,cloud:{enabled:true,flags:{}}}],phase2Readiness:{o1:['cloud.automations.organization.v1','cloud.automations.fresh-workspace.v1','cloud.automations.github-trigger.v1','cloud.automations.tickets.v1']},ticketAgents:{o1:['claude']},expiresAt:null,lastError:null});
 api.cloudAutomations = async () => ({schedules:view==='list'?[automation,nightly]:[automation]});
 api.cloudAutomation = async () => ({schedule:automation,runs});
 api.cloudAutomationRunStop = async (org,schedule,run) => {calls.push({kind:'stop',org,schedule,run});return {...runs.find(each=>each.id===run),state:'canceled',phase:'ended',category:'stopped-by-user'};};
@@ -187,7 +187,12 @@ try {
     const order = await dialog.getByRole("list", { name: "Tickets" }).getByRole("listitem").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
     assert.deepEqual(order.slice(0, 2), ["automation-run-r-asks", "automation-run-r-ready"], `${name}: what waits for a person is first`);
     assert.equal(order.at(-1), "automation-run-r-merged", `${name}: what is over is last`);
+    assert.equal(await dialog.getByText(/Storage and model usage are not included/).count(), 1, `${name}: what a cost leaves out is said once`);
     await look(page, dialog, "tickets", { tall: true });
+    const limits = dialog.getByTestId("ticket-limits");
+    await limits.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await limits.getByText(/One ticket: at most 240 minutes/).waitFor();
     // Stop from the keyboard alone: reached by Tab, pressed, answered.
     const stop = dialog.getByRole("button", { name: "Stop #205" });
     await stop.focus();
@@ -241,7 +246,7 @@ try {
     await form.getByLabel("Checks that must pass").fill("test");
     await look(page, form, "verified", { tall: true });
     await form.getByRole("checkbox", { name: /every matching ticket/ }).check();
-    await form.getByRole("button", { name: "Create scheduled task" }).click();
+    await form.getByRole("button", { name: "Create automation" }).click();
     await page.waitForFunction(() => window.ticketCalls.some((call) => call.kind === "create"));
     const sent = await page.evaluate(() => window.ticketCalls.find((call) => call.kind === "create").input);
     assert.deepEqual([sent.autopilot.merge, sent.autopilot.requiredChecks, sent.ticketLimits.maxDailySpendMicros, sent.workspaceMode], ["verified", ["test"], 5_000_000, "fresh"], `${name}: what was set is what is sent`);

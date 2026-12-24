@@ -168,6 +168,16 @@ export function awakeText(seconds: number): string {
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
 
+/** What a run has used, "Awake 45 min · €0.09"; null for one that has not started, where zeros would say nothing. */
+export function ticketUse(run: TicketRun, spend: Pick<TicketSpend, "currency" | "mixed"> | null): string | null {
+  if (!run.awakeSeconds && !run.costMicros) return null;
+  return [
+    run.awakeSeconds !== null ? `Awake ${awakeText(run.awakeSeconds)}` : null,
+    // Without a currency a cost is left out, not guessed.
+    run.costMicros !== null && spend ? `${spendMoney(run.costMicros, spend)}${spend.mixed ? " USD or EUR" : ""}` : null,
+  ].filter(Boolean).join(" · ") || null;
+}
+
 /** Money in the currency the server names: "$1.25", or "1.25 XYZ" where this device cannot write it. */
 export function moneyText(micros: number, currency: string): string {
   const value = micros / 1_000_000;

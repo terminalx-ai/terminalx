@@ -83,7 +83,7 @@ const rest = () => act(async () => { await vi.advanceTimersByTimeAsync(ESTIMATE_
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
-  scope.status = { state: "signed-in", identity: { email: "a@example.com", organizationId: "org-1", name: "A", organization: "One" }, context: { account: "a", scope: "p", revision: "rev-1" }, phase2Readiness: { "org-1": NEW_SERVER }, expiresAt: null, lastError: null };
+  scope.status = { state: "signed-in", identity: { email: "a@example.com", organizationId: "org-1", name: "A", organization: "One" }, context: { account: "a", scope: "p", revision: "rev-1" }, phase2Readiness: { "org-1": NEW_SERVER }, ticketAgents: { "org-1": ["claude"] }, expiresAt: null, lastError: null };
   for (const mock of Object.values(mocks)) mock.mockReset();
   catalog.orgs = {};
   listed = ticketAutomation();
@@ -141,8 +141,10 @@ describe("an automation that tickets start", () => {
     const summary = within(row).getByTestId("ticket-automation-summary").textContent;
     expect(summary).toContain("1 needs you · 1 working · 3 asleep · 4 queued");
     expect(summary).toContain("€1.25 of €5.00 in the last 24 hours");
-    expect(summary).toContain("Computer time only. Storage and model usage are not included.");
     expect(summary).not.toContain("cap reached");
+    // What a cost leaves out is said once for the page; the limits are there to open.
+    expect(document.body.textContent!.match(/Storage and model usage are not included/g)).toHaveLength(1);
+    expect(within(row).getByTestId("ticket-limits").hasAttribute("open")).toBe(false);
     // The figures of a timer say nothing about tickets.
     expect(row.textContent).not.toMatch(/720|24 runs|forks/);
     expect(row.textContent).toContain("at most 2 VMs awake at once");
@@ -162,16 +164,26 @@ describe("the tickets", () => {
     runs = [
       run("over", { state: "completed", phase: "merged", issue: { number: 7, title: "Old one", url: "https://github.com/acme/app/issues/7" } }),
       run("asleep", { phase: "asleep", needs: "checks", issue: { number: 13, title: "Add a page", url: "https://github.com/acme/app/issues/13" }, pr: { number: 40, url: "https://github.com/acme/app/pull/40" } }),
+      run("ready", { phase: "ready", needs: "person", awake: false, issue: { number: 14, title: "Store the time zone", url: "https://github.com/acme/app/issues/14" }, pr: { number: 41, url: "https://github.com/acme/app/pull/41" } }),
       run("queued", { state: "queued", phase: "queued", waitReason: "spend-cap", note: "The organization's daily cap.", workspaceId: null, awakeSeconds: 0, costMicros: 0 }),
       run("asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" }),
     ];
     const list = await showTickets();
-    expect(within(list).getAllByRole("listitem").map((item) => item.getAttribute("data-testid"))).toEqual(["automation-run-asks", "automation-run-asleep", "automation-run-queued", "automation-run-over"]);
+    expect(within(list).getAllByRole("listitem").map((item) => item.getAttribute("data-testid"))).toEqual(["automation-run-ready", "automation-run-asks", "automation-run-asleep", "automation-run-queued", "automation-run-over"]);
 
     const asks = screen.getByTestId("automation-run-asks");
     expect(asks.textContent).toContain("Needs youVM asleep#12 Fix the build");
     expect(asks.textContent).toContain("Which port should it use?");
     expect(asks.textContent).toContain("Awake 45 min · €0.09");
+    // The next step for each phase, and that a look costs machine time where the VM sleeps.
+    expect(asks.textContent).toContain("Opening it wakes the VM, machine time counts again.");
+    expect(list.textContent).not.toContain("Workspace ID");
+    fireEvent.click(within(asks).getByRole("button", { name: /Open and answer/ }));
+    expect(mocks.openRun).toHaveBeenCalledOnce();
+    const ready = screen.getByTestId("automation-run-ready");
+    expect(within(ready).getAllByRole("button").map((button) => button.textContent)).toEqual(expect.arrayContaining(["Open pull request ", "Open run workspace "]));
+    fireEvent.click(within(ready).getByRole("button", { name: /Open pull request$/ }));
+    expect(mocks.openUrl).toHaveBeenLastCalledWith("https://github.com/acme/app/pull/41");
 
     const asleep = screen.getByTestId("automation-run-asleep");
     expect(within(asleep).getByText("Asleep").className).toContain("tx-pill-neutral");
@@ -180,6 +192,7 @@ describe("the tickets", () => {
     expect(mocks.openUrl).toHaveBeenCalledWith("https://github.com/acme/app/pull/40");
 
     const queued = screen.getByTestId("automation-run-queued");
+    expect(queued.textContent).not.toMatch(/Awake|€|wakes/);
     expect(queued.textContent).toContain("Waiting. The organization's daily cap.");
     // A cap cannot be skipped, so nothing is offered that would only be refused.
     expect(within(queued).queryByRole("button", { name: /Start/ })).toBeNull();
@@ -273,7 +286,7 @@ describe("setting one up", () => {
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /every matching ticket starts a VM/ }).disabled).toBe(false));
     fireEvent.click(screen.getByRole("checkbox", { name: /every matching ticket starts a VM/ }));
   };
-  const save = (name = /Create scheduled task/) => fireEvent.click(screen.getByRole("button", { name }));
+  const save = (name = /Create automation/) => fireEvent.click(screen.getByRole("button", { name }));
 
   it("needs the label, explains who can start one, and then sends the whole of it", async () => {
     await newTicketForm();
@@ -285,7 +298,7 @@ describe("setting one up", () => {
     // Without the label there is no cost to agree to, so nothing can be saved.
     await rest();
     expect(mocks.estimate).not.toHaveBeenCalled();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create scheduled task/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create automation/ }).disabled).toBe(true);
     expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("name the label");
 
     fireEvent.change(screen.getByLabelText("Label that starts a ticket"), { target: { value: "agent-ready" } });
@@ -297,12 +310,47 @@ describe("setting one up", () => {
     save();
     await waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
     expect(mocks.create.mock.calls[0]![0]).toEqual({
-      workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "acceptEdits",
+      workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "auto",
       githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
       workspaceMode: "fresh", archiveOnPrMerge: false, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
       autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
       ticketLimits: { maxParallel: 3, maxRunsPerDay: 12, maxAwakeMinutes: 240, maxDailySpendMicros: 7_500_000 },
     });
+  });
+
+  it("starts in Auto, warns about Accept edits, and offers no mode that cannot work", async () => {
+    await newTicketForm();
+    const mode = () => screen.getByRole("combobox", { name: "Permission mode" });
+    expect(mode().textContent).toContain("Auto");
+    expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("A model without Auto stops at once and says so");
+    fireEvent.click(mode());
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Auto", "Accept edits"]);
+    fireEvent.click(screen.getByRole("option", { name: "Accept edits" }));
+    expect(screen.getByRole("note").textContent).toBe("The agent asks before it runs commands, so most tickets will stop and wait for you.");
+    // The timer's own choice comes back with it.
+    fireEvent.click(screen.getByRole("radio", { name: "Schedule" }));
+    fireEvent.click(mode());
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+  });
+
+  it("shows the agents that cannot work on tickets with the reason, and holds an automation that has one", async () => {
+    await newTicketForm();
+    expect(screen.getByTestId("ticket-agent-limit").textContent).toBe("Codex and Antigravity ask before they commit, so they cannot finish a ticket alone.");
+    cleanup();
+    edit(configuration({ agent: "codex" }));
+    await rest();
+    expect((await screen.findByTestId("ticket-agent-limit")).className).toContain("text-destructive");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Save changes/ }).disabled).toBe(true);
+  });
+
+  it("does not offer the trigger where the server names no agent for it", async () => {
+    scope.status.ticketAgents = {};
+    openDialog();
+    fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
+    expect(screen.queryByRole("radio", { name: "A ticket is ready" })).toBeNull();
+    cleanup();
+    edit(configuration());
+    expect((await screen.findByTestId("cloud-schedule-cost")).textContent).toContain("names no agent that can finish a ticket");
   });
 
   it("takes the agreement back when a limit changes, since it was given for that cost", async () => {
@@ -348,6 +396,7 @@ describe("setting one up", () => {
     expect(rules.textContent).toContain("Every GitHub check has passed, and there is at least one.");
     expect(rules.textContent).toContain("Tickets written by somebody without write access to the repository.");
     expect(rules.textContent).toContain("Database migrations");
+    expect(screen.getByRole("group", { name: "Autopilot" }).textContent).toContain("Weaker proof: the VM that wrote the change also runs this check.");
 
     // Going without a GitHub check is the same decision again; without a command it is not offered.
     const enough = () => screen.getByRole<HTMLButtonElement>("switch", { name: "Its result is enough without a GitHub check" });
@@ -366,7 +415,7 @@ describe("setting one up", () => {
   });
 
   const configuration = (fields: Partial<CloudAutomationCreateInput> = {}) => ({
-    workspaceId: "ws-1", name: "Take ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "acceptEdits",
+    workspaceId: "ws-1", name: "Take ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "auto",
     githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
     workspaceMode: "fresh", archiveOnPrMerge: false, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
     autopilot: { merge: "queue", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [], maxFixes: 4 },
@@ -415,7 +464,7 @@ describe("setting one up", () => {
     expect(screen.getByTestId("ticket-provider-hold").textContent).toMatch(/charges for a stopped machine as for a running one, so ticket runs are not offered on it\.$/);
     await rest();
     expect(mocks.estimate).not.toHaveBeenCalled();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create scheduled task/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Create automation/ }).disabled).toBe(true);
     // Any other trigger is as before.
     fireEvent.click(screen.getByRole("radio", { name: "Schedule" }));
     expect(screen.queryByTestId("ticket-provider-hold")).toBeNull();

@@ -12,6 +12,7 @@ import {
   ticketRun,
   ticketSpend,
   ticketSpendText,
+  ticketUse,
   ticketWhy,
   waitingFirst,
 } from "./ticketRuns";
@@ -130,6 +131,15 @@ describe("time, money and counts", () => {
     expect(moneyText(1_500, "USD")).toBe("$0.0015");
     expect(moneyText(0, "USD")).toBe("$0.00");
     expect(moneyText(1_250_000, "not a currency")).toBe("1.25 not a currency");
+  });
+
+  it("says what a run has used, and nothing for one that has not started", () => {
+    const euro = { currency: "EUR", mixed: false };
+    expect(ticketUse(run({ awakeSeconds: 2700, costMicros: 90_000 }), euro)).toBe("Awake 45 min · €0.09");
+    expect(ticketUse(run({ awakeSeconds: 2700, costMicros: 90_000 }), { currency: "EUR", mixed: true })).toBe("Awake 45 min · 0.09 USD or EUR");
+    expect(ticketUse(run({ awakeSeconds: 2700, costMicros: 90_000 }), null)).toBe("Awake 45 min");
+    expect(ticketUse(run({ phase: "queued", awakeSeconds: 0, costMicros: 0 }), euro)).toBeNull();
+    expect(ticketUse(run(), euro)).toBeNull();
   });
 
   it("counts tickets with those that need a person first", () => {

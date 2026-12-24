@@ -3,17 +3,15 @@ import type { CloudAutomationDto, CloudScheduleRun } from "@/lib/api";
 import { ExternalLink } from "@/icons";
 import { Button } from "@/components/ui/button";
 import {
-  COMPUTE_ONLY,
-  awakeText,
   canStartTicketNow,
   canStopTicket,
-  spendMoney,
   ticketCapReached,
   ticketCounts,
   ticketCountsText,
   ticketPhase,
   ticketSpend,
   ticketSpendText,
+  ticketUse,
   ticketWhy,
   type TicketRun,
   type TicketTone,
@@ -30,7 +28,7 @@ const PILL: Record<TicketTone, string> = {
   neutral: "tx-pill-neutral",
 };
 
-/** An automation's tickets at work and what they have cost; nothing where the server says neither. */
+/** An automation's tickets at work and what they have cost; nothing where the server says neither. What the cost leaves out is said once for the page. */
 export function TicketAutomationSummary({ automation }: { automation: Pick<CloudAutomationDto, "tickets" | "spend"> }) {
   const counts = ticketCounts(automation.tickets);
   const spend = ticketSpend(automation.spend);
@@ -44,7 +42,6 @@ export function TicketAutomationSummary({ automation }: { automation: Pick<Cloud
         {capped && <span className="tx-status-pill tx-pill-waiting text-2xs">Daily cap reached</span>}
       </div>
       {capped && <p className="text-2xs text-muted-foreground">Nothing new starts and no sleeping VM is woken by itself until the 24 hours move on, or somebody raises the cap.</p>}
-      {spend && <p className="text-2xs text-muted-foreground">{COMPUTE_ONLY}</p>}
     </div>
   );
 }
@@ -52,7 +49,7 @@ export function TicketAutomationSummary({ automation }: { automation: Pick<Cloud
 function WebLink({ url, label, children }: { url: string | null; label: string; children: ReactNode }) {
   if (!url) return <>{children}</>;
   return (
-    <button type="button" aria-label={label} onClick={() => void openExternalWebUrl(url).catch((error) => showError("Could not open the link", error))}
+    <button type="button" aria-label={label} onClick={() => openLink(url)}
       className="inline-flex max-w-full items-center gap-1 rounded text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40">
       {children}
       <ExternalLink aria-hidden className="size-3 shrink-0 text-muted-foreground" />
@@ -62,12 +59,14 @@ function WebLink({ url, label, children }: { url: string | null; label: string; 
 
 const ticketName = (ticket: TicketRun["ticket"]) => (ticket ? `#${ticket.number}` : "this ticket");
 
+const openLink = (url: string) => void openExternalWebUrl(url).catch((error) => showError("Could not open the link", error));
+
 /**
  * One ticket's run: the ticket, where it stands, why it waits, its pull
- * request and what it has used. `children` is what every run's row has: its
- * workspace, branch and archive.
+ * request and what it has used, with the next step for its phase as the
+ * button. `children` is what else every run's row has: its branch and archive.
  */
-export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, workspace, children }: {
+export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, onOpen, children }: {
   run: CloudScheduleRun;
   ticket: TicketRun;
   /** The currency of the automation's spend; without one a cost is not shown rather than guessed. */
@@ -75,17 +74,18 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, wor
   busy: boolean;
   onStop: () => Promise<void>;
   onStartNow: () => Promise<void>;
-  /** The button that opens the run's workspace, or that it has none yet. */
-  workspace: ReactNode;
+  /** Opens the run's workspace; null while it has none. */
+  onOpen: (() => void) | null;
   children?: ReactNode;
 }) {
   const [confirming, setConfirming] = useState<"stop" | "start" | null>(null);
   const phase = ticketPhase(ticket.phase);
   const why = ticketWhy(ticket) ?? (ticket.over ? runEndText(run.category) : null);
-  const used = [
-    ticket.awakeSeconds !== null ? `Awake ${awakeText(ticket.awakeSeconds)}` : null,
-    ticket.costMicros !== null && spend ? `${spendMoney(ticket.costMicros, spend)}${spend.mixed ? " USD or EUR" : ""}` : null,
-  ].filter(Boolean).join(" · ");
+  // Opening the workspace of a sleeping VM starts it, and its meter.
+  const wakes = onOpen && (ticket.vmAsleep || ticket.phase === "asleep") ? "Opening it wakes the VM, machine time counts again." : null;
+  const used = [ticketUse(ticket, spend), wakes].filter(Boolean).join(" · ");
+  const pullRequest = ticket.phase === "ready" ? ticket.pr?.url ?? null : null;
+  const answers = !ticket.over && (ticket.phase === "needs-you" || (ticket.needs === "person" && ticket.phase !== "ready"));
   const act = async (work: () => Promise<void>) => {
     await work();
     setConfirming(null);
@@ -104,10 +104,15 @@ export function TicketRunRow({ run, ticket, spend, busy, onStop, onStartNow, wor
               : "Ticket not named by the server"}
           </span>
         </div>
-        <span className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <span className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
           {canStartTicketNow(ticket) && <Button size="xs" variant="secondary" disabled={busy} aria-label={`Start ${ticketName(ticket.ticket)} now`} onClick={() => setConfirming("start")}>Start now</Button>}
           {canStopTicket(ticket) && <Button size="xs" variant="ghost" className="hover:text-destructive" disabled={busy} aria-label={`Stop ${ticketName(ticket.ticket)}`} onClick={() => setConfirming("stop")}>Stop</Button>}
-          {workspace}
+          {pullRequest && <Button size="xs" variant="secondary" onClick={() => openLink(pullRequest)}>Open pull request <ExternalLink /></Button>}
+          {onOpen && (
+            <Button size="xs" variant={pullRequest ? "ghost" : "secondary"} title={wakes ?? undefined} onClick={onOpen}>
+              {answers ? "Open and answer" : "Open run workspace"} <ExternalLink />
+            </Button>
+          )}
         </span>
       </div>
       {why && <p className="leading-relaxed text-muted-foreground wrap-anywhere">{why}</p>}

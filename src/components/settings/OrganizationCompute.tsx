@@ -286,7 +286,10 @@ export function OrganizationCompute({ contextRevision, organizationId = null }: 
       </div>
       <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Billing responsibility">
         Cloud workspaces run on the provider account this organization connected. That provider bills the account directly for compute and storage,
-        separately from agent usage and from any TerminalX plan. These limits stop new workspaces from starting; they are not a spending cap. Provider
+        separately from agent usage and from any TerminalX plan. {spend
+          ? "These limits stop new workspaces from starting. Only the caps for ticket automations are about money."
+          : "These limits stop new workspaces from starting; they are not a spending cap."}{" "}
+        Provider
         billing can arrive late, and stopped disks, archives and snapshots keep charging until they are deleted.
         {platformProviders.map((item) => (
           <span key={item.id} data-testid="compute-platform-billing">

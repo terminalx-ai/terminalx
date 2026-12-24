@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { modeLabel } from "@terminalx/portable/agentSettings";
 import { plainWords, type TicketCounts } from "@terminalx/portable/ticketRuns";
-import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_EVENT, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
+import { DEFAULT_AUTOPILOT, DEFAULT_TICKET_LIMITS, TICKET_EVENT, TICKET_MODE, TICKET_MODES, capText, labelFilterAt, limitsToSend, ticketCostLines, ticketLimitsShown, ticketSettingsErrors } from "@/lib/cloudTicketRuns";
 import { api, type CloudSchedule, type CloudScheduleCreateInput, type CloudScheduleEstimate, type CloudScheduleRun, type CloudScheduleTiming, type CloudAutomationCreateInput, type CloudAutomationEstimateInput, type CloudScheduleGithubTrigger, type CloudSelectedRepository, type CloudAutopilotSettings, type CloudTicketLimits } from "@/lib/api";
 
 /**
@@ -36,11 +36,8 @@ export const SCHEDULE_DEFAULT_MODE = "acceptEdits";
 export function modeNote(mode: string, tickets = false): string {
   // A ticket's run does not end at a question: it goes to sleep with it until somebody answers.
   if (tickets) {
-    const asks = "With nobody there to answer, the ticket goes to Needs you with the question, and its VM sleeps until you do.";
-    if (mode === "plan") return "Plan reads and plans only, so no ticket ends in a pull request.";
-    if (mode === "manual") return `Ask every time stops at the agent's first edit or command. ${asks}`;
-    if (mode === "acceptEdits") return `Accept edits lets file edits through; other commands may ask. ${asks}`;
-    return `Auto approves routine actions; a risky one asks. ${asks}`;
+    const asks = "A ticket that has to ask goes to Needs you with the question, and its VM sleeps until you answer.";
+    return mode === "acceptEdits" ? asks : `Auto approves routine actions, commits and tests among them. ${asks} A model without Auto stops at once and says so.`;
   }
   switch (mode) {
     case "manual":
@@ -262,6 +259,8 @@ const ERRORS: Record<string, string> = {
   cloud_workspace_prompt_too_long: "The prompt is empty or longer than 32 KB.",
   cloud_workspace_unavailable: "The server could not be reached. Nothing was changed.",
   cloud_provisioning_paused: "New cloud workspaces are paused for the organization, so nothing new starts.",
+  cloud_ticket_agent_cannot_work: "This agent asks before it commits, so it cannot finish a ticket alone. Choose another agent.",
+  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Auto.",
   cloud_ticket_cap_below_one_hour: "The daily cap is below one hour of this machine, so nothing could start. Raise it, or leave it blank for no cap.",
   cloud_ticket_daily_cap_reached: "This automation has started its number of tickets for 24 hours. Raise “Tickets per day”, or let it wait.",
   cloud_ticket_github_permission_missing: "The TerminalX GitHub App may not read the checks of this repository, so nothing can be verified. Accept its new permissions on GitHub, or choose “I merge”.",
@@ -516,15 +515,20 @@ export function blankAutomationForm(): AutomationForm {
     savedEvent: null, autopilot: DEFAULT_AUTOPILOT, ticketLimits: DEFAULT_TICKET_LIMITS, ticketSpendCap: "", hadTicketSettings: false };
 }
 
+/** What the ticket trigger decides by itself. */
+export type BeforeTickets = Pick<AutomationForm, "workspaceMode" | "completionPolicy" | "mode" | "agent" | "model" | "effort">;
+
 /**
  * The form with another trigger. A ticket always gets a machine of its own,
- * which sleeps while it waits; `before` is what those two were, to give them
- * back when the ticket trigger is left again.
+ * which sleeps while it waits, and starts in Auto with an agent that can
+ * finish it alone (`agents`, the server's list). `before` is what those were,
+ * to give them back when the ticket trigger is left again.
  */
-export function withTrigger(form: AutomationForm, kind: AutomationForm["triggerKind"], before?: Pick<AutomationForm, "workspaceMode" | "completionPolicy"> | null): AutomationForm {
+export function withTrigger(form: AutomationForm, kind: AutomationForm["triggerKind"], before?: BeforeTickets | null, agents: readonly string[] = []): AutomationForm {
   const { githubTrigger } = form;
   if (kind === "ticket") {
-    return { ...form, triggerKind: kind, workspaceMode: "fresh", completionPolicy: "suspend", githubTrigger: { ...githubTrigger, event: TICKET_EVENT } };
+    const agent = agents.length === 0 || agents.includes(form.agent) ? {} : { agent: agents[0]!, model: "", effort: "" };
+    return { ...form, ...agent, triggerKind: kind, mode: TICKET_MODE, workspaceMode: "fresh", completionPolicy: "suspend", githubTrigger: { ...githubTrigger, event: TICKET_EVENT } };
   }
   return { ...form, triggerKind: kind, ...(form.triggerKind === "ticket" ? before : {}),
     githubTrigger: { ...githubTrigger, event: githubTrigger.event === TICKET_EVENT ? "opened" : githubTrigger.event } };
@@ -590,7 +594,10 @@ export function automationFormErrors(form: AutomationForm, repositories: CloudSe
     const error = githubTriggerError(form.githubTrigger, repositories, form.savedEvent);
     if (error) errors.githubTrigger = error;
   }
-  if (form.triggerKind === "ticket") Object.assign(errors, ticketSettingsErrors(form.autopilot, form.ticketSpendCap));
+  if (form.triggerKind === "ticket") {
+    Object.assign(errors, ticketSettingsErrors(form.autopilot, form.ticketSpendCap));
+    if (!TICKET_MODES.includes(form.mode)) errors.mode = scheduleErrorMessage("cloud_ticket_mode_cannot_work");
+  }
   if (form.workspaceMode === "fresh" && form.archiveAfterDays !== "" && (!/^\d+$/.test(form.archiveAfterDays) || !Number.isInteger(Number(form.archiveAfterDays)) || Number(form.archiveAfterDays) < 1 || Number(form.archiveAfterDays) > 365)) errors.cleanup = "Archive after must be a whole number from 1 to 365 days.";
   return errors;
 }

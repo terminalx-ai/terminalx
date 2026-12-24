@@ -33,7 +33,7 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
-import { COMPUTE_ONLY, canStopTicket, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
+import { canStopTicket, ticketRun, ticketSpend, waitingFirst } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
@@ -952,10 +952,6 @@ export function AutomationDetailView({
                 </Card>
               )}
             </View>
-
-            {ofTickets && runs.length > 0 ? (
-              <Text style={[styles.sectionMeta, { color: palette.muted }]}>{COMPUTE_ONLY}</Text>
-            ) : null}
 
             {/* Destructive Delete Action */}
             {canMutate ? (

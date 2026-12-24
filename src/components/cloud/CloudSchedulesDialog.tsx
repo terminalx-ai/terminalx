@@ -38,8 +38,9 @@ import {
   whenText,
   withTrigger,
   type AutomationForm,
+  type BeforeTickets,
 } from "@/lib/cloudSchedules";
-import { TICKET_EVENT, TICKET_HOLD, branchProtectionNote, capBelowHour, capText, providerHold, ticketLimitsShown } from "@/lib/cloudTicketRuns";
+import { ACCEPT_EDITS_WARNING, NO_TICKET_AGENT, TICKET_AGENT_LIMIT, TICKET_EVENT, TICKET_HOLD, TICKET_MODES, branchProtectionNote, capBelowHour, capText, providerHold, ticketAgentLimits, ticketLimitsShown } from "@/lib/cloudTicketRuns";
 import { useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
@@ -83,6 +84,8 @@ const SCHEDULE_AGENTS = [
 /** How long the form rests before its cost is asked for again. Exported for its test, which lets exactly this pass. */
 export const ESTIMATE_DELAY_MS = 400;
 
+const NO_AGENTS: string[] = [];
+
 export interface SchedulesTarget {
   orgId: string;
   workspaceId: string;
@@ -125,7 +128,8 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
     webhook: phase2Ready(status, orgId, "webhookTrigger"),
     tickets: phase2Ready(status, orgId, "ticketRuns"),
   };
-  const ticketsAvailable = readiness.tickets && readiness.fresh && readiness.github;
+  const ticketAgents = status.ticketAgents?.[orgId] ?? NO_AGENTS;
+  const ticketsAvailable = readiness.tickets && readiness.fresh && readiness.github && ticketAgents.length > 0;
   const webhookAvailable = readiness.webhook && flagEnabled && managesOrganization(status, orgId) === true;
   const scheduleHeld = (schedule: CloudAutomationDto) =>
     (schedule.workspaceMode === "fresh" && !readiness.fresh)
@@ -309,6 +313,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                 githubAvailable={readiness.github}
                 webhookAvailable={webhookAvailable}
                 ticketsAvailable={ticketsAvailable}
+                ticketAgents={ticketAgents}
                 onDirtyChange={setFormDirty}
                 onCancel={() => {
                   setCreating(false);
@@ -365,6 +370,10 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                   />
                 ))}
               </ul>
+            )}
+            {/* Once for all the figures of the page; the form has it beside its own. */}
+            {!creating && schedules?.some((schedule) => ticketSpend(schedule.spend)) && (
+              <p data-testid="ticket-cost-note" className="px-1 text-2xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>
             )}
           </div>
         </DialogScrollArea>
@@ -484,14 +493,13 @@ function ScheduleRow({
       </div>
       <TicketAutomationSummary automation={schedule} />
 
-      <ul className="space-y-0.5 rounded-lg border border-hairline bg-well/60 px-3 py-2 text-2xs leading-relaxed text-faint">
+      <CostLines folded={tickets}>
         {automationCostLines(schedule.estimate, schedule.maxRunMinutes, schedule.workspaceMode === "fresh", triggerKind, { limits: schedule.ticketLimits, spendCap: capText(schedule.ticketLimits?.maxDailySpendMicros) })
-          // Said just above, beside what was spent.
-          .filter((line) => line !== COMPUTE_ONLY || !schedule.spend)
+          .filter((line) => line !== COMPUTE_ONLY || !tickets)
           .map((line) => (
             <li key={line}>{line}</li>
           ))}
-      </ul>
+      </CostLines>
 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2">
         <Button size="xs" variant="ghost" aria-expanded={showRuns} onClick={() => setShowRuns((value) => !value)}>
@@ -534,6 +542,20 @@ function ScheduleRow({
         </p>
       )}
     </li>
+  );
+}
+
+/** What a task may cost, as the lines of a box. A ticket automation's row has its real spend, so there they are its folded limits. */
+function CostLines({ folded, children }: { folded: boolean; children: React.ReactNode }) {
+  const lines = <ul className="space-y-0.5 rounded-lg border border-hairline bg-well/60 px-3 py-2 text-2xs leading-relaxed text-faint">{children}</ul>;
+  if (!folded) return lines;
+  return (
+    <details data-testid="ticket-limits" className="group">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded text-2xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden className="size-3 transition-transform group-open:rotate-90" /> Limits
+      </summary>
+      <div className="mt-1.5">{lines}</div>
+    </details>
   );
 }
 
@@ -646,22 +668,11 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
         const workspaceName = workspace?.orgId === orgId && workspace.you?.role !== "none" && workspace.state !== "destroyed" ? workspace.name.trim() : "";
         const trigger = webhookAvailable && run.trigger === "webhook" ? "Webhook"
           : webhookAvailable && run.trigger === "manual" ? "Manual" : run.trigger;
-        const open = workspaceId ? (
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId)}
-          >
-            Open run workspace <ExternalLink />
-          </Button>
-        ) : null;
+        const open = workspaceId
+          ? () => openCloudSession(run.sessionId ? cloudSessionKey(orgId, workspaceId, run.sessionId) : cloudWorkspaceKey(orgId, workspaceId), run.tabId)
+          : null;
         const place = (
           <>
-            {freshWorkspaceId && (
-              <p className="wrap-anywhere text-muted-foreground">
-                {workspaceName ? `Workspace ${workspaceName}` : `Workspace ID ${freshWorkspaceId}`}
-              </p>
-            )}
             {run.workBranch && <p className="font-mono text-faint">Branch: {run.workBranch}</p>}
             {run.archivedAt ? (
               <p className="text-faint">Archived {whenText(run.archivedAt)}</p>
@@ -681,7 +692,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
               busy={acting}
               onStop={() => act(() => api.cloudAutomationRunStop(orgId, schedule.id, run.id))}
               onStartNow={() => act(() => api.cloudAutomationRunStartNow(orgId, schedule.id, run.id))}
-              workspace={open}
+              onOpen={open}
             >
               {place}
             </TicketRunRow>
@@ -701,14 +712,24 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged }: {
                 </span>{" "}
                 · {trigger}
               </p>
-              {open ?? <p className="text-faint">Run workspace not allocated.</p>}
+              {open ? (
+                <Button size="xs" variant="secondary" onClick={open}>
+                  Open run workspace <ExternalLink />
+                </Button>
+              ) : (
+                <p className="text-faint">Run workspace not allocated.</p>
+              )}
             </div>
+            {freshWorkspaceId && (
+              <p className="wrap-anywhere text-muted-foreground">
+                {workspaceName ? `Workspace ${workspaceName}` : `Workspace ID ${freshWorkspaceId}`}
+              </p>
+            )}
             {place}
           </li>
         );
       })}
     </ul>
-    {ofTickets && detail.runs.length > 0 && <p className="px-1 text-2xs text-muted-foreground">Costs are {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>}
     </>
   );
 }
@@ -799,7 +820,8 @@ export function OrganizationAutomationEditor({ orgId, draft, onClose, onSaved }:
             freshAvailable={phase2Ready(status, orgId, "freshWorkspace")}
             githubAvailable={phase2Ready(status, orgId, "githubTrigger")}
             webhookAvailable={phase2Ready(status, orgId, "webhookTrigger") && flagEnabled && managesOrganization(status, orgId) === true}
-            ticketsAvailable={phase2Ready(status, orgId, "ticketRuns") && phase2Ready(status, orgId, "freshWorkspace") && phase2Ready(status, orgId, "githubTrigger")}
+            ticketsAvailable={phase2Ready(status, orgId, "ticketRuns") && phase2Ready(status, orgId, "freshWorkspace") && phase2Ready(status, orgId, "githubTrigger") && Boolean(status.ticketAgents?.[orgId]?.length)}
+            ticketAgents={status.ticketAgents?.[orgId] ?? NO_AGENTS}
             initialDraft={draft}
             onDirtyChange={setFormDirty}
             onCancel={requestClose}
@@ -814,13 +836,15 @@ export function OrganizationAutomationEditor({ orgId, draft, onClose, onSaved }:
   );
 }
 
-function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, webhookAvailable, ticketsAvailable, initialDraft, onDirtyChange, onCancel, onCreated }: {
+function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, webhookAvailable, ticketsAvailable, ticketAgents, initialDraft, onDirtyChange, onCancel, onCreated }: {
   orgId: string;
   workspaceId: string;
   freshAvailable: boolean;
   githubAvailable: boolean;
   webhookAvailable: boolean;
   ticketsAvailable: boolean;
+  /** The agents the server lets work on tickets; the others are shown and cannot be chosen for them. */
+  ticketAgents: readonly string[];
   initialDraft?: OrganizationAutomationDraft;
   onDirtyChange?: (dirty: boolean) => void;
   onCancel: () => void;
@@ -846,6 +870,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const tickets = form.triggerKind === "ticket";
   const readsRepositories = form.triggerKind === "github" || tickets;
+  const ticketsReady = phase2Ready(getAccount().status, orgId, "ticketRuns") && freshAvailable && githubAvailable;
 
   useEffect(() => {
     if (!readsRepositories || !githubAvailable) return;
@@ -886,11 +911,14 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
     }
   };
   // What the ticket trigger replaced, given back when it is left again.
-  const beforeTickets = useRef<Pick<AutomationForm, "workspaceMode" | "completionPolicy"> | null>(null);
+  const beforeTickets = useRef<BeforeTickets | null>(null);
   const chooseTrigger = (kind: AutomationForm["triggerKind"]) => {
     if (kind === form.triggerKind) return;
-    if (kind === "ticket") beforeTickets.current = { workspaceMode: form.workspaceMode, completionPolicy: form.completionPolicy };
-    setForm((current) => withTrigger(current, kind, beforeTickets.current));
+    if (kind === "ticket") {
+      const { workspaceMode, completionPolicy, mode, agent, model, effort } = form;
+      beforeTickets.current = { workspaceMode, completionPolicy, mode, agent, model, effort };
+    }
+    setForm((current) => withTrigger(current, kind, beforeTickets.current, ticketAgents));
     setRevision((value) => value + 1);
     setAgreedKey(null);
   };
@@ -899,6 +927,12 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   const price = answered?.quote.estimate ?? initialDraft?.schedule.estimate;
   const lowCap = form.triggerKind === "ticket" ? capBelowHour(form.ticketSpendCap, price) : null;
   if (lowCap) errors.spendCap = lowCap;
+  const agents = tickets && ticketsAvailable
+    ? SCHEDULE_AGENTS.map((agent) => (ticketAgents.includes(agent.id) ? agent : { ...agent, disabled: true, hint: TICKET_AGENT_LIMIT }))
+    : SCHEDULE_AGENTS;
+  const agentLimits = ticketAgentLimits(agents.filter((agent) => "disabled" in agent).map((agent) => agent.name));
+  const agentHeld = tickets && ticketsAvailable && !ticketAgents.includes(form.agent);
+  const modes = tickets ? SCHEDULE_MODES.filter((mode) => TICKET_MODES.includes(mode.id) || mode.id === form.mode) : SCHEDULE_MODES;
   const shown = touched ? errors : {};
 
   // Every ticket's VM is made from this workspace, on its provider.
@@ -908,7 +942,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
     || (form.triggerKind === "github" && !githubAvailable)
     || (form.triggerKind === "webhook" && !webhookAvailable)
     || (tickets && (!ticketsAvailable || billsAsleep !== null));
-  const holdText = tickets && ticketsAvailable && billsAsleep ? billsAsleep : tickets && freshAvailable && githubAvailable ? TICKET_HOLD : AUTOMATION_HOLD;
+  const holdText = tickets && ticketsAvailable && billsAsleep ? billsAsleep
+    : tickets && ticketsReady && ticketAgents.length === 0 ? NO_TICKET_AGENT
+      : tickets && freshAvailable && githubAvailable ? TICKET_HOLD : AUTOMATION_HOLD;
   const estimateInput = automationEstimateInput(form, workspaceId, repositories);
   const estimateKey = estimateInput ? JSON.stringify(estimateInput) : null;
   // Revision prevents A → B → A from reviving a previous quote/agreement.
@@ -942,7 +978,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   // the cost, before anyone agrees to it.
   const refusal = quote?.refusal ?? null;
   const bound = initialDraft?.kind === "edit" ? heldByTickets(form, initialDraft.configuration, ticketCounts(initialDraft.schedule.tickets)) : null;
-  const agreeable = !held && !bound && !errors.cleanup && !errors.spendCap && quote !== null && !unsupported && !refusal;
+  const agreeable = !held && !bound && !agentHeld && !(tickets && errors.mode) && !errors.cleanup && !errors.spendCap && quote !== null && !unsupported && !refusal;
   const consent = tickets
     ? "I understand every matching ticket starts a VM and billed compute by itself, with nobody watching, within the limits and at the cost shown above."
     : "I understand this task starts the workspace and billed compute by itself, with nobody watching, at the cost shown above.";
@@ -1023,24 +1059,31 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             testIdPrefix="cloud-schedule-agent"
             value={{ agent: form.agent, model: form.model, effort: form.effort }}
             onChange={(next) => setForm((current) => ({ ...current, agent: next.agent, model: next.model, effort: next.effort }))}
-            agents={SCHEDULE_AGENTS}
+            agents={agents}
             models={models}
             defaultModelLabel="Default"
             effortOnModel="reset"
           />
         </div>
+        {agentLimits && (
+          <p data-testid="ticket-agent-limit" className={cn("col-span-full text-2xs leading-relaxed", agentHeld ? "text-destructive" : "text-muted-foreground")}>
+            {agentLimits}
+          </p>
+        )}
         <div className={AUTOMATION_LABEL}>
           <span>Permissions</span>
           <OnyxSelect
             aria-label="Permission mode"
             value={form.mode}
             onValueChange={(mode) => update("mode", mode)}
-            options={SCHEDULE_MODES.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint }))}
+            options={modes.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint }))}
           />
         </div>
         <p className="col-span-full text-2xs leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
           Nobody watches a scheduled run, so it cannot bypass permissions. {modeNote(form.mode, tickets)}
         </p>
+        {tickets && form.mode === "acceptEdits" && <p role="note" className={`${AUTOMATION_WARNING_NOTE} col-span-full`}>{ACCEPT_EDITS_WARNING}</p>}
+        {tickets && errors.mode && <p role="alert" className="col-span-full text-2xs text-destructive">{errors.mode}</p>}
       </div>
 
       <div className={AUTOMATION_LABEL}>
@@ -1307,7 +1350,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           Cancel
         </Button>
         <Button type="submit" variant="accent" size="sm" className="rounded-full px-4" disabled={saving || !confirmed || !agreeable}>
-          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : <CalendarClock />} {initialDraft?.kind === "edit" ? "Save changes" : "Create scheduled task"}
+          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : <CalendarClock />} {initialDraft?.kind === "edit" ? "Save changes" : tickets ? "Create automation" : "Create scheduled task"}
         </Button>
       </div>
     </form>
