@@ -1819,6 +1819,8 @@ impl Step<'_> {
 
     fn open_pull_request(&mut self) -> Result<()> {
         self.enter(Stage::PullRequest, "Opening the pull request.");
+        // Said before the push, which can take a while: until it is, the issue looks as if nobody were on it.
+        self.save()?;
         let Some(workspace) = self.clean_workspace()? else {
             return Ok(());
         };

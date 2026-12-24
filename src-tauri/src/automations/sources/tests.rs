@@ -1685,6 +1685,7 @@ fn every_github_issue_waits_for_approval_and_an_approved_one_starts_past_those_t
     automation.unknown.insert("taintPolicy".into(), json!({ "untrustedGate": "autoExecute" }));
     resave(&automation);
     assert_eq!(tick(&automation, 25, shows()).len(), 2);
+    assert_eq!(waiting().len(), 2, "what started asks for no approval any more");
     finish_runs(&automation);
     assert_eq!(tick(&automation, 30, shows()).len(), 2);
 }
@@ -1748,6 +1749,7 @@ fn a_linear_issue_autopilot_carried_is_reported_as_merged() {
         run.issue = Some(linear_ref(&issue("1")));
         run.final_message = Some("First turn.".into());
         run.session_id = Some("session-1".into());
+        run.awaits_pipeline = Some("carries".into());
         automation_store::insert_run(run).unwrap()
     };
     let landing = |merged| crate::automations::Landing { merged, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Login no longer times out.".into()) };
@@ -1758,6 +1760,7 @@ fn a_linear_issue_autopilot_carried_is_reported_as_merged() {
     });
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 3, "a comment and a move for the merge, a comment alone for the closed one");
+    assert!(automation_store::list_runs(&automation.id).unwrap().iter().all(|run| run.awaits_pipeline.is_none()));
     assert_eq!(asked[0]["variables"]["input"]["body"], "Login no longer times out.\n\nMerged in https://github.com/acme/widgets/pull/7.");
     // By Linear's clock: the fixture's writes are of ten o'clock.
     let runs = automation_store::list_runs(&automation.id).unwrap();

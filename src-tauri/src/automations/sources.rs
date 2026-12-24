@@ -1623,6 +1623,17 @@ pub(super) fn public_state(automation: &Automation) -> super::AutomationIssueSta
     }
 }
 
+/// Tell the app of what came to wait for approval in this read, once it is saved. What was listed before is not told again.
+fn announce_held(app: &impl AutomationHost, automation_id: &str, plan: &Plan, before: &BTreeMap<String, PendingReviewEvent>) {
+    let listed = |wake: &Wake| before.get(&wake_review_id(wake)).is_some_and(|review| review.version == wake_event_version(wake));
+    for (wake, assessment) in plan.review_queue.iter().filter(|(wake, _)| !listed(wake)) {
+        app.sink().emit(
+            "automation_review_pending",
+            &json!({ "automationId": automation_id, "reviewId": wake_review_id(wake), "subject": wake.subject, "taint": assessment }),
+        );
+    }
+}
+
 fn emit_state(app: &impl AutomationHost, automation_id: &str, state: &SourceSeen) {
     app.sink().emit("automation_issue_state", &public(automation_id, state));
 }
@@ -2178,6 +2189,7 @@ fn poll<G: Into<Gated>>(
                 if still_current(automation) {
                     save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     emit_state(app, &automation.id, &state);
+                    announce_held(app, &automation.id, &plan, &initial_pending_reviews);
                 }
                 return Err(error);
             }
@@ -2200,6 +2212,7 @@ fn poll<G: Into<Gated>>(
         }
         save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
+        announce_held(app, &automation.id, &plan, &initial_pending_reviews);
         return Ok(());
     }
     // Its bot was paused while the read (or the check) ran: as for a check that failed, the poll is noted and
@@ -2208,6 +2221,7 @@ fn poll<G: Into<Gated>>(
         if still_current(automation) {
             save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
+            announce_held(app, &automation.id, &plan, &initial_pending_reviews);
         }
         return Ok(());
     }
@@ -2277,18 +2291,7 @@ fn poll<G: Into<Gated>>(
         !wakes.is_empty()
     });
     save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-    let listed = |wake: &Wake| initial_pending_reviews.get(&wake_review_id(wake)).is_some_and(|review| review.version == wake_event_version(wake));
-    for (wake, assessment) in plan.review_queue.iter().filter(|(wake, _)| !listed(wake)) {
-        app.sink().emit(
-            "automation_review_pending",
-            &json!({
-                "automationId": automation.id,
-                "reviewId": wake_review_id(wake),
-                "subject": wake.subject,
-                "taint": assessment,
-            }),
-        );
-    }
+    announce_held(app, &automation.id, &plan, &initial_pending_reviews);
     for (index, wake) in plan.wakes.iter().enumerate() {
         if !still_current(automation) {
             break;
@@ -2322,7 +2325,9 @@ fn poll<G: Into<Gated>>(
             state.pr_wakes.entry(DAY_SUBJECT.into()).or_default().push(at.clone());
         }
         save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-        start(wake, run)?;
+        let started = start(wake, run)?;
+        // `start` holds what the policy says to hold by then: that one goes on waiting.
+        let waits = started.unknown.get("awaitingHumanApproval").and_then(Value::as_bool).unwrap_or(false);
         let review_id = wake_review_id(wake);
         let version = wake_event_version(wake);
         with_automation_seen_lock(&automation.id, || -> Result<()> {
@@ -2331,7 +2336,7 @@ fn poll<G: Into<Gated>>(
             if latest
                 .pending_reviews
                 .get(&review_id)
-                .is_some_and(|entry| entry.approved && entry.version == version)
+                .is_some_and(|entry| (entry.approved || !waits) && entry.version == version)
             {
                 latest.pending_reviews.remove(&review_id);
                 removed = true;
@@ -2339,7 +2344,7 @@ fn poll<G: Into<Gated>>(
             if state
                 .pending_reviews
                 .get(&review_id)
-                .is_some_and(|entry| entry.approved && entry.version == version)
+                .is_some_and(|entry| (entry.approved || !waits) && entry.version == version)
             {
                 state.pending_reviews.remove(&review_id);
             }
@@ -3209,6 +3214,9 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
     let run = automation_store::replace_run(automation_id, run_id, |value| {
         value.reported = Some(reported);
         value.issue_left_at = Some(left_at);
+        if landing.is_some() {
+            value.awaits_pipeline = None;
+        }
         if !errors.is_empty() {
             value.error = Some(format!("Reporting failed: {}", errors.join("; ")));
         }

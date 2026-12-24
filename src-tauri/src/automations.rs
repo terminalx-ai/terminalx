@@ -2025,13 +2025,19 @@ fn settle_carried_runs(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<
     }
     // Read before any run is let go: what cannot be read is not the same as gone.
     let automations = automation_store::list()?;
+    // One look a pass: GitHub may take its time to answer, and the schedule waits for it.
+    let asked = std::cell::Cell::new(false);
     let state = |pipeline: &crate::issue_pipeline::Pipeline, pr: &crate::issue_pipeline::PrLink| {
+        if asked.get() {
+            return None;
+        }
         let mut looked = LOOKED.lock().unwrap_or_else(|error| error.into_inner());
         if looked.get(&pipeline.id).is_some_and(|at| now.signed_duration_since(*at) < TAKEN_OVER_EVERY) {
             return None;
         }
         looked.insert(pipeline.id.clone(), now);
         drop(looked);
+        asked.set(true);
         // GitHub out of reach changes nothing, and is tried again.
         crate::github::pr_state(Path::new(&pipeline.project_path), pr.number, Some(&pr.url)).ok()
     };
@@ -2078,8 +2084,9 @@ fn landed_runs(
         };
         let pipeline = pipelines.iter().find(|pipeline| pipeline.id == *awaited);
         let taken_over = pipeline.and_then(|pipeline| crate::issue_pipeline::engine::left_to_a_person(pipeline).map(|pr| (pipeline, pr)));
+        let stands = taken_over.and_then(|(pipeline, pr)| state(pipeline, pr));
         let landing = match (pipeline, taken_over) {
-            (_, Some((pipeline, pr))) => match state(pipeline, pr).as_deref() {
+            (_, Some((pipeline, _))) => match stands.as_deref() {
                 Some("MERGED") => Some(Landing::told(pipeline, true)),
                 Some("CLOSED") => Some(Landing::told(pipeline, false)),
                 _ => None,
@@ -2093,7 +2100,8 @@ fn landed_runs(
             landed.push((automation_id, run_id, landing));
             continue;
         }
-        let given_up = taken_over.is_some_and(|(pipeline, _)| {
+        // Only on a look that found it open still: one that could not be made says nothing.
+        let given_up = stands.is_some() && taken_over.is_some_and(|(pipeline, _)| {
             DateTime::parse_from_rfc3339(&pipeline.modified).is_ok_and(|at| now.signed_duration_since(at) > TAKEN_OVER_FOR)
         });
         if pipeline.is_none() || given_up || run.session_id.as_ref().is_none_or(|id| !sessions.contains(id)) {
@@ -4030,11 +4038,17 @@ mod tests {
         becomes("taken-over", serde_json::json!({ "state": "stopped" }));
         assert!(landed().unwrap().is_empty());
         assert!(!starts(&ticket("2026-12-24T10:30:00Z")), "no second pull request beside the one a person finishes");
+        // Left open for weeks it is let go, but not on the word of a look that could not be made.
+        let weeks = Utc::now() + TAKEN_OVER_FOR + chrono::TimeDelta::days(1);
+        assert!(landed_runs(weeks, |_, _| None).unwrap().is_empty());
+        assert!(stored(&by_a_person).awaits_pipeline.is_some());
         *by_hand.borrow_mut() = Some("MERGED");
         let found = landed().unwrap();
         assert_eq!((found.len(), found[0].1.as_str(), found[0].2.merged), (1, by_a_person.as_str(), true));
         *by_hand.borrow_mut() = None;
-        forget_carried(&worker.id, &by_a_person);
+        track_carried(&worker.id, &by_a_person);
+        assert!(landed_runs(weeks, |_, _| Some("OPEN".into())).unwrap().is_empty());
+        assert!(stored(&by_a_person).awaits_pipeline.is_none() && stored(&by_a_person).issue_left_at.is_some());
 
         // Closed unmerged is told as such; a run whose session was deleted is let go.
         let (closed, session, tab) = start("closes", "working");
