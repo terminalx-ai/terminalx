@@ -852,6 +852,13 @@ impl PrSnapshot {
             validation.retain(|check| check.silent.is_none());
         }
     }
+
+    /// Only those of `apps`, which [`apps_that_never_check_in`] found.
+    pub fn leave_out_silent_suites_of(&mut self, apps: &BTreeSet<String>) {
+        if let Some(validation) = self.validation.as_mut() {
+            validation.retain(|check| check.silent.as_ref().is_none_or(|app| !apps.contains(app)));
+        }
+    }
 }
 
 const SNAPSHOT_FIELDS: &str = "number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,additions,deletions,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,body,author,headRepository,headRepositoryOwner";
@@ -1576,6 +1583,50 @@ pub fn pr_snapshot_in(repo: &str, number: u64) -> Result<PrSnapshot> {
     let _request = crate::github_process::scope();
     let cwd = outside_checkouts();
     pr_snapshot_concurrent(&cwd, number, |cwd, args| if args.first() == Some(&"api") { run(cwd, args) } else { run(cwd, &in_repo(args, repo)) }, |cwd, args| run_output(cwd, &in_repo(args, repo)))
+}
+
+/// How many commits of a branch say which Apps run checks there.
+const COMMITS_ASKED: usize = 10;
+
+/// The Apps that are known never to run a check in `repo` (`owner/name`): on
+/// the newest commits of `branch` they have suites, and nothing in any. One
+/// that has none there at all is not known, since it may have been installed
+/// after them, and is not among these. Several commits are asked, not only the
+/// one a change started from: while a CI is down, that one has an empty suite
+/// of it as well. An error rather than part of the answer.
+pub fn apps_that_never_check_in(repo: &str, branch: &str) -> Result<BTreeSet<String>> {
+    let _request = crate::github_process::scope();
+    apps_that_never_check_with(&outside_checkouts(), repo, branch, &run)
+}
+
+fn apps_that_never_check_with(cwd: &Path, repo: &str, branch: &str, run_fn: &(impl Fn(&Path, &[&str]) -> Result<String> + Sync)) -> Result<BTreeSet<String>> {
+    let named: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
+    let newest: Vec<Value> = serde_json::from_str(&run_fn(cwd, &["api", &format!("repos/{repo}/commits?sha={named}&per_page={COMMITS_ASKED}")])?)?;
+    let commits = newest
+        .iter()
+        .map(|commit| commit["sha"].as_str().filter(|sha| sha.len() >= 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())).context("GitHub omitted a commit's identity"))
+        .collect::<Result<Vec<_>>>()?;
+    let ticket = crate::github_process::ticket();
+    let read: Vec<Result<Vec<Value>>> = std::thread::scope(|scope| {
+        let reading: Vec<_> = commits
+            .iter()
+            .map(|commit| {
+                let ticket = ticket.clone();
+                let path = format!("repos/{repo}/commits/{commit}/check-suites?per_page=100");
+                scope.spawn(move || crate::github_process::with_ticket(ticket, || read_paginated_validation(cwd, &path, "check_suites", run_fn)))
+            })
+            .collect();
+        reading.into_iter().map(|one| one.join().unwrap_or_else(|_| Err(anyhow::anyhow!("check-suites thread panicked")))).collect()
+    });
+    let (mut empty, mut ran) = (BTreeSet::new(), BTreeSet::new());
+    for suite in read.into_iter().collect::<Result<Vec<_>>>()?.iter().flatten() {
+        let checks = suite["latest_check_runs_count"].as_u64().context("GitHub omitted the suite's check count")?;
+        if let Some(app) = suite["app"]["slug"].as_str() {
+            let apps = if checks == 0 { &mut empty } else { &mut ran };
+            apps.insert(app.to_string());
+        }
+    }
+    Ok(empty.difference(&ran).cloned().collect())
 }
 
 /// [`merge_pr_at`] of a pull request in `repo` (`owner/name`).
@@ -3149,6 +3200,40 @@ mod tests {
                 assert_eq!(waits(&pr), waits_still, "{other}");
             }
         }
+    }
+
+    #[test]
+    fn an_app_never_checks_here_when_it_was_there_on_the_newest_commits_and_ran_nothing() {
+        let commit = |digit: char| digit.to_string().repeat(40);
+        let suites = |suites: &[(&str, u64)]| {
+            let records: Vec<_> = suites.iter().enumerate().map(|(id, (app, runs))| serde_json::json!({"id":id,"app":{"slug":app},"latest_check_runs_count":runs})).collect();
+            serde_json::json!([{"total_count":records.len(),"check_suites":records}]).to_string()
+        };
+        let listed = serde_json::json!([{"sha":commit('a')},{"sha":commit('b')},{"sha":commit('c')}]).to_string();
+        let asked = std::sync::Mutex::new(Vec::new());
+        let never = |list: &str, last: Result<String>| {
+            asked.lock().unwrap().clear();
+            let last = std::sync::Mutex::new(Some(last));
+            apps_that_never_check_with(Path::new("/repo"), "acme/widgets", "release/1.0 & more", &|_: &Path, args: &[&str]| {
+                asked.lock().unwrap().push(args[1].to_string());
+                assert_eq!(args[0], "api");
+                if args[1].contains("/commits?") { return Ok(list.into()); }
+                // The newest one is from while that CI was down.
+                if args[1].contains(&commit('a')) { return Ok(suites(&[("github-actions", 2), ("other-ci", 0), ("code-insight", 0)])); }
+                if args[1].contains(&commit('b')) { return Ok(suites(&[("other-ci", 1), ("code-insight", 0)])); }
+                last.lock().unwrap().take().unwrap()
+            })
+        };
+        // Neither a CI that ran on one of them nor an App that is on none.
+        assert_eq!(never(&listed, Ok(suites(&[]))).unwrap(), BTreeSet::from(["code-insight".to_string()]));
+        let paths = asked.lock().unwrap().clone();
+        assert_eq!((paths.len(), paths[0].as_str()), (4, "repos/acme/widgets/commits?sha=release%2F1.0+%26+more&per_page=10"));
+        assert!(never("[]", Ok(suites(&[]))).unwrap().is_empty());
+        // Part of the answer is none: the rest may hold a run of the App.
+        assert!(never(&listed, Err(anyhow::anyhow!("HTTP 502"))).unwrap_err().to_string().contains("502"));
+        assert!(never(&listed, Ok(r#"[{"total_count":1,"check_suites":[{"id":1,"app":{"slug":"code-insight"}}]}]"#.into())).is_err());
+        assert!(never(r#"[{"sha":"../../user"}]"#, Ok(suites(&[]))).is_err());
+        assert_eq!(asked.lock().unwrap().len(), 1, "a name that is no commit is not asked for");
     }
 
     #[test]
