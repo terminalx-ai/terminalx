@@ -127,7 +127,7 @@ impl WorkspaceRpc {
                 let automation = self.machine_automation(&params)?;
                 let limit = params.get("limit").and_then(Value::as_u64).map_or(MAX_RUNS, |limit| usize::try_from(limit).unwrap_or(MAX_RUNS).clamp(1, MAX_RUNS));
                 let mut runs = automation_store::list_runs(&automation.id).map_err(RpcError::internal)?;
-                runs.sort_by(|a, b| b.run_number.cmp(&a.run_number));
+                runs.sort_by_key(|run| std::cmp::Reverse(run.run_number));
                 runs.truncate(limit);
                 Ok(json!({ "automationId": automation.id, "runs": runs.iter().map(run_wire).collect::<Vec<_>>() }))
             }

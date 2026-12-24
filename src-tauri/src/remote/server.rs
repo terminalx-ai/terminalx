@@ -275,7 +275,7 @@ impl Peer {
         }
     }
 
-    fn granted(&self, capability: &str) -> bool {
+    pub(super) fn granted(&self, capability: &str) -> bool {
         self.granted.lock().unwrap().as_ref().is_some_and(|granted| granted.contains(capability))
     }
 

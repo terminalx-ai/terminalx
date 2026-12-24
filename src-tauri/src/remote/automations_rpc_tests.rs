@@ -112,7 +112,7 @@ async fn a_runs_progress_reaches_who_manages_the_machine() {
     let automation = made["automation"]["id"].clone();
     let run = json!({ "runId": "run-1", "automationId": automation, "runNumber": 1, "trigger": "issue", "status": "failed", "error": "It stopped.", "finalMessage": "x".repeat(9_000) });
     crate::store::automations::insert_run(serde_json::from_value(run.clone()).unwrap()).unwrap();
-    m.sink.emit("automation_run", &run);
+    (&*m.sink as &dyn EventSink).emit("automation_run", &run);
     let told = next_event(&mut events, "automations.run").await;
     assert_eq!((&told["run"]["status"], &told["run"]["error"]), (&json!("failed"), &json!("It stopped.")));
     assert!(told["run"]["finalMessage"].as_str().unwrap().chars().count() < 5_000, "the whole message is in its session");

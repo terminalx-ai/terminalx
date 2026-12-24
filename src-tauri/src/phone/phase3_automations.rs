@@ -6,7 +6,7 @@
 //! NEVER accepted or returned — only opaque `projectId` / `sessionId` and
 //! `projectName` basename labels.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{bail, Result};
