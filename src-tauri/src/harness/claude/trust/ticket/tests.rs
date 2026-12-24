@@ -129,6 +129,29 @@ fn a_prompt_on_its_way_keeps_it() {
     assert!(!accepted(&worktree.cwd()), "an answer from the future does not stay for good");
 }
 
+#[test]
+fn a_runtime_that_stops_takes_back_all_it_gave_and_nothing_a_person_did() {
+    let worktree = Worktree::new(json!({"projects": {"/a": {ACCEPTED: true}}}));
+    let account = tempfile::tempdir().unwrap();
+    std::fs::write(account.path().join(".claude.json"), "{}").unwrap();
+    worktree.answer(RUN, Utc::now());
+    answer(Some(account.path()), &worktree.cwd(), ("session", "reviewer"), Utc::now()).unwrap();
+
+    take_back_all().unwrap();
+
+    assert_eq!(config(), json!({"projects": {"/a": {ACCEPTED: true}}}), "however new it was");
+    assert_eq!(std::fs::read_to_string(account.path().join(".claude.json")).unwrap().replace(char::is_whitespace, ""), r#"{"projects":{}}"#);
+    assert_eq!(written_down(), 0);
+    take_back_all().unwrap();
+
+    // One of its CLIs was killed while it wrote the config.
+    worktree.answer(RUN, Utc::now());
+    let lock = super::super::config_file().unwrap().with_file_name(".claude.json.lock");
+    std::fs::create_dir(&lock).unwrap();
+    take_back_all().unwrap();
+    assert!(!accepted(&worktree.cwd()) && lock.exists());
+}
+
 /// `needed` waits for a tab that is being started, which itself waits to answer.
 #[test]
 fn one_asked_for_again_while_the_tabs_are_looked_at_stays() {
