@@ -201,7 +201,7 @@ pub fn classify_trigger_origin(
             ],
             match actor_clean.as_deref() {
                 Some(actor) => format!("TerminalX cannot confirm that {actor} is you."),
-                None => "TerminalX cannot confirm who this came from.".into(),
+                None => "TerminalX cannot confirm that this came from you.".into(),
             },
         ),
     };

@@ -1512,31 +1512,55 @@ pub(crate) enum Claim {
     LetGo(String),
 }
 
-/// The Autopilot runs, where one of `runs` waits on any.
-pub(crate) fn carrying(runs: &[AutomationRun]) -> Result<Vec<crate::issue_pipeline::Pipeline>> {
-    if runs.iter().any(|run| run.awaits_pipeline.is_some()) { crate::issue_pipeline::store::list() } else { Ok(Vec::new()) }
+/// What the runs Autopilot carries are read against.
+#[derive(Debug, Default)]
+pub(crate) struct Carriers {
+    pipelines: Vec<crate::issue_pipeline::Pipeline>,
+    /// The conversations in a turn, or waiting in one.
+    at_work: BTreeSet<(String, String)>,
 }
 
-pub(crate) fn claim_of(run: &AutomationRun, pipelines: &[crate::issue_pipeline::Pipeline]) -> Claim {
+/// Read only where one of `runs` waits on an Autopilot run.
+pub(crate) fn carrying(runs: &[AutomationRun]) -> Result<Carriers> {
+    if runs.iter().all(|run| run.awaits_pipeline.is_none()) {
+        return Ok(Carriers::default());
+    }
+    let in_turn = |tab: &index::TabEntry| matches!(tab.status, index::TabStatus::InProgress | index::TabStatus::Waiting);
+    Ok(Carriers {
+        pipelines: crate::issue_pipeline::store::list()?,
+        at_work: index::load()?.iter().flat_map(|session| session.tabs.iter().filter(|tab| in_turn(tab)).map(|tab| (session.id.clone(), tab.id.clone()))).collect(),
+    })
+}
+
+/// The later of two times, whichever way each is written.
+fn later(a: String, b: String) -> String {
+    if issue_was_updated(&b, &a) { b } else { a }
+}
+
+pub(crate) fn claim_of(run: &AutomationRun, carriers: &Carriers) -> Claim {
     let told = run.issue_left_at.clone();
     let Some(awaited) = &run.awaits_pipeline else {
         return told.map_or(Claim::None, Claim::LetGo);
     };
-    match pipelines.iter().find(|pipeline| pipeline.id == *awaited) {
-        Some(pipeline) if crate::issue_pipeline::engine::leaves_its_issue(pipeline) => {
-            let parked = pipeline.modified.clone();
-            Claim::LetGo(told.filter(|told| issue_was_updated(told, &parked)).unwrap_or(parked))
-        }
-        // One that is gone is settled at the next look (`landed_runs`).
-        _ => Claim::Held,
+    // One that is gone is settled at the next look (`landed_runs`).
+    let Some(pipeline) = carriers.pipelines.iter().find(|pipeline| pipeline.id == *awaited) else {
+        return Claim::Held;
+    };
+    let cut_off = run.status.is_terminal() && run.status != AutomationRunStatus::Completed;
+    // Taken up again, by an answer in the conversation, it is at work on the issue as before.
+    let at_work = carriers.at_work.contains(&(pipeline.author.session_id.clone(), pipeline.author.tab_id.clone()));
+    if at_work || !crate::issue_pipeline::engine::leaves_its_issue(pipeline, cut_off) {
+        return Claim::Held;
     }
+    let ended = run.ended_at.clone().filter(|_| cut_off);
+    Claim::LetGo([told, ended].into_iter().flatten().fold(pipeline.modified.clone(), later))
 }
 
 /// The issues that start nothing now: those with a run going or its report
 /// under way, and those Autopilot holds.
-fn busy_issues(trigger: &AutomationIssueTrigger, runs: &[AutomationRun], pipelines: &[crate::issue_pipeline::Pipeline], now: DateTime<Utc>) -> BTreeSet<String> {
+fn busy_issues(trigger: &AutomationIssueTrigger, runs: &[AutomationRun], carriers: &Carriers, now: DateTime<Utc>) -> BTreeSet<String> {
     runs.iter()
-        .filter(|run| !run.status.is_terminal() || report_under_way(run, now) || claim_of(run, pipelines) == Claim::Held)
+        .filter(|run| !run.status.is_terminal() || report_under_way(run, now) || claim_of(run, carriers) == Claim::Held)
         .filter_map(|run| run_issue_key(trigger, run))
         .collect()
 }
@@ -1544,13 +1568,13 @@ fn busy_issues(trigger: &AutomationIssueTrigger, runs: &[AutomationRun], pipelin
 /// Take what a run changed on its issue as seen: it is the run's own doing,
 /// and starts nothing, so a ticket whose run failed waits until somebody
 /// changes it. Kept with what the search has seen, which outlives the run's row.
-fn note_own_changes(trigger: &AutomationIssueTrigger, issues: &[crate::issues::Issue], runs: &[AutomationRun], pipelines: &[crate::issue_pipeline::Pipeline], seen: &mut automation_store::SeenState) {
+fn note_own_changes(trigger: &AutomationIssueTrigger, issues: &[crate::issues::Issue], runs: &[AutomationRun], carriers: &Carriers, seen: &mut automation_store::SeenState) {
     for issue in issues {
         let key = issue_key(trigger, issue);
         let own = runs
             .iter()
             .filter(|run| run_issue_key(trigger, run).as_ref() == Some(&key))
-            .any(|run| matches!(claim_of(run, pipelines), Claim::LetGo(at) if !issue_was_updated(&issue.updated_at, &at)));
+            .any(|run| matches!(claim_of(run, carriers), Claim::LetGo(at) if !issue_was_updated(&issue.updated_at, &at)));
         if let (true, Some(entry)) = (own, seen.issues.get_mut(&key)) {
             entry.last_updated_at = issue.updated_at.clone();
         }
@@ -1707,11 +1731,15 @@ pub(crate) struct Landing {
 
 impl Landing {
     fn of(pipeline: &crate::issue_pipeline::Pipeline) -> Option<Self> {
-        Some(Self {
-            merged: crate::issue_pipeline::engine::landed(pipeline)?,
+        Some(Self::told(pipeline, crate::issue_pipeline::engine::landed(pipeline)?))
+    }
+
+    fn told(pipeline: &crate::issue_pipeline::Pipeline, merged: bool) -> Self {
+        Self {
+            merged,
             pr_url: pipeline.pr.as_ref().map(|pr| pr.url.clone()),
             summary: pipeline.summary.clone().filter(|summary| !summary.trim().is_empty()),
-        })
+        }
     }
 
     /// What is said on the issue.
@@ -1728,7 +1756,7 @@ impl Landing {
 }
 
 /// Said with a failure: whatever was written on the ticket before it started nothing.
-const TRY_AGAIN: &str = "To have it tried again, comment on this ticket or change it.";
+const TRY_AGAIN: &str = "To have it tried again, edit this ticket.";
 
 /// What a run's end writes on its GitHub issue.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1934,6 +1962,8 @@ fn reports_on_issues(automation: &Automation) -> bool {
 struct CarriedRuns {
     root: Option<PathBuf>,
     runs: BTreeSet<(String, String)>,
+    /// Automations whose run log could not be read yet: they are tried again, and hold up no other.
+    unread: BTreeSet<String>,
 }
 
 static CARRIED: std::sync::LazyLock<std::sync::Mutex<CarriedRuns>> = std::sync::LazyLock::new(Default::default);
@@ -1942,11 +1972,17 @@ fn carried_runs() -> Result<Vec<(String, String)>> {
     let root = crate::store::root()?;
     let mut carried = CARRIED.lock().unwrap_or_else(|error| error.into_inner());
     if carried.root.as_ref() != Some(&root) {
-        let mut runs = BTreeSet::new();
-        for automation in automation_store::list()? {
-            runs.extend(automation_store::list_runs(&automation.id)?.into_iter().filter(|run| run.awaits_pipeline.is_some()).map(|run| (automation.id.clone(), run.run_id)));
+        let unread = automation_store::list()?.into_iter().map(|automation| automation.id).collect();
+        *carried = CarriedRuns { root: Some(root), runs: BTreeSet::new(), unread };
+    }
+    for id in std::mem::take(&mut carried.unread) {
+        match automation_store::list_runs(&id) {
+            Ok(runs) => carried.runs.extend(runs.into_iter().filter(|run| run.awaits_pipeline.is_some()).map(|run| (id.clone(), run.run_id))),
+            Err(error) => {
+                log::warn!("automation {id}: read its runs: {error:#}");
+                carried.unread.insert(id);
+            }
         }
-        *carried = CarriedRuns { root: Some(root), runs };
     }
     Ok(carried.runs.iter().cloned().collect())
 }
@@ -1976,11 +2012,31 @@ fn forget_carried(automation_id: &str, run_id: &str) {
     });
 }
 
+/// How often the pull request of a run a person stopped is looked at, and for how long.
+const TAKEN_OVER_EVERY: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+const TAKEN_OVER_FOR: chrono::TimeDelta = chrono::TimeDelta::days(14);
+
 /// Report on the issues whose Autopilot run came out since the last look:
 /// merged is the run's success, a pull request closed unmerged its failure.
-fn settle_carried_runs(app: &impl AutomationHost) -> Result<()> {
-    for (automation_id, run_id, landing) in landed_runs()? {
-        if automation_store::get(&automation_id).is_ok_and(|automation| reports_on_issues(&automation)) {
+fn settle_carried_runs(app: &impl AutomationHost, now: DateTime<Utc>) -> Result<()> {
+    static LOOKED: std::sync::Mutex<BTreeMap<String, DateTime<Utc>>> = std::sync::Mutex::new(BTreeMap::new());
+    if carried_runs()?.is_empty() {
+        return Ok(());
+    }
+    // Read before any run is let go: what cannot be read is not the same as gone.
+    let automations = automation_store::list()?;
+    let state = |pipeline: &crate::issue_pipeline::Pipeline, pr: &crate::issue_pipeline::PrLink| {
+        let mut looked = LOOKED.lock().unwrap_or_else(|error| error.into_inner());
+        if looked.get(&pipeline.id).is_some_and(|at| now.signed_duration_since(*at) < TAKEN_OVER_EVERY) {
+            return None;
+        }
+        looked.insert(pipeline.id.clone(), now);
+        drop(looked);
+        // GitHub out of reach changes nothing, and is tried again.
+        crate::github::pr_state(Path::new(&pipeline.project_path), pr.number, Some(&pr.url)).ok()
+    };
+    for (automation_id, run_id, landing) in landed_runs(now, state)? {
+        if automations.iter().any(|automation| automation.id == automation_id && reports_on_issues(automation)) {
             let failed = !landing.merged;
             spawn_landing_report(app, None, automation_id, run_id, failed, Some(landing));
         } else {
@@ -1991,34 +2047,56 @@ fn settle_carried_runs(app: &impl AutomationHost) -> Result<()> {
 }
 
 /// The carried runs that came out, each given once. One whose session or
-/// Autopilot run was deleted is let go in silence.
-fn landed_runs() -> Result<Vec<(String, String, Landing)>> {
+/// Autopilot run was deleted is let go in silence. `state` says how a pull
+/// request stands that a person took over from Autopilot, where it was looked at.
+fn landed_runs(
+    now: DateTime<Utc>,
+    state: impl Fn(&crate::issue_pipeline::Pipeline, &crate::issue_pipeline::PrLink) -> Option<String>,
+) -> Result<Vec<(String, String, Landing)>> {
     let carried = carried_runs()?;
     if carried.is_empty() {
         return Ok(Vec::new());
     }
-    // Read whole before any run is let go: what cannot be read is not the same as gone.
     let pipelines = crate::issue_pipeline::store::list()?;
     let sessions: BTreeSet<String> = index::load()?.into_iter().map(|session| session.id).collect();
+    let mut logs: BTreeMap<String, Vec<AutomationRun>> = BTreeMap::new();
     let mut landed = Vec::new();
     for (automation_id, run_id) in carried {
-        let run = match automation_store::list_runs(&automation_id) {
-            Ok(runs) => runs.into_iter().find(|run| run.run_id == run_id),
-            Err(error) => {
-                log::warn!("automation {automation_id}: read its runs: {error:#}");
-                continue;
-            }
-        };
-        let Some((run, awaited)) = run.and_then(|run| run.awaits_pipeline.clone().map(|id| (run, id))) else {
+        if !logs.contains_key(&automation_id) {
+            match automation_store::list_runs(&automation_id) {
+                Ok(runs) => logs.insert(automation_id.clone(), runs),
+                Err(error) => {
+                    log::warn!("automation {automation_id}: read its runs: {error:#}");
+                    continue;
+                }
+            };
+        }
+        let run = logs[&automation_id].iter().find(|run| run.run_id == run_id);
+        let Some((run, awaited)) = run.and_then(|run| run.awaits_pipeline.as_ref().map(|id| (run, id))) else {
             untrack_carried(&automation_id, &run_id);
             continue;
         };
-        let pipeline = pipelines.iter().find(|pipeline| pipeline.id == awaited);
-        if let Some(landing) = pipeline.and_then(Landing::of) {
+        let pipeline = pipelines.iter().find(|pipeline| pipeline.id == *awaited);
+        let taken_over = pipeline.and_then(|pipeline| crate::issue_pipeline::engine::left_to_a_person(pipeline).map(|pr| (pipeline, pr)));
+        let landing = match (pipeline, taken_over) {
+            (_, Some((pipeline, pr))) => match state(pipeline, pr).as_deref() {
+                Some("MERGED") => Some(Landing::told(pipeline, true)),
+                Some("CLOSED") => Some(Landing::told(pipeline, false)),
+                _ => None,
+            },
+            (Some(pipeline), None) => Landing::of(pipeline),
+            (None, None) => None,
+        };
+        if let Some(landing) = landing {
             // Its report clears the wait on disk: a report the app's end cut off is made after a restart.
             untrack_carried(&automation_id, &run_id);
             landed.push((automation_id, run_id, landing));
-        } else if pipeline.is_none() || run.session_id.as_ref().is_none_or(|id| !sessions.contains(id)) {
+            continue;
+        }
+        let given_up = taken_over.is_some_and(|(pipeline, _)| {
+            DateTime::parse_from_rfc3339(&pipeline.modified).is_ok_and(|at| now.signed_duration_since(at) > TAKEN_OVER_FOR)
+        });
+        if pipeline.is_none() || given_up || run.session_id.as_ref().is_none_or(|id| !sessions.contains(id)) {
             forget_carried(&automation_id, &run_id);
         }
     }
@@ -2530,9 +2608,9 @@ fn evaluate_issue(app: &impl AutomationHost, automation: &Automation, now: DateT
     state.last_poll_error = None;
 
     let runs = automation_store::list_runs(&automation.id)?;
-    let pipelines = carrying(&runs)?;
-    let active = busy_issues(trigger, &runs, &pipelines, now);
-    note_own_changes(trigger, &issues, &runs, &pipelines, &mut state);
+    let carriers = carrying(&runs)?;
+    let active = busy_issues(trigger, &runs, &carriers, now);
+    note_own_changes(trigger, &issues, &runs, &carriers, &mut state);
     let initialized = state.initialized;
     match select_issue_candidates(trigger, &issues, initialized.then_some(&state), &active) {
         IssueSelection::Backfill => {
@@ -2808,7 +2886,7 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
             let mut ticks = 0u8;
             loop {
                 if ticks == 0 {
-                    if let Err(error) = settle_carried_runs(&app) {
+                    if let Err(error) = settle_carried_runs(&app, Utc::now()) {
                         log::warn!("automation reports on Autopilot runs: {error:#}");
                     }
                     if let Err(error) = evaluate(&app) {
@@ -3893,23 +3971,25 @@ mod tests {
         };
         let stored = |run_id: &str| automation_store::list_runs(&worker.id).unwrap().into_iter().find(|run| run.run_id == run_id).unwrap();
         let trigger = worker.issue_trigger.as_ref().unwrap();
+        let by_hand = std::cell::RefCell::new(None::<&str>);
+        let landed = || landed_runs(Utc::now(), |_, _| by_hand.borrow().map(String::from));
         // As a poll that finds the ticket decides, with what the search had seen of it when the first run started.
         let mut seen = automation_store::SeenState { initialized: true, ..Default::default() };
         seen.issues.insert(issue_key(trigger, &begun), automation_store::SeenIssue { last_updated_at: begun.updated_at.clone(), ..Default::default() });
-        let later = || Utc::now() + REPORT_WITHIN;
+        let after = || Utc::now() + REPORT_WITHIN;
         let mut starts = |issue: &crate::issues::Issue| {
             let runs = automation_store::list_runs(&worker.id).unwrap();
             let issues = std::slice::from_ref(issue);
-            let pipelines = carrying(&runs).unwrap();
-            note_own_changes(trigger, issues, &runs, &pipelines, &mut seen);
-            match select_issue_candidates(trigger, issues, Some(&seen), &busy_issues(trigger, &runs, &pipelines, later())) {
+            let carriers = carrying(&runs).unwrap();
+            note_own_changes(trigger, issues, &runs, &carriers, &mut seen);
+            match select_issue_candidates(trigger, issues, Some(&seen), &busy_issues(trigger, &runs, &carriers, after())) {
                 IssueSelection::Dispatch(found) => !found.is_empty(),
                 IssueSelection::Backfill => panic!("a search that has begun"),
             }
         };
 
         let (merged, session, tab) = start("merges", "working");
-        assert!(landed_runs().unwrap().is_empty());
+        assert!(landed().unwrap().is_empty());
         complete_from_hook(&host, &session, &tab, Some("First turn.".into()));
         assert_eq!(stored(&merged).status, AutomationRunStatus::Completed);
         assert_eq!(stored(&merged).awaits_pipeline.as_deref(), Some("merges"));
@@ -3918,14 +3998,14 @@ mod tests {
         assert!(!starts(&ticket("2026-12-24T09:30:00Z")));
         for state in [serde_json::json!({ "state": "readyToMerge", "stage": "merge" }), serde_json::json!({ "state": "needsYou" }), serde_json::json!({ "state": "stopped" })] {
             becomes("merges", state);
-            assert!(landed_runs().unwrap().is_empty(), "it may still merge");
+            assert!(landed().unwrap().is_empty(), "it may still merge");
         }
         becomes("merges", serde_json::json!({ "state": "merged" }));
-        let landed = landed_runs().unwrap();
-        assert_eq!(landed.len(), 1);
-        assert_eq!(landed[0].1, merged);
-        assert_eq!(landed[0].2, Landing { merged: true, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Tasks have a due date.".into()) });
-        assert!(landed_runs().unwrap().is_empty(), "each is given once");
+        let found = landed().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, merged);
+        assert_eq!(found[0].2, Landing { merged: true, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Tasks have a due date.".into()) });
+        assert!(landed().unwrap().is_empty(), "each is given once");
 
         // Its report is the ticket's last change until somebody makes another.
         automation_store::replace_run(&worker.id, &merged, |run| {
@@ -3944,12 +4024,24 @@ mod tests {
         assert!(!starts(&ticket("2026-12-24T10:00:00Z")));
         assert!(starts(&ticket("2026-12-24T10:05:00Z")), "a person's later change starts it again");
 
+        // Stopped by a person who then merges by hand: held while the pull request is open, and told of the merge.
+        let (by_a_person, session, tab) = start("taken-over", "working");
+        complete_from_hook(&host, &session, &tab, None);
+        becomes("taken-over", serde_json::json!({ "state": "stopped" }));
+        assert!(landed().unwrap().is_empty());
+        assert!(!starts(&ticket("2026-12-24T10:30:00Z")), "no second pull request beside the one a person finishes");
+        *by_hand.borrow_mut() = Some("MERGED");
+        let found = landed().unwrap();
+        assert_eq!((found.len(), found[0].1.as_str(), found[0].2.merged), (1, by_a_person.as_str(), true));
+        *by_hand.borrow_mut() = None;
+        forget_carried(&worker.id, &by_a_person);
+
         // Closed unmerged is told as such; a run whose session was deleted is let go.
         let (closed, session, tab) = start("closes", "working");
         complete_from_hook(&host, &session, &tab, None);
         becomes("closes", serde_json::json!({ "state": "needsYou", "reason": { "kind": "pullRequestClosed" } }));
-        let landed = landed_runs().unwrap();
-        assert_eq!((landed.len(), landed[0].1.as_str(), landed[0].2.merged), (1, closed.as_str(), false));
+        let found = landed().unwrap();
+        assert_eq!((found.len(), found[0].1.as_str(), found[0].2.merged), (1, closed.as_str(), false));
         let (gone, session, tab) = start("goes", "working");
         complete_from_hook(&host, &session, &tab, None);
         index::update(|sessions| {
@@ -3957,7 +4049,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(landed_runs().unwrap().is_empty());
+        assert!(landed().unwrap().is_empty());
         assert!(stored(&gone).awaits_pipeline.is_none());
         assert!(stored(&gone).issue_left_at.is_some(), "what was written meanwhile does not start it");
 
@@ -3975,9 +4067,9 @@ mod tests {
         track_carried(&worker.id, &cut_off);
         assert!(!starts(&ticket("2026-12-24T11:00:00Z")), "a comment starts no second run beside it");
         becomes("cut-off", serde_json::json!({ "state": "merged" }));
-        let landed = landed_runs().unwrap();
-        assert_eq!(landed.len(), 1);
-        assert!(!reported_already(&stored(&cut_off), Some(&landed[0].2)), "the merge is news, though the failure was told");
+        let found = landed().unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(!reported_already(&stored(&cut_off), Some(&found[0].2)), "the merge is news, though the failure was told");
         assert!(reported_already(&stored(&cut_off), None));
 
         // Stopped by a person before the turn ended, Autopilot carries nothing on.
@@ -3997,8 +4089,8 @@ mod tests {
         seen.issues.insert(issue_key(&trigger, &begun), automation_store::SeenIssue { last_updated_at: begun.updated_at.clone(), ..Default::default() });
         let mut starts = |issue: &crate::issues::Issue, run: &AutomationRun, now: &str| {
             let (issues, runs) = (std::slice::from_ref(issue), std::slice::from_ref(run));
-            note_own_changes(&trigger, issues, runs, &[], &mut seen);
-            matches!(select_issue_candidates(&trigger, issues, Some(&seen), &busy_issues(&trigger, runs, &[], at(now))), IssueSelection::Dispatch(found) if !found.is_empty())
+            note_own_changes(&trigger, issues, runs, &Carriers::default(), &mut seen);
+            matches!(select_issue_candidates(&trigger, issues, Some(&seen), &busy_issues(&trigger, runs, &Carriers::default(), at(now))), IssueSelection::Dispatch(found) if !found.is_empty())
         };
         let failed = AutomationRun {
             issue: Some(issue_ref(&begun)),
@@ -4018,31 +4110,45 @@ mod tests {
     }
 
     /// Autopilot holds a ticket while it works on it and while its pull
-    /// request is there. Stopped, or parked before it had one, it does not:
+    /// request is there. Stopped or parked before it had one, it does not:
     /// nobody may ever come back to it, and the ticket would start nothing again.
     #[test]
     fn a_parked_autopilot_run_lets_go_of_its_ticket() {
         let run = AutomationRun { awaits_pipeline: Some("p".into()), ..run_fixture() };
+        let at_work = std::cell::Cell::new(false);
         let claim = |run: &AutomationRun, state: serde_json::Value| {
             let mut value = serde_json::json!({
                 "id": "p", "projectPath": "/project", "branch": "b", "author": { "sessionId": "s", "tabId": "t" }, "stage": "work", "state": "working",
                 "maxRounds": 3, "created": "2026-12-24T09:00:00Z", "modified": "2026-12-24T10:00:00Z",
             });
             value.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
-            claim_of(run, &[serde_json::from_value(value).unwrap()])
+            let at_work = at_work.get().then(|| ("s".to_string(), "t".to_string())).into_iter().collect();
+            claim_of(run, &Carriers { pipelines: vec![serde_json::from_value(value).unwrap()], at_work })
         };
         let pr = serde_json::json!({ "number": 7, "url": "https://github.com/acme/widgets/pull/7", "base": "main" });
         let let_go = Claim::LetGo("2026-12-24T10:00:00Z".into());
         assert_eq!(claim(&run, serde_json::json!({})), Claim::Held);
-        assert_eq!(claim(&run, serde_json::json!({ "state": "readyToMerge", "pr": pr })), Claim::Held);
-        assert_eq!(claim(&run, serde_json::json!({ "state": "needsYou", "pr": pr })), Claim::Held, "a second pull request for one ticket");
-        assert_eq!(claim(&run, serde_json::json!({ "state": "needsYou" })), let_go, "the author asked something, or was cut off");
-        assert_eq!(claim(&run, serde_json::json!({ "state": "stopped", "stopped": true, "pr": pr })), let_go);
+        for state in ["readyToMerge", "needsYou", "stopped"] {
+            assert_eq!(claim(&run, serde_json::json!({ "state": state, "stopped": state == "stopped", "pr": pr })), Claim::Held, "{state}: a second pull request for one ticket");
+        }
+        assert_eq!(claim(&run, serde_json::json!({ "state": "needsYou" })), let_go, "the author asked something, or changed nothing");
+        assert_eq!(claim(&run, serde_json::json!({ "state": "stopped", "stopped": true })), let_go);
+
+        // Stopping the agent, or a run's time limit, tells its Autopilot run nothing: that stays at work for ever.
+        let cut_off = AutomationRun { status: AutomationRunStatus::TimedOut, ended_at: Some("2026-12-24T10:20:00Z".into()), ..run.clone() };
+        assert_eq!(claim(&cut_off, serde_json::json!({})), Claim::LetGo("2026-12-24T10:20:00Z".into()));
+        assert_eq!(claim(&cut_off, serde_json::json!({ "stage": "pullRequest" })), Claim::Held, "taken up again, and about to open one");
+        assert_eq!(claim(&cut_off, serde_json::json!({ "stage": "review", "pr": pr })), Claim::Held);
         // Its own report came after that.
-        let told = AutomationRun { issue_left_at: Some("2026-12-24T10:00:30Z".into()), ..run.clone() };
-        assert_eq!(claim(&told, serde_json::json!({ "state": "needsYou" })), Claim::LetGo("2026-12-24T10:00:30Z".into()));
-        assert_eq!(claim_of(&run, &[]), Claim::Held, "until the next look settles it");
-        assert_eq!(claim_of(&run_fixture(), &[]), Claim::None);
+        let told = AutomationRun { issue_left_at: Some("2026-12-24T10:20:30+00:00".into()), ..cut_off.clone() };
+        assert_eq!(claim(&told, serde_json::json!({})), Claim::LetGo("2026-12-24T10:20:30+00:00".into()));
+        // Somebody answered in its conversation: it is on the ticket again.
+        at_work.set(true);
+        assert_eq!(claim(&cut_off, serde_json::json!({})), Claim::Held);
+        assert_eq!(claim(&run, serde_json::json!({ "state": "needsYou" })), Claim::Held);
+
+        assert_eq!(claim_of(&run, &Carriers::default()), Claim::Held, "until the next look settles it");
+        assert_eq!(claim_of(&run_fixture(), &Carriers::default()), Claim::None);
     }
 
     #[test]
@@ -4078,10 +4184,10 @@ mod tests {
         assert_eq!(recovered.remove_labels, vec!["raccoon".to_string(), "raccoon-failed".to_string()], "merged after all, it is not failed any more");
 
         let failed = issue_note(&report, &run, true, None);
-        assert_eq!(failed.comment.as_deref(), Some("Automation run failed: It broke.\n\nTo have it tried again, comment on this ticket or change it."));
+        assert_eq!(failed.comment.as_deref(), Some("Automation run failed: It broke.\n\nTo have it tried again, edit this ticket."));
         assert_eq!((failed.add_labels, failed.remove_labels), (vec!["raccoon-failed".to_string()], Vec::new()));
         let closed = issue_note(&report, &run, true, Some(&landing(false, Some("Tasks have a due date."))));
-        assert_eq!(closed.comment.as_deref(), Some("The pull request was closed without merging: https://github.com/acme/widgets/pull/7\n\nTo have it tried again, comment on this ticket or change it."));
+        assert_eq!(closed.comment.as_deref(), Some("The pull request was closed without merging: https://github.com/acme/widgets/pull/7\n\nTo have it tried again, edit this ticket."));
         report.comment = false;
         assert_eq!(issue_note(&report, &run, false, Some(&landing(true, None))).comment, None);
     }

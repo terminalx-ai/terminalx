@@ -1679,6 +1679,14 @@ fn every_github_issue_waits_for_approval_and_an_approved_one_starts_past_those_t
     approve_pending_review_version(&automation.id, &oldest.review_id, &oldest.version).unwrap();
     let woken = tick(&automation, 20, shows());
     assert!(matches!(woken.as_slice(), [WakeSubject::Issue { issue, .. }] if issue.number == 1), "{woken:?}");
+    finish_runs(&automation);
+
+    // A policy that lets them all go releases them within the cap, not at once.
+    automation.unknown.insert("taintPolicy".into(), json!({ "untrustedGate": "autoExecute" }));
+    resave(&automation);
+    assert_eq!(tick(&automation, 25, shows()).len(), 2);
+    finish_runs(&automation);
+    assert_eq!(tick(&automation, 30, shows()).len(), 2);
 }
 
 /// Autopilot goes on with a ticket after its run's first turn: an update
@@ -1710,6 +1718,16 @@ fn an_update_waits_while_autopilot_carries_the_issue() {
     update_run(&|run| { run.awaits_pipeline = None; run.issue_left_at = Some(stamp(at(12))); });
     assert!(tick(&automation, 15, changed(12)).is_empty(), "its own comment and state move");
     assert_eq!(tick(&automation, 20, changed(18)).len(), 1, "somebody else's change");
+    finish_runs(&automation);
+
+    // A change that waits for approval, and turns out to have been a run's own, is asked about no more.
+    automation.unknown.remove("taintPolicy");
+    resave(&automation);
+    assert!(tick(&automation, 25, changed(24)).is_empty());
+    assert_eq!(list_pending_reviews(&automation.id).unwrap().len(), 1);
+    update_run(&|run| run.issue_left_at = Some(stamp(at(24))));
+    assert!(tick(&automation, 30, changed(24)).is_empty());
+    assert!(list_pending_reviews(&automation.id).unwrap().is_empty());
 }
 
 /// A Linear issue Autopilot carried hears that it was merged, not what the author's first turn said.
@@ -1741,6 +1759,9 @@ fn a_linear_issue_autopilot_carried_is_reported_as_merged() {
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 3, "a comment and a move for the merge, a comment alone for the closed one");
     assert_eq!(asked[0]["variables"]["input"]["body"], "Login no longer times out.\n\nMerged in https://github.com/acme/widgets/pull/7.");
+    // By Linear's clock: the fixture's writes are of ten o'clock.
+    let runs = automation_store::list_runs(&automation.id).unwrap();
+    assert!(runs.iter().all(|run| run.issue_left_at.as_deref().is_some_and(|left| left.starts_with("2026-11-20T10:00:05"))), "{runs:?}");
     assert_eq!(asked[1]["variables"]["input"], json!({ "stateId": "s-done" }));
     assert_eq!(asked[2]["variables"]["input"]["body"], "The pull request was closed without merging: https://github.com/acme/widgets/pull/7");
 }

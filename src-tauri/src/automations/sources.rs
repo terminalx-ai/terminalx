@@ -1446,7 +1446,7 @@ fn plan_issue_lifecycle(
         }
         if !state.initialized || !wants(&IssueEvent::Deleted) {
             out.record.push((deleted_key, "1".into()));
-        } else if out.wakes.len() < context.cap && !context.active.contains(&subject) {
+        } else if has_room(out, state, context, &deleted_key) && !context.active.contains(&subject) {
             out.wakes.push(Wake {
                 subject,
                 record: vec![(deleted_key, "1".into())],
@@ -1636,7 +1636,7 @@ const LEFT_HEADS: &str = "leftHeads";
 fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanContext> {
     let mut context = PlanContext { cap, now, fixing: crate::issue_pipeline::engine::pull_requests_being_fixed(), ..PlanContext::default() };
     let runs = automation_store::list_runs(automation_id)?;
-    let pipelines = super::carrying(&runs)?;
+    let carriers = super::carrying(&runs)?;
     for run in runs {
         let awaiting_approval = run
             .unknown
@@ -1644,7 +1644,7 @@ fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanCo
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
-            let claim = super::claim_of(&run, &pipelines);
+            let claim = super::claim_of(&run, &carriers);
             if (!run.status.is_terminal() && !awaiting_approval) || claim == super::Claim::Held {
                 context.active.insert(subject.into());
             }
@@ -2089,6 +2089,11 @@ fn poll<G: Into<Gated>>(
         record_source_error(app, automation, run_trigger(&trigger.source), &diagnostic)?;
         return Ok(());
     }
+    // What a change of policy released from its wait for approval was planned past the cap: the rest take their turn.
+    let cap = plan.wakes.len().min(trigger.max_runs_per_tick as usize);
+    for wake in plan.wakes.split_off(cap) {
+        plan.pending.push(wake_event_at(&wake).unwrap_or_else(|| at.clone()));
+    }
     // A bot's duty wakes at most so often from all its events (PRO-472): past that they wait, unseen, and the status says until when.
     let duty = crate::bots::duties::is_duty(automation);
     let mut duty_held = false;
@@ -2209,6 +2214,10 @@ fn poll<G: Into<Gated>>(
     for key in &plan.forget {
         state.events.remove(key);
     }
+    // Seen after all, it waits for nobody's approval.
+    for (key, _) in &plan.record {
+        state.pending_reviews.remove(key);
+    }
     write(&mut state, &plan.record, &at, None);
     if !state.initialized {
         state.started_at = Some(at.clone());
@@ -2268,7 +2277,8 @@ fn poll<G: Into<Gated>>(
         !wakes.is_empty()
     });
     save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-    for (wake, assessment) in &plan.review_queue {
+    let listed = |wake: &Wake| initial_pending_reviews.get(&wake_review_id(wake)).is_some_and(|review| review.version == wake_event_version(wake));
+    for (wake, assessment) in plan.review_queue.iter().filter(|(wake, _)| !listed(wake)) {
         app.sink().emit(
             "automation_review_pending",
             &json!({
@@ -3163,6 +3173,7 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
     }
     let mut reported = AutomationReported::default();
     let mut errors = Vec::new();
+    let mut written = Vec::new();
     match linear_key() {
         Err(error) => errors.push(error.message),
         Ok(key) => {
@@ -3174,22 +3185,30 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
             };
             if let Some(body) = body {
                 match crate::issue_ops::linear::comment_add(&key, &issue.id, &body) {
-                    Ok(comment) => reported.comment = Some(comment.url.unwrap_or_else(|| issue.url.clone())),
+                    Ok(comment) => {
+                        written.push(comment.created_at);
+                        reported.comment = Some(comment.url.unwrap_or_else(|| issue.url.clone()));
+                    }
                     Err(error) => errors.push(format!("comment: {error}")),
                 }
             }
             if let (false, Some(state_id)) = (failed, report.move_to_state_id.as_deref()) {
                 let change = crate::issue_ops::StateChange::WorkflowState { state_id: state_id.to_string() };
                 match crate::issue_ops::linear::set_state(&key, &issue.id, &change) {
-                    Ok(_) => reported.labels.push(format!("state:{}", report.move_to_state_name.as_deref().unwrap_or(state_id))),
+                    Ok(moved) => {
+                        written.push(moved.issue.updated_at);
+                        reported.labels.push(format!("state:{}", report.move_to_state_name.as_deref().unwrap_or(state_id)));
+                    }
                     Err(error) => errors.push(format!("state: {error}")),
                 }
             }
         }
     }
+    // By Linear's clock, not this computer's, and with a moment for Linear to settle its own write.
+    let left_at = written.iter().filter_map(|at| parse(Some(at))).max().map_or_else(crate::store::index::now, |at| stamp(at + chrono::TimeDelta::seconds(5)));
     let run = automation_store::replace_run(automation_id, run_id, |value| {
         value.reported = Some(reported);
-        value.issue_left_at = Some(crate::store::index::now());
+        value.issue_left_at = Some(left_at);
         if !errors.is_empty() {
             value.error = Some(format!("Reporting failed: {}", errors.join("; ")));
         }

@@ -420,12 +420,18 @@ pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
 }
 
 /// Whether a pipeline no longer keeps the issue it carries from being started
-/// anew: a person stopped it, or it is parked on a person with no pull request
-/// yet (its author asked something, had nothing to change, or was cut off).
-/// Nobody may ever come back to it. With a pull request there, a second start
-/// would only open a second one.
-pub(crate) fn leaves_its_issue(pipeline: &Pipeline) -> bool {
-    pipeline.stopped || pipeline.state == State::Stopped || (pipeline.state == State::NeedsYou && pipeline.pr.is_none())
+/// anew: it has no pull request, and a person stopped it, it is parked on one
+/// (its author asked something, or had nothing to change), or its author's
+/// first turn was `cut_off`, which may leave it at work for ever. Nobody may
+/// come back to it. With a pull request there, a second start would only open
+/// a second one.
+pub(crate) fn leaves_its_issue(pipeline: &Pipeline, cut_off: bool) -> bool {
+    pipeline.pr.is_none() && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou) || (cut_off && pipeline.stage == Stage::Work))
+}
+
+/// The pull request a person took over by stopping the pipeline: [`poll`] looks at it no more.
+pub(crate) fn left_to_a_person(pipeline: &Pipeline) -> Option<&PrLink> {
+    pipeline.pr.as_ref().filter(|_| pipeline.stopped || pipeline.state == State::Stopped)
 }
 
 /// Whether a pipeline still waits on its pull request: it has not merged
