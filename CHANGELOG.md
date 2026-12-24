@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.80
+
+- Terminals, agent switching & session order: restored the terminal dock in both the right panel and under the chat, fixed copy/paste/close/split-pane and `Ctrl+W` terminal shortcuts, asked before closing busy terminals on Windows, kept earlier conversations and drafts intact across agent switches and closed cloud session tabs, and aligned next/previous session shortcuts with on-screen sidebar and compact workstream order (#2096, #2102).
+- Cloud workspaces & organizations: sped up initial cloud refresh ramps with immediate relay notify wakeups and parallel pre-create RPCs (#2103), allowed `terminalx_managed` compute to build environments with clearer client-side error messages (#2099), and disambiguated organizations sharing a name across every list and sidebar heading (#2098).
+- Desktop UX & settings polish: deduplicated Overview presence and polished narrow chat, right panel, and portfolio layouts (#2101), cleaned up Settings modal sub-tabs, cards, routing table, and narrow layouts (#2097), and disabled spell check and autocorrect on project and branch search inputs (#2100).
+- Mobile: resolved iPhone Duo folded and foldable split UI issues (#2105) and bumped mobile to `0.1.15` (build `19`).
+
 ## 0.2.79
 
 - Portfolio Control Room & Quota Pace Engine: added the experimental Phase 6 Portfolio Control Room, Compact Workstream Sidebar, Structured Reports, and Live Quota Pace Engine (off by default) (#2092).

@@ -169,6 +169,9 @@ vi.mock("@/components/cloud/WorkspaceActions", () => ({
   },
 }));
 
+/** One moment for every workspace: read apart, two could differ by a millisecond and sort the other way. */
+const NOW = Date.now();
+
 function makeWorkspace(overrides: Partial<CloudWorkspaceListItem["workspace"]> = {}): CloudWorkspaceListItem {
   return {
     workspace: {
@@ -179,9 +182,9 @@ function makeWorkspace(overrides: Partial<CloudWorkspaceListItem["workspace"]> =
       provider: "fly",
       state: "ready",
       accessMode: "private",
-      createdAt: Date.now() - 3_600_000,
-      updatedAt: Date.now() - 60_000,
-      lastActivityAt: Date.now() - 60_000,
+      createdAt: NOW - 3_600_000,
+      updatedAt: NOW - 60_000,
+      lastActivityAt: NOW - 60_000,
       releaseDisposition: null,
       createdBy: "user-me",
       ownerName: "Me",

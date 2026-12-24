@@ -61,7 +61,8 @@ function RouteCell({ kind, agent, agentName, route, inherited, models, disabled,
   const missing = !!models && !model;
   return (
     <div role="cell" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 @[860px]/routing:gap-x-3">
-      <span className={cn(box, "min-w-[6.75rem] flex-1")}>
+      {/* As wide as its longest name, so none is cut: the effort goes under it where both do not fit. */}
+      <span className={cn(box, "max-w-full flex-auto")}>
         <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-current", TIER_DOT[shown.tier])} />
         <select
           aria-label={`${agentName} model for ${kind}`}

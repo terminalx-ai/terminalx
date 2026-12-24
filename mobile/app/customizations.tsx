@@ -100,7 +100,15 @@ function CustomizationsScreen() {
     if (healthy > 0) parts.push(`${healthy} Healthy`);
     if (degraded > 0) parts.push(`${degraded} Degraded`);
     if (offline > 0) parts.push(`${offline} Offline`);
-    return parts.join(" · ");
+    const tone: "success" | "warning" | "danger" =
+      degraded > 0
+        ? "warning"
+        : offline > 0
+          ? healthy > 0
+            ? "warning"
+            : "danger"
+          : "success";
+    return { text: parts.join(" · "), tone };
   }, [state.mcpServers]);
 
   const enabledSkillsCount = useMemo(
@@ -146,6 +154,7 @@ function CustomizationsScreen() {
   const showMcp = filter === "all" || filter === "mcp";
   const showSkills = filter === "all" || filter === "skills";
   const showPlugins = filter === "all" || filter === "plugins";
+  const isCompactFoldable = split.isEmbeddedInSplit && split.formFactor === "foldable";
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
@@ -168,10 +177,10 @@ function CustomizationsScreen() {
               <GlassIconButton
                 testID="split-sidebar-toggle"
                 label={split.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-                size={40}
+                size={isCompactFoldable ? 36 : 40}
                 icon={split.sidebarCollapsed
-                  ? <PanelLeftOpen size={19} color={palette.ink} strokeWidth={1.9} />
-                  : <PanelLeftClose size={19} color={palette.ink} strokeWidth={1.9} />}
+                  ? <PanelLeftOpen size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />
+                  : <PanelLeftClose size={isCompactFoldable ? 17 : 19} color={palette.ink} strokeWidth={1.9} />}
                 onPress={split.onToggleSidebar}
               />
             ) : null
@@ -211,6 +220,7 @@ function CustomizationsScreen() {
             onPress={() => void state.probeMcp({ forceRefresh: true })}
             style={({ pressed }) => [
               styles.reprobePill,
+              isCompactFoldable && styles.reprobePillCompact,
               {
                 backgroundColor: palette.raised,
                 borderColor: palette.border,
@@ -228,7 +238,9 @@ function CustomizationsScreen() {
             ) : (
               <RefreshCw size={14} color={palette.accent} />
             )}
-            <Text style={[styles.reprobeText, { color: palette.ink }]}>Re-probe</Text>
+            {!isCompactFoldable ? (
+              <Text style={[styles.reprobeText, { color: palette.ink }]}>Re-probe</Text>
+            ) : null}
           </Pressable>
         </View>
 
@@ -377,6 +389,7 @@ function CustomizationsScreen() {
                   MCP {formatCompactTokens(budget.mcpTokens)}
                 </Text>
               </View>
+              <View style={styles.legendSpacer} />
               <Text style={[styles.legendFree, { color: palette.faint }]}>
                 {formatCompactTokens(budgetShares.remaining)} free
               </Text>
@@ -391,8 +404,22 @@ function CustomizationsScreen() {
               <Text style={[styles.sectionTitle, { color: palette.muted }]}>
                 MCP SERVERS · {state.mcpServers.length}
               </Text>
-              {mcpSummary ? (
-                <Text style={[styles.sectionMeta, { color: palette.success }]}>{mcpSummary}</Text>
+              {mcpSummary.text ? (
+                <Text
+                  style={[
+                    styles.sectionMeta,
+                    {
+                      color:
+                        mcpSummary.tone === "danger"
+                          ? palette.danger
+                          : mcpSummary.tone === "warning"
+                            ? palette.warning
+                            : palette.success,
+                    },
+                  ]}
+                >
+                  {mcpSummary.text}
+                </Text>
               ) : null}
             </View>
 
@@ -418,7 +445,7 @@ function CustomizationsScreen() {
                       Boolean(safeError));
 
                   const detailParts = [
-                    server.transport.toUpperCase(),
+                    server.transport ? server.transport.toUpperCase() : null,
                     server.toolCount !== null ? `${server.toolCount} tools` : null,
                     server.enabled ? formatTokens(server.estimatedTokens) : "0 tok",
                     safeTarget || null,
@@ -598,10 +625,14 @@ function CustomizationsScreen() {
                           {skill.name}
                         </Text>
                         <Text numberOfLines={2} style={[styles.rowSub, { color: palette.muted }]}>
-                          {skill.enabled
-                            ? `${sanitizeDisplayText(skill.sourceLabel)} · ${formatTokens(skill.estimatedTokens)}`
-                            : "Paused · 0 tok loaded"}
-                          {safeDesc ? ` · ${safeDesc}` : ""}
+                          {[
+                            ...(skill.enabled
+                              ? [sanitizeDisplayText(skill.sourceLabel), formatTokens(skill.estimatedTokens)]
+                              : ["Paused", "0 tok loaded"]),
+                            safeDesc,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </Text>
                       </View>
 
@@ -743,6 +774,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
+  reprobePillCompact: {
+    minWidth: 36,
+    paddingHorizontal: 10,
+    justifyContent: "center",
+  },
   reprobeText: { fontSize: 12.5, fontWeight: "600" },
   chipsRow: { gap: 6, paddingBottom: 2 },
   chip: {
@@ -775,16 +811,19 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   meterSegment: { height: "100%" },
-  legendRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 },
+  legendRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 6 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 5 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
   legendText: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  legendFree: { fontSize: 12, marginLeft: "auto", fontVariant: ["tabular-nums"] },
+  legendSpacer: { flexGrow: 1, minWidth: 0 },
+  legendFree: { fontSize: 12, fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 4,
     paddingHorizontal: 4,
   },
   sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },

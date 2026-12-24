@@ -783,7 +783,7 @@ const styles = StyleSheet.create({
   metricCard: {
     width: "48%",
     flexGrow: 1,
-    minWidth: 148,
+    minWidth: 132,
     padding: 13,
     gap: 4,
   },
@@ -839,7 +839,7 @@ const styles = StyleSheet.create({
   quotaCard: { padding: 14, gap: 12 },
   quotaHeader: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     justifyContent: "space-between",
     gap: 10,
   },
@@ -858,8 +858,10 @@ const styles = StyleSheet.create({
   progressFill: { height: "100%", borderRadius: 999 },
   quotaWindowFoot: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 4,
   },
   resetRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   footText: { fontSize: 11 },
