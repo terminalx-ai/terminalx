@@ -242,6 +242,7 @@ mod tests {
             resolve_conflicts: false,
             cloud: true,
             ticket_run: None,
+            continued: 0,
             issue_body: None,
             stopped: false,
             stage: Stage::Merge,

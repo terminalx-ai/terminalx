@@ -104,20 +104,41 @@ pub fn ticket_woke(host: &dyn Host) {
 /// up in the round it was in. `interrupted` are the tabs that were in a turn.
 pub(super) fn pick_up(host: &dyn Host, pipeline: &Pipeline, interrupted: &[(String, String)]) {
     let begun = pipeline.ticket_run.as_ref().is_some_and(|ticket| ticket.begun);
-    if !begun || pipeline.stopped || ending_of(pipeline).is_some() { return; }
+    if begun { go_on_after_restart(host, pipeline, interrupted); }
+}
+
+/// [`pick_up`] for a ticket an automation started on this computer, in the
+/// worktree made for it. Whoever calls has seen that it is one, that it
+/// reached its author, and that the ticket is still this computer's.
+pub fn take_up(host: &dyn Host, id: &str, interrupted: &[(String, String)]) -> Result<Pipeline> {
+    let pipeline = store::get(id)?;
+    // At rest, or with a person since: theirs.
+    if pipeline.state == State::Working || (pipeline.state == State::Waiting && pipeline.checking_locally) { go_on_after_restart(host, &pipeline, interrupted); }
+    store::get(id)
+}
+
+fn go_on_after_restart(host: &dyn Host, pipeline: &Pipeline, interrupted: &[(String, String)]) {
+    if pipeline.stopped || ending_of(pipeline).is_some() { return; }
+    let restarted = restarted(host);
     // Before anything works in the checkout again, a person who answers too.
     let unlocked = run(host, &pipeline.id, false, OnError::Report, |step| {
         let gone = step.host.clear_dead_locks(&step.cwd, &step.p.branch);
-        if !gone.is_empty() { step.record("note", format!("The workspace was stopped during a git command. Removed what it left locked: {}.", list(&gone))); }
+        if !gone.is_empty() { step.record("note", format!("{restarted} during a git command. Removed what it left locked: {}.", list(&gone))); }
         Ok(())
     });
     if let Err(error) = unlocked { log::warn!("issue pipeline {}: {error:#}", pipeline.id); }
+    // On a computer the command may outlive the runtime that started it. A
+    // second one beside it would work in the same checkout: a person's.
+    if pipeline.checking_locally && !matches!(host.validation_pending(pipeline), Ok(false)) {
+        recover_reservations(host, std::slice::from_ref(pipeline), true);
+        return;
+    }
     // Its command died with the runtime. Nothing came of it, so it runs again.
     if pipeline.checking_locally {
         log_failure(&pipeline.id, run(host, &pipeline.id, false, OnError::NeedsYou, |step| {
             step.p.checking_locally = false;
             step.p.stage = Stage::Merge;
-            step.settle(State::Waiting, None, "The workspace slept during the local checks. They run again.");
+            step.settle(State::Waiting, None, format!("{restarted} during the local checks. They run again."));
             Ok(())
         }));
         return;
@@ -147,6 +168,11 @@ pub(super) fn pick_up(host: &dyn Host, pipeline: &Pipeline, interrupted: &[(Stri
         // Settled by something else since the list was read.
         if (step.p.stage, step.p.state) == (stage, state) { step.go_on(at_work.as_ref(), cut_off) } else { Ok(()) }
     }));
+}
+
+/// What cut the work off, as the start of a sentence.
+fn restarted(host: &dyn Host) -> &'static str {
+    if host.cloud() { "The workspace slept" } else { "TerminalX was closed" }
 }
 
 fn log_failure(id: &str, result: Result<Pipeline>) {
@@ -215,13 +241,15 @@ impl Step<'_> {
     pub(super) fn go_on(&mut self, at_work: Option<&SessionRef>, cut_off: bool) -> Result<()> {
         // Looked at by the poller, which settles a merge that was asked for too.
         if self.p.stage == Stage::Merge && at_work.is_none() { return Ok(()); }
-        let continued = self.p.ticket_run.as_mut().map(|ticket| { ticket.continued += 1; ticket.continued }).unwrap_or_default();
+        let count = self.p.ticket_run.as_mut().map_or(&mut self.p.continued, |ticket| &mut ticket.continued);
+        *count += 1;
+        let continued = *count;
         if continued > CONTINUES {
             let role = at_work.and_then(|who| self.p.role_of(&who.session_id, &who.tab_id)).unwrap_or(Role::Author);
-            self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: format!("The workspace was stopped {continued} times in a row before it could finish.") });
+            self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: format!("{} {continued} times in a row before it could finish.", if self.host.cloud() { "The workspace was stopped" } else { "TerminalX was closed" }) });
             return Ok(());
         }
-        self.doing = "Going on after the workspace slept";
+        self.doing = if self.host.cloud() { "Going on after the workspace slept" } else { "Going on after a restart" };
         // The reviewer and the resolver run on the author's agent.
         self.host.signed_in(&self.p.author)?;
         match self.p.stage {
@@ -265,10 +293,11 @@ impl Step<'_> {
         self.doing = "Asking the author session to go on";
         let answered = self.p.answered.clone();
         let note = self.p.note.clone().filter(|_| answered.is_some());
-        self.settle(State::Working, None, note.unwrap_or_else(|| "The workspace slept during the author session's turn. It was asked to go on.".into()));
+        let restarted = restarted(self.host);
+        self.settle(State::Working, None, note.unwrap_or_else(|| format!("{restarted} during the author session's turn. It was asked to go on.")));
         self.p.answered = answered;
         let author = self.p.author.clone();
-        self.record("resumed", "The workspace slept during the author session's turn; asked it to go on where it stopped.").session_id = Some(author.session_id.clone());
+        self.record("resumed", format!("{restarted} during the author session's turn; asked it to go on where it stopped.")).session_id = Some(author.session_id.clone());
         // Written first: the answer may come before this step ends.
         self.save()?;
         let prompt = prompts::author_cut_off(self.p.issue.as_ref());

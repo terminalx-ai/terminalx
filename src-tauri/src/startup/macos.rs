@@ -186,7 +186,7 @@ pub(super) fn observe(state: &mut Snapshot, census: Census, permissions: &[Strin
             state.launches.push(Launch { startup_proven: proven, id: uuid::Uuid::new_v4().to_string(), pane: child.pane, generation: child.birth, pid: Some(child.pid),
                 category: Category::OwnedChild, evidence: Evidence::SmallUnchangingImage,
                 phase, started_at: at, last_progress_at: at,
-                exit_code: None, cpu_time: Some(child.cpu), resident_bytes: Some(child.rss), pid_birth: None, recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None });
+                exit_code: None, cpu_time: Some(child.cpu), resident_bytes: Some(child.rss), pid_birth: None, recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None, boot: None });
         }
     }
 }

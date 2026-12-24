@@ -96,7 +96,7 @@ fn reserve(monitor: &Arc<Monitor>, pane: &str, pipeline: &str, recorder: &str) -
         state.launches.push(Launch { startup_proven: false, id: id.clone(), pane: pane.into(), generation: recorder.into(), pid: None,
             category: Category::Validation, evidence: Evidence::Readiness, phase: Phase::Spawning,
             started_at: at, last_progress_at: at, exit_code: None, cpu_time: None, resident_bytes: None,
-            pid_birth: None, recorder: Some(recorder.into()), pipeline_id: Some(pipeline.into()), recorder_owner: None, recorder_exit: None });
+            pid_birth: None, recorder: Some(recorder.into()), pipeline_id: Some(pipeline.into()), recorder_owner: None, recorder_exit: None, boot: super::boot::id() });
         Ok(id)
     })?;
     Ok(Ticket { monitor: monitor.clone(), id })
@@ -112,6 +112,27 @@ pub fn validation_pending(pipeline: &str) -> Result<bool> {
         refresh(&directory, state)?;
         Ok(pending(state, pipeline))
     })
+}
+
+/// Let go of the checks that ran when this machine was shut down or crashed.
+/// A recorder that is gone says nothing of what it had started, so a check
+/// without a result is held for a person. Nothing outlives a reboot, though.
+/// Before anything looks for launches that are overdue, which these all are.
+pub fn forget_before_boot() -> Result<()> {
+    let directory = super::directory()?;
+    let Some(boot) = super::boot::id() else { return Ok(()) };
+    super::update_at(&directory, |state| {
+        // A result it had written before is still read as one.
+        refresh(&directory, state)?;
+        end_before(state, &boot);
+        Ok(())
+    })
+}
+
+fn end_before(state: &mut Snapshot, boot: &str) {
+    for launch in state.launches.iter_mut().filter(|launch| launch.recorder.is_some() && launch.phase != Phase::Exited) {
+        if launch.boot.as_deref().is_some_and(|its| its != boot) { launch.phase = Phase::Exited; }
+    }
 }
 
 pub(super) fn refresh(directory: &Path, state: &mut Snapshot) -> Result<()> {
@@ -197,6 +218,26 @@ mod tests {
         assert_eq!(std::fs::read(snapshot).unwrap(), before, "no partial ownership commit");
         assert!(!marker.exists());
         assert!(!recorder.join("owner.json").exists());
+    }
+
+    #[test]
+    fn a_check_is_held_over_a_restart_of_the_app_and_let_go_of_after_a_reboot() {
+        let directory = tempfile::tempdir().unwrap();
+        let monitor = Arc::new(Monitor { directory: directory.path().into() });
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::store::ensure_dir(directory.path().join(&id)).unwrap();
+        reserve(&monitor, "validation", "pipeline", &id).unwrap();
+        let read = || -> Snapshot { crate::store::read_json(&directory.path().join("incidents.json")).unwrap().unwrap() };
+        let boot = super::super::boot::id().expect("this machine says which boot it is in");
+        assert_eq!(read().launches[0].boot.as_ref(), Some(&boot));
+        let after = |boot: &str| { let mut state = read(); end_before(&mut state, boot); pending(&state, "pipeline") };
+        assert!(after(&boot), "the same boot: what it started may still run");
+        assert!(!after("another-boot"), "nothing outlives a reboot");
+        // One an older build wrote does not say, and stays a person's.
+        let mut state = read();
+        state.launches[0].boot = None;
+        end_before(&mut state, "another-boot");
+        assert!(pending(&state, "pipeline"));
     }
 
     #[test]

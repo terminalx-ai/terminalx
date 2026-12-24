@@ -23,8 +23,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 static STARTED: OnceLock<SystemTime> = OnceLock::new();
 
-/// This process begins to carry a cloud workspace's pipelines. Without it
-/// nothing is ever removed, on a computer above all.
+/// This process begins to carry its pipelines, and took none over from a
+/// runtime before it. Without it nothing is ever removed.
 pub fn began() {
     let _ = STARTED.set(SystemTime::now());
 }
@@ -36,12 +36,36 @@ pub fn clear(cwd: &Path, branch: &str) -> Vec<String> {
     clear_older(cwd, branch, *started, Path::new("/proc"), QUIET_WITHIN)
 }
 
+/// [`clear`] on a computer, in the worktree made for a ticket. Only what is
+/// that worktree's and its branch's: the repository's own files are shared
+/// with the folders a person works in, and what is locked there is theirs to see.
+pub fn clear_worktree(cwd: &Path, branch: &str) -> Vec<String> {
+    let Some(started) = STARTED.get() else { return Vec::new() };
+    clear_worktree_older(cwd, branch, *started, &git_on_this_computer, QUIET_WITHIN)
+}
+
+fn clear_worktree_older(cwd: &Path, branch: &str, started: SystemTime, runs: &dyn Fn() -> Option<bool>, within: Duration) -> Vec<String> {
+    let its = ["index.lock".to_string(), "HEAD.lock".into(), format!("refs/heads/{branch}.lock")];
+    clear_these(cwd, locks(cwd, branch).into_iter().filter(|(name, _)| its.contains(name)).collect(), started, runs, within)
+}
+
+/// Whether any git runs here, by the name of its program: a prompt's status
+/// helper that starts with the same letters runs all day and locks nothing.
+fn git_on_this_computer() -> Option<bool> {
+    let running = crate::local_runtime::idle::processes().ok()?;
+    Some(running.iter().any(|process| !process.dead && (process.name == "git" || process.name.starts_with("git-"))))
+}
+
 fn clear_older(cwd: &Path, branch: &str, started: SystemTime, processes: &Path, within: Duration) -> Vec<String> {
-    let left: Vec<(String, PathBuf)> = locks(cwd, branch).into_iter().filter(|(_, path)| older(path, started)).collect();
+    clear_these(cwd, locks(cwd, branch), started, &|| git_runs(processes), within)
+}
+
+fn clear_these(cwd: &Path, locks: Vec<(String, PathBuf)>, started: SystemTime, runs: &dyn Fn() -> Option<bool>, within: Duration) -> Vec<String> {
+    let left: Vec<(String, PathBuf)> = locks.into_iter().filter(|(_, path)| older(path, started)).collect();
     if left.is_empty() { return Vec::new(); }
     let until = Instant::now() + within;
     loop {
-        match git_runs(processes) {
+        match runs() {
             Some(false) => break,
             Some(true) if Instant::now() < until => std::thread::sleep(LOOK_EVERY),
             runs => {
@@ -149,6 +173,18 @@ mod tests {
         kept(later(), &quiet.path().join("none"), "no list");
         // Nothing at all without the word that a cloud workspace's runtime began.
         assert!(clear(repo.path(), "work").is_empty() && repo.path().join(".git/index.lock").exists());
+    }
+
+    #[test]
+    fn on_a_computer_only_the_worktrees_own_locks_go() {
+        let repo = cut_off();
+        let shared = repo.path().join(".git/config.lock");
+        std::fs::write(&shared, "").unwrap();
+        let clear = |runs: Option<bool>| clear_worktree_older(repo.path(), "work", later(), &|| runs, Duration::ZERO);
+        assert!(clear(Some(true)).is_empty(), "a git runs, a person's perhaps");
+        assert!(clear(None).is_empty(), "nobody can tell");
+        assert_eq!(clear(Some(false)), ["index.lock", "HEAD.lock", "refs/heads/work.lock"]);
+        assert!(shared.exists(), "the folder a person works in shares it");
     }
 
     #[test]

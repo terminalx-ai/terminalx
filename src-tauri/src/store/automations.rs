@@ -521,6 +521,7 @@ mod tests {
             awaits_pipeline: None,
             issue_left_at: None,
             ticket_note: None,
+            person_wrote: false,
             repeat_count: 1,
             last_repeat_at: None,
             unknown: BTreeMap::new(),

@@ -33,7 +33,7 @@ pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks
 
 #[path = "ticket_steps.rs"]
 mod ticket_steps;
-pub use ticket_steps::{end_ticket, start_ticket, ticket_begun, ticket_woke, turn_unanswered};
+pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_woke, turn_unanswered};
 
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
@@ -3147,6 +3147,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         author_followed: false,
         cloud,
         ticket_run: None,
+        continued: 0,
         issue_body,
         stopped: false,
         stage: Stage::Work,
@@ -3361,6 +3362,7 @@ pub fn turn_completed(host: &dyn Host, session_id: &str, tab_id: &str, final_mes
         if step.p.role_of(session_id, tab_id) != Some(role) { return Ok(()); }
         if step.reconcile_resolver().is_err() { return Ok(()); }
         // A turn that came to its end: the next sleep to cut one off is a new one.
+        step.p.continued = 0;
         if let Some(ticket) = step.p.ticket_run.as_mut() { ticket.continued = 0; }
         let ended = ending_of(&step.p);
         match role {
@@ -4016,12 +4018,21 @@ fn recover_reservations(host: &dyn Host, pipelines: &[Pipeline], interrupted: bo
     }
 }
 
+/// [`recover_except`] where nobody takes any pipeline up again.
+#[cfg(test)]
+pub fn recover(host: &dyn Host) {
+    recover_except(host, &std::collections::HashSet::new());
+}
+
 /// After the app starts: whatever a pipeline was in the middle of did not
 /// survive the restart, and it says so rather than showing "working" for ever.
-pub fn recover(host: &dyn Host) {
-    let Ok(pipelines) = store::list() else {
+/// `taken_up` are the pipelines that go on by themselves instead ([`take_up`]):
+/// nobody sits in front of a ticket an automation started.
+pub fn recover_except(host: &dyn Host, taken_up: &std::collections::HashSet<String>) {
+    let Ok(mut pipelines) = store::list() else {
         return;
     };
+    pipelines.retain(|pipeline| !taken_up.contains(&pipeline.id));
     recover_reservations(host, &pipelines, true);
 
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
