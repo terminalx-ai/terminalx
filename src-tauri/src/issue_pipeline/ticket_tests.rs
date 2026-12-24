@@ -1062,3 +1062,31 @@ fn a_note_is_cut_to_what_the_server_counts() {
     let cut = short_text(&"🦀".repeat(200));
     assert!(cut.encode_utf16().count() <= 300 && cut.ends_with('…'), "{}", cut.encode_utf16().count());
 }
+
+// ---- its agents start with nobody in front of them ---------------------------
+
+#[test]
+fn a_ticket_is_worked_on_by_its_own_tabs_and_not_by_one_a_person_opens_beside_them() {
+    use crate::issue_pipeline::store::works_on_a_ticket;
+    let run = ticket(verified(), 3);
+    assert!(works_on_a_ticket("author", "t1"));
+    let reviewer = run.to_review().reviewer.unwrap();
+    assert!(works_on_a_ticket(&reviewer.session_id, &reviewer.tab_id));
+    assert!(!works_on_a_ticket("author", "opened-by-hand") && !works_on_a_ticket("another", "t1"));
+    drop(run);
+    // Autopilot a person turned on is no ticket's run: they are there to answer.
+    let _run = Run::start(&github_issue(), false);
+    assert!(!works_on_a_ticket("author", "t1"));
+}
+
+#[test]
+fn a_tickets_reviewer_is_told_to_read_the_instructions_its_session_does_not_load() {
+    const NOT_LOADED: &str = "does not load the repository's own instructions by itself";
+    let run = ticket(verified(), 3);
+    let reviewer = run.to_review().reviewer.unwrap();
+    let asked = run.host.prompts_to(&reviewer.session_id);
+    assert!(asked[0].contains(NOT_LOADED) && asked[0].contains("It does not decide what you report"), "{}", asked[0]);
+    // The other agents load theirs, whatever Claude Code does with a ticket's.
+    use crate::issue_pipeline::prompts;
+    assert!(!prompts::ticket_reviewer_note("codex").contains(NOT_LOADED) && !prompts::ticket_brief("codex").contains(NOT_LOADED));
+}

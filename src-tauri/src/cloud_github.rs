@@ -120,6 +120,16 @@ impl Drop for Minted {
     }
 }
 
+/// How [`MintError::explain`] begins, and what it says of an outage.
+const NO_ACCESS: &str = "terminalx: no GitHub access for ";
+const TRY_AGAIN: &str = "try again shortly";
+
+/// Whether Git or `gh` got no token only because of an outage, by what they
+/// wrote. The same request may be answered in a moment.
+pub fn no_token_for_now(said: &str) -> bool {
+    said.lines().any(|line| line.contains(NO_ACCESS) && line.contains(TRY_AGAIN))
+}
+
 /// Why no token was minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintError {
@@ -172,12 +182,13 @@ impl MintError {
                 format!("the GitHub App installation no longer grants access to {subject}; an organization admin can grant it on GitHub")
             }
             (_, Some("github_app_not_configured")) => "GitHub App access is not configured on this TerminalX server".to_string(),
-            (_, Some("github_app_unavailable")) => "GitHub did not answer the TerminalX server; try again shortly".to_string(),
+            (_, Some("github_app_unavailable")) => format!("GitHub did not answer the TerminalX server; {TRY_AGAIN}"),
+            _ if self.is_outage() => format!("{}; {TRY_AGAIN}", self.detail),
             _ => self.detail.clone(),
         };
         match &self.code {
-            Some(code) => format!("terminalx: no GitHub access for {target}: {reason} ({code})"),
-            None => format!("terminalx: no GitHub access for {target}: {reason}"),
+            Some(code) => format!("{NO_ACCESS}{target}: {reason} ({code})"),
+            None => format!("{NO_ACCESS}{target}: {reason}"),
         }
     }
 }
@@ -1377,6 +1388,21 @@ mod tests {
         says(&ours, "2.108.0 (2026-12-10)");
         assert!(version().contains("2.108.0"));
         assert_eq!(check(), Ok(()));
+    }
+
+    #[test]
+    fn an_outage_is_told_from_a_refusal_by_what_git_wrote() {
+        let said = |status: Option<u16>, code: Option<&str>| {
+            let error = MintError { status, code: code.map(String::from), detail: "the TerminalX server answered".into() };
+            format!("{}\nfatal: could not read Password for 'https://x-access-token@github.com/acme/api.git': terminal prompts disabled\n", error.explain(Some("acme/api")))
+        };
+        for (status, code) in [(None, None), (Some(500), None), (Some(503), Some("github_app_unavailable")), (Some(429), None)] {
+            assert!(no_token_for_now(&said(status, code)), "{status:?} {code:?}");
+        }
+        for (status, code) in [(Some(401), None), (Some(403), Some("github_repository_not_authorized")), (Some(409), Some("github_installation_revoked")), (Some(409), Some("github_access_not_configured"))] {
+            assert!(!no_token_for_now(&said(status, code)), "{status:?} {code:?}");
+        }
+        assert!(!no_token_for_now("fatal: repository not found; try again shortly"));
     }
 
     #[test]

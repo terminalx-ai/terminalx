@@ -58,8 +58,12 @@ impl World {
     }
 
     fn start(&self) -> Serve {
+        self.start_with(&[])
+    }
+
+    fn start_with(&self, env: &[(&str, &str)]) -> Serve {
         let mut command = self.world.command();
-        command.args(["--runtime-kind", "cloud-workspace", "--relay-link"]).arg(&self.link);
+        command.args(["--runtime-kind", "cloud-workspace", "--relay-link"]).arg(&self.link).envs(env.iter().copied());
         Serve::start(command, &self.world.data)
     }
 
@@ -282,6 +286,65 @@ fn a_ticket_is_handed_over_to_a_pipeline_that_reports_and_survives_a_restart() {
     let reports = world.statuses("csr_ticket").len();
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(world.statuses("csr_ticket").len(), reports, "nothing more is said of a run that is over");
+}
+
+/// The CLI as it is on a new machine, with nobody in front of it: it asks
+/// whether to trust the folder before it takes a prompt, and a person's own
+/// yes would let the repository's hooks run.
+const ON_A_NEW_MACHINE: (&str, &str) = ("FAKE_CLAUDE_FIRST_QUESTIONS", "1");
+
+#[test]
+fn a_tickets_agent_begins_without_a_question_and_the_repositorys_hooks_do_not_run() {
+    if !python() {
+        return;
+    }
+    let world = World::new();
+    world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    world.github_cli("2.50.0 (2024-05-29)");
+    let ran = world.world.home.join("the-repositorys-hook-ran");
+    let settings = json!({ "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": format!("touch '{}'", ran.display()) }] }] } });
+    std::fs::create_dir_all(world.world.project.join(".claude")).unwrap();
+    std::fs::write(world.world.project.join(".claude/settings.json"), settings.to_string()).unwrap();
+    world.git(&["add", "-A"]);
+    world.git(&["-c", "user.name=Ada", "-c", "user.email=ada@example.test", "commit", "-qm", "Add settings"]);
+
+    world.mailbox.add_scheduled_run(ticket("csr_first"));
+    let serve = world.start_with(&[ON_A_NEW_MACHINE]);
+    let handed_over = wait_until("the ticket to be handed over", || {
+        world.mailbox.scheduled_run("csr_first").reports.into_iter().find(|report| report["outcome"] == "handed-over")
+    });
+    let events = serve.events(handed_over["tabId"].as_str().unwrap());
+    // It took its prompt and answered it: the scripted agent repeats what it was told.
+    assert!(texts(&events, "assistant_text").iter().any(|text| text.contains(TICKET_BODY)), "{events:?}");
+    assert!(events.iter().all(|event| event["payload"]["type"] != "terminal_prompt"), "{events:?}");
+    // The dialog was answered. The repository is as little trusted as before.
+    assert!(!ran.exists(), "the repository's own hook ran");
+    assert!(!world.world.data.join("repository-trust.json").exists());
+}
+
+/// Whatever the CLI asks that nobody foresaw: here a key that is in the
+/// workspace's environment and is not the organization's.
+#[test]
+fn a_first_question_nobody_foresaw_asks_a_person_with_its_own_words() {
+    if !python() {
+        return;
+    }
+    let world = World::new();
+    world.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    world.github_cli("2.50.0 (2024-05-29)");
+    world.mailbox.add_scheduled_run(ticket("csr_key"));
+    let serve = world.start_with(&[ON_A_NEW_MACHINE, ("ANTHROPIC_API_KEY", "an-invented-key-of-somebody-else")]);
+    let asked = wait_until("the ticket to need a person", || world.statuses("csr_key").into_iter().find(|status| status["needs"] == "person"));
+    let note = asked["pipeline"]["note"].as_str().unwrap();
+    assert!(note.contains("Its terminal asks \"Detected a custom API key in your environment\"") && note.ends_with("then press Send now on the held message."), "{note}");
+    // Nobody pressed a key there: the question still stands, and nothing was sent into it.
+    let run = world.mailbox.scheduled_run("csr_key");
+    assert_eq!(run.state, "working", "{:?}", run.reports);
+    let tab = run.reports.iter().find_map(|report| report["tabId"].as_str().map(String::from)).unwrap();
+    let events = serve.events(&tab);
+    let shown = events.iter().rev().find(|event| event["payload"]["type"] == "terminal_prompt").expect("the question is in the chat");
+    assert_eq!(shown["payload"]["prompt"]["title"], "Detected a custom API key in your environment");
+    assert!(texts(&events, "assistant_text").is_empty(), "{events:?}");
 }
 
 /// Ubuntu 24.04 packages 2.45, which has no `gh pr checks --json`. The right

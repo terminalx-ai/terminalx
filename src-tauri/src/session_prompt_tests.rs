@@ -2932,6 +2932,61 @@ sleep 600
     assert_eq!(held().len(), 1, "nothing is held of it, so nobody is told so");
 }
 
+/// A first screen that is no list of choices. The reader of a chat is told and
+/// sends again. A ticket's agent has no reader: Claude Code's message is held,
+/// and its pipeline hears what the screen says. Whoever's tab it is and
+/// whichever CLI, no key goes into such a screen.
+#[cfg(unix)]
+#[test]
+fn a_first_screen_that_is_no_list_of_choices_gets_no_key_and_holds_a_tickets_message() {
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
+    let _reset = ResetTimeout;
+    for (kind, screen, held) in [
+        (CliKind::Claude, "Select login method:\\r\\n", &["the ticket"][..]),
+        (CliKind::Codex, "> 1. Sign in with ChatGPT\\r\\n  2. Sign in with Device Code\\r\\n  3. Provide your own API key\\r\\n\\r\\n  Press enter to continue\\r\\n", &[][..]),
+    ] {
+        let rig = Rig::of(kind, "");
+        rig.run_in_pane(&format!("stty raw -echo\nprintf 'CLI-IS-UP\\r\\n{screen}'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf 'A-KEY-CAME'\nsleep 600\n"));
+        let send = |text: &str| {
+            assert!(!rig.compose(text, 0));
+            let (ready, seq, stops) = {
+                let rt = rig.rt.lock().unwrap();
+                let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+                (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
+            };
+            rig.manager.type_prompt(&rig.rt, &rig.pane, text.into(), vec![], PromptDelivery { ready: Some(ready), seq: Some(seq), stops, ..Default::default() });
+            // Its turn is over once it was not typed, whether it is held or not.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while rig.rt.lock().unwrap().turn_open {
+                assert!(Instant::now() < deadline, "{kind:?}: {text:?} was typed, or waits for ever: {:?}", rig.said());
+                std::thread::sleep(MOMENT);
+            }
+            rig.rt.lock().unwrap().held_queue.items.iter().map(|item| item.text.clone()).collect::<Vec<_>>()
+        };
+        assert!(send("a reader's message").is_empty());
+
+        let pipeline = json!({
+            "id": "p1", "projectPath": "/work", "branch": "terminalx/ticket-12", "stage": "work", "state": "working", "maxRounds": 3, "cloud": true,
+            "author": { "sessionId": SESSION, "tabId": TAB }, "ticketRun": { "runId": "csr_1", "verified": true, "mergeMethod": "squash" },
+            "created": index::now(), "modified": index::now(),
+        });
+        crate::issue_pipeline::store::insert(&serde_json::from_value(pipeline).unwrap()).unwrap();
+        assert_eq!(send("the ticket"), held);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !held.is_empty() && rig.observer.held.lock().unwrap().is_empty() && Instant::now() < deadline { std::thread::sleep(MOMENT); }
+        let told: Vec<_> = held.iter().map(|_| "Its terminal asks \"Select login method\"").collect();
+        assert_eq!(*rig.observer.held.lock().unwrap(), told);
+        assert!(!rig.pane_has_said("A-KEY-CAME"), "a key went into the first screen");
+        assert_ne!(rig.rt.lock().unwrap().recovery, Some(RecoveryKind::DeliveryUnconfirmed));
+    }
+}
+
 /// Test 2 of #722: a transcript with two prompts that follow the same
 /// record. Claude Code dropped the first before answering it and took the
 /// second in its place: the first is marked replaced, never answered, and

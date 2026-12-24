@@ -63,9 +63,11 @@
 //!   so a profile that exports `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`
 //!   or `CURSOR_API_KEY` itself overrides the grant. Unset names are removed
 //!   after the profile (`env -u`), so those cannot shadow it.
-//! - Claude Code may ask once whether to use an `ANTHROPIC_API_KEY` it finds
-//!   in the environment, which would take the first prompt; and an
-//!   `apiKeyHelper` in settings outranks `CLAUDE_CODE_OAUTH_TOKEN`, so a
+//! - Claude Code asks before it uses an `ANTHROPIC_API_KEY` it finds in the
+//!   environment (2.1.285 and 2.1.358), which holds the first prompt. A
+//!   ticket's agent, with nobody there to answer, has that answered for a key
+//!   granted here (`harness::claude::trust::prepare_for_ticket`).
+//! - An `apiKeyHelper` in settings outranks `CLAUDE_CODE_OAUTH_TOKEN`, so a
 //!   helper configured on the VM wins over an OAuth grant.
 //!
 //! **A grant the provider refuses** (#667). An agent launched on a grant can
@@ -1808,6 +1810,18 @@ impl GrantStore {
         signal.done >= target
     }
 
+    /// [`Self::sync_now`], asked for again after `pause` while it ends in an
+    /// error. True once one went well.
+    fn sync_well(&self, within: Duration, pause: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            if !self.sync_now(until.saturating_duration_since(Instant::now())) { return false; }
+            if self.state().last_error.is_none() { return true; }
+            if until.saturating_duration_since(Instant::now()) <= pause { return false; }
+            std::thread::sleep(pause);
+        }
+    }
+
     /// The loop's sleep: `wait`, or less when a sync is asked for.
     fn sleep(&self, wait: Duration) {
         let signal = self.signal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2292,6 +2306,14 @@ impl LaunchGrant {
     /// a cloud workspace's: nothing to record for refusals or restarts here.
     pub(crate) fn local(env: Vec<(String, Option<String>)>, route: Option<RouteLaunch>) -> Self {
         Self { env, route, ..Default::default() }
+    }
+
+    /// The API key a cloud workspace's organization signs Claude Code in with,
+    /// where this launch runs on one. `None` on somebody's own computer: a
+    /// key there is theirs, and so is the CLI's question about it.
+    pub(crate) fn organization_key(&self) -> Option<&str> {
+        self.launched.as_ref()?;
+        self.env.iter().find(|(name, _)| name == CLAUDE_API_KEY_ENV).and_then(|(_, key)| key.as_deref())
     }
 
     /// The same grant, on agent account `id` (#980).
@@ -2983,6 +3005,21 @@ pub fn login_for_launch(launch: &str) -> Option<&'static str> {
     installed()?.launch_login(launch)
 }
 
+/// How long a workspace that slept waits for its sign-ins before it goes on.
+const WOKE_SYNC_WAIT: Duration = Duration::from_secs(10);
+/// How soon they are asked for again meanwhile, as the network may not be back
+/// yet. Each error doubles the pause of the loop itself, so not at once.
+const WOKE_SYNC_RETRY: Duration = Duration::from_secs(2);
+
+/// The workspace slept with its memory. The clock its grants run out by may
+/// have stood still, so one that is long over still looks usable: they are
+/// fetched anew before anything is asked of an agent.
+pub fn woke() {
+    if installed().is_some_and(|store| !store.sync_well(WOKE_SYNC_WAIT, WOKE_SYNC_RETRY)) {
+        log::warn!("the agent grants were not fetched yet after the workspace slept");
+    }
+}
+
 /// [`sign_in_required`], waiting briefly for the first sync right after the
 /// runtime starts, as a launch from a first prompt does.
 pub fn sign_in_required_at_launch(harness: &str) -> Option<SignInRequired> {
@@ -3592,6 +3629,10 @@ mod tests {
         );
         assert_eq!(store.agent_env(Provider::Cursor, t0), vec![(CURSOR_API_KEY_ENV.into(), Some("fake-cursor".into()))]);
         assert_eq!(store.agent_env(Provider::Codex, t0), vec![(CODEX_API_KEY_ENV.into(), Some("fake-openai".into()))]);
+        // The key the CLI is told to use without asking is the one granted here, and never one from a person's computer.
+        assert_eq!(store.launch_grant(Provider::Claude, Path::new("/work"), t0).organization_key(), Some("fake-anthropic"));
+        assert_eq!(store.launch_grant(Provider::Codex, Path::new("/work"), t0).organization_key(), None);
+        assert_eq!(LaunchGrant::local(store.agent_env(Provider::Claude, t0), None).organization_key(), None);
         assert!(store.codex_auth_file(t0).is_none());
         // ChatGPT tokens need the file, so without tmpfs there is nothing.
         server.grant("codex", "cred_x", 1, codex_chatgpt("fake-chatgpt"));
@@ -4129,6 +4170,30 @@ mod tests {
         assert_eq!(store.status(t0)["credentials"][0]["providerRefused"], false);
         // Its own mark gone, the server's word still has a login signed in again fetched for early.
         assert!(store.awaits_sign_in(Some(Provider::Claude)));
+    }
+
+    #[test]
+    fn after_a_sleep_a_sync_that_ends_in_an_error_is_asked_for_again() {
+        let store = Arc::new(store(None));
+        let syncs = |store: &Arc<GrantStore>, errors: Vec<Option<String>>| {
+            let looping = store.clone();
+            std::thread::spawn(move || {
+                for error in errors {
+                    looping.sleep(Duration::from_secs(60));
+                    looping.state().last_error = error;
+                    looping.synced();
+                }
+            })
+        };
+        // The network is not back yet, twice.
+        let away = || Some("the network is unreachable".to_string());
+        let looping = syncs(&store, vec![away(), away(), None]);
+        assert!(store.sync_well(Duration::from_secs(30), Duration::from_millis(5)));
+        looping.join().unwrap();
+        // Nor within the time there is.
+        let looping = syncs(&store, vec![away()]);
+        assert!(!store.sync_well(Duration::from_secs(30), Duration::from_secs(60)));
+        looping.join().unwrap();
     }
 
     #[test]

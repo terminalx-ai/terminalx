@@ -2459,12 +2459,14 @@ fn pending_memory() -> std::time::Duration {
 }
 
 /// What a terminal shows in place of an empty input box, for a person who has
-/// to deal with it: the question it asks, where that can be read.
-fn held_by_terminal(rt: &TabRuntime, choice: bool) -> String {
+/// to deal with it: the question it asks, where that can be read. `words` are
+/// those of a first screen that is no list of choices.
+fn held_by_terminal(rt: &TabRuntime, choice: bool, words: Option<&str>) -> String {
     let asked = match &rt.engine {
         Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(|prompt| prompt.title.as_deref()).map(str::trim).filter(|title| !title.is_empty()),
         _ => None,
-    };
+    }
+    .or(words);
     match (choice, asked) {
         (true, Some(title)) => format!("Its terminal asks \"{title}\""),
         (true, None) => "Its terminal waits for an answer".into(),
@@ -7787,6 +7789,31 @@ impl SessionManager {
         found
     }
 
+    fn works_on_a_ticket(&self, rt: &Mutex<TabRuntime>) -> bool {
+        let (session, tab) = {
+            let rt = rt.lock().unwrap();
+            (rt.session_id.clone(), rt.tab_id.clone())
+        };
+        crate::issue_pipeline::store::works_on_a_ticket(&session, &tab)
+    }
+
+    /// A question the agent's terminal shows in the middle of a turn and that
+    /// no hook reported, so that it is none of [`Self::pending_permissions`].
+    ///
+    /// Not one from before the message was typed. A turn is ended with an
+    /// Escape, and there that is an answer: "No" to a key, the end of the CLI
+    /// at its folder question. Such a message is held instead
+    /// ([`held_by_terminal`]).
+    pub(crate) fn question_in_turn(&self, session_id: &str, tab_id: &str) -> Option<tui::ScreenPrompt> {
+        let rt = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = rt.lock().unwrap();
+        let Engine::Cli(cli) = &rt.engine else { return None };
+        if !rt.turn_open || !rt.pending.is_empty() || cli.awaiting_delivery.is_some() {
+            return None;
+        }
+        cli.input.prompt.shown.clone()
+    }
+
     /// The startup observer must never wait behind a child launch holding a
     /// tab lock. This is observational only; it cannot answer any prompt.
     pub(crate) fn startup_prompt_panes(&self) -> Option<Vec<String>> {
@@ -12979,7 +13006,7 @@ impl SessionManager {
         }
         let on = AccountLaunch::of(kind, &grant);
         let launch = match kind {
-            CliKind::Claude => self.claude_launch(rt, entry, tab, &exe, grant.route.as_ref(), &on)?,
+            CliKind::Claude => self.claude_launch(rt, entry, tab, &exe, &grant, &on)?,
             CliKind::Codex => self.codex_launch(rt, entry, tab, &exe, &mut env, &grant, &on)?,
         };
         // The reader has been told about a substitution already.
@@ -13236,7 +13263,8 @@ impl SessionManager {
     /// conversation with no file is refused ("No conversation found") and
     /// the CLI exits on the spot, so one that never started — or whose file
     /// has gone — is started again under the same id (#663).
-    fn claude_launch(&self, rt: &TabRuntime, entry: &index::SessionEntry, tab: &TabEntry, exe: &Path, route: Option<&crate::cloud_grants::RouteLaunch>, on: &AccountLaunch) -> Result<CliLaunch> {
+    fn claude_launch(&self, rt: &TabRuntime, entry: &index::SessionEntry, tab: &TabEntry, exe: &Path, grant: &crate::cloud_grants::LaunchGrant, on: &AccountLaunch) -> Result<CliLaunch> {
+        let route = grant.route.as_ref();
         // An added account's `projects` is a link to the person's own, so a
         // conversation resumes on whichever account the tab runs on; it is
         // followed from where this CLI writes.
@@ -13311,6 +13339,14 @@ impl SessionManager {
         if let Some(style) = store::settings::claude_output_style_setting_value(&loaded_settings.agents.claude_output_style) {
             settings["outputStyle"] = serde_json::Value::String(style.to_string());
         }
+        // Nobody is there to agree to auto mode, which the automation's owner
+        // chose. An insurance: neither 2.1.285 nor 2.1.358 asked when probed
+        // on a new machine. 2.1.285 does read the line from here, and leaves
+        // out the notice it otherwise opens with.
+        let for_ticket = crate::issue_pipeline::store::works_on_a_ticket(&entry.id, &tab.id);
+        if for_ticket {
+            settings["skipAutoPermissionPrompt"] = true.into();
+        }
         // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
         let mcp_config = if loaded_settings.experimental.agent_tools_mcp {
             match crate::mcp_server::write_claude_mcp_config(exe) {
@@ -13368,6 +13404,9 @@ impl SessionManager {
         // checkout when they made the session.
         // In the account's own `.claude.json` when the tab runs on one.
         let trusted = match on.home.as_deref() {
+            // The dialogs alone: `is_trusted` above still says no, and keeps
+            // the repository's own settings out.
+            dir if for_ticket => claude::trust::prepare_for_ticket(dir, tab_cwd, grant.organization_key()),
             Some(dir) => claude::trust::prepare_in(dir, tab_cwd),
             None => claude::trust::prepare(tab_cwd),
         };
@@ -14894,6 +14933,15 @@ impl SessionManager {
             if let Some(ready) = &ready {
                 let readiness = manager.wait_ready(&pane, ready, shared.as_ref(), mobile.as_ref(), || privacy.as_ref().is_some_and(|ticket| !ticket.valid()) || policy_revoked() || stopped(&rt_arc.lock().unwrap()));
                 stage("ready", serde_json::json!({ "readiness": readiness.as_str() }));
+                // A first screen of Claude Code's that is no list of choices,
+                // as the sign-in is. Nobody reads a notice in a ticket's tab:
+                // the message is held as at any other question, and its
+                // pipeline asks a person. Not Codex's: the wait below does not
+                // know its sign-in menu, and would type into it.
+                let readiness = match readiness {
+                    Readiness::Blocked(_) if ready.announces_start() && manager.works_on_a_ticket(&rt_arc) => Readiness::Ready,
+                    other => other,
+                };
                 let mut rt = rt_arc.lock().unwrap();
                 // Stop or a restart may have replaced the CLI while waiting.
                 if !matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, ready)) {
@@ -14978,7 +15026,9 @@ impl SessionManager {
                                 manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
                             } else {
                                 // Nothing more happens in the tab until a person acts.
-                                let why = held_by_terminal(&rt, choice);
+                                let first_screen = matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && !p.ready.marked());
+                                let words = first_screen.then(|| manager.terminals.read_output(&pane)).flatten().and_then(|output| claude::pty::blocking_words(&output));
+                                let why = held_by_terminal(&rt, choice, words);
                                 let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
                                 drop(rt);
                                 manager.observer.message_held(&session, &tab, &why);

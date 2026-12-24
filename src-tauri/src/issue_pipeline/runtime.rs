@@ -128,7 +128,7 @@ impl SessionObserver for RuntimeObserver {
 /// What the pipelines of a workspace that is put to sleep need of it.
 pub struct Sleeper {
     /// The workspace is about to be stopped: nothing new is looked at.
-    pub stopping: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub stopping: awake::Holding,
     /// It was suspended with its memory and carries on: whatever was held
     /// back for the stop may go on.
     pub woke: Arc<dyn Fn() + Send + Sync>,
@@ -142,7 +142,7 @@ const BEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// turn when the previous runtime process ended.
 pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>, sleeper: Sleeper) {
     // Before anything asks how long a pipeline has waited.
-    awake::begin();
+    awake::begin(sleeper.stopping.clone());
     super::locks::began();
     let spawned = std::thread::Builder::new().name("issue-pipeline-poll".into()).spawn(move || {
         engine::ticket_woke(&*host);
@@ -155,8 +155,7 @@ pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>, sleeper: 
         let mut wakes = awake::wakes();
         let mut polled = std::time::Instant::now();
         loop {
-            std::thread::sleep(BEAT_EVERY);
-            awake::beat();
+            awake::watch(BEAT_EVERY);
             let seen = awake::wakes();
             let woke = seen != wakes;
             wakes = seen;

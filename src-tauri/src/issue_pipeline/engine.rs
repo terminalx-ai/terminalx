@@ -2093,7 +2093,12 @@ impl Step<'_> {
             Some((_, checks)) => format!("{prompt}\n\n{}", super::ci_fix_prompt::reviewer_note(checks)),
             None => prompt,
         };
-        let prompt = if self.p.ticket_run.is_some() { format!("{prompt}\n\n{}", prompts::ticket_reviewer_note()) } else { prompt };
+        let prompt = if self.p.ticket_run.is_some() {
+            let agent = self.host.session(&reviewer.session_id)?.tab(&reviewer.tab_id).map(|tab| tab.harness.clone()).unwrap_or_default();
+            format!("{prompt}\n\n{}", prompts::ticket_reviewer_note(&agent))
+        } else {
+            prompt
+        };
         let before = (self.p.round, self.p.review_commit.clone(), self.p.review_requested_at.clone(), self.p.merge_check.clone(), self.p.head_wait.clone(), self.p.moved_reviews);
         self.p.reviewer = Some(reviewer.clone());
         if checked.is_none() && !again && !own_limit {
@@ -3442,24 +3447,36 @@ pub(crate) fn retry_interrupted_resolver<T>(host: &dyn Host, session_id: &str, t
 pub fn answered(host: &dyn Host, session_id: &str, tab_id: &str) {
     match taking_part_now(host, session_id, tab_id) {
         Some((pipeline, Role::Author)) => answer_if_stopped(host, &pipeline),
-        Some((pipeline, Role::Reviewer)) if held_review(&pipeline) => review_resumed(host, &pipeline.id),
+        Some((pipeline, role @ (Role::Reviewer | Role::Resolver))) if held_message(&pipeline) == Some(role) => message_sent(host, &pipeline.id, role),
         _ => {}
     }
 }
 
-/// Whether a review is stopped only because the reviewer's message was held.
-fn held_review(pipeline: &Pipeline) -> bool {
-    pipeline.stage == Stage::Review && pipeline.state == State::NeedsYou
-        && matches!(&pipeline.reason, Some(StopReason::SessionStopped { role, detail }) if role == Role::Reviewer.label() && detail.ends_with(SEND_HELD))
+/// Whether a review or a conflict resolution is stopped only because the
+/// message for its agent was held, and whose message that is.
+fn held_message(pipeline: &Pipeline) -> Option<Role> {
+    let role = match pipeline.stage {
+        Stage::Review => Role::Reviewer,
+        Stage::Resolve => Role::Resolver,
+        _ => return None,
+    };
+    let held = pipeline.state == State::NeedsYou
+        && matches!(&pipeline.reason, Some(StopReason::SessionStopped { role: stopped, detail }) if stopped == role.label() && detail.ends_with(SEND_HELD));
+    held.then_some(role)
 }
 
-/// The message held for the reviewer was sent: the review goes on.
-fn review_resumed(host: &dyn Host, id: &str) {
+/// The message held for the reviewer or the conflict resolver was sent: its
+/// stage goes on.
+fn message_sent(host: &dyn Host, id: &str, role: Role) {
     if let Err(error) = run(host, id, false, OnError::Report, |step| {
-        let Some(reviewer) = step.p.reviewer.clone().filter(|_| held_review(&step.p)) else { return Ok(()) };
-        if step.host.agent_busy(&reviewer) && step.host.asked_by_person(&reviewer) {
-            step.settle(State::Working, None, "The reviewer has its message; waiting for its verdict.");
-            step.record("answered", "The message held for the reviewer was sent.").session_id = Some(reviewer.session_id);
+        let (who, waiting_for) = match role {
+            Role::Resolver => (step.p.resolver.clone(), "its resolution"),
+            _ => (step.p.reviewer.clone(), "its verdict"),
+        };
+        let Some(who) = who.filter(|_| held_message(&step.p) == Some(role)) else { return Ok(()) };
+        if step.host.agent_busy(&who) && step.host.asked_by_person(&who) {
+            step.settle(State::Working, None, format!("The {} has its message; waiting for {waiting_for}.", role.label()));
+            step.record("answered", format!("The message held for the {} was sent.", role.label())).session_id = Some(who.session_id);
         }
         Ok(())
     }) {
@@ -3467,9 +3484,10 @@ fn review_resumed(host: &dyn Host, id: &str) {
     }
 }
 
-/// TerminalX could not type a message into the author's or the reviewer's
-/// terminal, and holds it for a person. The turn that message was for never
-/// began, so nothing else would end the wait. `why` is what the terminal shows.
+/// TerminalX could not type a message into the terminal of one of a
+/// pipeline's agents, and holds it for a person. The turn that message was for
+/// never began, so nothing else would end the wait. `why` is what the terminal
+/// shows.
 pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) {
     let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else { return };
     let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
@@ -3477,7 +3495,7 @@ pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) 
         let waiting_on_it = match role {
             Role::Author => matches!(step.p.stage, Stage::Work | Stage::Address) || step.p.answered.is_some(),
             Role::Reviewer => step.p.stage == Stage::Review,
-            Role::Resolver => false,
+            Role::Resolver => step.p.stage == Stage::Resolve,
         };
         // Sent already, by the time this step has the pipeline: nothing waits.
         if waiting_on_it && step.p.role_of(session_id, tab_id) == Some(role) && step.p.state == State::Working && step.host.holds_message(&who) {

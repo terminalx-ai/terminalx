@@ -1148,6 +1148,18 @@ fn machine_agents(runtime: &Runtime, data_dir: &std::path::Path) -> crate::machi
     })
 }
 
+/// The stop this runtime was held still for has come and gone: with the
+/// sign-ins of now, it takes work again.
+pub(crate) fn on_wake(agents: &Arc<crate::cloud_agents::CloudAgents>, sign_ins: impl Fn() + Send + Sync + 'static) -> Arc<dyn Fn() + Send + Sync> {
+    let agents = Arc::downgrade(agents);
+    Arc::new(move || {
+        sign_ins();
+        if let Some(agents) = agents.upgrade() {
+            agents.resume_work();
+        }
+    })
+}
+
 /// Carry a session started from an issue on to a pull request and a review
 /// (#433) here in the workspace, with or without a desktop attached
 /// (`issue_pipeline::runtime`). A session the pipeline opens is announced to
@@ -1168,15 +1180,10 @@ fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::Cl
         None => host,
     });
     runtime.pipelines.attach(host.clone());
-    let (stopping, woke) = (Arc::downgrade(agents), Arc::downgrade(agents));
+    let stopping = Arc::downgrade(agents);
     let sleeper = crate::issue_pipeline::runtime::Sleeper {
         stopping: Arc::new(move || stopping.upgrade().is_some_and(|agents| agents.quiesced())),
-        // The stop this runtime was held still for has come and gone.
-        woke: Arc::new(move || {
-            if let Some(agents) = woke.upgrade() {
-                agents.resume_work();
-            }
-        }),
+        woke: on_wake(agents, crate::cloud_grants::woke),
     };
     crate::issue_pipeline::runtime::start(host.clone(), runtime.interrupted.clone(), sleeper);
     host
@@ -1205,6 +1212,7 @@ fn start_launch(
         incarnation: agents.receipts.incarnation().to_string(),
         root: std::path::PathBuf::from(root),
         cancel_poll: crate::cloud_agents::launch::CANCEL_POLL,
+        clone_retry: crate::cloud_agents::launch::CLONE_RETRY.to_vec(),
     };
     let _ = std::thread::Builder::new().name("cloud-launch".into()).spawn(move || launcher.run());
 }

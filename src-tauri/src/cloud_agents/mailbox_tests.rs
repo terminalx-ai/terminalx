@@ -750,6 +750,15 @@ fn a_removed_tab_never_uploads_again_and_its_delete_is_retried() {
     assert!(h.api.checkpoints.lock().unwrap().is_empty(), "late events of a removed tab upload nothing");
 }
 
+fn a_runtime_that_was_woken_takes_work_again_only_with_the_sign_ins_of_now() {
+    let h = harness();
+    let (seen, agents) = (Arc::new(Mutex::new(Vec::new())), h.agents.clone());
+    let sign_ins = { let seen = seen.clone(); move || seen.lock().unwrap().push(agents.quiesced()) };
+    h.agents.quiesce();
+    crate::serve::on_wake(&h.agents, sign_ins)();
+    assert_eq!((seen.lock().unwrap().clone(), h.agents.quiesced()), (vec![true], false));
+}
+
 fn a_final_checkpoint_quiesces_then_uploads_every_tab() {
     let h = harness();
     // A follow-up waiting for the turn to end, and a command in the mailbox.
@@ -1586,6 +1595,7 @@ fn mailbox_batch_2() {
 #[test]
 fn mailbox_batch_3() {
     a_final_checkpoint_quiesces_then_uploads_every_tab();
+    a_runtime_that_was_woken_takes_work_again_only_with_the_sign_ins_of_now();
     a_final_checkpoint_that_cannot_upload_reports_failure_by_its_deadline();
     work_resumes_when_the_archive_never_stopped_this_runtime();
     work_resumes_at_once_when_a_device_attaches_after_the_archive();
