@@ -1772,6 +1772,17 @@ export function TabView({
     void outbox.dismiss(entry).catch((e) => setError(commandError(e)));
   }, [outbox]);
   const deciding = transcript.pendingAsks.some(ask => log.permissionResponses?.get(ask.requestId) === "sending" || outbox?.deciding(ask.requestId));
+  const expiredDecisionIds = useMemo(() => {
+    if (!outbox?.expiredDecision || transcript.pendingAsks.length === 0) return undefined;
+    let expired: Set<string> | undefined;
+    for (const ask of transcript.pendingAsks) {
+      if (outbox.expiredDecision(ask.requestId)) {
+        expired ??= new Set();
+        expired.add(ask.requestId);
+      }
+    }
+    return expired;
+  }, [outbox, outboxEntries, deciding, transcript.pendingAsks]);
 
   // Signed out of the agent itself (PRO-610): launch native headless browser /
   // device-code OAuth with inline copyable URL + live status instead of
@@ -2414,6 +2425,7 @@ export function TabView({
       askDetail
       askMeta={askMeta}
       answerBlockedReason={backend.approveBlockedReason ?? null}
+      expiredDecisionIds={expiredDecisionIds}
       stream={log.stream}
       cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
       remote={!local}
@@ -2677,7 +2689,7 @@ export function TabView({
   );
 
   const terminal = (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-terminal">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-chat">
       {/* No bar over a terminal that is working: what it would say (its state, its command line, how the chat
           relates to it) the tab already shows or nobody needs. Its few controls sit in the terminal's corner
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
@@ -2741,7 +2753,7 @@ export function TabView({
 
   // The same header as a local tab's terminal view; what it attaches to is on the VM.
   const cloudTerminal = remoteTerminal && (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-terminal">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-chat">
       {/* Like the local view: a row only when there is something wrong to say. */}
       <div className={remoteTerminal.client ? "sr-only" : "flex min-h-8 shrink-0 items-center border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground"}>
         <span className="shrink-0 text-foreground" data-testid="cloud-terminal-view-title">

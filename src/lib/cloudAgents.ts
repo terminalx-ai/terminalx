@@ -3,7 +3,7 @@ import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, setFeedContinuity, tabLogShown } from "@/lib/agentEvents";
+import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, replaceTabEvents, setFeedContinuity, tabLogShown } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
@@ -68,6 +68,8 @@ export interface CloudAgentTab {
   settingsIgnored?: boolean;
   /** Unsent composer text, kept with the cache so a relaunch brings it back. */
   draft?: string;
+  /** True after a reset/undo history change until the replacement replay or checkpoint atomically swaps the log. */
+  pendingHistoryReplace?: boolean;
 }
 
 export interface CloudAgentsSnapshot {
@@ -112,6 +114,9 @@ interface Store {
   saves: Map<string, ReturnType<typeof setTimeout>>;
   /** Decisions being enqueued right now, by request id. */
   deciding: Set<string>;
+  reconcileTimer: ReturnType<typeof setTimeout> | null;
+  reconcileOffState: (() => void) | null;
+  reconcileToken: number;
 }
 
 export const POLL_FIRST_MS = 1_000;
@@ -201,6 +206,9 @@ function store(scope: CloudAgentScope): Store {
       pollDelay: POLL_FIRST_MS,
       saves: new Map(),
       deciding: new Set(),
+      reconcileTimer: null,
+      reconcileOffState: null,
+      reconcileToken: 0,
     };
     stores.set(k, s);
   }
@@ -247,6 +255,27 @@ function dropLogs(s: Store) {
   s.readWhole.clear();
 }
 
+function stopReconcileRetry(s: Store) {
+  if (s.reconcileTimer) {
+    clearTimeout(s.reconcileTimer);
+    s.reconcileTimer = null;
+  }
+  s.reconcileOffState?.();
+  s.reconcileOffState = null;
+  s.reconcileToken++;
+}
+
+/** Permanent RPC refusals that will not succeed by retrying on the same connection. */
+const NON_RETRYABLE_RPC_CODES = new Set(["permission_denied", "forbidden", "not_found", "capability_not_granted", "invalid_params"]);
+
+function isRetryableRpcError(error: unknown): boolean {
+  if (error instanceof WorkspaceRpcError) return !NON_RETRYABLE_RPC_CODES.has(error.code);
+  return true;
+}
+
+const RETRY_BASE_MS = 250;
+const RETRY_MAX_MS = 10_000;
+
 /**
  * Forget every workspace's tabs, their unsent drafts and polling (sign-out,
  * another user signing in, tests). Saves still queued are dropped, not
@@ -255,6 +284,7 @@ function dropLogs(s: Store) {
 export function resetCloudAgents() {
   sentAttachments.clear();
   for (const s of stores.values()) {
+    stopReconcileRetry(s);
     if (s.poll) clearTimeout(s.poll);
     for (const timer of s.saves.values()) clearTimeout(timer);
     dropLogs(s);
@@ -275,6 +305,7 @@ export function dropCloudAgents(scope: CloudAgentScope): number {
   const k = cloudAgentsKey(scope);
   const s = stores.get(k);
   if (!s) return 0;
+  stopReconcileRetry(s);
   if (s.poll) clearTimeout(s.poll);
   for (const timer of s.saves.values()) clearTimeout(timer);
   s.saves.clear();
@@ -657,7 +688,7 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
   if (cloudAgentsAccessDenied(scope)) return false;
   const s = store(scope);
   const tab = s.tabs.get(tabId);
-  if (!tab || tab.live) return false;
+  if (!tab || (tab.live && tab.historyRead)) return false;
   const checkpoint = await cloudAgentApi.checkpoint(scope, tabId, tab.checkpoint);
   if (stores.get(cloudAgentsKey(scope)) !== s) return false;
   const current = s.tabs.get(tabId);
@@ -719,7 +750,12 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
     sessionHasMessages: current.info.sessionHasMessages || p.sessionHasMessages,
   };
   current.info = withMessagePresence(current.info, p.events);
-  mergeTabEvents(p.sessionId, tabId, p.events);
+  if (current.pendingHistoryReplace) {
+    replaceTabEvents(p.sessionId, tabId, p.events);
+    current.pendingHistoryReplace = false;
+  } else {
+    mergeTabEvents(p.sessionId, tabId, p.events);
+  }
   current.historyRead = true;
   current.historyError = null;
   publish(s);
@@ -754,7 +790,8 @@ function feedKey(s: Store, tabId: string): string {
  */
 function followHistory(s: Store, tab: CloudAgentTab, history: string | null | undefined): boolean {
   if ((tab.info.history ?? null) === (history ?? null)) return false;
-  if (tab.info.sessionId) dropTabLog(tab.info.sessionId, tab.tabId);
+  // Keep existing messages visible until the replacement replay or checkpoint arrives (S6).
+  tab.pendingHistoryReplace = true;
   tab.cursor = null;
   tab.historyRead = false;
   tab.info = { ...tab.info, history: history ?? null, lastSeq: 0 };
@@ -869,15 +906,50 @@ const RECONCILE_CHECKPOINTS = 20;
  */
 export async function reconcileCloudAgents(scope: CloudAgentScope, client: WorkspaceRpcClient) {
   const s = store(scope);
-  const tabs = await client.listAgentTabs();
-  if (stores.get(cloudAgentsKey(scope)) !== s || cloudAgentsAccessDenied(scope)) return;
-  applyLiveTabs(scope, tabs);
-  if (isDevScope(scope)) return;
-  const behind = tabs.filter((info) => {
-    const tab = s.tabs.get(info.tabId);
-    return !!tab && !tab.live && !!info.sessionId && knownSeq(tab) > lastSeq(info.sessionId, info.tabId);
-  });
-  await Promise.all(behind.slice(0, RECONCILE_CHECKPOINTS).map((info) => refreshFromCheckpoint(scope, info.tabId).catch(() => false)));
+  stopReconcileRetry(s);
+  const token = s.reconcileToken;
+  const runOnce = async () => {
+    const tabs = await client.listAgentTabs();
+    if (stores.get(cloudAgentsKey(scope)) !== s || cloudAgentsAccessDenied(scope) || s.reconcileToken !== token) return;
+    applyLiveTabs(scope, tabs);
+    if (isDevScope(scope)) return;
+    const behind = tabs.filter((info) => {
+      const tab = s.tabs.get(info.tabId);
+      return !!tab && !tab.live && !!info.sessionId && knownSeq(tab) > lastSeq(info.sessionId, info.tabId);
+    });
+    await Promise.all(behind.slice(0, RECONCILE_CHECKPOINTS).map((info) => refreshFromCheckpoint(scope, info.tabId).catch(() => false)));
+  };
+  const scheduleRetry = (attempt: number) => {
+    if (stores.get(cloudAgentsKey(scope)) !== s || cloudAgentsAccessDenied(scope) || s.reconcileToken !== token) return;
+    if (client.connection.state !== "connected") return;
+    if (!s.reconcileOffState) {
+      s.reconcileOffState = client.onState((state) => {
+        if (state.state !== "connected" && s.reconcileToken === token) stopReconcileRetry(s);
+      });
+    }
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt);
+    s.reconcileTimer = setTimeout(() => {
+      s.reconcileTimer = null;
+      if (stores.get(cloudAgentsKey(scope)) !== s || cloudAgentsAccessDenied(scope) || s.reconcileToken !== token) return;
+      if (client.connection.state !== "connected") {
+        stopReconcileRetry(s);
+        return;
+      }
+      void runOnce().then(
+        () => { if (s.reconcileToken === token) stopReconcileRetry(s); },
+        (error: unknown) => {
+          if (isRetryableRpcError(error)) scheduleRetry(attempt + 1);
+          else if (s.reconcileToken === token) stopReconcileRetry(s);
+        },
+      );
+    }, delay);
+  };
+  try {
+    await runOnce();
+  } catch (error) {
+    if (isRetryableRpcError(error)) scheduleRetry(0);
+    throw error;
+  }
 }
 
 /**
@@ -888,6 +960,7 @@ export async function reconcileCloudAgents(scope: CloudAgentScope, client: Works
 export function markCloudAgentsOffline(scope: CloudAgentScope) {
   const s = stores.get(cloudAgentsKey(scope));
   if (!s) return;
+  stopReconcileRetry(s);
   for (const tab of s.tabs.values()) {
     if (tab.source === "live") tab.source = "cache";
     if (tab.info.sessionId) clearStream(tab.info.sessionId, tab.tabId);
@@ -955,25 +1028,45 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
   // and has not from when that connection drops until the resume's replay.
   const feed = {};
   let ended = false;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearRestartTimer = () => {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
   const caught = (on: boolean) => {
     if (!on || !ended) noteCaughtUp(sessionId, tabId, feed, on);
   };
   const offState = client.onState((state) => {
     if (state.state !== "connected") {
+      clearRestartTimer();
       caught(false);
       clearStream(sessionId, tabId);
     }
   });
   const end = () => {
     ended = true;
+    clearRestartTimer();
     offState();
     caught(false);
     clearStream(sessionId, tabId);
   };
+  let stop: (() => void) | null = null;
+  // Each subscription is one attempt; a reset retires the current one
+  // (#1326, #1398), and what a retired attempt still delivers is ignored.
+  let attempt = 0;
+  let didReplay = false;
+  let replaceOnReplay = false;
+  let replayBuffer: AgentEvent[] = [];
   const onEvent = (raw: unknown) => {
     if (stores.get(cloudAgentsKey(scope)) !== s) return;
     const ev = raw as AgentEvent;
     if (!ev || typeof ev !== "object" || !ev.payload) return;
+    if (replaceOnReplay) {
+      if (ev.payload.type !== "delta") replayBuffer.push(ev);
+      return;
+    }
     const current = s.tabs.get(tabId);
     if (ev.payload.type === "delta") {
       applyEvent(ev);
@@ -990,13 +1083,24 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     }
     scheduleSave(s, tabId);
   };
-  let stop: (() => void) | null = null;
-  // Each subscription is one attempt; a reset retires the current one
-  // (#1326, #1398), and what a retired attempt still delivers is ignored.
-  let attempt = 0;
-  const subscribe = (sinceCursor: string | undefined) => {
+  // The replay has been merged: the conversation is what is shown now.
+  const replayed = () => {
+    clearStream(sessionId, tabId);
+    const current = s.tabs.get(tabId);
+    if (current) {
+      const changed = !current.live || !current.historyRead || current.historyError !== null;
+      current.live = true;
+      current.historyRead = true;
+      current.historyError = null;
+      if (changed) publish(s);
+    }
+  };
+  const subscribe = (sinceCursor: string | undefined, replace: boolean) => {
     const mine = attempt;
-    const current = () => mine === attempt && stores.get(cloudAgentsKey(scope)) === s;
+    didReplay = false;
+    replaceOnReplay = replace;
+    replayBuffer = [];
+    const current = () => !ended && mine === attempt && stores.get(cloudAgentsKey(scope)) === s;
     return client.subscribeSession(sessionId, tabId, (raw) => { if (current()) onEvent(raw); }, {
       sinceCursor,
       onCursor: (cursor) => {
@@ -1018,46 +1122,56 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       },
       onReplayed: () => {
         if (!current()) return;
-        clearStream(sessionId, tabId);
+        didReplay = true;
+        if (replaceOnReplay) {
+          replaceOnReplay = false;
+          const buffered = replayBuffer;
+          replayBuffer = [];
+          replaceTabEvents(sessionId, tabId, buffered);
+          const tab = s.tabs.get(tabId);
+          if (tab) {
+            tab.pendingHistoryReplace = false;
+            const maxSeq = buffered.reduce((max, ev) => Math.max(max, ev.seq), 0);
+            tab.info = { ...tab.info, lastSeq: maxSeq };
+            scheduleSave(s, tabId);
+          }
+        }
         caught(client.connection.state === "connected");
+        replayed();
       },
     });
   };
-  // The replay has been merged: the conversation is what is shown now.
-  const replayed = () => {
-    clearStream(sessionId, tabId);
-    const tab = s.tabs.get(tabId);
-    if (tab && (!tab.historyRead || tab.historyError !== null)) {
-      tab.historyRead = true;
-      tab.historyError = null;
-      publish(s);
-    }
-  };
   // A reset rewrote the history (#1326): the feed of the old one ends, and
-  // the new one is replayed from its first event into the emptied log. It
-  // can come while the first subscription is still being answered (#1398):
-  // that one is retired too, and stopped once it is.
+  // the new one is replayed from its first event, replacing the old log only
+  // once replay finishes (S6). It can come while the first subscription is
+  // still being answered (#1398): that one is retired too, and stopped once it is.
   const restart = () => {
+    clearRestartTimer();
     const previous = stop;
     stop = null;
     previous?.();
     caught(false);
     clearStream(sessionId, tabId);
     const mine = ++attempt;
-    void subscribe(undefined).then(
-      (next) => {
-        if (ended || mine !== attempt || stores.get(cloudAgentsKey(scope)) !== s) return next();
-        stop = next;
-        const current = s.tabs.get(tabId);
-        if (current) {
-          current.live = true;
-          current.historyError = null;
-        }
-        replayed();
-      },
-      // The connection went meanwhile: the next attach replays from the emptied cursor.
-      () => undefined,
-    );
+    const runRestart = (retryAttempt: number) => {
+      if (ended || mine !== attempt || stores.get(cloudAgentsKey(scope)) !== s || client.connection.state !== "connected") return;
+      void subscribe(undefined, true).then(
+        (next) => {
+          if (ended || mine !== attempt || stores.get(cloudAgentsKey(scope)) !== s) return next();
+          stop = next;
+        },
+        (error: unknown) => {
+          if (ended || mine !== attempt || stores.get(cloudAgentsKey(scope)) !== s) return;
+          if (client.connection.state !== "connected" || !isRetryableRpcError(error)) return;
+          const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** retryAttempt);
+          restartTimer = setTimeout(() => {
+            restartTimer = null;
+            runRestart(retryAttempt + 1);
+          }, delay);
+        },
+      );
+    };
+    runRestart(0);
   };
   const feeds = restarts.get(feedKey(s, tabId)) ?? new Set<() => void>();
   feeds.add(restart);
@@ -1067,7 +1181,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     if (!feeds.size && restarts.get(feedKey(s, tabId)) === feeds) restarts.delete(feedKey(s, tabId));
   };
   try {
-    const first = await subscribe(tab.cursor ?? undefined);
+    const first = await subscribe(tab.cursor ?? undefined, !!tab.pendingHistoryReplace);
     if (attempt === 0) stop = first;
     else first();
   } catch (error) {
@@ -1085,13 +1199,18 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     }
   }
   if (stores.get(cloudAgentsKey(scope)) !== s) { unregister(); stop?.(); end(); return () => {}; }
-  const currentAfter = s.tabs.get(tabId);
-  if (currentAfter) {
-    currentAfter.live = true;
-    currentAfter.historyError = null;
-    publish(s);
+  // S2: if initial subscribe resolved without replaying (e.g. RPC timeout swallowed by transport retry),
+  // never mark the tab live or loaded — leave checkpoint healing enabled and surface an error if still unread.
+  if (attempt === 0 && !didReplay) {
+    const currentAfter = s.tabs.get(tabId);
+    if (currentAfter && !currentAfter.historyRead) {
+      currentAfter.live = false;
+      if (client.connection.state === "connected" && !currentAfter.historyError) {
+        currentAfter.historyError = "Timed out loading conversation history";
+      }
+      publish(s);
+    }
   }
-  if (attempt === 0) replayed();
   return () => {
     unregister();
     stop?.();
@@ -1459,8 +1578,11 @@ function upsert(s: Store, entry: OutboxEntry) {
   }
   s.outbox = at >= 0 ? s.outbox.map((existing, i) => (i === at ? entry : existing)) : [...s.outbox, entry];
   // Settled for good: its attachments are not needed for a "Send again".
-  if (entry.state === "applied" || entry.state === "rejected" || entry.state === "cancelled") sentAttachments.delete(entry.clientCommandId);
+  if (entry.state === "applied" || entry.state === "rejected" || entry.state === "cancelled" || entry.state === "expired") sentAttachments.delete(entry.clientCommandId);
 }
+
+/** Notice shown on a still-pending approval when the previous answer expired before reaching the workspace (S10). */
+export const EXPIRED_DECISION_NOTE = "Your answer didn't reach the workspace";
 
 /** A decision for this request that is, or may be, on its way: never enqueue another. */
 export function decisionFor(outbox: OutboxEntry[], requestId: string): OutboxEntry | undefined {
@@ -1468,8 +1590,23 @@ export function decisionFor(outbox: OutboxEntry[], requestId: string): OutboxEnt
     (entry) =>
       entry.kind === "permission-decision" &&
       entry.requestId === requestId &&
-      !(entry.state === "cancelled" || (entry.state === "rejected" && entry.category !== "request-not-pending")),
+      !(entry.state === "cancelled" || entry.state === "expired" || (entry.state === "rejected" && entry.category !== "request-not-pending")),
   );
+}
+
+/**
+ * Latest expired decision for `requestId` when no active/applied decision has replaced it yet.
+ * Clears automatically once the user answers again.
+ */
+export function expiredDecisionFor(outbox: OutboxEntry[], requestId: string): OutboxEntry | undefined {
+  if (decisionFor(outbox, requestId)) return undefined;
+  for (let i = outbox.length - 1; i >= 0; i--) {
+    const entry = outbox[i]!;
+    if (entry.kind === "permission-decision" && entry.requestId === requestId) {
+      return entry.state === "expired" ? entry : undefined;
+    }
+  }
+  return undefined;
 }
 
 async function enqueue(
@@ -1695,6 +1832,12 @@ async function decideLive(
 export function isDeciding(scope: CloudAgentScope, requestId: string): boolean {
   const s = store(scope);
   return s.deciding.has(requestId) || !!decisionFor(s.outbox, requestId);
+}
+
+export function hasExpiredDecision(scope: CloudAgentScope, requestId: string): boolean {
+  const s = store(scope);
+  if (s.deciding.has(requestId)) return false;
+  return !!expiredDecisionFor(s.outbox, requestId);
 }
 
 /** Said where a runtime from before `follow-ups/1` holds a tab's follow-ups (#1328). */

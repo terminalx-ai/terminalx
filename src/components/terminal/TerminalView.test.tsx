@@ -6,7 +6,8 @@ vi.mock("@/lib/terminalWebgl", () => webgl);
 vi.mock("@/lib/api", () => ({ pty: {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-import { TerminalView } from "./TerminalView";
+import { TerminalView, themeFor } from "./TerminalView";
+import { setContrast } from "@/lib/theme";
 import { disposeInstance, ensureTerminalAttached, getInstance, IDLE_TERMINAL_LIMIT, peekInstance, terminalCounters, type TerminalInstance } from "@/lib/terminal";
 
 function instance(): TerminalInstance {
@@ -17,6 +18,37 @@ function instance(): TerminalInstance {
 beforeEach(() => {
   vi.clearAllMocks();
   disposeInstance("p1");
+});
+
+describe("the terminal's ground", () => {
+  it("is the chat's in the canvas and around it, never the card glass turns translucent", () => {
+    const read: string[] = [];
+    const spy = vi.spyOn(window, "getComputedStyle").mockReturnValue({ getPropertyValue: (name: string) => { read.push(name); return ""; } } as never);
+    try {
+      themeFor("dark");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read).toContain("--surface-chat");
+    expect(read).not.toContain("--surface-card");
+    const view = render(<TerminalView id="p1" visible create={vi.fn(instance)} shell />);
+    const frame = view.getByTestId("terminal-drop-target");
+    expect(frame.className).toContain("bg-chat");
+    expect(view.getByTestId("terminal-header").className).not.toMatch(/\bbg-/);
+    view.unmount();
+  });
+
+  it("follows a change of contrast while the terminal is open", () => {
+    const view = render(<TerminalView id="p1" visible create={vi.fn(instance)} />);
+    const before = peekInstance("p1")!.term.options.theme;
+    try {
+      act(() => setContrast("low"));
+      expect(peekInstance("p1")!.term.options.theme).not.toBe(before);
+    } finally {
+      act(() => setContrast("default"));
+      view.unmount();
+    }
+  });
 });
 
 describe("a terminal view", () => {

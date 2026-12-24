@@ -23,12 +23,17 @@ import {
   configureCloudAgentTab,
   configuresLive,
   decideCloudAgent,
+  decisionFor,
   DEV_SCOPE_NOTICE,
   discardPendingConfig,
   errorText,
+  EXPIRED_DECISION_NOTE,
+  expiredDecisionFor,
   flushCloudAgentCache,
   followCloudAgentTab,
   getCloudAgents,
+  hasExpiredDecision,
+  isDeciding,
   loadCloudAgents,
   markCloudAgentsOffline,
   markCloudAgentRead,
@@ -171,7 +176,10 @@ function fakeClient(connected = true, connection: Record<string, unknown> = {}) 
   const client = {
     // A manage attachment unless a test says who is behind the connection.
     connection: { state: connected ? "connected" : "suspended", authority: "manage", ...connection },
-    subscribeSession: vi.fn(async (_s: string, _t: string, _on: (event: unknown) => void, _options?: Record<string, unknown>) => () => undefined),
+    subscribeSession: vi.fn(async (_s: string, _t: string, _on: (event: unknown) => void, options?: Record<string, unknown>) => {
+      (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+      return () => undefined;
+    }),
     nudgeMailbox: vi.fn(async () => undefined),
     markAgentTabRead: vi.fn(async () => undefined),
     configureAgentTab: vi.fn(async (params: Record<string, unknown>) => tabInfo({ model: String(params.model ?? "") })),
@@ -406,7 +414,10 @@ describe("cloud agent tabs store", () => {
     applyLiveTabs(scope, [tabInfo({ lastSeq: 4 })]);
     const client = fakeClient();
     const unsubscribe = vi.fn();
-    client.subscribeSession.mockResolvedValue(unsubscribe);
+    client.subscribeSession.mockImplementation(async (_s, _t, _on, options) => {
+      (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+      return unsubscribe;
+    });
     const stop = readCloudAgentTab(scope, "t-1", client);
     await vi.waitFor(() => expect(client.subscribeSession).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(getCloudAgents(scope).tabs[0]!.historyRead).toBe(true));
@@ -581,12 +592,15 @@ describe("cloud agent tabs store", () => {
     expect(getCloudAgents(scope).tabs[0]!.cursor).toBe("8:3");
   });
 
-  it("drops the turns a reset cut off and replays the tab's new history from its first event (#1326)", async () => {
+  it("keeps old messages until the new history replays, then replaces them after a reset (#1326)", async () => {
     applyLiveTabs(scope, [tabInfo({ lastSeq: 5 })]);
     const client = fakeClient();
     const stopped: number[] = [];
-    client.subscribeSession.mockImplementation(async () => {
+    let replaySecond!: () => void;
+    client.subscribeSession.mockImplementation(async (_s, _t, _on, options) => {
       const n = client.subscribeSession.mock.calls.length;
+      if (n === 1) (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+      else replaySecond = () => (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
       return () => void stopped.push(n);
     });
     await attachCloudAgentTab(scope, "t-1", client);
@@ -599,7 +613,8 @@ describe("cloud agent tabs store", () => {
     expect(client.subscribeSession).toHaveBeenCalledOnce();
     // Reset to the turn that ended at seq 2: the runtime names a new history.
     applyLiveTabs(scope, [tabInfo({ lastSeq: 2, history: "generation-2", reset: { turn: 1, undoable: true } }), tabInfo({ tabId: "t-2", sessionId: "s-1" })]);
-    expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    // Old messages remain visible until the replacement history finishes replaying.
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
     const tab = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === "t-1")!;
     expect(tab.cursor).toBeNull();
     expect(tab.info.history).toBe("generation-2");
@@ -610,6 +625,7 @@ describe("cloud agent tabs store", () => {
     expect((client.subscribeSession.mock.calls[1]![3] as { sinceCursor?: string }).sinceCursor).toBeUndefined();
     const second = client.subscribeSession.mock.calls[1]!;
     for (const seq of [1, 2]) second[2](ev(seq, { type: "assistant_text", text: `line ${seq}` }));
+    replaySecond();
     second[2](ev(6, { type: "user_message", text: "after the reset", queued: false }));
     expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2, 6]);
     // Told again of the same history (the reset's own answer, then `session.tabs`): nothing more is dropped.
@@ -632,18 +648,23 @@ describe("cloud agent tabs store", () => {
     // The next attach's subscription is held open.
     const stopped: number[] = [];
     let answer!: () => void;
+    let replayFresh!: () => void;
     client.subscribeSession.mockImplementationOnce(async () => {
       await new Promise<void>((resolve) => (answer = resolve));
       return () => void stopped.push(2);
     });
-    client.subscribeSession.mockImplementation(async () => () => void stopped.push(3));
+    client.subscribeSession.mockImplementation(async (_s, _t, _on, options) => {
+      replayFresh = () => (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+      return () => void stopped.push(3);
+    });
     const attaching = attachCloudAgentTab(scope, "t-1", client);
     await vi.waitFor(() => expect(client.subscribeSession).toHaveBeenCalledTimes(2));
     const held = client.subscribeSession.mock.calls[1]!;
     expect((held[3] as { sinceCursor?: string }).sinceCursor).toBe("8:5");
     // Meanwhile a reset to the turn that ended at seq 2 names a new history.
     applyLiveTabs(scope, [tabInfo({ lastSeq: 2, history: "generation-2" })]);
-    expect(getTabLog("s-1", "t-1").events).toEqual([]);
+    // Old messages remain visible until the new history finishes replaying.
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
     await vi.waitFor(() => expect(client.subscribeSession).toHaveBeenCalledTimes(3));
     const fresh = client.subscribeSession.mock.calls[2]!;
     expect((fresh[3] as { sinceCursor?: string }).sinceCursor).toBeUndefined();
@@ -651,6 +672,7 @@ describe("cloud agent tabs store", () => {
     held[2](ev(4, { type: "assistant_text", text: "line 4" }));
     (held[3] as { onCursor: (cursor?: string) => void }).onCursor("8:9");
     for (const seq of [1, 2]) fresh[2](ev(seq, { type: "assistant_text", text: `line ${seq}` }));
+    replayFresh();
     answer();
     const stop = await attaching;
     // The retired subscription is stopped once it is answered, and the tab is read only from the new replay.
@@ -1530,4 +1552,169 @@ it("ignores a runtime tab list from before an account store was replaced", async
   resolve([tabInfo({ title: "old account's secret" })]);
   await pending;
   expect(getCloudAgents(scope).tabs[0].info.title).toBe("new account");
+});
+
+describe("cloud VM sync & state reliability (S2, S3, S6, S10)", () => {
+  it("S2: does not mark a tab live or historyRead when initial subscribe resolves without replay, and surfaces historyError", async () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 2 })]);
+    const client = fakeClient();
+    // Simulate WorkspaceRpcClient swallowing an initial timeout: subscribeSession resolves without calling onReplayed.
+    client.subscribeSession.mockImplementationOnce(async () => () => undefined);
+    const stop = await attachCloudAgentTab(scope, "t-1", client);
+    const tab = getCloudAgents(scope).tabs[0]!;
+    expect(tab.live).toBe(false);
+    expect(tab.historyRead).toBe(false);
+    expect(tab.historyError).toBeTruthy();
+    // Once a later background retry replays, live & historyRead turn true and historyError clears.
+    const onReplayed = (client.subscribeSession.mock.calls[0]![3] as { onReplayed?: () => void }).onReplayed;
+    client.subscribeSession.mock.calls[0]![2](ev(1, { type: "assistant_text", text: "recovered" }));
+    onReplayed?.();
+    const healed = getCloudAgents(scope).tabs[0]!;
+    expect(healed.live).toBe(true);
+    expect(healed.historyRead).toBe(true);
+    expect(healed.historyError).toBeNull();
+    stop();
+  });
+
+  it("S2b: a saved checkpoint can heal a tab whose initial live subscribe resolved without replay", async () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 1 })]);
+    const client = fakeClient();
+    client.subscribeSession.mockImplementationOnce(async () => () => undefined);
+    const stop = await attachCloudAgentTab(scope, "t-1", client);
+    backend.checkpoints["t-1"] = {
+      epoch: 1,
+      version: 1,
+      projection: {
+        v: 1,
+        ...tabInfo({ lastSeq: 1 }),
+        events: [ev(1, { type: "assistant_text", text: "from checkpoint" })],
+        truncated: false,
+        followUps: [],
+        updatedAt: 10,
+      },
+    };
+    expect(await refreshFromCheckpoint(scope, "t-1")).toBe(true);
+    expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1]);
+    expect(getCloudAgents(scope).tabs[0]!.historyRead).toBe(true);
+    expect(getCloudAgents(scope).tabs[0]!.historyError).toBeNull();
+    stop();
+  });
+
+  it("S3: retries failed reconcileCloudAgents with backoff while connected until status recovers", async () => {
+    vi.useFakeTimers();
+    try {
+      applyLiveTabs(scope, [tabInfo({ status: "in_progress", lastSeq: 1 })]);
+      const client = fakeClient();
+      client.listAgentTabs
+        .mockRejectedValueOnce(new WorkspaceRpcError("session.tabs", "unavailable", "unavailable"))
+        .mockResolvedValueOnce([tabInfo({ status: "completed", lastSeq: 1 })]);
+      await reconcileCloudAgents(scope, client).catch(() => undefined);
+      expect(getCloudAgents(scope).tabs[0]!.info.status).toBe("in_progress");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(client.listAgentTabs).toHaveBeenCalledTimes(2);
+      expect(getCloudAgents(scope).tabs[0]!.info.status).toBe("completed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S3: cancels pending reconcile retry when the connection drops or goes offline", async () => {
+    vi.useFakeTimers();
+    try {
+      applyLiveTabs(scope, [tabInfo({ status: "in_progress", lastSeq: 1 })]);
+      const client = fakeClient();
+      client.listAgentTabs.mockRejectedValue(new WorkspaceRpcError("session.tabs", "unavailable", "unavailable"));
+      await reconcileCloudAgents(scope, client).catch(() => undefined);
+      expect(client.listAgentTabs).toHaveBeenCalledTimes(1);
+      client.moveTo("reconnecting");
+      markCloudAgentsOffline(scope);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(client.listAgentTabs).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S6: retries a failed restart() subscribe after a reset while connected and keeps old messages until replay arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      applyLiveTabs(scope, [tabInfo({ lastSeq: 3, history: "h1" })]);
+      const client = fakeClient();
+      let call = 0;
+      client.subscribeSession.mockImplementation(async (_s, _t, on, options) => {
+        call++;
+        if (call === 1) {
+          for (const seq of [1, 2, 3]) on(ev(seq, { type: "assistant_text", text: `old ${seq}` }));
+          (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+          return () => undefined;
+        }
+        if (call === 2) {
+          throw new WorkspaceRpcError("session.subscribe", "unavailable", "unavailable");
+        }
+        on(ev(1, { type: "assistant_text", text: "new 1" }));
+        on(ev(2, { type: "assistant_text", text: "new 2" }));
+        (options as { onReplayed?: () => void } | undefined)?.onReplayed?.();
+        return () => undefined;
+      });
+      const stop = await attachCloudAgentTab(scope, "t-1", client);
+      expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2, 3]);
+      // Reset triggers restart(); first retry fails with transient unavailable, old messages stay visible.
+      applyLiveTabs(scope, [tabInfo({ lastSeq: 2, history: "h2" })]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2, 3]);
+      // Backoff retries while connected and atomically swaps in the new history.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(client.subscribeSession).toHaveBeenCalledTimes(3);
+      expect(getTabLog("s-1", "t-1").events.map((e) => e.seq)).toEqual([1, 2]);
+      expect(getCloudAgents(scope).tabs[0]!.historyRead).toBe(true);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["rejected", "expired", "cancelled"] as const)(
+    "S10: allows answering a still-pending approval again after the previous decision %s",
+    async (state) => {
+      vi.useFakeTimers();
+      try {
+        applyLiveTabs(scope, [tabInfo({ status: "waiting", pendingPermissions: [{ requestId: "r1", toolName: "Bash", input: {}, options: [] }] })]);
+        const first = await decideCloudAgent(scope, "t-1", { requestId: "r1", optionId: "allow" }, null);
+        expect(first).toBeTruthy();
+        expect(isDeciding(scope, "r1")).toBe(true);
+        // Mark the outbox entry with the terminal failure state via outbox polling sync.
+        const updated: OutboxEntry = {
+          ...first!,
+          requestId: "r1",
+          state,
+          category: state === "rejected" ? "receipt-store-failed" : undefined,
+          updatedAt: first!.updatedAt + 10,
+        };
+        backend.outbox = [updated];
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(decisionFor(getCloudAgents(scope).outbox, "r1")).toBeUndefined();
+        expect(isDeciding(scope, "r1")).toBe(false);
+        expect(hasExpiredDecision(scope, "r1")).toBe(state === "expired");
+        if (state === "expired") {
+          expect(expiredDecisionFor(getCloudAgents(scope).outbox, "r1")?.clientCommandId).toBe(first!.clientCommandId);
+          expect(EXPIRED_DECISION_NOTE).toBe("Your answer didn't reach the workspace");
+        }
+        const second = await decideCloudAgent(scope, "t-1", { requestId: "r1", optionId: "allow" }, null);
+        expect(second?.clientCommandId).not.toBe(first?.clientCommandId);
+        // Once answered again, expired-decision notice clears immediately.
+        expect(hasExpiredDecision(scope, "r1")).toBe(false);
+        expect(isDeciding(scope, "r1")).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("S10: expiredDecisionFor only inspects the latest permission-decision entry for a requestId", () => {
+    const expired: OutboxEntry = { clientCommandId: "c1", tabId: "t-1", kind: "permission-decision", text: null, requestId: "r1", state: "expired", createdAt: 1, updatedAt: 2 };
+    const cancelled: OutboxEntry = { clientCommandId: "c2", tabId: "t-1", kind: "permission-decision", text: null, requestId: "r1", state: "cancelled", createdAt: 3, updatedAt: 4 };
+    expect(expiredDecisionFor([expired], "r1")?.clientCommandId).toBe("c1");
+    expect(expiredDecisionFor([expired, cancelled], "r1")).toBeUndefined();
+  });
 });

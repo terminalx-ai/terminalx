@@ -103,8 +103,8 @@ export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secr
  * actions. `heading` puts what is asked on the label's own line, with
  * `meta` at its end; its body is then flush, each part divided by a rule.
  */
-const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
-  function AskShell({ icon, label, tone, children, actions, aside, note, heading, badge, meta, onKeyDown }, ref) {
+const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; warningNote?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
+  function AskShell({ icon, label, tone, children, actions, aside, warningNote, note, heading, badge, meta, onKeyDown }, ref) {
     const labelText = (
       <span className={cn("tx-status-pill tx-pill-flat shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
         {icon}
@@ -146,6 +146,16 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>{actions}</div>
         </div>
+        {warningNote && (
+          <p
+            role="status"
+            data-testid="expired-decision-note"
+            className="flex items-center gap-1.5 border-t border-warning/30 bg-warning/10 px-4 py-2 text-xs text-foreground"
+          >
+            <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+            <span>{warningNote}</span>
+          </p>
+        )}
         {note && <p className="border-t border-border-subtle px-4 py-2 text-xs text-muted-foreground" data-testid="answer-blocked">{note}</p>}
       </div>
     );
@@ -189,6 +199,7 @@ export function PermissionCard({
   onAnswer,
   busy,
   blockedReason = null,
+  expiredNote = null,
   showDetail = true,
   aside,
   meta = null,
@@ -203,6 +214,8 @@ export function PermissionCard({
    * me", and the reason is written under them.
    */
   blockedReason?: string | null;
+  /** Non-blocking warning when a previous answer expired before reaching the workspace (S10). */
+  expiredNote?: string | null;
   /** Show what is asked for: an edit as its diff, anything else quoted (the command, file or tool). */
   showDetail?: boolean;
   /** At the start of the action bar, such as stopping the session; by default, that the agent waits. */
@@ -276,7 +289,7 @@ export function PermissionCard({
   const what = verb.charAt(0).toUpperCase() + verb.slice(1);
   const subagentLabel = ask.agentType?.trim() || ask.agentId?.trim() || null;
 
-  if (isCloudBrowserAsk(ask)) return <CloudBrowserCard ask={ask} onAnswer={onAnswer} busy={busy} blockedReason={blockedReason} aside={aside} cardRef={ref} takesKeys={takesKeys} escKeys={escKeys} />;
+  if (isCloudBrowserAsk(ask)) return <CloudBrowserCard ask={ask} onAnswer={onAnswer} busy={busy} blockedReason={blockedReason} expiredNote={expiredNote} aside={aside} cardRef={ref} takesKeys={takesKeys} escKeys={escKeys} />;
   return (
     <AskShell
       ref={ref}
@@ -303,6 +316,7 @@ export function PermissionCard({
       }
       meta={meta}
       aside={aside ?? <span className="text-xs text-muted-foreground">The agent waits until you decide.</span>}
+      warningNote={expiredNote}
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
@@ -363,11 +377,12 @@ export function PermissionCard({
  * The one card a browser session on the cloud desktop asks for (PRO-209).
  * The runtime asks only in tabs that ask first, once per browser session.
  */
-function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, takesKeys, escKeys }: {
+function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, aside, cardRef, takesKeys, escKeys }: {
   ask: PendingAsk;
   onAnswer: (optionId: string) => void;
   busy?: boolean;
   blockedReason: string | null;
+  expiredNote: string | null;
   aside?: ReactNode;
   cardRef: RefObject<HTMLDivElement | null>;
   takesKeys: boolean;
@@ -405,6 +420,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       </>}
       // Deny stands apart on the left, composed alongside any RecoveryBanner aside (e.g. Stop).
       aside={aside || denyButtons.length > 0 ? <>{aside}{denyButtons}</> : undefined}
+      warningNote={expiredNote}
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
         if (!takesKeys || busy || blocked || !primaryOption) return;
@@ -542,6 +558,7 @@ export function QuestionCard({
   onCancel,
   busy,
   blockedReason = null,
+  expiredNote = null,
   aside,
   takesKeys = true,
   sendError = null,
@@ -553,6 +570,8 @@ export function QuestionCard({
   busy?: boolean;
   /** Why this reader may not answer (see PermissionCard): Answer and Skip are plainly off, with the reason. */
   blockedReason?: string | null;
+  /** Non-blocking warning when a previous answer expired before reaching the workspace (S10). */
+  expiredNote?: string | null;
   /** At the start of the action bar, such as stopping the session. */
   aside?: ReactNode;
   /** Whether keyboard shortcuts (1–9, 0, ←/→, Enter, ⇧⌘⌫) are active on this card. */
@@ -1026,6 +1045,17 @@ export function QuestionCard({
                 </Button>
               </div>
             </div>
+
+            {expiredNote && (
+              <p
+                role="status"
+                data-testid="expired-decision-note"
+                className="flex items-center gap-1.5 border-t border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              >
+                <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+                <span>{expiredNote}</span>
+              </p>
+            )}
 
             {blocked && (
               <p

@@ -11,6 +11,30 @@
 @import "./typeScale.css";
 
 @custom-variant dark ([data-mode="dark"] &);
+/*
+ * When a terminal tab's close button stands in for its icon (DockChrome.tsx):
+ * the tab is pointed at or the button has the focus; with no pointer to hover,
+ * on the selected tab, so a tap on another one only picks it; and always in
+ * screen reader mode.
+ */
+@custom-variant dock-close {
+  @media (hover: hover) {
+    [data-dock-tab]:hover & {
+      @slot;
+    }
+  }
+  @media (hover: none) {
+    [data-dock-tab="selected"] & {
+      @slot;
+    }
+  }
+  [data-dock-tab]:has([data-dock-close]:focus-visible) & {
+    @slot;
+  }
+  [data-screen-reader-mode="true"] [data-dock-tab] & {
+    @slot;
+  }
+}
 
 @theme inline {
   --color-background: var(--background);

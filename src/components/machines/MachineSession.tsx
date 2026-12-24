@@ -1,10 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { thisComputer } from "@/lib/platform";
-import { ChevronDown, ChevronUp, PanelBottomClose, Plus, RotateCw, Unplug, X } from "@/icons";
+import { ChevronDown, ChevronUp, PanelBottomClose, Play, Plus, RotateCw, SquareTerminal, Unplug, Wrench } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { Button } from "@/components/ui/button";
-import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
@@ -17,7 +16,8 @@ import { selectCloudWorkspace } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState } from "@/types/machines";
-import { DockDot, dockTabClass, runDot, setupDot } from "@/components/terminal/TerminalDock";
+import { DockAction, DockActions, DockShellTab, dockTabClass, dockTabIconClass } from "@/components/terminal/DockChrome";
+import { DockDot, runDot, setupDot } from "@/components/terminal/TerminalDock";
 import { useMachineSessionRuns } from "@/lib/machineRuns";
 import { MachineChip, MachineLocation, tryingText, useTick } from "./connectionStatus";
 import { MachineRunPane, MachineSetupPane } from "./MachineRunPanes";
@@ -257,7 +257,7 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
   };
 
   return (
-    <section aria-label="Terminal" data-testid="machine-terminal-dock" className="@container relative flex shrink-0 flex-col border-t border-hairline bg-card" style={open ? { height, maxHeight: "75%" } : undefined}>
+    <section aria-label="Terminal" data-testid="machine-terminal-dock" className="@container relative flex shrink-0 flex-col border-t border-hairline-strong bg-chat" style={open ? { height, maxHeight: "75%" } : undefined}>
       {open && (
         <div
           role="separator"
@@ -275,85 +275,51 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && "border-b border-hairline")}>
-        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 text-muted-foreground">
+      <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
+        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 rounded-[6px] text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>
         <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
           {runs && (
             <>
               <button type="button" role="tab" aria-selected={open && view === "setup"} title={setupMark.label} onClick={() => showFixed("setup")} className={dockTabClass(open && view === "setup")}>
-                Setup<DockDot {...setupMark} />
+                <Wrench aria-hidden className={dockTabIconClass} />Setup<DockDot {...setupMark} />
               </button>
               <button type="button" role="tab" aria-selected={open && view === "run"} title={runMark.label} onClick={() => showFixed("run")} className={dockTabClass(open && view === "run")}>
-                Run<DockDot {...runMark} />
+                <Play aria-hidden className={dockTabIconClass} />Run<DockDot {...runMark} />
               </button>
             </>
           )}
           {!shells.length && (
             <button type="button" onClick={() => (terminals.length ? void add() : toggle())} disabled={!cloud.connected} className={cn(dockTabClass(false), "disabled:opacity-50")}>
-              {machine.name} terminal
+              <SquareTerminal aria-hidden className={dockTabIconClass} />{machine.name} terminal
             </button>
           )}
           {terminals.map((terminal) => {
             const on = open && view === "terminal" && terminal.id === current?.id;
             return (
-              <div
+              <DockShellTab
                 key={terminal.id}
-                className={cn(
-                  "group flex h-6 shrink-0 items-center rounded-full transition-colors",
-                  on ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  onClick={() => showTerminal(terminal.id)}
-                  className={cn(
-                    dockTabClass(on),
-                    "h-full bg-transparent text-inherit shadow-none hover:bg-transparent hover:text-inherit",
-                    cloud.manage && "pl-1 pr-0.5 @[340px]:pl-1.5 @[340px]:pr-0.5 @[440px]:pl-2 @[440px]:pr-0.5",
-                  )}
-                >
-                  {label(terminal)}
-                </button>
-                {cloud.manage && (
-                  <button
-                    type="button"
-                    aria-label={`Close ${label(terminal)}`}
-                    onClick={() => closeOne(terminal)}
-                    className={cn(
-                      "mr-0.5 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-                      on ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-                    )}
-                  >
-                    <X className="size-3" />
-                  </button>
-                )}
-              </div>
+                label={label(terminal)}
+                selected={on}
+                onSelect={() => showTerminal(terminal.id)}
+                onClose={cloud.manage ? () => closeOne(terminal) : undefined}
+              />
             );
           })}
         </div>
-        <div className="flex shrink-0 items-center">
-          <WithTooltip label={`New terminal on ${machine.name}`}>
-            <Button variant="ghost" size="icon-xs" aria-label={`New terminal on ${machine.name}`} disabled={starting || !cloud.connected || !cloud.manage} onClick={() => void add()} className="text-muted-foreground">
-              <Plus />
-            </Button>
-          </WithTooltip>
-          <WithTooltip label="Hide bottom terminal dock">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              data-testid="terminal-dock-hide"
-              aria-label="Hide bottom terminal dock"
-              onClick={() => (onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false }))}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <PanelBottomClose className="size-3.5" />
-            </Button>
-          </WithTooltip>
-        </div>
+        <DockActions>
+          <DockAction label={`New terminal on ${machine.name}`} disabled={starting || !cloud.connected || !cloud.manage} onClick={() => void add()}>
+            <Plus />
+          </DockAction>
+          <DockAction
+            label="Hide bottom terminal dock"
+            data-testid="terminal-dock-hide"
+            onClick={() => (onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false }))}
+          >
+            <PanelBottomClose />
+          </DockAction>
+        </DockActions>
       </div>
       {open && (
         <div className="relative flex min-h-0 flex-1 flex-col">

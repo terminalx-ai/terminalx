@@ -48,9 +48,10 @@
   --surface-shell: var(--surface-raised);
   --surface-frame: var(--surface-page);
   --surface-sheet: var(--surface-card);
-  /* Behind a tab's chat and terminal: the page itself, a shade darker in dark mode. */
+  /* Behind a tab's chat and terminal: the page itself, a shade darker in dark mode.
+     A terminal's canvas is painted this very colour, so glass never veils it. */
   --surface-chat: var(--surface-page);
-  /* A terminal's ground, edge to edge: its canvas and the space around it are one colour, never a box. */
+  /* What written output sits on: check logs, code samples, a server's own lines. A live terminal sits on --surface-chat. */
   --surface-terminal: var(--surface-page);
   --foreground: var(--ink-strong);
   --card: var(--surface-card);
@@ -139,7 +140,7 @@
   --on-scrim: oklch(1 0 0);
   --on-scrim-muted: oklch(1 0 0 / 50%);
   --surface-chat: color-mix(in oklab, var(--surface-page) 88%, black);
-  /* Near black in the dark: a terminal reads as a terminal at a glance, apart from the chat. */
+  /* Near black in the dark: output reads as output at a glance, apart from what is around it. */
   --surface-terminal: oklch(0.13 0 0);
   --surface-thumb: color-mix(in oklab, var(--surface-card) 70%, white 30%);
   --shadow-surface: none;
