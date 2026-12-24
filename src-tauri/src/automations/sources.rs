@@ -1263,6 +1263,8 @@ pub struct Wake {
 #[derive(Debug, Default)]
 pub struct PlanContext {
     pub active: BTreeSet<String>,
+    /// Issues a run has let go of, and when: a change up to then is that run's own.
+    pub left: BTreeMap<String, String>,
     pub own_heads: BTreeSet<String>,
     /// Pull requests whose failed checks an Autopilot run sees to itself.
     pub fixing: BTreeSet<String>,
@@ -1354,6 +1356,15 @@ struct IssueLifecycle<'a> {
     deleted: &'a [DeletedIssue],
 }
 
+/// Whether the event `key` may be planned within the per-tick cap. What waits
+/// for approval is planned again at each read, to stay in sight, and starts
+/// nothing: it is not counted, or it would keep everything behind it, and what
+/// was approved, from ever starting.
+fn has_room(out: &Plan, state: &SourceSeen, context: &PlanContext, key: &str) -> bool {
+    let held = |key: &str| state.pending_reviews.get(key).is_some_and(|review| !review.approved);
+    held(key) || out.wakes.iter().filter(|wake| !held(&wake_review_id(wake))).count() < context.cap
+}
+
 fn plan_issue_lifecycle(
     spec: &IssueLifecycle<'_>,
     wants: impl Fn(&IssueEvent) -> bool,
@@ -1381,6 +1392,10 @@ fn plan_issue_lifecycle(
             }
             continue;
         }
+        if !created_fresh && updated_fresh && context.left.get(&created_key).is_some_and(|left| !super::issue_was_updated(&updated_val, left)) {
+            out.record.push((updated_key, updated_val));
+            continue;
+        }
         if context.active.contains(&created_key) {
             if (created_fresh && wants(&IssueEvent::Created)) || (!created_fresh && updated_fresh && wants(&IssueEvent::Updated)) {
                 out.pending.push(issue.updated_at.clone());
@@ -1393,7 +1408,7 @@ fn plan_issue_lifecycle(
                 rec.push((updated_key.clone(), updated_val));
             }
             if wants(&IssueEvent::Created) {
-                if out.wakes.len() < context.cap {
+                if has_room(out, state, context, &created_key) {
                     let what = if spec.use_legacy_linear_wake {
                         WakeSubject::Linear(Box::new(issue.clone()))
                     } else {
@@ -1408,7 +1423,7 @@ fn plan_issue_lifecycle(
             }
         } else if updated_fresh {
             if wants(&IssueEvent::Updated) {
-                if out.wakes.len() < context.cap {
+                if has_room(out, state, context, &updated_key) {
                     out.wakes.push(Wake {
                         subject: created_key,
                         record: vec![(updated_key, updated_val)],
@@ -1431,7 +1446,7 @@ fn plan_issue_lifecycle(
         }
         if !state.initialized || !wants(&IssueEvent::Deleted) {
             out.record.push((deleted_key, "1".into()));
-        } else if out.wakes.len() < context.cap && !context.active.contains(&subject) {
+        } else if has_room(out, state, context, &deleted_key) && !context.active.contains(&subject) {
             out.wakes.push(Wake {
                 subject,
                 record: vec![(deleted_key, "1".into())],
@@ -1543,7 +1558,7 @@ pub fn plan(source: &AutomationEventSource, snapshot: &Snapshot, state: &SourceS
                     out.pending.push(pr.updated_at.clone());
                     continue;
                 }
-                if out.wakes.len() >= context.cap {
+                if !has_room(&out, state, context, &waiting[0].1) {
                     out.pending.push(pr.updated_at.clone());
                     continue;
                 }
@@ -1608,6 +1623,17 @@ pub(super) fn public_state(automation: &Automation) -> super::AutomationIssueSta
     }
 }
 
+/// Tell the app of what came to wait for approval in this read, once it is saved. What was listed before is not told again.
+fn announce_held(app: &impl AutomationHost, automation_id: &str, plan: &Plan, before: &BTreeMap<String, PendingReviewEvent>) {
+    let listed = |wake: &Wake| before.get(&wake_review_id(wake)).is_some_and(|review| review.version == wake_event_version(wake));
+    for (wake, assessment) in plan.review_queue.iter().filter(|(wake, _)| !listed(wake)) {
+        app.sink().emit(
+            "automation_review_pending",
+            &json!({ "automationId": automation_id, "reviewId": wake_review_id(wake), "subject": wake.subject, "taint": assessment }),
+        );
+    }
+}
+
 fn emit_state(app: &impl AutomationHost, automation_id: &str, state: &SourceSeen) {
     app.sink().emit("automation_issue_state", &public(automation_id, state));
 }
@@ -1620,15 +1646,24 @@ const LEFT_HEADS: &str = "leftHeads";
 /// The subjects with a run still going, and the heads the automation's runs left.
 fn context(automation_id: &str, cap: usize, now: DateTime<Utc>) -> Result<PlanContext> {
     let mut context = PlanContext { cap, now, fixing: crate::issue_pipeline::engine::pull_requests_being_fixed(), ..PlanContext::default() };
-    for run in automation_store::list_runs(automation_id)? {
+    let runs = automation_store::list_runs(automation_id)?;
+    let carriers = super::carrying(&runs)?;
+    for run in runs {
         let awaiting_approval = run
             .unknown
             .get("awaitingHumanApproval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if !run.status.is_terminal() && !awaiting_approval {
-            if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
+        if let Some(subject) = run.unknown.get(SUBJECT).and_then(Value::as_str) {
+            let claim = super::claim_of(&run, &carriers);
+            if (!run.status.is_terminal() && !awaiting_approval) || claim == super::Claim::Held {
                 context.active.insert(subject.into());
+            }
+            if let super::Claim::LetGo(at) = claim {
+                let left = context.left.entry(subject.into()).or_insert_with(|| at.clone());
+                if super::issue_was_updated(&at, left) {
+                    *left = at;
+                }
             }
         }
         for head in run.unknown.get(LEFT_HEADS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
@@ -1729,10 +1764,7 @@ pub(crate) fn day_hold_notice(resume: &str, cap: u32) -> String {
 fn review_notice(pending: &BTreeMap<String, PendingReviewEvent>) -> Option<String> {
     let awaiting = pending.values().filter(|item| !item.approved).count();
     (awaiting > 0).then(|| {
-        format!(
-            "{awaiting} untrusted event{} awaiting human approval before execution (reviewBeforeSend).",
-            if awaiting == 1 { "" } else { "s" }
-        )
+        format!("{awaiting} waiting for your approval on the Automations page.")
     })
 }
 
@@ -2068,6 +2100,11 @@ fn poll<G: Into<Gated>>(
         record_source_error(app, automation, run_trigger(&trigger.source), &diagnostic)?;
         return Ok(());
     }
+    // What a change of policy released from its wait for approval was planned past the cap: the rest take their turn.
+    let cap = plan.wakes.len().min(trigger.max_runs_per_tick as usize);
+    for wake in plan.wakes.split_off(cap) {
+        plan.pending.push(wake_event_at(&wake).unwrap_or_else(|| at.clone()));
+    }
     // A bot's duty wakes at most so often from all its events (PRO-472): past that they wait, unseen, and the status says until when.
     let duty = crate::bots::duties::is_duty(automation);
     let mut duty_held = false;
@@ -2152,6 +2189,7 @@ fn poll<G: Into<Gated>>(
                 if still_current(automation) {
                     save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
                     emit_state(app, &automation.id, &state);
+                    announce_held(app, &automation.id, &plan, &initial_pending_reviews);
                 }
                 return Err(error);
             }
@@ -2174,6 +2212,7 @@ fn poll<G: Into<Gated>>(
         }
         save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
         emit_state(app, &automation.id, &state);
+        announce_held(app, &automation.id, &plan, &initial_pending_reviews);
         return Ok(());
     }
     // Its bot was paused while the read (or the check) ran: as for a check that failed, the poll is noted and
@@ -2182,11 +2221,16 @@ fn poll<G: Into<Gated>>(
         if still_current(automation) {
             save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
             emit_state(app, &automation.id, &state);
+            announce_held(app, &automation.id, &plan, &initial_pending_reviews);
         }
         return Ok(());
     }
     for key in &plan.forget {
         state.events.remove(key);
+    }
+    // Seen after all, it waits for nobody's approval.
+    for (key, _) in &plan.record {
+        state.pending_reviews.remove(key);
     }
     write(&mut state, &plan.record, &at, None);
     if !state.initialized {
@@ -2247,17 +2291,7 @@ fn poll<G: Into<Gated>>(
         !wakes.is_empty()
     });
     save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-    for (wake, assessment) in &plan.review_queue {
-        app.sink().emit(
-            "automation_review_pending",
-            &json!({
-                "automationId": automation.id,
-                "reviewId": wake_review_id(wake),
-                "subject": wake.subject,
-                "taint": assessment,
-            }),
-        );
-    }
+    announce_held(app, &automation.id, &plan, &initial_pending_reviews);
     for (index, wake) in plan.wakes.iter().enumerate() {
         if !still_current(automation) {
             break;
@@ -2291,7 +2325,9 @@ fn poll<G: Into<Gated>>(
             state.pr_wakes.entry(DAY_SUBJECT.into()).or_default().push(at.clone());
         }
         save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-        start(wake, run)?;
+        let started = start(wake, run)?;
+        // `start` holds what the policy says to hold by then: that one goes on waiting.
+        let waits = started.unknown.get("awaitingHumanApproval").and_then(Value::as_bool).unwrap_or(false);
         let review_id = wake_review_id(wake);
         let version = wake_event_version(wake);
         with_automation_seen_lock(&automation.id, || -> Result<()> {
@@ -2300,7 +2336,7 @@ fn poll<G: Into<Gated>>(
             if latest
                 .pending_reviews
                 .get(&review_id)
-                .is_some_and(|entry| entry.approved && entry.version == version)
+                .is_some_and(|entry| (entry.approved || !waits) && entry.version == version)
             {
                 latest.pending_reviews.remove(&review_id);
                 removed = true;
@@ -2308,7 +2344,7 @@ fn poll<G: Into<Gated>>(
             if state
                 .pending_reviews
                 .get(&review_id)
-                .is_some_and(|entry| entry.approved && entry.version == version)
+                .is_some_and(|entry| (entry.approved || !waits) && entry.version == version)
             {
                 state.pending_reviews.remove(&review_id);
             }
@@ -2585,6 +2621,7 @@ pub(crate) fn wake_to_payload(automation: &Automation, wake: &Wake) -> Value {
                     "url": issue.url,
                     "state": issue.state,
                     "assignee": issue.assignee.as_ref().map(|a| a.name.as_str()),
+                    "author": issue.author_login.as_ref().map(|login| json!({ "login": login })),
                     "labels": label_objs,
                 }
             })
@@ -2984,7 +3021,7 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
         WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
-        spawn_report(app, automation.id.clone(), run.run_id.clone(), true);
+        spawn_report(app, automation.id.clone(), run.run_id.clone(), true, None);
     }
     Ok(run)
 }
@@ -3099,23 +3136,33 @@ pub(super) fn is_linear_run(automation_id: &str, run_id: &str) -> bool {
         .is_some_and(|run| run.issue.is_some_and(|issue| issue.provider == "linear"))
 }
 
-/// Report a Linear run's end on its issue, off the calling thread.
-pub(super) fn spawn_report(app: &impl AutomationHost, automation_id: String, run_id: String, failed: bool) {
+/// Whether an automation wakes on Linear issues, and so may report on them.
+pub(super) fn reads_linear(automation: &Automation) -> bool {
+    matches!(automation.event_trigger.as_ref().map(|trigger| &trigger.source), Some(AutomationEventSource::LinearIssue(_)))
+}
+
+/// Report a Linear run's end on its issue, off the calling thread. `landing`
+/// is how the Autopilot run that carried the issue came out, where one did.
+pub(super) fn spawn_report(app: &impl AutomationHost, automation_id: String, run_id: String, failed: bool, landing: Option<super::Landing>) {
     let app = app.clone();
     let _ = std::thread::Builder::new().name("automation-linear-report".into()).spawn(move || {
-        if let Err(error) = report(&app, &automation_id, &run_id, failed) {
+        if let Err(error) = report(&app, &automation_id, &run_id, failed, landing.as_ref()) {
             log::warn!("automation linear report: {error:#}");
+        }
+        // Also where there was nothing to say: its report has been made.
+        if landing.is_some() {
+            super::forget_carried(&automation_id, &run_id);
         }
     });
 }
 
-fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: bool) -> Result<()> {
+fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: bool, landing: Option<&super::Landing>) -> Result<()> {
     let automation = automation_store::get(automation_id)?;
     let Some(AutomationEventSource::LinearIssue(source)) = automation.event_trigger.as_ref().map(|trigger| &trigger.source) else {
         return Ok(());
     };
     let run = automation_store::list_runs(automation_id)?.into_iter().find(|value| value.run_id == run_id).context("automation run missing")?;
-    if run.reported.is_some() {
+    if super::reported_already(&run, landing) {
         return Ok(());
     }
     if failed && run.session_id.is_none() {
@@ -3131,31 +3178,45 @@ fn report(app: &impl AutomationHost, automation_id: &str, run_id: &str, failed: 
     }
     let mut reported = AutomationReported::default();
     let mut errors = Vec::new();
+    let mut written = Vec::new();
     match linear_key() {
         Err(error) => errors.push(error.message),
         Ok(key) => {
-            let body = if failed {
-                report.comment_on_failure.then(|| format!("Automation run failed: {}", run.error.as_deref().unwrap_or("The agent run did not complete.")))
-            } else {
-                report.comment.then(|| run.final_message.clone().unwrap_or_else(|| "Automation run completed without a final assistant message.".into()))
+            let body = match (failed, landing) {
+                (true, Some(landing)) => report.comment_on_failure.then(|| landing.comment()),
+                (false, Some(landing)) => report.comment.then(|| landing.comment()),
+                (true, None) => report.comment_on_failure.then(|| format!("Automation run failed: {}", run.error.as_deref().unwrap_or("The agent run did not complete."))),
+                (false, None) => report.comment.then(|| run.final_message.clone().unwrap_or_else(|| "Automation run completed without a final assistant message.".into())),
             };
             if let Some(body) = body {
                 match crate::issue_ops::linear::comment_add(&key, &issue.id, &body) {
-                    Ok(comment) => reported.comment = Some(comment.url.unwrap_or_else(|| issue.url.clone())),
+                    Ok(comment) => {
+                        written.push(comment.created_at);
+                        reported.comment = Some(comment.url.unwrap_or_else(|| issue.url.clone()));
+                    }
                     Err(error) => errors.push(format!("comment: {error}")),
                 }
             }
             if let (false, Some(state_id)) = (failed, report.move_to_state_id.as_deref()) {
                 let change = crate::issue_ops::StateChange::WorkflowState { state_id: state_id.to_string() };
                 match crate::issue_ops::linear::set_state(&key, &issue.id, &change) {
-                    Ok(_) => reported.labels.push(format!("state:{}", report.move_to_state_name.as_deref().unwrap_or(state_id))),
+                    Ok(moved) => {
+                        written.push(moved.issue.updated_at);
+                        reported.labels.push(format!("state:{}", report.move_to_state_name.as_deref().unwrap_or(state_id)));
+                    }
                     Err(error) => errors.push(format!("state: {error}")),
                 }
             }
         }
     }
+    // By Linear's clock, not this computer's, and with a moment for Linear to settle its own write.
+    let left_at = written.iter().filter_map(|at| parse(Some(at))).max().map_or_else(crate::store::index::now, |at| stamp(at + chrono::TimeDelta::seconds(5)));
     let run = automation_store::replace_run(automation_id, run_id, |value| {
         value.reported = Some(reported);
+        value.issue_left_at = Some(left_at);
+        if landing.is_some() {
+            value.awaits_pipeline = None;
+        }
         if !errors.is_empty() {
             value.error = Some(format!("Reporting failed: {}", errors.join("; ")));
         }

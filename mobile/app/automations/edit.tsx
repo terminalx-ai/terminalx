@@ -75,6 +75,30 @@ const ORG_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = 
   { key: "webhook", label: "Webhook" },
 ];
 
+/** What starts by itself and what waits for a yes on the computer, as the runtime decides it. */
+function triggerApprovalNote(kind: FormTriggerKind, desktopIssueSearch: boolean): string | null {
+  switch (kind) {
+    case "githubIssue":
+      return desktopIssueSearch
+        ? "Every matching issue starts without asking, whoever opened it."
+        : "Each issue waits for your approval on the Automations page on your computer. To have issues start without asking, make the automation there.";
+    case "linearIssue":
+    case "jiraIssue":
+      return "Each issue waits for your approval on the Automations page on your computer before it starts.";
+    case "githubPr":
+      return "Each pull request waits for your approval on the Automations page on your computer before it starts.";
+    default:
+      return null;
+  }
+}
+
+/** Whether a saved automation starts an Autopilot run; its switches are set on the computer. */
+function autopilotIsOn(pipeline: unknown): boolean {
+  if (!pipeline || typeof pipeline !== "object") return false;
+  const { autoMerge, resolveConflicts, trial } = pipeline as Record<string, unknown>;
+  return autoMerge === true || resolveConflicts === true || trial === true;
+}
+
 const SCHEDULE_PRESETS: readonly { key: SchedulePreset; label: string }[] = [
   { key: "hourly", label: "Hourly" },
   { key: "daily", label: "Daily" },
@@ -235,6 +259,18 @@ function AutomationEditScreen() {
   const [hydratedKey, setHydratedKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // An issue search made on the computer is kept as it is while the form still says what it does.
+  const existingLegacyIssue = existing?.local?.issueTrigger ?? null;
+  const existingEventSrc = existing?.local?.eventTrigger?.source ?? null;
+  const keepLegacyIssueTrigger =
+    triggerKind === "githubIssue" &&
+    existingLegacyIssue !== null &&
+    existingEventSrc === null &&
+    parseCommaList(eventLabels).length === 0 &&
+    issueEvents.length === 2 &&
+    issueEvents.includes("created") &&
+    issueEvents.includes("updated");
 
   // Default project / workspace once options load in create mode
   useEffect(() => {
@@ -522,17 +558,6 @@ function AutomationEditScreen() {
           triggerKind === "linearIssue" ||
           triggerKind === "jiraIssue";
 
-        const existingLegacyIssue = existing?.local?.issueTrigger ?? null;
-        const existingEventSrc = existing?.local?.eventTrigger?.source ?? null;
-        const keepLegacyIssueTrigger =
-          triggerKind === "githubIssue" &&
-          existingLegacyIssue !== null &&
-          existingEventSrc === null &&
-          parseCommaList(eventLabels).length === 0 &&
-          issueEvents.length === 2 &&
-          issueEvents.includes("created") &&
-          issueEvents.includes("updated");
-
         const input: PhoneAutomationInput = {
           name: trimmedName,
           enabled: existing ? existing.enabled : true,
@@ -767,6 +792,14 @@ function AutomationEditScreen() {
 
   const accentColors = toneColors(palette, "accent");
   const triggerOptions = source === "local" ? LOCAL_TRIGGER_OPTIONS : ORG_TRIGGER_OPTIONS;
+  const approvalNote = triggerApprovalNote(triggerKind, keepLegacyIssueTrigger);
+  const autopilotNote =
+    triggerKind === "githubIssue" || triggerKind === "linearIssue"
+      ? autopilotIsOn(existing?.local?.pipeline)
+        ? "Autopilot is on: it opens a pull request and reviews it. Change this on your computer."
+        : "Autopilot is off: the agent writes code, and no pull request is opened. Turn it on from the Automations page on your computer."
+      : null;
+
   const renderIssueEventChips = (keyPrefix: string, testIdPrefix: string) => (
     <View style={styles.field}>
       <Text style={[styles.label, { color: palette.muted }]}>Issue Events</Text>
@@ -1607,6 +1640,19 @@ function AutomationEditScreen() {
                     ]}
                   />
                 </View>
+              </View>
+            ) : null}
+
+            {source === "local" && approvalNote ? (
+              <View style={styles.eventFields}>
+                <Text testID="edit-approval-note" style={[styles.helperText, { color: palette.muted }]}>
+                  {approvalNote}
+                </Text>
+                {autopilotNote ? (
+                  <Text testID="edit-autopilot-note" style={[styles.helperText, { color: palette.muted }]}>
+                    {autopilotNote}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
 

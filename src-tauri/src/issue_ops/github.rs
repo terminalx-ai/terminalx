@@ -119,6 +119,7 @@ pub fn parse_issue(v: &Value, repo: &str) -> Option<IssueDetails> {
         body: Some(description.clone()),
         team: None,
         priority_name: None,
+        author_login: v["user"]["login"].as_str().filter(|login| !login.is_empty()).map(String::from),
     };
     Some(IssueDetails {
         issue,

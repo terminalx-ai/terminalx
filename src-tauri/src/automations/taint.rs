@@ -199,9 +199,10 @@ pub fn classify_trigger_origin(
                 format!("origin:{kind_lower}"),
                 "actor:external_or_unverified".into(),
             ],
-            format!(
-                "External {kind_lower} trigger from non-owner or unverified actor defaults to Untrusted."
-            ),
+            match actor_clean.as_deref() {
+                Some(actor) => format!("TerminalX cannot confirm that {actor} is you."),
+                None => "TerminalX cannot confirm that this came from you.".into(),
+            },
         ),
     };
 
@@ -366,6 +367,8 @@ pub fn assess_wake(automation: &Automation, wake: &Wake, policy: &TaintPolicy) -
             };
             // NEVER trust issue `assignee` or display name as the originating author.
             // Without an authenticated author/creator/reporter ID, fail closed to `Untrusted`.
+            // GitHub's own word on who opened an issue is no such ID either: agents and
+            // bots work under the owner's login, and file what they were talked into.
             classify_trigger_origin(
                 &TriggerOrigin {
                     source_kind,
@@ -677,6 +680,7 @@ mod tests {
                 "labels": [],
                 "assignee": { "name": "alice" },
                 "assignees": [{ "id": "alice", "name": "Alice Owner", "login": "alice" }],
+                "authorLogin": "alice",
                 "updatedAt": "2026-01-01T00:00:00Z"
             }))
             .unwrap();

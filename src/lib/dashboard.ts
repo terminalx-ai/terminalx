@@ -2,6 +2,7 @@ import type { SessionEntry } from "@/types/session";
 import type { Buckets as PortableBuckets } from "@terminalx/portable/dashboard";
 
 export {
+  automationStaysInSight,
   bucketSessions,
   DASHBOARD_STATES,
   filterSessions,

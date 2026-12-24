@@ -758,7 +758,7 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
     let (url, asked) = linear_server();
     crate::issues::with_linear_api(url, || {
         let done = run_for(AutomationRunStatus::Completed);
-        report(&host(), &automation.id, &done.run_id, false).unwrap();
+        report(&host(), &automation.id, &done.run_id, false, None).unwrap();
         {
             let asked = asked.lock().unwrap();
             assert_eq!(asked.len(), 2, "a comment and a state move");
@@ -769,11 +769,11 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
         let reported = reported.reported.unwrap();
         assert_eq!(reported.comment.as_deref(), Some("https://linear.app/acme/issue/ENG-1#comment-c1"));
         assert_eq!(reported.labels, vec!["state:In Review"]);
-        report(&host(), &automation.id, &done.run_id, false).unwrap();
+        report(&host(), &automation.id, &done.run_id, false, None).unwrap();
         assert_eq!(asked.lock().unwrap().len(), 2, "reported once");
 
         let failed = run_for(AutomationRunStatus::Failed);
-        report(&host(), &automation.id, &failed.run_id, true).unwrap();
+        report(&host(), &automation.id, &failed.run_id, true, None).unwrap();
         {
             let log = asked.lock().unwrap();
             assert_eq!(log.len(), 3, "a failure comments and does not move the issue");
@@ -785,7 +785,7 @@ fn a_finished_linear_run_comments_and_moves_its_issue_once_and_a_failed_one_says
         never.issue = Some(linear_ref(&issue("1")));
         never.error = Some("The app closed before this automation run finished.".into());
         let never = automation_store::insert_run(never).unwrap();
-        report(&host(), &automation.id, &never.run_id, true).unwrap();
+        report(&host(), &automation.id, &never.run_id, true, None).unwrap();
         assert_eq!(asked_len(&asked), 3, "no comment for a run that never started");
     });
 }
@@ -1480,7 +1480,7 @@ fn review_before_send_blocks_prechecks_and_autonomous_dispatch_until_approved_in
         seen(&automation)
             .notice
             .as_deref()
-            .is_some_and(|n| n.contains("reviewBeforeSend")),
+            .is_some_and(|n| n.contains("1 waiting for your approval")),
         "status notice should mention pending human approval"
     );
 
@@ -1642,4 +1642,129 @@ fn debounced_event_persists_holds_cursor_does_not_reset_on_rediscovery_and_deliv
     assert!(state3.pending_debounces.is_empty());
     assert!(state3.events.contains_key("linear:700"));
     assert_eq!(state3.last_read_at.as_deref(), Some(stamp(at(15)).as_str()));
+}
+
+/// Who opened a GitHub issue starts nothing by itself: agents work under the
+/// owner's login too. What waits for approval keeps nothing else from starting.
+#[test]
+fn every_github_issue_waits_for_approval_and_an_approved_one_starts_past_those_that_wait() {
+    let _home = crate::store::temp_home();
+    let source = AutomationEventSource::GithubIssue(GithubIssueSource { repo: "acme/widgets".into(), events: vec![IssueEvent::Created], ..Default::default() });
+    let mut automation = stored(source);
+    automation.id = "auto-held-tickets".into();
+    automation.unknown.remove("taintPolicy");
+    automation.event_trigger.as_mut().unwrap().max_runs_per_tick = 2;
+    resave(&automation);
+    let ticket = |number: i64| -> crate::issues::Issue {
+        serde_json::from_value(json!({
+            "provider": "github", "id": number.to_string(), "identifier": format!("#{number}"), "number": number, "title": format!("Ticket {number}"),
+            "url": format!("https://github.com/acme/widgets/issues/{number}"), "state": "Open", "stateType": "open", "labels": [],
+            "updatedAt": stamp(at(1)), "authorLogin": "octo-owner",
+        }))
+        .unwrap()
+    };
+    // Newest first, as the read lists them.
+    let shows = || Snapshot::GithubIssues { issues: (1..=5).rev().map(ticket).collect(), deleted: Vec::new() };
+    let waiting = || list_pending_reviews(&automation.id).unwrap();
+    assert!(tick(&automation, 0, Snapshot::GithubIssues { issues: Vec::new(), deleted: Vec::new() }).is_empty());
+    for minute in [5, 10, 15] {
+        assert!(tick(&automation, minute, shows()).is_empty());
+    }
+    let mut names: Vec<_> = waiting().into_iter().map(|review| review.subject).collect();
+    names.sort();
+    assert_eq!(names, ["ghissue:1", "ghissue:2", "ghissue:3", "ghissue:4", "ghissue:5"], "all of them come to be listed, two at a time");
+    assert!(waiting()[0].payload_summary.contains("octo-owner"), "the reader is told who opened it");
+
+    let oldest = waiting().into_iter().find(|review| review.subject == "ghissue:1").unwrap();
+    approve_pending_review_version(&automation.id, &oldest.review_id, &oldest.version).unwrap();
+    let woken = tick(&automation, 20, shows());
+    assert!(matches!(woken.as_slice(), [WakeSubject::Issue { issue, .. }] if issue.number == 1), "{woken:?}");
+    finish_runs(&automation);
+
+    // A policy that lets them all go releases them within the cap, not at once.
+    automation.unknown.insert("taintPolicy".into(), json!({ "untrustedGate": "autoExecute" }));
+    resave(&automation);
+    assert_eq!(tick(&automation, 25, shows()).len(), 2);
+    assert_eq!(waiting().len(), 2, "what started asks for no approval any more");
+    finish_runs(&automation);
+    assert_eq!(tick(&automation, 30, shows()).len(), 2);
+}
+
+/// Autopilot goes on with a ticket after its run's first turn: an update
+/// meanwhile waits, and the run's own last change is no update at all.
+#[test]
+fn an_update_waits_while_autopilot_carries_the_issue() {
+    let _home = crate::store::temp_home();
+    let mut source = linear_source();
+    if let AutomationEventSource::LinearIssue(linear) = &mut source {
+        linear.events = vec![IssueEvent::Created, IssueEvent::Updated];
+    }
+    let mut automation = stored(source);
+    automation.id = "auto-carried-linear".into();
+    resave(&automation);
+    let changed = |minute: i64| Snapshot::Linear(vec![crate::issues::Issue { updated_at: stamp(at(minute)), ..issue("1") }]);
+    assert!(tick(&automation, 0, Snapshot::Linear(Vec::new())).is_empty());
+    assert_eq!(tick(&automation, 5, changed(4)).len(), 1);
+    let pipeline = json!({
+        "id": "carries", "projectPath": "/project", "branch": "b", "author": { "sessionId": "s", "tabId": "t" }, "stage": "review", "state": "working",
+        "maxRounds": 3, "created": stamp(at(5)), "modified": stamp(at(6)), "pr": { "number": 4, "url": "https://github.com/acme/widgets/pull/4", "base": "main" },
+    });
+    crate::issue_pipeline::store::insert(&serde_json::from_value(pipeline).unwrap()).unwrap();
+    let update_run = |change: &dyn Fn(&mut AutomationRun)| {
+        let run = automation_store::list_runs(&automation.id).unwrap().remove(0);
+        automation_store::replace_run(&automation.id, &run.run_id, |value| { change(value); Ok(()) }).unwrap();
+    };
+    update_run(&|run| { run.status = AutomationRunStatus::Completed; run.awaits_pipeline = Some("carries".into()); });
+    assert!(tick(&automation, 10, changed(9)).is_empty(), "no second run beside it");
+    update_run(&|run| { run.awaits_pipeline = None; run.issue_left_at = Some(stamp(at(12))); });
+    assert!(tick(&automation, 15, changed(12)).is_empty(), "its own comment and state move");
+    assert_eq!(tick(&automation, 20, changed(18)).len(), 1, "somebody else's change");
+    finish_runs(&automation);
+
+    // A change that waits for approval, and turns out to have been a run's own, is asked about no more.
+    automation.unknown.remove("taintPolicy");
+    resave(&automation);
+    assert!(tick(&automation, 25, changed(24)).is_empty());
+    assert_eq!(list_pending_reviews(&automation.id).unwrap().len(), 1);
+    update_run(&|run| run.issue_left_at = Some(stamp(at(24))));
+    assert!(tick(&automation, 30, changed(24)).is_empty());
+    assert!(list_pending_reviews(&automation.id).unwrap().is_empty());
+}
+
+/// A Linear issue Autopilot carried hears that it was merged, not what the author's first turn said.
+#[test]
+fn a_linear_issue_autopilot_carried_is_reported_as_merged() {
+    let _home = crate::store::temp_home();
+    let mut settings = crate::store::settings::load();
+    settings.linear_api_key = Some("fixture-key".into());
+    crate::store::settings::save(&settings).unwrap();
+    let mut source = linear_source();
+    if let AutomationEventSource::LinearIssue(linear) = &mut source {
+        linear.report.move_to_state_id = Some("s-done".into());
+        linear.report.comment_on_failure = true;
+    }
+    let automation = stored(source);
+    let run_for = || {
+        let mut run = new_run(&automation.id, AutomationTrigger::LinearIssue, None, AutomationRunStatus::Completed);
+        run.issue = Some(linear_ref(&issue("1")));
+        run.final_message = Some("First turn.".into());
+        run.session_id = Some("session-1".into());
+        run.awaits_pipeline = Some("carries".into());
+        automation_store::insert_run(run).unwrap()
+    };
+    let landing = |merged| crate::automations::Landing { merged, pr_url: Some("https://github.com/acme/widgets/pull/7".into()), summary: Some("Login no longer times out.".into()) };
+    let (url, asked) = linear_server();
+    crate::issues::with_linear_api(url, || {
+        report(&host(), &automation.id, &run_for().run_id, false, Some(&landing(true))).unwrap();
+        report(&host(), &automation.id, &run_for().run_id, true, Some(&landing(false))).unwrap();
+    });
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 3, "a comment and a move for the merge, a comment alone for the closed one");
+    assert!(automation_store::list_runs(&automation.id).unwrap().iter().all(|run| run.awaits_pipeline.is_none()));
+    assert_eq!(asked[0]["variables"]["input"]["body"], "Login no longer times out.\n\nMerged in https://github.com/acme/widgets/pull/7.");
+    // By Linear's clock: the fixture's writes are of ten o'clock.
+    let runs = automation_store::list_runs(&automation.id).unwrap();
+    assert!(runs.iter().all(|run| run.issue_left_at.as_deref().is_some_and(|left| left.starts_with("2026-11-20T10:00:05"))), "{runs:?}");
+    assert_eq!(asked[1]["variables"]["input"], json!({ "stateId": "s-done" }));
+    assert_eq!(asked[2]["variables"]["input"]["body"], "The pull request was closed without merging: https://github.com/acme/widgets/pull/7");
 }

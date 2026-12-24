@@ -1,4 +1,4 @@
-import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
+import { automates, usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { overlayOrPopoverOpen } from "@/lib/hotkeys";
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
@@ -276,7 +276,8 @@ function initialInput(
       runTimeoutMinutes: source.runTimeoutMinutes ?? null,
       issueTrigger: source.issueTrigger ?? null,
       eventTrigger: source.eventTrigger ?? null,
-      pipeline: source.pipeline,
+      // One saved without the switches runs without Autopilot, so they are shown off, not at what a new one starts with.
+      pipeline: source.pipeline ?? { autoMerge: false, resolveConflicts: false },
     };
   }
   if (draft) {
@@ -465,11 +466,20 @@ export function AutomationEditor({
 
   const pipelineProject = store.projects.find((project) => project.path === input.projectPath);
   const defaults = pipelineSettings(pipelineProject);
-  const pipelineChoice = usePipelineLaunch(input.projectPath, defaults, !isGit ? "Automation needs a Git branch." : undefined);
+  const ticketSource = input.issueTrigger ? "githubIssue" : input.eventTrigger?.source.kind;
+  // Autopilot carries a GitHub or a Linear issue; a Jira one has no run to start.
+  const ticket = ticketSource === "githubIssue" || ticketSource === "linearIssue";
+  const pipelineChoice = usePipelineLaunch(
+    input.projectPath,
+    defaults,
+    !isGit ? "Automation needs a Git branch." : ticketSource === "jiraIssue" ? "Autopilot does not carry Jira issues." : undefined,
+    undefined,
+    ticket ? "issue" : "session",
+  );
   const pipelineLaunch = {
     ...pipelineChoice,
     // Saved before its project went into Trial, an automation that merged now starts its runs in Trial.
-    value: input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
+    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
     change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(input.pipeline ?? pipelineChoice.value), ...value } }),
   };
   const selection = useSessionAgent(store.harnesses, true, null, {
@@ -891,6 +901,11 @@ export function AutomationEditor({
         />
         <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
       </div>
+      {ticket && !automates(pipelineLaunch.value) && (
+        <div role="note" aria-label="Autopilot is off" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>
+          <span className="font-medium text-foreground">Autopilot is off for these tickets.</span> Each one gets code in its own worktree, but no pull request, review or merge.
+        </div>
+      )}
 
       {/* Row 3: Conversation/Worktree run mode pill + Session selector when targeting a session */}
       {!polled && (
@@ -1016,6 +1031,7 @@ export function AutomationEditor({
               <RunsPerDayField value={input.issueTrigger.maxRunsPerDay} onChange={(maxRunsPerDay) => patchIssueTrigger({ maxRunsPerDay })} />
               <div className={AUTOMATION_WARNING_NOTE}>
                 Issue titles and descriptions can be untrusted. Descriptions are quoted as context, not followed as instructions, and each run uses the Permissions mode chosen above.
+                <div className="mt-1 font-medium text-foreground">Every matching issue starts without asking, whoever opened it. Match on a label only people you trust can add.</div>
               </div>
               <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5">
                 <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
@@ -1039,6 +1055,9 @@ export function AutomationEditor({
                 <Switch checked={input.issueTrigger.runOnExisting} onCheckedChange={(runOnExisting) => patchIssueTrigger({ runOnExisting })} />
               </label>
               <div className={AUTOMATION_SECTION_TITLE}>Report back</div>
+              <p className="col-span-2 text-xs text-faint">
+                {automates(pipelineLaunch.value) ? "Sent when Autopilot has merged the pull request, or when it was closed without a merge." : "Sent when the agent's first turn ends."} A ticket whose run failed starts again only once somebody changes it.
+              </p>
               <Checkbox
                 label="Comment with the final response"
                 checked={input.issueTrigger.report.comment}

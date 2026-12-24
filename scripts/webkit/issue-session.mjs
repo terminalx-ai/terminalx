@@ -337,6 +337,7 @@ try {
         enabled: true, maxResolutions: 3, requirePerson: true, maxRounds: 3, mergeMethod: "merge",
         protected: { migrations: true, deploy: true, security: true, paths: [] }, ignoredChecks: [],
       });
+      await dialog.getByTestId("autopilot-more-options").locator("summary").click();
       const dialogLayout = await dialog.evaluate((node) => {
         const bounds = node.getBoundingClientRect();
         const switches = Object.fromEntries([...node.querySelectorAll('[role="switch"]')].map((toggle) => [toggle.getAttribute("aria-label"), `${toggle.getAttribute("aria-checked")}${toggle.disabled ? " disabled" : ""}`]));

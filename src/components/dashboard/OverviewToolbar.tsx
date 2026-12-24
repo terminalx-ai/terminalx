@@ -144,8 +144,8 @@ function PersonRow({ checked, onToggle, label, face, note }: { checked: boolean;
 }
 
 const INCLUSION_TEXT = {
-  automations: { icon: <CalendarClock aria-hidden />, hide: "Hiding automations", show: "With automations", only: "Only automations", noun: "automations" },
-  archived: { icon: <Archive aria-hidden />, hide: "Hiding archived", show: "With archived", only: "Only archived", noun: "archived" },
+  automations: { icon: <CalendarClock aria-hidden />, hide: "Hiding automations", show: "With automations", only: "Only automations", noun: "automations", note: "Hidden or not, one that needs you is shown, and so is an Autopilot run that is still going." },
+  archived: { icon: <Archive aria-hidden />, hide: "Hiding archived", show: "With archived", only: "Only archived", noun: "archived", note: null },
 } as const;
 
 /** "Hiding automations" / "Hiding archived": leave a kind of session out, show it too, or show it alone. */
@@ -160,6 +160,7 @@ export function InclusionChip({ kind, value, onChange }: { kind: keyof typeof IN
           <DropdownMenuRadioItem value="show">Show {text.noun}</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="only">Only {text.noun}</DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        {text.note && <p className="max-w-56 px-2.5 pb-1.5 pt-1 text-xs leading-4 text-faint">{text.note}</p>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

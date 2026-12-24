@@ -408,6 +408,32 @@ fn ending_of(pipeline: &Pipeline) -> Option<Ending> {
     ending_at(pipeline.state, pipeline.reason.as_ref())
 }
 
+/// How a pipeline came out for the issue it carries: `Some(true)` merged,
+/// `Some(false)` its pull request closed without a merge, `None` while it may
+/// still merge. One a person stopped may be resumed, so it has not come out.
+pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
+    match ending_of(pipeline) {
+        Some(Ending::Merged) => Some(true),
+        Some(Ending::Closed) => Some(false),
+        Some(Ending::Stopped) | None => None,
+    }
+}
+
+/// Whether a pipeline no longer keeps the issue it carries from being started
+/// anew: it has no pull request, and a person stopped it, it is parked on one
+/// (its author asked something, or had nothing to change), or its author's
+/// first turn was `cut_off`, which may leave it at work for ever. Nobody may
+/// come back to it. With a pull request there, a second start would only open
+/// a second one.
+pub(crate) fn leaves_its_issue(pipeline: &Pipeline, cut_off: bool) -> bool {
+    pipeline.pr.is_none() && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou) || (cut_off && pipeline.stage == Stage::Work))
+}
+
+/// The pull request a person took over by stopping the pipeline: [`poll`] looks at it no more.
+pub(crate) fn left_to_a_person(pipeline: &Pipeline) -> Option<&PrLink> {
+    pipeline.pr.as_ref().filter(|_| pipeline.stopped || pipeline.state == State::Stopped)
+}
+
 /// Whether a pipeline still waits on its pull request: it has not merged
 /// and was not closed. One stopped is over, but the pull request it opened
 /// may still be open, so it waits as long as it has one; stopped before it
@@ -1793,6 +1819,8 @@ impl Step<'_> {
 
     fn open_pull_request(&mut self) -> Result<()> {
         self.enter(Stage::PullRequest, "Opening the pull request.");
+        // Said before the push, which can take a while: until it is, the issue looks as if nobody were on it.
+        self.save()?;
         let Some(workspace) = self.clean_workspace()? else {
             return Ok(());
         };

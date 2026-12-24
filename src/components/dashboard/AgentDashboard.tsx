@@ -14,6 +14,7 @@ import { hasEscapeOverlay, useHotkey } from "@/lib/hotkeys";
 import { openNewSession, selectSession, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import {
+  automationStaysInSight,
   bucketSessions,
   COLUMNS,
   DASHBOARD_STATES,
@@ -218,7 +219,7 @@ export function AgentDashboard() {
   const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
     ownerFilter: teamPresenceReady ? "internal" : "external",
   });
-  const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation);
+  const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation && !automationStaysInSight(session));
   const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
   const clearScope = () => {
     setQuery("");

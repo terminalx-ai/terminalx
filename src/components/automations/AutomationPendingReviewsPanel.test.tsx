@@ -7,6 +7,8 @@ import type {
   PendingReviewEvent,
 } from "@/lib/automationReviews";
 
+const { openExternalWebUrl } = vi.hoisted(() => ({ openExternalWebUrl: vi.fn(async () => undefined) }));
+vi.mock("@/lib/externalUrl", async (original) => ({ ...(await original<typeof import("@/lib/externalUrl")>()), openExternalWebUrl }));
 vi.mock("@/icons", () =>
   new Proxy(
     {},
@@ -140,6 +142,20 @@ describe("AutomationPendingReviewsPanel", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("names a held ticket by its title, not by the engine's key, and opens it", () => {
+    const review = makeReview({ reviewId: "ghissue:12", subject: "ghissue:12", payloadSummary: JSON.stringify({ issue: { identifier: "#12", title: "Add due dates to tasks", url: "https://github.com/acme/widgets/issues/12", author: { login: "octo-guest" } } }), assessment: { ...makeReview().assessment, provenance: { ...makeReview().assessment.provenance, actor: null } } });
+    render(<AutomationPendingReviewsPanel items={[makeItem({ review })]} onApprove={vi.fn()} onReject={vi.fn()} />);
+    const card = within(screen.getByTestId("pending-review-card"));
+    expect(card.getByRole("heading").textContent).toBe("#12 Add due dates to tasks");
+    expect(card.queryByText(/ghissue/)).toBeNull();
+    expect(card.getByText("octo-guest").previousSibling?.textContent).toBe("Opened by:");
+    expect(card.getByRole("button", { name: "Approve and run #12 Add due dates to tasks" })).toBeTruthy();
+    expect(screen.getByText(/nothing starts until you approve it/)).toBeTruthy();
+    expect(screen.queryByText(/ReviewBeforeSend/)).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "Open #12 Add due dates to tasks in the browser" }));
+    expect(openExternalWebUrl).toHaveBeenCalledWith("https://github.com/acme/widgets/issues/12");
+  });
+
   it("renders amber approval queue metadata, taint tags, collapsible sanitized payload, and toggle controls", () => {
     const onSelectAutomation = vi.fn();
     render(
@@ -159,7 +175,7 @@ describe("AutomationPendingReviewsPanel", () => {
     expect(within(card).getByText("PR Security Triage")).toBeTruthy();
     expect(within(card).getByText("PR #108: External webhook parser tweak")).toBeTruthy();
     expect(within(card).getByText("GitHub PR")).toBeTruthy();
-    expect(within(card).getByText("Review before send")).toBeTruthy();
+    expect(within(card).getByText("Waiting for you")).toBeTruthy();
     expect(within(card).getByText("fork-author")).toBeTruthy();
     expect(within(card).getByText("acme/terminalx#108")).toBeTruthy();
     expect(within(card).getByText("Fork PR")).toBeTruthy();
