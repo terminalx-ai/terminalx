@@ -704,12 +704,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   );
   const showingProjectPages = !dedicated && section === "repositories" && !!project;
   const showStickySubTabs = showSubTabs;
-  const stickySubTabsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!showStickySubTabs) return;
-    const activeTab = stickySubTabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    activeTab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [showStickySubTabs, primaryTab, section, dedicated]);
   const mountedSectionForSearch = dedicated ? null : section;
   const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
@@ -1125,13 +1119,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
             {showStickySubTabs && (
-              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background px-5 min-[720px]:px-[3.25rem]">
+              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background pl-5 pr-12 min-[720px]:px-[3.25rem]">
+                {/* Tabs that do not fit go on a second line: a row that scrolls hides them. */}
                 <div
-                  ref={stickySubTabsRef}
                   role="tablist"
                   aria-label={`${activePrimarySpec.label} sections`}
                   className={cn(
-                    "mx-auto flex w-full flex-nowrap items-center gap-0.5 overflow-x-auto scrollbar-none py-3",
+                    "mx-auto flex w-full flex-wrap items-center gap-0.5 py-3",
                     !dedicated && section === "stats" ? "max-w-[53rem]" : "max-w-[39rem]",
                   )}
                 >
@@ -1327,7 +1321,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                   {showingProjectPages && project && (
                     <div className="mb-5 border-b border-hairline pb-3">
-                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-nowrap items-center gap-1 overflow-x-auto scrollbar-none">
+                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-wrap items-center gap-1">
                         {projectPages(project).map((entry) => {
                           const Icon = entry.icon;
                           const current = entry.page === page;
