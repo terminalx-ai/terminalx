@@ -283,6 +283,7 @@ const RETRY_MAX_MS = 10_000;
  */
 export function resetCloudAgents() {
   sentAttachments.clear();
+  retryLinks.clear();
   for (const s of stores.values()) {
     stopReconcileRetry(s);
     if (s.poll) clearTimeout(s.poll);
@@ -633,7 +634,7 @@ export function loadCloudAgents(scope: CloudAgentScope): Promise<void> {
     try {
       const outbox = await cloudAgentApi.outbox(scope);
       if (stores.get(cloudAgentsKey(scope)) !== s) return;
-      s.outbox = outbox;
+      s.outbox = outbox.map(withRetryLink);
     } catch (error) {
       s.error = errorText(error);
     }
@@ -1574,7 +1575,16 @@ function clearSettingsIgnored(s: Store, tabId: string) {
 
 // ---- the outbox
 
-function upsert(s: Store, entry: OutboxEntry) {
+/** Explicit retry links recorded by `sendAgain`: new `clientCommandId` -> retried failed `clientCommandId` (S9). */
+const retryLinks = new Map<string, string>();
+
+function withRetryLink(entry: OutboxEntry): OutboxEntry {
+  const retryOf = entry.retryOf ?? retryLinks.get(entry.clientCommandId);
+  return retryOf && entry.retryOf !== retryOf ? { ...entry, retryOf } : entry;
+}
+
+function upsert(s: Store, rawEntry: OutboxEntry) {
+  const entry = withRetryLink(rawEntry);
   const at = s.outbox.findIndex((existing) => existing.clientCommandId === entry.clientCommandId);
   // A receipt that just arrived saying the message went without its settings
   // (the sender may not configure the tab any more): say so, and stop
@@ -1979,12 +1989,24 @@ export function sendAgain(scope: CloudAgentScope, entry: OutboxEntry, client: Wo
     const held = sentAttachments.get(entry.clientCommandId);
     if (!held) return Promise.reject(new CloudImageError(SEND_AGAIN_IMAGES_GONE));
     return sendToCloudAgent(scope, entry.tabId, entry.text ?? "", client, held.images, { files: held.files }).then((again) => {
-      // The new command holds them now.
+      // The new command holds them now and explicitly supersedes the failed command (S9).
       sentAttachments.delete(entry.clientCommandId);
+      if (again) {
+        retryLinks.set(again.clientCommandId, entry.clientCommandId);
+        const s = store(scope);
+        upsert(s, { ...again, retryOf: entry.clientCommandId });
+        publish(s);
+      }
       return again;
     });
   }
-  return enqueue(scope, entry.tabId, entry.kind, { text: entry.text ?? "" }, client);
+  return enqueue(scope, entry.tabId, entry.kind, { text: entry.text ?? "" }, client).then((again) => {
+    retryLinks.set(again.clientCommandId, entry.clientCommandId);
+    const s = store(scope);
+    upsert(s, { ...again, retryOf: entry.clientCommandId });
+    publish(s);
+    return again;
+  });
 }
 
 /**

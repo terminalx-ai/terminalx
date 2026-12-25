@@ -45,6 +45,8 @@ export interface OutboxEntry {
   updatedAt: number;
   /** The last delivery error while the entry is still unsent. */
   error?: string | null;
+  /** Local-only link to the failed command this entry explicitly retried via "Send again" (S9). */
+  retryOf?: string | null;
 }
 
 /** An image the runtime already holds (`session.attach`), as a message names it. */
