@@ -18,6 +18,7 @@ import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLo
 import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
+import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { useConversationView } from "@/lib/conversationView";
 import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
 import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
@@ -89,9 +90,10 @@ import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
-import { useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
-import { useAccount } from "@/lib/account";
+import { getAccount, useAccount } from "@/lib/account";
+import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { ResetChatDialog } from "./ResetChatDialog";
@@ -1003,11 +1005,21 @@ export function TabView({
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
   const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
-  // "Copy link to turn" (G29): an app link to this tab at that turn. Links open this computer's tabs only.
-  const turnLinkFor = useMemo(
-    () => (local ? (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey) : undefined),
-    [local, session.id, tab.id],
-  );
+  // "Copy link to turn" (G29): app link for local tabs; workspace web link with session/tab/turn for cloud tabs.
+  const turnLinkFor = useMemo(() => {
+    if (local) return (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey);
+    const parsed = parseCloudWorkspaceKey(session.id);
+    if (!parsed?.sessionId) return undefined;
+    const item = findCloudWorkspace(getCloudCatalog(), parsed.orgId, parsed.workspaceId);
+    if (!item) return undefined;
+    const orgSlug = getAccount().status.organizations?.find((org) => org.id === item.workspace.orgId)?.slug;
+    if (!cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId, tab: tab.id })) return undefined;
+    return (turnKey: string) => {
+      const url = cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId!, tab: tab.id, turn: turnKey });
+      if (!url) return Promise.reject(new Error("Refresh this workspace to get its link."));
+      return Promise.resolve(url);
+    };
+  }, [local, session.id, tab.id]);
   const cancelPendingSend = useCallback(() => {
     const pendingOp = sendState.pending;
     if (!pendingOp) return;
@@ -2080,8 +2092,34 @@ export function TabView({
       setInlineSignIn(null);
     },
   } : null;
-  const autoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
-  const autoResumeSwitchTarget = tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
+  const localAutoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
+  const recoveryRef = useRef(recovery);
+  recoveryRef.current = recovery;
+  const remoteAutoResumeCanFire = !local && !readOnly && backend.caps.write && !gate?.blocked;
+  const remoteAutoResumeCanFireRef = useRef(remoteAutoResumeCanFire);
+  remoteAutoResumeCanFireRef.current = remoteAutoResumeCanFire;
+  const remoteAutoResumeState = useRemoteSessionAutoResume(backend.key, tab.id, !local, {
+    onFire: async (prompt) => {
+      await backend.send(tab.id, prompt, []);
+    },
+    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current,
+  });
+  const autoArmedUsageTurnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (local) return;
+    if (recovery !== "usage_limit" || !remoteAutoResumeCanFire) {
+      autoArmedUsageTurnRef.current = null;
+      return;
+    }
+    const turnMarker = `${tab.id}:${lastTurn?.key ?? "usage_limit"}`;
+    if (autoArmedUsageTurnRef.current === turnMarker) return;
+    if (remoteAutoResumeState.entry) return;
+    autoArmedUsageTurnRef.current = turnMarker;
+    remoteAutoResumeState.arm(Date.now() + DEFAULT_AUTO_RESUME_SNOOZE_MS);
+  }, [local, recovery, remoteAutoResumeCanFire, tab.id, lastTurn?.key, remoteAutoResumeState]);
+  const autoResumeState = local ? localAutoResumeState : remoteAutoResumeState;
+  // Security invariant (D5): NEVER auto-switch org-owned accounts on cloud workspaces.
+  const autoResumeSwitchTarget = local && tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
   const autoResumeControl: AutoResumeControls | null = autoResumeState.entry
     ? {
         entry: autoResumeState.entry,
@@ -2375,14 +2413,21 @@ export function TabView({
     openAgentHandoff(session, tab, tab.harness, plan, true);
   }, [session, tab]);
   const handleSavePlan = useCallback(async (filename: string, content: string): Promise<string | null> => {
-    if (!backend.storeFiles) return null;
-    const bytes = new TextEncoder().encode(content);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    const data = btoa(binary);
-    const stored = await backend.storeFiles([{ name: filename, data, mediaType: "text/markdown" }]);
-    return stored[0]?.name ?? filename;
-  }, [backend]);
+    if (backend.storeFiles) {
+      const bytes = new TextEncoder().encode(content);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      const data = btoa(binary);
+      const stored = await backend.storeFiles([{ name: filename, data, mediaType: "text/markdown" }]);
+      return stored[0]?.name ?? filename;
+    }
+    const client = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
+    if (client?.hasCapability("fs/1") && !backend.readOnlyReason) {
+      const saved = await writeRemoteFile(client, filename, content, undefined);
+      return saved.path || filename;
+    }
+    return null;
+  }, [backend, local]);
   const handleLeavePlanMode = useCallback(() => {
     if (gate && !gate.mayConfigure) return;
     void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
@@ -2620,7 +2665,7 @@ export function TabView({
             ? (plan) => setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff })
             : undefined
       }
-      onSavePlan={backend.storeFiles ? handleSavePlan : undefined}
+      onSavePlan={backend.storeFiles || (!local && remoteClient?.hasCapability("fs/1") && !backend.readOnlyReason) ? handleSavePlan : undefined}
       onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
       sending={sending}
@@ -2737,7 +2782,7 @@ export function TabView({
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
-            onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
+            onLinkIssue: (local && session.kind !== "quick") || (!local && cloudParsed?.sessionId && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
             autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local

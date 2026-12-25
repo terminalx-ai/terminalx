@@ -176,10 +176,21 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   };
   const cloudSessionKeyParsed = cloud && cloudModel && !cloudModel.machine ? parseCloudWorkspaceKey(session.id) : null;
   const canManageCloudSession = Boolean(cloudSessionKeyParsed?.sessionId && cloudModel?.manage);
+  const canLinkCloudIssue = Boolean(
+    cloudSessionKeyParsed?.sessionId &&
+    cloudModel?.client?.hasCapability("session/7") &&
+    !cloudModel.backend.readOnlyReason,
+  );
   const target = chosen ?? defaultBranch;
   const linkIssue = () => openLinkIssue(session.id);
+  const unlinkCloudIssue = () => {
+    if (!cloudSessionKeyParsed?.sessionId || !cloudModel?.client) return;
+    void cloudModel.client
+      .unlinkSessionIssue(cloudSessionKeyParsed.sessionId)
+      .catch(failed("Could not unlink the issue"));
+  };
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
-  useShortcut("session.linkIssue", linkIssue, { enabled: !cloud && !quick && !session.issue });
+  useShortcut("session.linkIssue", linkIssue, { enabled: ((!cloud && !quick) || canLinkCloudIssue) && !session.issue });
   useShortcut("session.copyLink", copyLink, { enabled: !cloud && !privacy.enabled });
   useShortcut("session.copyLink", copyCloudLink, { enabled: cloud && !!cloudModel && !cloudModel.machine && !!cloudWebUrl && !privacy.enabled });
   return (
@@ -257,6 +268,16 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
                   <Pencil /> Rename session…
                 </DropdownMenuItem>
               )}
+              {canLinkCloudIssue && (session.issue ? (
+                <DropdownMenuItem data-row="link-issue" onSelect={unlinkCloudIssue}>
+                  <Unplug /> Unlink {session.issue.identifier}
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem data-row="link-issue" onSelect={linkIssue}>
+                  <CircleDot /> Link issue
+                  {shortcut("session.linkIssue")}
+                </DropdownMenuItem>
+              ))}
               {cloudWebUrl && (
                 <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyCloudLink}>
                   <Link /> Copy link

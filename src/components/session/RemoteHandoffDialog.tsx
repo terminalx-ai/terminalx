@@ -42,11 +42,13 @@ export type RemoteHandoffPurpose =
  * never made again: a prompt the runtime could not send is said in its chat
  * and here, and the reader opens the tab rather than starting another.
  */
-export function RemoteHandoffDialog({ handoff, source, agent, initialModel, initialEffort, modelClient, purpose, where, onClose }: {
+export function RemoteHandoffDialog({ handoff, source, agent, agents, initialModel, initialEffort, modelClient, purpose, where, onClose }: {
   handoff: HandoffActions;
   source: TabEntry;
   /** The agent the new tab runs: the other one for a review or a handoff, the source's own for a retry. */
   agent: string;
+  /** Optional list of runtime agents to allow choosing from when continuing a chat. */
+  agents?: string[];
   /** Optional model preselected by the caller (e.g. CrossAgentSwitchDialog). */
   initialModel?: string;
   /** Optional effort preselected by the caller (e.g. CrossAgentSwitchDialog). */
@@ -60,31 +62,35 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
 }) {
   const review = purpose.kind === "review";
   const prompted = purpose.kind !== "continue";
-  // The runtime's agent: it offered it, so it is available there. Fall back to a synthetic entry when the
+  const pickAgent = purpose.kind === "continue" && !!agents && agents.length > 0;
+  // The runtime's agent(s): it offered them, so they are available there. Fall back to a synthetic entry when the
   // remote runtime offers a provider (e.g. Antigravity or Gemini) not registered in this PC's local harness list.
   const { harnesses: known } = useSessionStore();
   const harnesses = useMemo<HarnessInfo[]>(() => {
-    const matched = known.filter((harness) => harness.id === agent).map((harness) => ({ ...harness, available: true }));
-    if (matched.length > 0) return matched;
-    return [{
-      id: agent,
-      name: agentDisplayName(agent),
-      binary: agent,
-      available: true,
-      installHint: "",
-      installUrl: "",
-      caps: {
-        images: true,
-        steer: true,
-        permissionModes: true,
-        effort: true,
-        slashCommands: true,
-        atMentions: true,
-        fork: true,
-        resume: true,
-      },
-    }];
-  }, [known, agent]);
+    const ids = pickAgent ? Array.from(new Set([agent, ...agents!])) : [agent];
+    return ids.map((id) => {
+      const matched = known.find((harness) => harness.id === id);
+      if (matched) return { ...matched, available: true };
+      return {
+        id,
+        name: agentDisplayName(id),
+        binary: id,
+        available: true,
+        installHint: "",
+        installUrl: "",
+        caps: {
+          images: true,
+          steer: true,
+          permissionModes: true,
+          effort: true,
+          slashCommands: true,
+          atMentions: true,
+          fork: true,
+          resume: true,
+        },
+      };
+    });
+  }, [known, agent, agents, pickAgent]);
   // The source's settings; another agent's model is its own default unless preselected, and a review only reads.
   const [launch, setLaunch] = useState<LaunchSettings>(() => {
     const own = launchSettingsOf(source);
@@ -172,7 +178,13 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentName = selection.harness?.name ?? "the agent";
-  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new chat" : `Hand off to ${agentName}`;
+  const title = review
+    ? "Second opinion"
+    : purpose.kind === "retry"
+      ? "Retry in a new chat"
+      : pickAgent
+        ? "Continue in a new chat"
+        : `Hand off to ${agentName}`;
   const description = review
     ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new chat in this session on ${where}.`
     : purpose.kind === "retry"
@@ -185,7 +197,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
-            <AgentMark id={agent} className="size-4 shrink-0" decorative brand />
+            <AgentMark id={selection.harness?.id ?? agent} className="size-4 shrink-0" decorative brand />
             <span>{title}</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>

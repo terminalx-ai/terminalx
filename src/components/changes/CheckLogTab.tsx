@@ -55,12 +55,20 @@ export function handOffText(failures: number): string {
  * Full log with Find in log; the log; and a bar that hands the failures to
  * the agent with Fix errors. The Checks tab marks the check while it is shown.
  */
+/** Cloud check-log tab content derived from the check summary when local `gh` is unavailable (D6). */
+export function cloudCheckLogContent(check: { summary?: string | null }): CheckLog {
+  return { text: check.summary?.trim() ?? "", truncated: false };
+}
+
 export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; visible: boolean }) {
   const { check } = entry;
-  const source = useMemo(() => localGitSource(entry.root), [entry.root]);
+  const isCloud = Boolean(entry.cloud);
+  const source = useMemo(() => (isCloud ? null : localGitSource(entry.root)), [isCloud, entry.root]);
   const failed = isFailingCheck(check);
   const [mode, setMode] = useState<"failed" | "full">(failed ? "failed" : "full");
-  const [logs, setLogs] = useState<Partial<Record<"failed" | "full", CheckLog>>>({});
+  const [logs, setLogs] = useState<Partial<Record<"failed" | "full", CheckLog>>>(() =>
+    isCloud ? { failed: cloudCheckLogContent(check), full: cloudCheckLogContent(check) } : {},
+  );
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [query, setQuery] = useState("");
@@ -71,10 +79,10 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   const body = useRef<HTMLDivElement>(null);
   const keycaps = useShortcutKeycaps();
   const running = checkBucket(check.state) === "running";
-  const log = logs[mode];
+  const log = isCloud ? cloudCheckLogContent(check) : logs[mode];
 
   useEffect(() => {
-    if (!visible || running || logs[mode]) return;
+    if (isCloud || !source || !visible || running || logs[mode]) return;
     let cancelled = false;
     setError(null);
     source.checkLog!(check.prUrl, check.url, mode === "failed").then((read) => {
@@ -83,7 +91,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
     return () => { cancelled = true; };
     // `logs` is what was read; asking again is `tick`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, check.prUrl, check.url, mode, visible, running, tick]);
+  }, [isCloud, source, check.prUrl, check.url, mode, visible, running, tick]);
 
   const lines = useMemo(() => log ? parseRunLog(log.text) : [], [log]);
   const steps = useMemo(() => logSteps(lines), [lines]);
@@ -106,10 +114,10 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
   const copy = async () => {
     if (!log) return;
     try { await copyText(plainLog(log.text)); setNotice("Log copied"); }
-    catch (reason) { setNotice(`Couldn't copy the log: ${source.errorMessage(reason)}`); }
+    catch (reason) { setNotice(`Couldn't copy the log: ${source ? source.errorMessage(reason) : String(reason)}`); }
   };
   const rerun = async () => {
-    if (!source.rerunCheck || !source.checkAuthority || rerunning) return;
+    if (!source?.rerunCheck || !source.checkAuthority || rerunning) return;
     setRerunning(true);
     setNotice(null);
     try {
@@ -138,7 +146,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
       <span className="min-w-0 truncate text-xs text-faint @max-[360px]:hidden" data-testid="check-log-details">{said}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={!log?.text} onClick={() => void copy()}><Copy />Copy log</Button>
-        {source.rerunCheck && <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void rerun()} title={failed ? "Re-run this run's failed jobs" : "Re-run this run"}>
+        {source?.rerunCheck && <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void rerun()} title={failed ? "Re-run this run's failed jobs" : "Re-run this run"}>
           {rerunning ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCcw />}Re-run job
         </Button>}
         {runUrl && <WithTooltip label="Open on GitHub"><Button size="icon-sm" variant="ghost" aria-label="Open on GitHub" onClick={() => void openExternalWebUrl(runUrl).catch((e) => showError("Open check on GitHub", e))}><ExternalLink /></Button></WithTooltip>}
@@ -167,7 +175,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
       {running ? <p className="p-3 text-xs text-muted-foreground">This check is still running. Its log shows here once it finishes.</p>
         : error ? <div role="alert" className="flex items-center gap-2 p-3 text-xs text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTick((n) => n + 1)}>Retry</Button></div>
         : !log ? <p role="status" className="p-3 text-xs text-muted-foreground">Loading the log…</p>
-        : !log.text ? <p className="p-3 text-xs text-muted-foreground">GitHub has no log output for this check. Open it on GitHub for details.</p>
+        : !log.text ? <p className="p-3 text-xs text-muted-foreground">{isCloud ? "Full run logs for cloud workspaces open on GitHub." : "GitHub has no log output for this check. Open it on GitHub for details."}</p>
         : <>
           {log.truncated && <p className="px-3 pt-2 text-xs text-muted-foreground">Showing the last 256 KB. Open on GitHub for the whole log.</p>}
           <pre tabIndex={0} aria-label="Check log" className="p-3 font-mono text-xs leading-[19px] whitespace-pre text-foreground select-text">

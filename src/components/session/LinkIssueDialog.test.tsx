@@ -108,6 +108,32 @@ describe("Link to issue…", () => {
     await waitFor(() => expect(called("issues_list").at(-1)).toMatchObject({ provider: "linear" }));
   });
 
+  it("links a cloud session through onLink using Linear by default and guards GitHub on remote paths", async () => {
+    vi.resetModules();
+    const { LinkIssueDialog } = await import("./LinkIssueDialog");
+    const onLink = vi.fn(async () => {});
+    const onClose = vi.fn();
+    render(
+      <LinkIssueDialog
+        session={{ ...session, id: "cloud:org:ws:s-1", projectPath: "cloud://org:ws", cwd: "cloud://org:ws" }}
+        onLink={onLink}
+        onClose={onClose}
+      />,
+    );
+    await waitFor(() => expect(called("issues_list").at(-1)).toMatchObject({ projectPath: "", provider: "linear" }));
+    fireEvent.click(await screen.findByText("Login loops"));
+    await waitFor(() =>
+      expect(onLink).toHaveBeenCalledWith({
+        provider: "github",
+        id: "7",
+        identifier: "#7",
+        title: "Login loops",
+        url: "https://github.com/acme/widgets/issues/7",
+      }),
+    );
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it("says why the issues could not be read", async () => {
     refuse = "This project has no GitHub remote.";
     const { dialogs } = await mount();

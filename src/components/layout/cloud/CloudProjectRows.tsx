@@ -8,7 +8,7 @@ import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttent
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Square, Trash2, X } from "@/icons";
+import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
@@ -79,6 +79,8 @@ import { cn } from "@/lib/cn";
 import { cloudSessionKey, parseCloudWorkspaceKey, type CloudProject, type CloudWorkspaceNode } from "@/types/target";
 import type { TabStatus } from "@/types/session";
 import { useTerminals } from "@/lib/terminal";
+import { remoteLayoutKey } from "@/lib/sessionTabs";
+import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { ProviderIconStack, RowTime, uniqueProviderStack } from "../SidebarRows";
 import { useFold } from "../useFold";
@@ -801,6 +803,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
     if (!runningTabIds.length) return;
     void act(() => Promise.all(runningTabIds.map((tabId) => stopCloudAgent(scope, tabId, client))));
   };
+  const splitSession = (direction: "horizontal" | "vertical") => {
+    selectCloudSession(row.key);
+    openWorkspaceSplitPane(remoteLayoutKey(row.key), {
+      direction,
+      newKind: "chat",
+      initialTitle: row.title,
+      newTitle: "Chat",
+    });
+  };
   const commitRename = () => {
     setRenaming(false);
     const next = title.trim();
@@ -1000,6 +1011,13 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => splitSession("horizontal")}>
+                <Columns2 /> Split Right
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => splitSession("vertical")}>
+                <Rows2 /> Split Down
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => void copyText(row.title)}>
                 <Copy /> Copy name
               </DropdownMenuItem>
@@ -1051,6 +1069,13 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
                 <Check /> {unread ? "Mark read" : "Mark unread"}
               </ContextMenuItem>
             )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={() => splitSession("horizontal")}>
+              <Columns2 /> Split Right
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => splitSession("vertical")}>
+              <Rows2 /> Split Down
+            </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={() => void copyText(row.title)}>
               <Copy /> Copy name

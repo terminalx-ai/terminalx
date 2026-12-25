@@ -166,4 +166,26 @@ describe("a handoff on a remote session (#1327)", () => {
       }),
     );
   });
+
+  it("offers all runtime agents when continuing a cloud VM chat with agents list", async () => {
+    const handoff = actions();
+    const onClose = vi.fn();
+    render(
+      <RemoteHandoffDialog
+        handoff={handoff}
+        source={source}
+        agent="claude"
+        agents={["claude", "codex"]}
+        modelClient={client}
+        purpose={{ kind: "continue" }}
+        where="api-vm"
+        onClose={onClose}
+      />,
+    );
+    await screen.findByTestId("agent-controls");
+    expect(screen.getByText("Continue in a new chat")).toBeTruthy();
+    const asked = calls.launch.at(-1) as { harnesses: { id: string; available: boolean }[] };
+    expect(asked.harnesses.map((h) => h.id)).toEqual(["claude", "codex"]);
+    expect(asked.harnesses.every((h) => h.available)).toBe(true);
+  });
 });
