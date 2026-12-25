@@ -288,4 +288,22 @@ describe("failed turns deduplicate and style error output", () => {
       expect(rows.filter((r) => r.kind === "markdown").map((r) => visibleText(r.token))).toEqual(["Final answer with code"]);
     }
   });
+
+  it("hides terminalx-status blocks from rendered markdown rows on mobile", () => {
+    const withStatus: Turn = {
+      ...turn,
+      work: [
+        {
+          kind: "text",
+          key: "a2",
+          seq: 2,
+          text: "Resumed after the update.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Waiting.\"}\n```",
+        },
+      ],
+    };
+    for (const rows of [turnRows(withStatus), richTurnRows(withStatus)]) {
+      const rendered = rows.filter((r) => r.kind === "markdown").map((r) => visibleText(r.token));
+      expect(rendered).toEqual(["Resumed after the update."]);
+    }
+  });
 });

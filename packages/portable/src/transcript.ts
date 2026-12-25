@@ -303,6 +303,101 @@ export function withoutAuthorBrief(text: string): string {
   }
 }
 
+const STATUS_FENCE = "terminalx-status";
+
+function trimBlankBoundaryLines(lines: string[], trimStart: boolean, trimEnd: boolean): string[] {
+  let start = 0;
+  let end = lines.length;
+  if (trimStart) {
+    while (start < end && lines[start].trim() === "") start++;
+  }
+  if (trimEnd) {
+    while (end > start && lines[end - 1].trim() === "") end--;
+  }
+  return lines.slice(start, end);
+}
+
+/**
+ * Hide Autopilot's `terminalx-status` reply block from chat display, matching
+ * how `withoutAuthorBrief` hides its prompt instructions. A status block quoted
+ * inside another fenced block or indented code block is left alone. While
+ * `streaming`, a trailing fence line that could still become `terminalx-status`
+ * is withheld so the block never flickers into view.
+ */
+export function withoutStatusBlock(text: string, options?: { streaming?: boolean }): string {
+  if (!text.includes("```")) return text;
+  const streaming = options?.streaming === true;
+  if (!streaming && !/terminalx-status/i.test(text)) return text;
+
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split("\n");
+  const segments: string[][] = [];
+  let current: string[] = [];
+  let inOther: { char: string; len: number } | null = null;
+  let inStatusLen = 0;
+  let removed = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+
+    if (inStatusLen > 0) {
+      const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
+      if (close && close[1].length >= inStatusLen) inStatusLen = 0;
+      continue;
+    }
+
+    if (inOther) {
+      current.push(line);
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === inOther.char && close[1].length >= inOther.len) {
+        inOther = null;
+      }
+      continue;
+    }
+
+    const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+    if (open) {
+      const marker = open[1];
+      // CommonMark §4.5: a backtick code fence's info string cannot contain backticks,
+      // so a line starting with a triple-backtick inline code span is prose, not a fence.
+      if (marker[0] === "`" && open[2].includes("`")) {
+        current.push(line);
+        continue;
+      }
+      const info = open[2].trim();
+      if (marker[0] === "`") {
+        const lower = info.toLowerCase();
+        if (lower === STATUS_FENCE) {
+          inStatusLen = marker.length;
+          removed = true;
+          segments.push(current);
+          current = [];
+          continue;
+        }
+        if (streaming && i === lines.length - 1 && (lower === "" || STATUS_FENCE.startsWith(lower))) {
+          removed = true;
+          segments.push(current);
+          current = [];
+          break;
+        }
+      }
+      inOther = { char: marker[0], len: marker.length };
+    }
+    current.push(line);
+  }
+
+  if (!removed) return text;
+  segments.push(current);
+
+  const cleaned: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const trimmed = trimBlankBoundaryLines(segments[i], i > 0, i < segments.length - 1);
+    if (trimmed.length > 0) cleaned.push(trimmed.join(eol));
+  }
+  return cleaned.join(`${eol}${eol}`);
+}
+
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";
 
 function hasNonEmptyToolInput(input: unknown): boolean {
@@ -808,7 +903,8 @@ export class TranscriptReducer {
       case "assistant_text": {
         const turn = this.ensureTurn(event);
         if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
-        if (payload.text.trim()) turn.work.push({ kind: "text", text: payload.text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+        const text = withoutStatusBlock(payload.text);
+        if (text.trim()) turn.work.push({ kind: "text", text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         this.modelRequestOpen = false;
         break;
       }
@@ -956,11 +1052,12 @@ export class TranscriptReducer {
         // The exit wrote its error just before the turn's end; earlier errors in the turn are its own.
         if (stopped && turn.work.at(-1)?.kind === "error") turn.work = turn.work.slice(0, -1);
         turn.completed = { seq: event.seq, status: done.status, durationMs: done.durationMs, ts: event.ts, head: done.head };
+        const finalText = done.finalText ? withoutStatusBlock(done.finalText) : undefined;
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
-        if (done.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== done.finalText.trim()))) {
+        if (finalText && finalText.trim() && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== finalText.trim()))) {
           // A stopped turn's last words are its answer so far, shown like any reply; only an error keeps them apart.
-          if (done.status !== "ok" && done.status !== "aborted") turn.finalText = done.finalText;
-          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: done.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+          if (done.status !== "ok" && done.status !== "aborted") turn.finalText = finalText;
+          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         }
         if (done.status !== "ok" && done.detail) turn.detail = done.detail;
         if (done.usage) {

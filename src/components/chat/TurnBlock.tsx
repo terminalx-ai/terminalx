@@ -17,7 +17,7 @@ import { isPastedTextFileName } from "@/lib/smartPaste";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swarmUpdate, withoutStatusBlock, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
@@ -313,7 +313,17 @@ function TurnBody({
     };
   }, [turn]);
   const isActivelyProgressing = progressing ?? working;
-  const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
+  const streamText = useMemo(
+    () =>
+      stream.length
+        ? stream.flatMap((s) => {
+            if (s.kind !== "text" || !s.text) return [];
+            const text = withoutStatusBlock(s.text, { streaming: !s.done });
+            return text ? [{ ...s, text }] : [];
+          })
+        : [],
+    [stream],
+  );
   const hasStreamingOrTrailingAnswer =
     streamText.length > 0 || liveTrailing.some((w) => w.kind === "text");
   const streamThinking = useMemo(() => {
@@ -469,7 +479,7 @@ function TurnBody({
     if (!isVisibleWorkItem(w)) return null;
     let item = w;
     if (w.kind === "text") {
-      const update = swarmUpdate(w.text).text;
+      const update = swarmUpdate(withoutStatusBlock(w.text)).text;
       const text = prefs.hideSycophanticOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
       if (!text) return null;
       if (text !== w.text) item = { ...w, text };

@@ -85,6 +85,7 @@ import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, t
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
+import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
 import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
@@ -2159,6 +2160,13 @@ export function TabView({
     !backend.readOnlyReason &&
     (!shared?.you || shared.you.listed === false || shared.you.role === "manager"),
   );
+  const cloudWorkspace = cloudParsed ? findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace : undefined;
+  const cloudAuthority = backend.modelClient?.connection.state === "connected"
+    ? backend.modelClient.connection.authority
+    : (cloudWorkspace?.authority ?? null);
+  const canActOnPipeline = local
+    ? Boolean(!readOnly && backend.caps.write && !backend.readOnlyReason)
+    : Boolean(!readOnly && canManageCloudWorkspace && cloudAuthority === "manage");
   const cloudAntigravitySignIn =
     !local && cloudParsed && tab.harness === "antigravity"
       ? canManageCloudWorkspace
@@ -2762,6 +2770,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} canAct={canActOnPipeline} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
