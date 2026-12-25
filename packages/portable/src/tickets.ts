@@ -51,6 +51,8 @@ export interface TicketCard {
   startedAt: number | null;
   /** Null while it goes on, and where the end cannot be read. */
   endedAt: number | null;
+  /** When its place last said this, where the place cannot be asked now; null while what it says is current. */
+  asOf: number | null;
   /** "Awake 21 min · $0.0052", for a cloud run that has used something. */
   use: string | null;
   /** The sessions the card stands for, as the lists of sessions name them. */
@@ -182,6 +184,7 @@ function computerCard(place: TicketPlace, run: ComputerRun | null, pipeline: Com
     takenAt: timeOf(run?.startedAt) ?? timeOf(run?.scheduledFor) ?? timeOf(pipeline?.created),
     startedAt: timeOf(run?.startedAt) ?? timeOf(carried?.created),
     endedAt: at.column !== "done" ? null : carried ? timeOf(merged?.at) ?? timeOf(carried.modified) : timeOf(run!.endedAt),
+    asOf: null,
     use: null,
     sessions: [...new Set([run?.sessionId, pipeline?.author?.sessionId, pipeline?.reviewer?.sessionId].filter((each): each is string => !!each))],
     others: [],
@@ -245,6 +248,7 @@ export function cloudTicket(place: TicketPlace, run: CloudRun, options: { sessio
     takenAt: millis(run.scheduledFor) ?? startedAt,
     startedAt,
     endedAt: ticket.over ? millis(run.finishedAt) : null,
+    asOf: null,
     use: ticketUse(ticket, options.spend ?? null),
     sessions: options.session ? [options.session] : [],
     others: [],

@@ -89,7 +89,7 @@ function allPipelines(): IssuePipeline[] {
   return combined.all;
 }
 
-function subscribeIssuePipelines(listener: () => void) {
+export function subscribeIssuePipelines(listener: () => void) {
   listeners.add(listener);
   const stopCloud = subscribeCloudPipelines(listener);
   return () => {
