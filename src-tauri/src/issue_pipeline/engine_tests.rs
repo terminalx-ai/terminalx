@@ -123,6 +123,14 @@ struct World {
     local_error: bool,
     startup_blocker: Option<String>,
     validation_pending: bool,
+    /// Whether the base branch requires a check, reported or not. `None`: GitHub does not say.
+    base_requires_checks: Option<bool>,
+    /// The Apps that check nothing here. `None`: GitHub does not say.
+    quiet_apps: Option<crate::github::QuietApps>,
+    /// How often that was asked.
+    quiet_apps_asked: usize,
+    /// What happens on GitHub while it is.
+    during_quiet_apps: Option<fn(&mut PrSnapshot)>,
     during_local: Option<LocalHook>,
     resolution_error: Option<String>,
     /// Merges TerminalX aborted: `(head, merge_head)`.
@@ -162,6 +170,8 @@ struct World {
     holding: BTreeSet<String>,
     /// Those whose turn began with a message not known to be a person's.
     by_agent: BTreeSet<String>,
+    /// Asks the store whether a ticket's run goes on by itself, as a computer does.
+    asks_the_store: bool,
     /// Agents TerminalX stopped, with the note left in each transcript.
     stopped_agents: Vec<(String, String)>,
     /// What each conversation's agent left running, by [`key`]: it goes
@@ -176,6 +186,7 @@ struct World {
     /// The diff against a particular base, where it is not `diff`.
     diff_against: BTreeMap<String, Diff>,
     ci: ci_fix::CiWorld,
+    server: ticket::ServerWorld,
 }
 
 struct FakeHost(Mutex<World>);
@@ -232,6 +243,10 @@ impl FakeHost {
             local_error: false,
             startup_blocker: None,
             validation_pending: false,
+            base_requires_checks: None,
+            quiet_apps: None,
+            quiet_apps_asked: 0,
+            during_quiet_apps: None,
             during_local: None,
             resolution_error: None,
             aborts: Vec::new(),
@@ -258,6 +273,7 @@ impl FakeHost {
             busy: BTreeSet::new(),
             holding: BTreeSet::new(),
             by_agent: BTreeSet::new(),
+            asks_the_store: false,
             stopped_agents: Vec::new(),
             background: BTreeMap::new(),
             carry: None,
@@ -265,6 +281,7 @@ impl FakeHost {
             carry_error: None,
             diff_against: BTreeMap::new(),
             ci: Default::default(),
+            server: Default::default(),
         }))
     }
 
@@ -338,6 +355,10 @@ impl Host for FakeHost {
 
     fn holds_message(&self, who: &SessionRef) -> bool {
         self.world().holding.contains(&key(who))
+    }
+
+    fn unattended(&self, pipeline: &Pipeline) -> bool {
+        self.world().asks_the_store && crate::automations::taken_up::is_unattended(pipeline)
     }
 
     fn asked_by_person(&self, who: &SessionRef) -> bool {
@@ -651,8 +672,21 @@ impl Host for FakeHost {
         Ok(pr)
     }
 
+    fn base_requires_checks(&self, _pr: &PrSnapshot) -> Result<bool> {
+        self.world().base_requires_checks.ok_or_else(|| anyhow::anyhow!("HTTP 502"))
+    }
+
+    fn quiet_apps(&self, pr_url: &str, base: &str) -> Result<crate::github::QuietApps> {
+        assert!(pr_url.ends_with("/pull/7") && base == "main", "{pr_url} into {base}");
+        let mut world = self.world();
+        world.quiet_apps_asked += 1;
+        if let Some(meanwhile) = world.during_quiet_apps.take() { meanwhile(world.pr.as_mut().unwrap()); }
+        world.quiet_apps.clone().ok_or_else(|| anyhow::anyhow!("HTTP 502"))
+    }
+
     fn edit_pull_request_body(&self, _cwd: &Path, _number: u64, body: &str) -> Result<()> {
         let mut world = self.world();
+        if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
         world.edited.push(body.to_string());
         if let Some(pr) = world.pr.as_mut() {
             pr.body = body.to_string();
@@ -662,6 +696,7 @@ impl Host for FakeHost {
 
     fn comment(&self, _cwd: &Path, _number: u64, body: &str) -> Result<String> {
         let mut world = self.world();
+        if world.server.may_not_write { bail!("HTTP 403: Resource not accessible by integration"); }
         world.comments.push(body.to_string());
         Ok(format!("https://github.com/acme/widgets/pull/7#issuecomment-{}", world.comments.len()))
     }
@@ -687,6 +722,23 @@ impl Host for FakeHost {
         }
         pr.state = "MERGED".into();
         Ok(PinnedMerge::Merged)
+    }
+
+    fn clear_dead_locks(&self, _cwd: &Path, _branch: &str) -> Vec<String> {
+        std::mem::take(&mut self.world().server.locks)
+    }
+
+    fn broken_turn(&self, who: &SessionRef) -> Option<DateTime<Utc>> {
+        self.world().server.broken.get(&key(who)).copied()
+    }
+
+    fn signed_in(&self, _who: &SessionRef) -> Result<()> {
+        if self.world().server.signed_out { bail!("the agent (claude) is not signed in in this workspace"); }
+        Ok(())
+    }
+
+    fn ask_to_merge(&self, ask: &super::ticket::MergeAsk) -> Result<super::ticket::MergeAnswer> {
+        ticket::answer(self, ask)
     }
 
     fn issue_body(&self, _project_path: &str, _issue: &IssueRef) -> Option<String> {
@@ -802,6 +854,13 @@ impl Run {
     fn poll(&self) -> Pipeline {
         // Past the pause between looks at a parked pipeline.
         self.host.world().now += TimeDelta::minutes(6);
+        poll(&self.host);
+        self.pipeline()
+    }
+
+    /// A look at it, `minutes` after the last thing that happened.
+    fn look_after(&self, minutes: i64) -> Pipeline {
+        self.host.world().now += TimeDelta::minutes(minutes);
         poll(&self.host);
         self.pipeline()
     }
@@ -3205,6 +3264,325 @@ fn a_real_check_failure_is_not_erased_by_incident_recovery() {
     assert_eq!(failed.failed_local_checks, [C1]);
     assert_eq!(run.host.world().local_runs.len(), 1);
     assert!(run.merges().is_empty());
+}
+
+/// A suite of `app` that nothing was put in, as GitHub reports it.
+fn announced(app: &str, at: Option<DateTime<Utc>>) -> PrCheck {
+    PrCheck { silent: Some(app.into()), announced_at: at.map(|at| at.to_rfc3339()), ..check(&format!("{app} (check_suites #10)"), "queued") }
+}
+
+fn quiet(never: &[&str], on_branch_only: &[&str]) -> Option<crate::github::QuietApps> {
+    let set = |apps: &[&str]| apps.iter().map(|app| app.to_string()).collect();
+    Some(crate::github::QuietApps { never: set(never), on_branch_only: set(on_branch_only) })
+}
+
+/// Reviewed clean, with these suites on the head beside a CI that passed.
+fn reviewed_beside(suites: Vec<PrCheck>, apps: Option<crate::github::QuietApps>, change: impl FnOnce(&mut World)) -> (Run, Pipeline) {
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    {
+        let mut world = run.host.world();
+        world.quiet_apps = apps;
+        world.pr.as_mut().unwrap().validation = Some([vec![check("CI", "success")], suites].concat());
+        change(&mut world);
+    }
+    let end = run.reviewer(&reviewed(C1, "merge", "[]"));
+    (run, end)
+}
+
+fn left_out(pipeline: &Pipeline) -> Vec<&str> {
+    pipeline.events.iter().filter(|event| event.message.starts_with("Not waited for")).map(|event| event.message.as_str()).collect()
+}
+
+/// GitHub opens a suite for every App that may write checks. One that never
+/// does anything here held every merge for an hour, and then asked a person.
+#[test]
+fn an_app_that_checks_nothing_here_holds_up_no_merge_on_a_computer() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight", "another"], &[]), |_| {});
+    assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (State::Merged, 1, 1), "{:?}", end.note);
+    assert_eq!(left_out(&end), ["Not waited for: code-insight. It has not checked anything here lately."]);
+}
+
+/// Also beside one that never does; and so is what was not read.
+#[test]
+fn an_app_that_checked_something_here_lately_is_waited_for() {
+    for (suites, apps) in [
+        (vec![announced("other-ci", None)], quiet(&[], &[])),
+        (vec![announced("other-ci", None), announced("code-insight", None)], quiet(&["code-insight"], &[])),
+        (vec![announced("code-insight", None)], None),
+    ] {
+        let (run, end) = reviewed_beside(suites, apps.clone(), |_| {});
+        assert_eq!(end.state, State::Waiting, "{apps:?} {:?}", end.note);
+        assert_eq!((run.look_after(5).state, run.merges().len(), run.host.world().quiet_apps_asked), (State::Waiting, 0, 1), "asked once for a head, not at every look");
+    }
+}
+
+#[test]
+fn beside_a_check_that_is_running_or_red_no_app_is_asked_about() {
+    for (state, expected) in [("in_progress", State::Waiting), ("failure", State::NeedsYou)] {
+        let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| world.pr.as_mut().unwrap().checks = vec![check("build", state)]);
+        assert_eq!((end.state, run.merges().len(), run.host.world().quiet_apps_asked), (expected, 0, 0), "{state}: {:?}", end.note);
+    }
+}
+
+/// Reviewed clean, beside a suite that `branch-ci` began so many minutes before the first look.
+fn beside_a_ci_of_the_branch(minutes_ago: Option<i64>) -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), quiet(&[], &["branch-ci"]), |world| {
+        // The review that follows takes four minutes.
+        let began = minutes_ago.map(|ago| world.now + TimeDelta::minutes(4 - ago));
+        world.pr.as_mut().unwrap().validation.as_mut().unwrap().push(announced("branch-ci", began));
+    })
+}
+
+/// It may check the branch alone, or begin on certain changes only. Counted
+/// from when GitHub opened the suite; without that, from the first look.
+#[test]
+fn an_app_that_checked_the_branch_and_no_pull_request_is_waited_for_ten_minutes() {
+    {
+        let (_run, end) = beside_a_ci_of_the_branch(Some(11));
+        assert_eq!((end.state, left_out(&end)), (State::Merged, vec!["Not waited for: branch-ci. It has checked none of the last pull requests here."]));
+    }
+    for (ago, wait) in [(Some(4), 5), (None, 9)] {
+        let (run, end) = beside_a_ci_of_the_branch(ago);
+        assert_eq!(end.state, State::Waiting, "{ago:?}");
+        assert_eq!(run.look_after(wait).state, State::Waiting, "{ago:?}");
+        assert_eq!((run.look_after(2).state, run.host.world().quiet_apps_asked), (State::Merged, 1), "{ago:?}");
+    }
+}
+
+#[test]
+fn a_check_that_begins_in_the_ninth_minute_and_fails_stops_the_merge() {
+    let (run, end) = beside_a_ci_of_the_branch(Some(0));
+    assert_eq!((end.state, run.look_after(8).state), (State::Waiting, State::Waiting));
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("ios", "failure")];
+    assert_eq!((run.look_after(4).state, run.merges().len()), (State::NeedsYou, 0));
+}
+
+#[test]
+fn a_check_that_begins_while_the_apps_are_asked_about_is_seen_before_the_merge() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], quiet(&["code-insight"], &[]), |world| {
+        world.during_quiet_apps = Some(|pr| pr.checks = vec![check("scan", "failure")]);
+    });
+    assert_eq!((end.state, run.merges().len(), left_out(&end).len()), (State::NeedsYou, 0, 0), "{:?}", end.note);
+}
+
+#[test]
+fn which_apps_check_nothing_is_asked_again_when_it_was_not_read() {
+    let (run, end) = reviewed_beside(vec![announced("code-insight", None)], None, |_| {});
+    assert_eq!(end.state, State::Waiting);
+    run.host.world().quiet_apps = quiet(&["code-insight"], &[]);
+    assert_eq!((run.look_after(5).state, run.host.world().quiet_apps_asked), (State::Waiting, 1), "GitHub gave no answer five minutes ago");
+    assert_eq!((run.look_after(6).state, run.host.world().quiet_apps_asked), (State::Merged, 2));
+}
+
+/// Reviewed clean, and the merge loses the race with another one, in the words
+/// `gh` passes on.
+fn lost_the_race() -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), None, |world| world.merge_answer = base_modified())
+}
+
+fn base_modified() -> Option<PinnedMerge> {
+    Some(PinnedMerge::Refused("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)".into()))
+}
+
+/// Two tickets done at the same moment: GitHub refuses the second merge, and
+/// says to try it again.
+#[test]
+fn a_merge_that_lost_the_race_with_another_is_tried_again() {
+    let (run, end) = lost_the_race();
+    assert_eq!((end.state, run.merges().len()), (State::Waiting, 1), "{:?}", end.note);
+    assert!(end.note.unwrap().contains("tried again"));
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::Merged, 2));
+}
+
+#[test]
+fn before_a_merge_is_tried_again_every_rule_is_held_against_the_pull_request_as_it_is() {
+    let (run, _) = lost_the_race();
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "failure")];
+    assert_eq!((run.look_after(1).state, run.merges().len()), (State::NeedsYou, 1));
+}
+
+/// Refused at every look: a person is asked, with GitHub's words.
+#[test]
+fn a_merge_that_goes_on_losing_the_race_is_a_persons_after_ten_minutes() {
+    let (run, _) = lost_the_race();
+    for minute in 1..=9 {
+        run.host.world().merge_answer = base_modified();
+        assert_eq!(run.look_after(1).state, State::Waiting, "after {minute} minutes");
+    }
+    run.host.world().merge_answer = base_modified();
+    let p = run.look_after(1);
+    assert!(p.state == State::NeedsYou && matches!(&p.reason, Some(StopReason::MergeRefused { message }) if message.contains("Base branch was modified")), "{:?}", p.reason);
+}
+
+#[test]
+fn only_githubs_own_words_for_a_lost_race_have_a_merge_tried_again() {
+    for (words, again) in [
+        ("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)", true),
+        ("Base branch was modified. Review and try the merge again.", true),
+        ("GraphQL: Pull request is not mergeable: Base branch was modified by a rule. (mergePullRequest)", false),
+        ("Merge commits are not allowed on this repository.", false),
+    ] {
+        let (run, end) = reviewed_beside(Vec::new(), None, |world| world.merge_answer = Some(PinnedMerge::Refused(words.into())));
+        assert_eq!(end.state, if again { State::Waiting } else { State::NeedsYou }, "{words}");
+        assert_eq!(run.look_after(1).state, if again { State::Merged } else { State::NeedsYou }, "{words}");
+    }
+}
+
+/// GitHub's words, and `gh`'s own where it looked first, as they came for two
+/// tickets that had changed the same lines as one merged seconds before.
+const CONFLICT_REFUSALS: [&str; 2] = [
+    "GraphQL: Pull Request has merge conflicts (mergePullRequest)",
+    "X Pull request acme/widgets#7 is not mergeable: the merge commit cannot be cleanly created.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\nRun the following to resolve the merge conflicts locally:\n  gh pr checkout 7 && git fetch origin main && git merge origin/main",
+];
+
+fn refused_with(words: &str) -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), None, |world| world.merge_answer = Some(PinnedMerge::Refused(words.into())))
+}
+
+fn github_says(run: &Run, mergeable: &str, state: &str) {
+    let mut world = run.host.world();
+    let pr = world.pr.as_mut().unwrap();
+    (pr.mergeable, pr.merge_state) = (mergeable.into(), state.into());
+}
+
+/// The conflict is resolved, reviewed again and merged, with nobody asked.
+fn resolved_and_merged(run: &Run) {
+    let p = run.pipeline();
+    assert_eq!((p.stage, p.state), (Stage::Resolve, State::Working), "{:?}", p.note);
+    github_says(run, "MERGEABLE", "CLEAN");
+    run.host.commit(C2);
+    turn_completed(&run.host, "resolver", "t1", Some(&done("Merged the base.")));
+    let p = run.pipeline();
+    assert_eq!((p.stage, p.review_commit.as_deref()), (Stage::Review, Some(C2)), "{:?}", p.note);
+    assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::Merged);
+}
+
+#[test]
+fn a_merge_that_meets_a_conflict_another_one_left_has_it_resolved() {
+    for words in CONFLICT_REFUSALS {
+        let (run, end) = refused_with(words);
+        assert_eq!((end.state, end.reason), (State::Waiting, None), "nobody is called for it: {words}");
+        // GitHub still works it out, and then says so.
+        github_says(&run, "UNKNOWN", "UNKNOWN");
+        assert_eq!((run.look_after(1).state, run.merges().len()), (State::Waiting, 1));
+        conflict(&run);
+        run.look_after(1);
+        resolved_and_merged(&run);
+        assert_eq!(run.merges().len(), 2);
+        assert!(!run.kinds().contains(&"needsYou".to_string()), "{:?}", run.kinds());
+    }
+}
+
+#[test]
+fn a_conflict_at_the_merge_is_a_persons_where_none_are_resolved() {
+    let (run, _) = refused_with(CONFLICT_REFUSALS[0]);
+    set_resolve_conflicts(&run.host, &run.id, false).unwrap();
+    conflict(&run);
+    assert_eq!(run.look_after(1).reason, Some(StopReason::Conflicts));
+    drop(run);
+
+    // Refused for one all the time, and GitHub never shows it.
+    let (run, _) = refused_with(CONFLICT_REFUSALS[1]);
+    for _ in 0..10 {
+        run.host.world().merge_answer = Some(PinnedMerge::Refused(CONFLICT_REFUSALS[1].into()));
+        run.look_after(1);
+    }
+    assert!(matches!(run.pipeline().reason, Some(StopReason::MergeRefused { .. })));
+}
+
+/// Stopped by a build that did not know better, or with other words: what
+/// GitHub shows now is what counts.
+#[test]
+fn a_run_that_stands_at_a_refused_merge_is_taken_up_when_it_was_a_conflict() {
+    let (run, end) = refused_with("The merge could not be made.");
+    assert!(matches!(end.reason, Some(StopReason::MergeRefused { .. })));
+    conflict(&run);
+    run.poll();
+    resolved_and_merged(&run);
+}
+
+#[test]
+fn a_refusal_that_is_no_conflict_stays_a_persons_whatever_github_works_out() {
+    let (run, _) = refused_with("Merge commits are not allowed on this repository.");
+    for (mergeable, state) in [("UNKNOWN", "UNKNOWN"), ("MERGEABLE", "CLEAN"), ("UNKNOWN", "UNKNOWN")] {
+        github_says(&run, mergeable, state);
+        let p = run.poll();
+        assert!(p.stage == Stage::Merge && p.state == State::NeedsYou && matches!(p.reason, Some(StopReason::MergeRefused { .. })), "{state}: {:?}", p.note);
+    }
+    assert_eq!(run.merges().len(), 1);
+}
+
+/// Somebody sits at a computer: what stands at them is not looked at in every pass.
+#[test]
+fn a_run_at_a_person_on_a_computer_keeps_its_five_minutes() {
+    let run = Run::start(&github_issue(), false);
+    assert_eq!(run.to_gate().state, State::ReadyToMerge);
+    run.look_after(1);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    assert_eq!(run.look_after(4).state, State::ReadyToMerge);
+    assert_eq!(run.look_after(1).state, State::Merged);
+}
+
+/// `gh` puts a rule's refusal in the same form as a conflict's.
+#[test]
+fn a_refusal_by_a_rule_calls_a_person_at_once() {
+    for words in ["X Pull request acme/widgets#7 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.", "GraphQL: Pull Request is not mergeable (mergePullRequest)"] {
+        let (run, end) = refused_with(words);
+        assert!(end.state == State::NeedsYou && matches!(end.reason, Some(StopReason::MergeRefused { .. })), "{words}");
+        assert_eq!(run.merges().len(), 1);
+    }
+}
+
+/// Checks that ran again since are a new question. Not asked, it would be
+/// shown as waiting for ever.
+#[test]
+fn a_refused_merge_whose_checks_ran_again_is_asked_for_once_more() {
+    let (run, _) = refused_with("Merge commits are not allowed on this repository.");
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "in_progress")];
+    assert_eq!(run.poll().state, State::Waiting);
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "success")];
+    run.host.world().merge_answer = Some(PinnedMerge::Refused("Merge commits are not allowed on this repository.".into()));
+    assert!(matches!(run.poll().reason, Some(StopReason::MergeRefused { .. })));
+    assert_eq!(run.merges().len(), 2);
+}
+
+/// "Use local checks instead of optional hosted checks", from what `gh` says
+/// to the merge. A hosted check is red all the while.
+fn local_checks_merge_past_a_red_check_only_where_nothing_requires_one() {
+    let none = "no required checks reported on the 'raccoon/433-open-a-pull-request' branch";
+    let build = r#"[{"name":"build"}]"#;
+    type Change = fn(&mut PrSnapshot);
+    let as_it_is: Change = |_| {};
+    let cases: [(&str, &str, Option<bool>, Change, bool); 6] = [
+        ("nobody requires it", none, Some(false), as_it_is, true),
+        ("it is the required one", build, Some(true), as_it_is, false),
+        ("another one is required and has not reported", none, Some(true), as_it_is, false),
+        ("GitHub does not say what is required", none, None, as_it_is, false),
+        ("GitHub blocks the merge", none, Some(false), |pr| pr.merge_state = "BLOCKED".into(), false),
+        ("the checks could not be read", none, Some(false), |pr| pr.checks_unread = true, false),
+    ];
+    for (case, gh_says, requires, change, merges) in cases {
+        let run = Run::start(&github_issue(), true);
+        {
+            let mut world = run.host.world();
+            world.settings.local_check_command = Some("project-check".into());
+            world.settings.local_checks_only = true;
+            world.base_requires_checks = requires;
+            world.checks = vec![check("build", "failure")];
+        }
+        run.to_review();
+        {
+            let said = crate::github::GhOutput { success: false, stdout: if gh_says == none { String::new() } else { gh_says.into() }, stderr: if gh_says == none { gh_says.into() } else { String::new() } };
+            let mut world = run.host.world();
+            let pr = world.pr.as_mut().unwrap();
+            pr.required_checks = Some(crate::github::parse_required_checks(&said).unwrap());
+            change(pr);
+        }
+        let end = run.reviewer(&reviewed(C1, "merge", "[]"));
+        assert_eq!((end.state == State::Merged, run.merges().len()), (merges, usize::from(merges)), "{case}: {:?}", end.note);
+        assert_eq!(run.host.world().local_runs.len(), 1, "{case}: they ran and passed");
+    }
 }
 
 fn a_successful_check_on_an_old_head_does_not_certify_the_final_head() {
@@ -5710,6 +6088,7 @@ fn issue_pipeline_engine_batch_8() {
     interrupted_recorder_details_survive_polling_and_restart_without_duplicate_alerts();
     fresh_health_does_not_release_a_pending_recorder_or_accept_its_late_result();
     a_real_check_failure_is_not_erased_by_incident_recovery();
+    local_checks_merge_past_a_red_check_only_where_nothing_requires_one();
     a_successful_check_on_an_old_head_does_not_certify_the_final_head();
     local_checks_wait_for_an_active_author_then_resume_on_the_next_poll();
     a_resolver_never_runs_beside_a_reviewer_or_discards_its_security_findings();
@@ -5888,6 +6267,12 @@ mod one_run;
 #[path = "ci_fix_tests.rs"]
 mod ci_fix;
 
+#[path = "ticket_tests.rs"]
+mod ticket;
+
+#[path = "restart_tests.rs"]
+mod restart;
+
 // ---- on by default in the chat box -----------------------------------------
 
 /// A session with no issue, whose run is there because automation is on by default.
@@ -6007,6 +6392,130 @@ fn new_work_whose_author_was_never_told_is_asked_about_once() {
     assert!(run.author("It is fixed.").standby);
     assert_eq!(run.host.prompts_to("author").len(), 1, "once");
     assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+}
+
+/// Asked for by nobody: the session's next message is what starts it.
+fn by_default(host: &FakeHost, session: &str, tab: &str) -> Result<Pipeline> {
+    use super::{Switches, SwitchActor};
+    engine::start_with_switches(host, session, tab, Switches { auto_merge: Some(true), resolve_conflicts: Some(true), standby: true, ..Default::default() }, None, &SwitchActor::Person)
+}
+
+/// A second session in the author's checkout, as a copy of its chat is. Both
+/// are on record: a waiting run whose session is not is cleared away.
+fn beside_the_author(host: &FakeHost) {
+    let mut world = host.world();
+    let mut beside = world.sessions["author"].clone();
+    beside.id = "beside".into();
+    world.sessions.insert("beside".into(), beside);
+    let both: Vec<SessionEntry> = world.sessions.values().cloned().collect();
+    crate::store::index::update(|sessions| { *sessions = both; Ok(()) }).unwrap();
+}
+
+#[test]
+fn a_run_on_by_default_does_not_start_on_a_branch_another_run_carries() {
+    use super::{Switches, SwitchActor};
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    beside_the_author(&host);
+    let asked_for = engine::start_with_switches(&host, "author", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    let refused = by_default(&host, "beside", "t1").unwrap_err().to_string();
+    assert!(refused.contains("Another Autopilot run"), "{refused}");
+    assert_eq!(super::store::list().unwrap(), std::slice::from_ref(&asked_for));
+    // Nobody carries it any more: stopped, its pull request closed, or its session deleted.
+    let free = |what: &str| {
+        let next = SessionEntry { id: what.into(), ..host.world().sessions["beside"].clone() };
+        host.world().sessions.insert(what.into(), next);
+        assert!(by_default(&host, what, "t1").unwrap_or_else(|error| panic!("{what}: {error:#}")).standby);
+    };
+    store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = true).unwrap();
+    free("stopped");
+    store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = false).unwrap();
+    let mut held = store::get(&asked_for.id).unwrap();
+    (held.state, held.reason) = (State::NeedsYou, Some(StopReason::PullRequestClosed));
+    store::commit(&mut held).unwrap();
+    free("closed");
+    (held.state, held.reason) = (State::Working, None);
+    store::commit(&mut held).unwrap();
+    assert!(by_default(&host, "beside", "t1").is_err());
+    host.world().sessions.remove("author");
+    free("deleted");
+}
+
+/// The other one started while this one waited, and is not held up by it.
+#[test]
+fn a_run_on_by_default_does_not_go_ahead_on_a_branch_another_run_carries_by_now() {
+    use super::{Switches, SwitchActor};
+    let run = standing_by();
+    beside_the_author(&run.host);
+    let asked_for = engine::start_with_switches(&run.host, "beside", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    let waits = run.author(&done("Pads the minutes."));
+    assert!(waits.standby && waits.state == State::Working && run.host.world().pushes.is_empty());
+    assert!(waits.note.as_ref().unwrap().contains("Another Autopilot run"), "{:?}", waits.note);
+    // It is over: the next report goes ahead.
+    super::store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = true).unwrap();
+    assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+}
+
+/// One checkout under two projects: a repository added by its folder and by a
+/// worktree of it. Asked at the start, and again before it goes ahead.
+#[test]
+fn a_checkout_is_the_same_whatever_project_its_session_belongs_to() {
+    use super::{Switches, SwitchActor};
+    let other_project = |host: &FakeHost| host.world().sessions.get_mut("beside").unwrap().project_path = "/worktree-of-repo".into();
+    let host = FakeHost::new(&github_issue());
+    let home = crate::store::temp_home();
+    beside_the_author(&host);
+    other_project(&host);
+    engine::start_with_switches(&host, "author", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    let refused = by_default(&host, "beside", "t1").map(|run| run.branch);
+    assert!(refused.as_ref().is_err_and(|error| error.to_string().contains("Another Autopilot run")), "{refused:?}");
+    drop(home);
+
+    let run = standing_by();
+    beside_the_author(&run.host);
+    other_project(&run.host);
+    engine::start_with_switches(&run.host, "beside", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    let waits = run.author(&done("Pads the minutes."));
+    assert!(waits.standby && run.host.world().pushes.is_empty() && waits.note.as_ref().unwrap().contains("Another Autopilot run"), "{:?}", waits.note);
+}
+
+/// Two that nobody asked for wait side by side. The first with finished work goes ahead.
+#[test]
+fn of_two_runs_on_by_default_the_first_with_finished_work_takes_the_branch() {
+    let run = standing_by();
+    beside_the_author(&run.host);
+    let other = by_default(&run.host, "beside", "t1").unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+    engine::turn_completed(&run.host, "beside", "t1", Some(&done("Pads them too.")));
+    let other = super::store::get(&other.id).unwrap();
+    assert!(other.standby && other.pr.is_none(), "{:?}", other.note);
+}
+
+/// An automation with Autopilot off opens no pull request, and a message
+/// typed in its session changes nothing about that.
+#[test]
+fn a_run_on_by_default_does_not_start_in_an_automations_session() {
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    let turned = |on: Option<bool>| {
+        let mut world = host.world();
+        let session = world.sessions.get_mut("author").unwrap();
+        session.automation = Some(crate::store::index::AutomationRef { id: "a".into(), name: "Tickets".into(), run_id: "r".into(), run_number: 1 });
+        session.auto_pr.on = on;
+    };
+    turned(None);
+    let refused = by_default(&host, "author", "t1").unwrap_err().to_string();
+    assert_eq!(refused, "This session's automation says what happens to its work.");
+    assert!(super::store::list().unwrap().is_empty());
+    // Unless a person turned it on there.
+    turned(Some(true));
+    assert!(by_default(&host, "author", "t1").unwrap().standby);
 }
 
 #[test]

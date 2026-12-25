@@ -40,9 +40,9 @@ function shortCommit(commit: string): string {
   return commit.slice(0, 10);
 }
 
-/** The runtime's pipeline, without what this desktop never shows: the issue's text is the reviewer's. */
+/** The runtime's pipeline, without what this desktop never shows: the issue's text and the automation's instruction are the reviewer's. */
 function kept(raw: RuntimeIssuePipeline): RuntimeIssuePipeline {
-  const { issueBody: _issueBody, ...rest } = raw;
+  const { issueBody: _issueBody, task: _task, ...rest } = raw;
   return rest;
 }
 

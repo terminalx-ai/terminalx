@@ -182,6 +182,33 @@ fn a_phones_message_starts_the_run_and_only_the_agent_is_told() {
 }
 
 #[test]
+fn a_session_an_automation_made_starts_no_run_by_itself_and_a_person_can_start_one_there() {
+    for of in [json!({}), json!({ "requirePerson": true }), json!({ "trial": true })] {
+        let on = |choice: serde_json::Value| launch(&session(json!({ "automation": { "id": "a", "name": "Nightly", "runId": "r", "runNumber": 1 }, "autoPr": choice })), &settings(of.clone())).on;
+        assert_eq!((on(json!({})), on(json!({ "on": true }))), (false, true), "{of}");
+    }
+    let rig = rig(json!({}));
+    index::update(|sessions| {
+        sessions[0].automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 });
+        Ok(())
+    }).unwrap();
+    let shown = view("s").unwrap();
+    assert_eq!((shown.on, shown.running, shown.unavailable, shown.note.as_deref()), (false, false, None, Some(AUTOMATION_SAYS)));
+    assert_eq!(prompt(&rig.manager, "s", "t", "Why did you change this?".into()), "Why did you change this?");
+    // One of its switches says how, not whether.
+    choose(&rig.manager, "s", Choice { auto_merge: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(prompt(&rig.manager, "s", "t", "And this?".into()), "And this?");
+    assert!(run_of("s").is_none());
+    // A copy is the automation's work too, on purpose: it goes on from there, on the same branch.
+    let (copy, _) = crate::session_fork::fork_session_contents("s", "t", None).unwrap();
+    assert!(copy.automation.is_some() && !view(&copy.id).unwrap().on);
+    let chosen = choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert_eq!((chosen.on, chosen.note), (true, None));
+    assert!(prompt(&rig.manager, "s", "t", "Finish it".into()).contains("TerminalX carries"));
+    assert!(run_of("s").is_some_and(|run| !run.auto_merge));
+}
+
+#[test]
 fn one_switch_is_the_macs_and_the_phones() {
     let rig = rig(json!({}));
     let off = choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();

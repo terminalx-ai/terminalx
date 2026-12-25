@@ -668,7 +668,11 @@ export function TabView({
   const { followUps } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
-  const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
+  const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  const heldQueue = useMemo(
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events)),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, events],
+  );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
     return () => noteTabHeldCount(tab.id, 0);
@@ -2419,6 +2423,14 @@ export function TabView({
   const remoteClient = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
   const remoteAiAssist = !!remoteClient?.hasCapability("ai-assist/1");
   const remoteMcpStatus = !!remoteClient?.hasCapability("mcp-status/1");
+  // One function for as long as it asks the same tab: the control asks again whenever it gets another.
+  const fetchRemoteMcpStatus = useCallback(
+    (_cwd: string, harness: string, refresh?: boolean) => {
+      if (!remoteClient) return Promise.reject(new Error("This workspace is disconnected. Reconnect and try again."));
+      return remoteClient.mcpStatus({ sessionId: backend.logSessionId, tabId: tab.id, harness, refresh }) as unknown as Promise<import("@/lib/api").McpStatusSnapshot>;
+    },
+    [remoteClient, backend.logSessionId, tab.id],
+  );
   const activeSideQuestionRef = useRef<string | null>(null);
   const cancelActiveSideQuestion = useCallback(() => {
     const id = activeSideQuestionRef.current;
@@ -2729,9 +2741,7 @@ export function TabView({
               <McpStatusControl
                 cwd={backend.checkoutPath ?? backend.logSessionId}
                 harness={tab.harness}
-                fetchStatus={(_cwd, harness, refresh) =>
-                  remoteClient.mcpStatus({ sessionId: backend.logSessionId, tabId: tab.id, harness, refresh }) as unknown as Promise<import("@/lib/api").McpStatusSnapshot>
-                }
+                fetchStatus={fetchRemoteMcpStatus}
               />
             ) : undefined,
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),

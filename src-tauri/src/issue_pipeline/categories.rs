@@ -36,13 +36,22 @@ fn is_migration(path: &str) -> bool {
         || matches!(name, "schema.prisma" | "schema.rb" | "structure.sql")
 }
 
+/// What a CI service does with a push. Most run the version in the pushed
+/// commit itself, so a change here decides whether its own checks pass.
+/// `path` is in lower case.
+fn is_ci_config(path: &str) -> bool {
+    [".github/workflows/", ".circleci/", ".buildkite/", ".woodpecker/"].iter().any(|prefix| path.starts_with(prefix))
+        || matches!(
+            file_name(path),
+            ".gitlab-ci.yml" | "jenkinsfile" | "azure-pipelines.yml" | ".travis.yml" | "bitbucket-pipelines.yml" | "appveyor.yml" | ".appveyor.yml" | ".drone.yml" | ".woodpecker.yml" | ".woodpecker.yaml" | "cloudbuild.yml" | "cloudbuild.yaml"
+        )
+}
+
 fn is_deploy_config(path: &str) -> bool {
     let path = lower(path);
     let name = file_name(&path);
     let parts = segments(&path);
-    path.starts_with(".github/workflows/")
-        || path.starts_with(".circleci/")
-        || path.starts_with(".buildkite/")
+    is_ci_config(&path)
         || parts.iter().any(|segment| matches!(*segment, "terraform" | "k8s" | "kubernetes" | "helm" | "charts" | "deploy" | "deployment" | "deployments" | "infra" | "infrastructure" | "ansible" | "pulumi"))
         || name == "dockerfile"
         || name.starts_with("dockerfile.")
@@ -53,8 +62,8 @@ fn is_deploy_config(path: &str) -> bool {
         || name.ends_with(".tfvars")
         || matches!(
             name,
-            "fly.toml" | "vercel.json" | "netlify.toml" | "render.yaml" | "render.yml" | "wrangler.toml" | "wrangler.json" | "wrangler.jsonc" | "procfile" | "app.yaml" | "cloudbuild.yaml"
-                | "serverless.yml" | "serverless.yaml" | ".gitlab-ci.yml" | "jenkinsfile" | "azure-pipelines.yml" | "skaffold.yaml" | "railway.json" | "railway.toml" | "heroku.yml"
+            "fly.toml" | "vercel.json" | "netlify.toml" | "render.yaml" | "render.yml" | "wrangler.toml" | "wrangler.json" | "wrangler.jsonc" | "procfile" | "app.yaml"
+                | "serverless.yml" | "serverless.yaml" | "skaffold.yaml" | "railway.json" | "railway.toml" | "heroku.yml"
         )
 }
 
@@ -101,8 +110,7 @@ pub fn protected_hits(categories: &ProtectedCategories, changed_paths: &[String]
 /// Files a CI service runs as soon as they are pushed.
 fn is_workflow(path: &str) -> bool {
     let path = lower(path);
-    [".github/workflows/", ".github/actions/", ".circleci/", ".buildkite/"].iter().any(|prefix| path.starts_with(prefix))
-        || matches!(file_name(&path), ".gitlab-ci.yml" | "jenkinsfile" | "azure-pipelines.yml" | "action.yml" | "action.yaml")
+    is_ci_config(&path) || path.starts_with(".github/actions/") || matches!(file_name(&path), "action.yml" | "action.yaml")
 }
 
 /// The changed paths that keep a fix for a failed check from being pushed
@@ -240,6 +248,15 @@ mod tests {
         }
         for path in ["fly.toml", "deploy/prod.yaml", "docker-compose.prod.yml", "k8s/api.yaml", "wrangler.toml", "ops/api.Dockerfile", ".circleci/config.yml"] {
             assert_eq!(categories_of(&protected_hits(&all, &paths(&[path]), None)), ["deploy"], "{path}");
+        }
+        // Every CI service's configuration is, and a fix that changes one is not pushed by itself either.
+        for path in [
+            ".github/workflows/ci.yml", ".circleci/config.yml", ".buildkite/pipeline.yml", ".woodpecker/test.yml", ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".travis.yml",
+            "bitbucket-pipelines.yml", "appveyor.yml", ".appveyor.yml", ".drone.yml", ".woodpecker.yml", ".woodpecker.yaml", "cloudbuild.yml", "cloudbuild.yaml",
+        ] {
+            assert_eq!(categories_of(&protected_hits(&all, &paths(&[path]), None)), ["deploy"], "{path}");
+            let nothing_protected = ProtectedCategories { migrations: false, deploy: false, security: false, paths: Vec::new() };
+            assert_eq!(unpushable(&nothing_protected, &paths(&[path])), [path]);
         }
         // Ordinary code is in neither, including names that merely resemble one.
         assert!(protected_hits(&all, &paths(&["src/components/issues/IssuesView.tsx", "src/lib/migrationsHelp.ts", "src/deployed.ts", "README.md"]), None).is_empty());

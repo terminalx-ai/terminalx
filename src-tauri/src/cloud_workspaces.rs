@@ -14,7 +14,7 @@ use url::Url;
 use crate::account::{
     AccountContext, AccountManager, OrgAccess, PHASE2_EVENTS, PHASE2_FOLLOW_REASSIGN, PHASE2_ANNOUNCEMENTS, PHASE2_MENTIONS, PHASE2_NUDGES, PHASE2_TEAM_ARTIFACTS, PHASE2_MCP_SERVERS, PHASE2_SHARED_SETUPS,
     PHASE2_FRESH_WORKSPACE, PHASE2_GITHUB_TRIGGER, PHASE2_PRESENCE, PHASE2_RESTART_DETAILS,
-    PHASE2_ADMIN_SHARE, PHASE2_AFFECTED_WORKSPACES, PHASE2_DESKTOP_BILLING, PHASE2_GENERAL_ACCESS, PHASE2_PRECREATE_USAGE, PHASE2_WEBHOOK_TRIGGER, PHASE2_WORKSPACE_GROUPS,
+    PHASE2_ADMIN_SHARE, PHASE2_AFFECTED_WORKSPACES, PHASE2_DESKTOP_BILLING, PHASE2_GENERAL_ACCESS, PHASE2_PRECREATE_USAGE, PHASE2_TICKET_RUNS, PHASE2_WEBHOOK_TRIGGER, PHASE2_WORKSPACE_GROUPS,
 };
 
 const CONTRACT: &str = "providers-v1";
@@ -2196,6 +2196,44 @@ pub struct CloudScheduleRun {
     pub started_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
+    #[serde(flatten)]
+    pub ticket: CloudTicketRun,
+}
+
+/// What a run started by a ticket says beside `state`, all of it absent from
+/// any other run. Kept as the server wrote it: the webview reads the values
+/// it knows and shows any other one neutrally, so a newer server never makes
+/// the list unreadable here.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTicketRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<Value>,
+    /// Whether its machine is on; a run that needs a person may be asleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake_seconds: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<Value>,
+    /// Events on the ticket that started nothing because this run has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_events: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct CloudScheduleRunAnswer {
+    run: CloudScheduleRun,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2469,6 +2507,33 @@ pub struct CloudSchedule {
     pub estimate: CloudScheduleEstimate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<CloudScheduleRun>,
+    #[serde(flatten)]
+    pub tickets: CloudTicketAutomation,
+}
+
+/// What an automation that tickets start says beside the rest, as the server
+/// wrote it (see [`CloudTicketRun`]).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTicketAutomation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_limits: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<Value>,
+    /// With the pause reason `merged-outside`: the ref and commit that nobody decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_detail: Option<Value>,
+    /// Only said of one automation, never in the list. `null` is an answer of its
+    /// own, "could not be read", and has to reach the window as one.
+    #[serde(default, deserialize_with = "present_automation_field", skip_serializing_if = "Option::is_none")]
+    pub default_branch_protected: Option<Value>,
+    /// What a ticket's VM does not get of the workspace, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2651,6 +2716,17 @@ pub struct CloudScheduleCreateInput {
     pub archive_after_days: Option<u32>,
     #[serde(default, deserialize_with = "present_automation_field")]
     pub archive_on_pr_merge: Option<bool>,
+    /// With a ticket trigger only: its machines are not archived after some
+    /// days. The server is sent `archiveAfterDays: null`, since leaving that
+    /// out means its default for a new automation and no change for a saved one.
+    #[serde(default)]
+    pub archive_never: bool,
+    /// With a ticket trigger only, and both or neither. Sent on as given: the
+    /// server checks the values, and one this build does not know is kept.
+    #[serde(default, deserialize_with = "present_automation_field")]
+    pub autopilot: Option<Value>,
+    #[serde(default, deserialize_with = "present_automation_field")]
+    pub ticket_limits: Option<Value>,
     pub missed_run_policy: String,
     pub completion_policy: String,
     pub max_run_minutes: u32,
@@ -2663,6 +2739,42 @@ const SCHEDULE_PRESETS: [&str; 4] = ["hourly", "daily", "weekdays", "weekly"];
 const SCHEDULE_WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const SCHEDULE_NAME_CHARS: usize = 80;
 const SCHEDULE_RUN_MINUTES: std::ops::RangeInclusive<u32> = 5..=240;
+/// An open issue that matches the filters starts a run of its own.
+const ISSUE_READY_EVENT: &str = "issueReady";
+/// The events of a pull request or a push, which carry no ticket settings.
+const PULL_REQUEST_EVENTS: [&str; 3] = ["opened", "pushed", "merged"];
+
+/// An event name as a server writes one. A saved automation may have an event
+/// from a newer server; saving it again must keep that event, so only its
+/// shape is checked here. A new automation takes the known ones alone.
+fn event_shaped(event: &str) -> bool {
+    (1..=40).contains(&event.len()) && event.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn known_github_event(event: &str) -> bool {
+    event == ISSUE_READY_EVENT || PULL_REQUEST_EVENTS.contains(&event)
+}
+
+/// Why the ticket settings of an automation cannot be sent, or `None`.
+fn ticket_settings_refusal(input: &CloudScheduleCreateInput) -> Option<&'static str> {
+    const INVALID: Option<&str> = Some("cloud_workspace_request_invalid");
+    let event = input.github_trigger.as_ref().map(|trigger| trigger.event.as_str());
+    if input.archive_never && (event != Some(ISSUE_READY_EVENT) || input.archive_after_days.is_some()) { return INVALID; }
+    match (&input.autopilot, &input.ticket_limits) {
+        (None, None) => {}
+        // An edit that turns the ticket trigger into another one clears both.
+        (Some(Value::Null), Some(Value::Null)) => return if event == Some(ISSUE_READY_EVENT) { INVALID } else { None },
+        (Some(autopilot), Some(limits)) if autopilot.is_object() && limits.is_object() => {
+            if event.is_none_or(|event| PULL_REQUEST_EVENTS.contains(&event)) || input.workspace_mode.as_deref() != Some("fresh") { return INVALID; }
+        }
+        _ => return INVALID,
+    }
+    if event != Some(ISSUE_READY_EVENT) { return None; }
+    if input.workspace_mode.as_deref() != Some("fresh") { return INVALID; }
+    // Without a label every new issue would start a machine.
+    let labelled = input.github_trigger.as_ref().is_some_and(|trigger| trigger.filters.iter().any(|filter| filter.field == "label" && filter.operator == "is"));
+    (!labelled).then_some("cloud_ticket_label_required")
+}
 
 /// The `schedule` object as the server's strict parser takes it, or `None`
 /// for times it would refuse.
@@ -2741,7 +2853,7 @@ fn automation_body(
         (Some(timing), None, false) => body["schedule"] = schedule_timing_body(timing)?,
         (None, Some(trigger), false) => {
             if trigger.repository_id.is_empty() || trigger.repository_id.encode_utf16().count() > 255
-                || !matches!(trigger.event.as_str(), "opened" | "pushed" | "merged")
+                || !event_shaped(&trigger.event)
                 || trigger.filters.len() > 5
                 || trigger.filters.iter().any(|f| !matches!(f.field.as_str(), "label" | "author" | "baseBranch")
                     || !matches!(f.operator.as_str(), "is" | "is-not") || f.value.trim().is_empty()
@@ -2985,6 +3097,25 @@ pub struct CloudWorkspaceClientError {
     pub retry_after_seconds: Option<u64>,
     pub retry_with_same_idempotency_key: bool,
     pub requires_original_account_context: bool,
+    /// Boxed: it is almost never there, and errors are returned by value.
+    #[serde(flatten)]
+    pub refused: Option<Box<CloudRefusal>>,
+}
+
+/// What a refusal of an automation says beside its code. Any other text of the
+/// server, on any route, stays here (it could repeat a credential).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRefusal {
+    /// A code this build does not know, beside `cloud_workspace_unavailable`:
+    /// the server was reached and said no, so a screen can say that instead of
+    /// that it could not be reached. Only one named as those of automations
+    /// and tickets are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused_code: Option<String>,
+    /// With a refusal about repositories ([`names_repositories`]): which, as `owner/name`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 impl CloudWorkspaceClientError {
@@ -2996,6 +3127,7 @@ impl CloudWorkspaceClientError {
             retry_after_seconds: None,
             retry_with_same_idempotency_key: false,
             requires_original_account_context: false,
+            refused: None,
         }
     }
 
@@ -3011,6 +3143,8 @@ impl CloudWorkspaceClientError {
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: String,
+    #[serde(default)]
+    repositories: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -3782,13 +3916,16 @@ impl CloudWorkspaceService {
         }
     }
 
-    fn schedule_readiness(&self, org: Option<&str>, context: Option<&AccountContext>, mode: Option<&str>, github: bool, webhook: bool) -> Result<(), CloudWorkspaceClientError> {
+    fn schedule_readiness(&self, org: Option<&str>, context: Option<&AccountContext>, mode: Option<&str>, github: Option<&CloudScheduleGithubTrigger>, webhook: bool) -> Result<(), CloudWorkspaceClientError> {
         if webhook {
             self.phase2_gate(PHASE2_WEBHOOK_TRIGGER, org, context, "cloud_workspace_runtime_not_ready")?;
         }
         if (mode == Some("fresh") && !self.phase2_ready(PHASE2_FRESH_WORKSPACE, org, context))
-            || (github && !self.phase2_ready(PHASE2_GITHUB_TRIGGER, org, context)) {
+            || (github.is_some() && !self.phase2_ready(PHASE2_GITHUB_TRIGGER, org, context)) {
             return Err(CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false));
+        }
+        if github.is_some_and(|trigger| trigger.event == ISSUE_READY_EVENT) && !self.phase2_ready(PHASE2_TICKET_RUNS, org, context) {
+            return Err(CloudWorkspaceClientError::local("cloud_ticket_runs_disabled", false));
         }
         Ok(())
     }
@@ -5506,17 +5643,17 @@ impl CloudWorkspaceService {
             return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
         };
         let target = self.phase2_target(org);
-        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
         let mut body = timing;
         body["workspaceId"] = json!(input.workspace_id);
         body["completionPolicy"] = json!(input.completion_policy);
         body["maxRunMinutes"] = json!(input.max_run_minutes);
         self.run_in(org, RequestRisk::Read, |client, context| {
-            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
             client.request_as("POST", context, &["cloud-schedules", "estimate"], None, Some(body), None, RequestRisk::Read).map_err(|mut error: CloudWorkspaceClientError| {
                 // A 404 that names no refusal is a server without the route
                 // (another person's private workspace says so by its code).
-                if error.status == Some(404) && error.code == "cloud_workspace_unavailable" {
+                if error.status == Some(404) && error.code == "cloud_workspace_unavailable" && error.refused.is_none() {
                     error.code = "cloud_schedule_estimate_not_supported".into();
                     error.retryable = false;
                 }
@@ -5547,6 +5684,9 @@ impl CloudWorkspaceService {
         {
             return invalid("cloud_workspace_request_invalid");
         }
+        if let Some(code) = ticket_settings_refusal(input) {
+            return invalid(code);
+        }
         if input.prompt.trim().is_empty() || input.prompt.len() > MAX_PROMPT_BYTES || input.prompt.contains('\0') {
             return invalid("cloud_workspace_prompt_too_long");
         }
@@ -5567,16 +5707,26 @@ impl CloudWorkspaceService {
         if let Some(effort) = input.effort.as_deref() {
             body["effort"] = json!(effort);
         }
+        if input.archive_never {
+            body["archiveAfterDays"] = Value::Null;
+        }
+        if let (Some(autopilot), Some(limits)) = (&input.autopilot, &input.ticket_limits) {
+            body["autopilot"] = autopilot.clone();
+            body["ticketLimits"] = limits.clone();
+        }
         Ok(body)
     }
 
     pub fn schedule_create(&self, org: Option<&str>, input: &CloudScheduleCreateInput) -> Result<CloudScheduleWriteResult, CloudWorkspaceClientError> {
+        if input.github_trigger.as_ref().is_some_and(|trigger| !known_github_event(&trigger.event)) {
+            return Err(CloudWorkspaceClientError::local("cloud_workspace_request_invalid", false));
+        }
         let mut body = Self::schedule_configuration(input)?;
         body["confirmProviderSpend"] = json!(true);
         let target = self.phase2_target(org);
-        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+        self.schedule_readiness(Some(&target), None, input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
         self.run_in(org, RequestRisk::Mutation, |client, context| {
-            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            self.schedule_readiness(Some(&context.organization_id), Some(context), input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
             let result: CloudScheduleSecretAnswer = client.request(context, &["cloud-schedules"], None, Some(body), None, RequestRisk::Mutation)?;
             if result.schedule.view.workspace_id != input.workspace_id || !valid_schedule_id(&result.schedule.view.id) {
                 return Err(post_send_error(RequestRisk::Mutation));
@@ -5624,8 +5774,8 @@ impl CloudWorkspaceService {
                 || (saved.schedule.is_none() && saved.github_trigger.is_none() && saved.webhook_trigger.is_none()) {
                 return Err(CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false));
             }
-            self.schedule_readiness(Some(&context.organization_id), Some(&context), Some(&saved.workspace_mode), saved.github_trigger.is_some(), saved.webhook_trigger.is_some())
-                .map_err(|_| CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false))?;
+            self.schedule_readiness(Some(&context.organization_id), Some(&context), Some(&saved.workspace_mode), saved.github_trigger.as_ref(), saved.webhook_trigger.is_some())
+                .map_err(|error| if error.code == "cloud_ticket_runs_disabled" { error } else { CloudWorkspaceClientError::local("cloud_schedule_runtime_unsupported", false) })?;
         }
         let (action, body) = if active { ("resume", json!({ "confirmProviderSpend": true })) } else { ("pause", json!({})) };
         // Use the same captured authority for both requests; never recapture
@@ -5663,12 +5813,20 @@ impl CloudWorkspaceService {
             if result.configuration.get("webhookTrigger") == Some(&Value::Bool(true)) {
                 result.configuration["webhookTrigger"] = json!({});
             }
+            // "Never" of a ticket automation: a null, which no other automation is read or sent with.
+            if result.configuration.get("archiveAfterDays") == Some(&Value::Null)
+                && result.configuration.pointer("/githubTrigger/event").and_then(Value::as_str) == Some(ISSUE_READY_EVENT) {
+                if let Some(configuration) = result.configuration.as_object_mut() {
+                    configuration.remove("archiveAfterDays");
+                    configuration.insert("archiveNever".into(), json!(true));
+                }
+            }
             let input: CloudScheduleCreateInput = serde_json::from_value(result.configuration)
                 .map_err(|_| post_send_error(RequestRisk::Read))?;
             if input.workspace_id != result.schedule.workspace_id {
                 return Err(post_send_error(RequestRisk::Read));
             }
-            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
             result.configuration = Self::schedule_configuration(&input).map_err(|_| post_send_error(RequestRisk::Read))?;
             // The editor consumes a full timing DTO. The create/PATCH wire
             // format omits fields that do not apply to the chosen preset.
@@ -5689,7 +5847,7 @@ impl CloudWorkspaceService {
         body["expectedUpdatedAt"] = json!(expected_updated_at);
         body["confirmProviderSpend"] = json!(true);
         self.phase2_member_in(PHASE2_ORGANIZATION_AUTOMATIONS, "cloud_workspace_runtime_not_ready", org, RequestRisk::Mutation, |client, context| {
-            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.is_some(), input.webhook_trigger.is_some())?;
+            self.schedule_readiness(Some(org), Some(context), input.workspace_mode.as_deref(), input.github_trigger.as_ref(), input.webhook_trigger.is_some())?;
             let mut result: CloudScheduleAnswer = client.request_as(
                 "PATCH", context, &["cloud-schedules", schedule_id], None, Some(body), None, RequestRisk::Mutation,
             )?;
@@ -5712,6 +5870,35 @@ impl CloudWorkspaceService {
             client.request(context, &["cloud-schedules", schedule_id, "run-now"], None,
                 Some(json!({ "confirmProviderSpend": true })), Some(idempotency_key), RequestRisk::Mutation)
         })
+    }
+
+    /// Stop one ticket's run: its machine is suspended and the ticket is free
+    /// again. Like Pause and Delete it asks for no readiness first: it only
+    /// ends spending, also while the server has ticket runs turned off.
+    pub fn schedule_run_stop(&self, org: &str, schedule_id: &str, run_id: &str) -> Result<CloudScheduleRun, CloudWorkspaceClientError> {
+        if !valid_schedule_id(schedule_id) || !valid_resource_id(run_id) {
+            return Err(inbox_invalid());
+        }
+        self.run_in(Some(org), RequestRisk::Mutation, |client, context| Self::schedule_run_action(client, context, schedule_id, run_id, "stop", json!({})))
+    }
+
+    /// Start a queued ticket now instead of waiting for a free place. The
+    /// server still refuses it at a spending cap.
+    pub fn schedule_run_start_now(&self, org: &str, schedule_id: &str, run_id: &str, confirm_provider_spend: bool) -> Result<CloudScheduleRun, CloudWorkspaceClientError> {
+        if !confirm_provider_spend || !valid_schedule_id(schedule_id) || !valid_resource_id(run_id) {
+            return Err(inbox_invalid());
+        }
+        self.phase2_member_in(PHASE2_TICKET_RUNS, "cloud_ticket_runs_disabled", org, RequestRisk::Mutation, |client, context| {
+            Self::schedule_run_action(client, context, schedule_id, run_id, "start-now", json!({ "confirmProviderSpend": true }))
+        })
+    }
+
+    fn schedule_run_action(client: &Client, context: &AccountContext, schedule_id: &str, run_id: &str, action: &str, body: Value) -> Result<CloudScheduleRun, CloudWorkspaceClientError> {
+        let answer: CloudScheduleRunAnswer = client.request(context, &["cloud-schedules", schedule_id, "runs", run_id, action], None, Some(body), None, RequestRisk::Mutation)?;
+        if answer.run.id != run_id {
+            return Err(post_send_error(RequestRisk::Mutation));
+        }
+        Ok(answer.run)
     }
 
     /// Delete a scheduled task, its prompt and its runs.
@@ -5840,11 +6027,9 @@ fn http_error(
     risk: RequestRisk,
 ) -> CloudWorkspaceClientError {
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
-    let parsed_code = bounded_body(response, risk)
-        .ok()
-        .and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok())
-        .map(|error| error.error)
-        .filter(|code| known_error_code(code));
+    let envelope = bounded_body(response, risk).ok().and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok());
+    let refused = envelope.as_ref().filter(|_| (400..500).contains(&status)).and_then(automation_refusal).map(Box::new);
+    let parsed_code = envelope.map(|envelope| envelope.error).filter(|code| known_error_code(code));
     if parsed_code.is_none() && matches!(risk, RequestRisk::Create) {
         return create_outcome_unknown();
     }
@@ -5858,7 +6043,36 @@ fn http_error(
         retry_after_seconds,
         retry_with_same_idempotency_key: matches!(risk, RequestRisk::Create) && uncertain,
         requires_original_account_context: !matches!(risk, RequestRisk::Read) && uncertain,
+        refused,
     }
+}
+
+fn automation_refusal(envelope: &ErrorEnvelope) -> Option<CloudRefusal> {
+    if names_repositories(&envelope.error) {
+        let named = envelope.repositories.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| repository_shaped(name));
+        let repositories: Vec<String> = named.take(10).map(str::to_owned).collect();
+        return (!repositories.is_empty()).then_some(CloudRefusal { refused_code: None, repositories });
+    }
+    (!known_error_code(&envelope.error) && automation_refusal_shaped(&envelope.error))
+        .then(|| CloudRefusal { refused_code: Some(envelope.error.clone()), repositories: Vec::new() })
+}
+
+fn names_repositories(code: &str) -> bool {
+    matches!(code, "cloud_ticket_repository_not_connected" | "cloud_ticket_repository_not_in_workspace")
+}
+
+/// `owner/name` as GitHub allows it: 39 and 100 characters at most.
+fn repository_shaped(name: &str) -> bool {
+    let part = |part: &str, limit: usize| (1..=limit).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    name.split_once('/').is_some_and(|(owner, repository)| part(owner, 39) && part(repository, 100))
+}
+
+/// A refusal as the server names those of automations: `cloud_ticket_run_over`.
+/// Words and nothing else: a digit or a capital is how a key looks.
+fn automation_refusal_shaped(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && ["cloud_ticket_", "cloud_schedule_"].iter().any(|family| code.starts_with(family))
+        && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
 }
 
 /// A refused Bedrock save: the code as for any request, and with
@@ -5886,6 +6100,7 @@ fn bedrock_http_error(status: u16, response: ureq::Response) -> BedrockConnectEr
             retry_after_seconds,
             retry_with_same_idempotency_key: false,
             requires_original_account_context: uncertain,
+            refused: None,
         },
         bedrock,
     }
@@ -6019,6 +6234,20 @@ fn known_error_code(code: &str) -> bool {
             | "cloud_schedule_prompt_slash_command"
             | "cloud_schedule_prompt_file_mention"
             | "cloud_schedule_needs_approval"
+            | "cloud_ticket_agent_cannot_work"
+            | "cloud_ticket_cap_below_one_hour"
+            | "cloud_ticket_daily_cap_reached"
+            | "cloud_ticket_github_permission_missing"
+            | "cloud_ticket_held"
+            | "cloud_ticket_label_required"
+            | "cloud_ticket_mode_cannot_work"
+            | "cloud_ticket_provider_bills_asleep"
+            | "cloud_ticket_repository_not_connected"
+            | "cloud_ticket_repository_not_in_workspace"
+            | "cloud_ticket_run_over"
+            | "cloud_ticket_running_limit_reached"
+            | "cloud_ticket_runs_disabled"
+            | "cloud_ticket_spend_cap_reached"
             | "cloud_workspace_concurrency_exceeded"
             // Existing SaaS lifecycle errors reused by restart; no new domain errors.
             | "cloud_workspace_manager_required"
@@ -6111,6 +6340,7 @@ fn create_outcome_unknown() -> CloudWorkspaceClientError {
         retry_after_seconds: None,
         retry_with_same_idempotency_key: true,
         requires_original_account_context: true,
+        refused: None,
     }
 }
 
@@ -11785,6 +12015,278 @@ mod tests {
             let error = service.schedule_create(None, &automation_input(None)).unwrap_err();
             assert_eq!(error.code, code);
             assert!(!request.join().unwrap().extra_request);
+        }
+    }
+
+    fn ticket_input() -> CloudScheduleCreateInput {
+        let mut input = schedule_input();
+        input.schedule = None;
+        input.workspace_mode = Some("fresh".into());
+        input.github_trigger = Some(serde_json::from_value(json!({
+            "repositoryId": "org-repository-row-1", "event": "issueReady",
+            "filters": [{"field": "label", "operator": "is", "value": "ready"}]
+        })).unwrap());
+        input.mode = "auto".into();
+        input.autopilot = Some(json!({"merge": "verified", "mergeMethod": "squash", "maxReviewRounds": 3,
+            "localCheckCommand": "pnpm test", "acceptLocalChecks": false, "protectedPaths": ["billing/"]}));
+        input.ticket_limits = Some(json!({"maxParallel": 2, "maxRunsPerDay": 12, "maxAwakeMinutes": 240, "maxDailySpendMicros": null}));
+        input
+    }
+
+    fn ticket_view() -> Value {
+        let input = ticket_input();
+        let mut view = schedule_json(SCHEDULE, "workspace-1");
+        view["schedule"] = Value::Null;
+        view.as_object_mut().unwrap().remove("nextRunAt");
+        view["workspaceMode"] = json!("fresh");
+        view["githubTrigger"] = json!(input.github_trigger);
+        view["autopilot"] = input.autopilot.unwrap();
+        view["ticketLimits"] = input.ticket_limits.unwrap();
+        view["tickets"] = json!({"working": 1, "asleep": 3, "needsYou": 1, "queued": 4});
+        view["spend"] = json!({"currency": "EUR", "last24hMicros": 1_250_000, "monthMicros": 9_000_000, "dailyCapMicros": 5_000_000});
+        view
+    }
+
+    fn ticket_run() -> Value {
+        json!({"id": "run-ticket", "scheduledFor": 1, "trigger": "github", "state": "working", "workspaceId": "fresh-workspace-2",
+            "issue": {"number": 12, "title": "Fix the build", "url": "https://github.com/acme/app/issues/12"},
+            "phase": "asleep", "waitReason": "paused", "needs": "person", "note": "Which port?",
+            "pr": {"number": 40, "url": "https://github.com/acme/app/pull/40"}, "awake": false, "awakeSeconds": 1800, "costMicros": 60_000, "skippedEvents": 2})
+    }
+
+    #[test]
+    fn a_ticket_automation_reaches_the_webview_as_the_server_wrote_it_also_with_values_from_a_newer_server() {
+        let mut view = ticket_view();
+        view["autopilot"]["merge"] = json!("queue");
+        view["tickets"]["onHold"] = json!(2);
+        // "Could not be read", which is not the same as saying nothing.
+        view["defaultBranchProtected"] = Value::Null;
+        view["withheld"] = json!([{"kind": "secret", "name": "DEPLOY_PAT"}, {"kind": "mcp-server", "name": "tracker"}]);
+        view["pausedDetail"] = json!({"ref": "main", "kind": "branch", "commit": "9c04be1aa77d", "at": 1});
+        let mut run = ticket_run();
+        run["phase"] = json!("rehearsing");
+        run["waitReason"] = json!("moon-phase");
+        view["lastRun"] = run.clone();
+        let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view, "runs": [run]}).to_string(), ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let detail = serde_json::to_value(service.schedule(None, SCHEDULE).unwrap()).unwrap();
+        request.join().unwrap();
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail", "withheld"] { assert_eq!(detail["schedule"].get(field), view.get(field), "{field}"); }
+        for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awake", "awakeSeconds", "costMicros", "skippedEvents"] {
+            assert_eq!(detail["runs"][0][field], run[field], "{field}");
+            assert_eq!(detail["schedule"]["lastRun"][field], run[field], "{field}");
+        }
+    }
+
+    #[test]
+    fn an_automation_from_a_server_without_ticket_runs_gains_no_new_keys() {
+        let view = schedule_json(SCHEDULE, "workspace-1");
+        let (base, _, request) = serve_once(response("200 OK", &json!({"schedules": [view]}).to_string(), ""), Duration::ZERO);
+        let (_, service) = test_service(&base);
+        let listed = serde_json::to_value(service.schedules(None, None).unwrap()).unwrap();
+        request.join().unwrap();
+        for field in ["autopilot", "ticketLimits", "tickets", "spend", "defaultBranchProtected", "pausedDetail", "withheld"] { assert!(listed["schedules"][0].get(field).is_none(), "{field}"); }
+        for field in ["issue", "phase", "waitReason", "needs", "note", "pr", "awakeSeconds", "costMicros"] {
+            assert!(listed["schedules"][0]["lastRun"].get(field).is_none(), "{field}");
+        }
+        let sent = CloudWorkspaceService::schedule_configuration(&schedule_input()).unwrap();
+        assert!(sent.get("autopilot").is_none() && sent.get("ticketLimits").is_none());
+    }
+
+    #[test]
+    fn a_ticket_automation_is_read_for_editing_and_saved_with_every_setting_it_had() {
+        // Values and an event this build does not know, as a newer server may have saved them.
+        for event in ["issueReady", "issueAssigned"] {
+            let mut input = ticket_input();
+            input.github_trigger.as_mut().unwrap().event = event.into();
+            input.autopilot.as_mut().unwrap()["merge"] = json!("queue");
+            input.autopilot.as_mut().unwrap()["maxFixes"] = json!(4);
+            input.ticket_limits.as_mut().unwrap()["maxWeekly"] = json!(9);
+            let configuration = CloudWorkspaceService::schedule_configuration(&input).unwrap();
+            let mut view = ticket_view();
+            view["updatedAt"] = json!(10);
+            let body = json!({"schedule": view, "configuration": configuration});
+            let (base, _, request) = serve_once(response("200 OK", &body.to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            let editable = serde_json::to_value(service.schedule_edit("org-1", SCHEDULE).unwrap()).unwrap();
+            request.join().unwrap();
+            assert_eq!(editable["configuration"], configuration);
+
+            let again: CloudScheduleCreateInput = serde_json::from_value(editable["configuration"].clone()).unwrap();
+            view["updatedAt"] = json!(11);
+            let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view}).to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            service.schedule_patch("org-1", SCHEDULE, 10, true, &again).unwrap();
+            let sent = sent_body(&request.join().unwrap());
+            assert_eq!(sent["autopilot"], json!(input.autopilot));
+            assert_eq!(sent["ticketLimits"], json!(input.ticket_limits));
+            assert_eq!(sent["githubTrigger"]["event"], event);
+        }
+    }
+
+    #[test]
+    fn a_ticket_automation_that_never_archives_by_days_is_read_and_saved_as_such() {
+        let mut input = ticket_input();
+        input.archive_never = true;
+        input.archive_on_pr_merge = Some(true);
+        let configuration = CloudWorkspaceService::schedule_configuration(&input).unwrap();
+        assert!(configuration.as_object().unwrap().contains_key("archiveAfterDays") && configuration["archiveAfterDays"].is_null());
+        let mut view = ticket_view();
+        view["updatedAt"] = json!(10);
+        let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view, "configuration": configuration}).to_string(), ""), Duration::ZERO);
+        let (_, service) = phase2_service(&base);
+        let editable = serde_json::to_value(service.schedule_edit("org-1", SCHEDULE).unwrap()).unwrap();
+        request.join().unwrap();
+        assert_eq!(editable["configuration"], configuration, "the window sees the null");
+
+        view["updatedAt"] = json!(11);
+        let (base, _, request) = serve_once(response("200 OK", &json!({"schedule": view}).to_string(), ""), Duration::ZERO);
+        let (_, service) = phase2_service(&base);
+        service.schedule_patch("org-1", SCHEDULE, 10, true, &input).unwrap();
+        let sent = sent_body(&request.join().unwrap());
+        assert!(sent.as_object().unwrap().contains_key("archiveAfterDays") && sent["archiveAfterDays"].is_null());
+        assert!(sent.get("archiveNever").is_none(), "a word between the window and here");
+
+        // Not said, it is not sent; and it is no answer beside a number of days or for another automation.
+        assert!(CloudWorkspaceService::schedule_configuration(&ticket_input()).unwrap().get("archiveAfterDays").is_none());
+        input.archive_after_days = Some(3);
+        assert!(CloudWorkspaceService::schedule_configuration(&input).is_err());
+        let mut timer = schedule_input();
+        timer.archive_never = true;
+        assert!(CloudWorkspaceService::schedule_configuration(&timer).is_err());
+        // Nor for one that stops being started by tickets.
+        timer.autopilot = Some(Value::Null);
+        timer.ticket_limits = Some(Value::Null);
+        assert!(CloudWorkspaceService::schedule_configuration(&timer).is_err());
+    }
+
+    #[test]
+    fn a_ticket_automation_the_server_would_refuse_is_not_sent() {
+        let (_, service) = phase2_service("http://127.0.0.1:1");
+        let refused = |edit: fn(&mut CloudScheduleCreateInput)| {
+            let mut input = ticket_input();
+            edit(&mut input);
+            service.schedule_create(None, &input).unwrap_err().code
+        };
+        // Both settings or neither, as objects, and one machine per ticket.
+        assert_eq!(refused(|input| input.autopilot = None), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.ticket_limits = None), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.autopilot = Some(json!("verified"))), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.workspace_mode = Some("existing".into())), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.mode = "bypassPermissions".into()), "cloud_workspace_request_invalid");
+        // A pull request event carries no ticket settings, and a new automation takes no event this build does not know.
+        assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "opened".into()), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "issueAssigned".into()), "cloud_workspace_request_invalid");
+        // Nulls clear the settings of an automation that is no longer started by tickets, never those of one that is.
+        assert_eq!(refused(|input| { input.autopilot = Some(Value::Null); input.ticket_limits = Some(Value::Null); }), "cloud_workspace_request_invalid");
+        let mut cleared = schedule_input();
+        cleared.autopilot = Some(Value::Null);
+        cleared.ticket_limits = Some(Value::Null);
+        let sent = CloudWorkspaceService::schedule_configuration(&cleared).unwrap();
+        assert!(sent["autopilot"].is_null() && sent.get("autopilot").is_some() && sent.get("ticketLimits").is_some());
+        // Every new issue would start a machine.
+        assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().filters.clear()), "cloud_ticket_label_required");
+        assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().filters[0].operator = "is-not".into()), "cloud_ticket_label_required");
+        assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().filters[0].field = "author".into()), "cloud_ticket_label_required");
+        // An event is a name, whoever saved it.
+        for event in ["", "issue ready", "../merged"] {
+            let mut input = ticket_input();
+            input.github_trigger.as_mut().unwrap().event = event.into();
+            assert_eq!(service.schedule_patch("org-1", SCHEDULE, 10, true, &input).unwrap_err().code, "cloud_workspace_request_invalid");
+        }
+    }
+
+    #[test]
+    fn a_server_without_ticket_runs_is_not_sent_a_ticket_trigger() {
+        let ready = |tickets: bool| {
+            let (base, accepted, _) = serve_once(response("200 OK", &json!({"schedule": ticket_view()}).to_string(), ""), Duration::ZERO);
+            let (account, service) = test_service(&base);
+            account.set_memberships_for_test(&["org-1"], true);
+            account.apply_phase2_readiness_for_test(json!({"version": 1, "organizations": {"org-1": {
+                "cloud.automations.fresh-workspace.v1": true, "cloud.automations.github-trigger.v1": true,
+                "cloud.automations.organization.v1": true, "cloud.automations.tickets.v1": tickets
+            }}}));
+            (service, accepted)
+        };
+        let (service, accepted) = ready(false);
+        assert_eq!(service.schedule_create(None, &ticket_input()).err().map(|error| error.code).as_deref(), Some("cloud_ticket_runs_disabled"));
+        assert_eq!(service.schedule_patch("org-1", SCHEDULE, 10, true, &ticket_input()).unwrap_err().code, "cloud_ticket_runs_disabled");
+        assert_eq!(service.schedule_run_start_now("org-1", SCHEDULE, "run-ticket", true).unwrap_err().code, "cloud_ticket_runs_disabled");
+        assert!(accepted.recv_timeout(Duration::from_millis(100)).is_err(), "nothing was sent");
+        // The same account with the readiness key: only that key held it back.
+        let (service, accepted) = ready(true);
+        assert_eq!(service.schedule_create(None, &ticket_input()).unwrap().view.id, SCHEDULE);
+        accepted.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_about_repositories_names_them_and_passes_on_nothing_else() {
+        let refused = |status: &str, body: Value| {
+            let (base, _, request) = serve_once(response(status, &body.to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            let error = service.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap_err();
+            request.join().unwrap();
+            serde_json::to_value(error).unwrap()
+        };
+        let code = "cloud_ticket_repository_not_connected";
+        let shown = refused("422 Unprocessable Entity", json!({"error": code, "repositories": ["acme/tools", "acme/docs.site", "sk-canary", "a/b/c", "acme/<b>", 7, "/x"], "raw": "provider account secret"}));
+        assert_eq!((&shown["code"], &shown["repositories"]), (&json!(code), &json!(["acme/tools", "acme/docs.site"])));
+        assert!(shown.get("refusedCode").is_none() && !shown.to_string().contains("secret"));
+        let missing = "cloud_ticket_repository_not_in_workspace";
+        let shown = refused("422 Unprocessable Entity", json!({"error": missing, "repositories": ["acme/tools"]}));
+        assert_eq!((&shown["code"], &shown["repositories"]), (&json!(missing), &json!(["acme/tools"])));
+        let many: Vec<String> = (0..30).map(|at| format!("acme/r{at}")).collect();
+        assert_eq!(refused("422 Unprocessable Entity", json!({"error": code, "repositories": many}))["repositories"].as_array().unwrap().len(), 10);
+        // Without names, or with something else in their place, the code alone; and no other refusal carries any.
+        for body in [json!({"error": code}), json!({"error": code, "repositories": "acme/tools"}), json!({"error": "cloud_ticket_held", "repositories": ["acme/tools"]})] {
+            let shown = refused("422 Unprocessable Entity", body.clone());
+            assert_eq!(shown["code"], body["error"]);
+            assert!(shown.get("repositories").is_none(), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_run_is_stopped_without_readiness_and_started_only_with_the_confirmed_spend() {
+        // Stop also works while the server has ticket runs turned off.
+        let (base, _, request) = serve_once(response("200 OK", &json!({"run": ticket_run()}).to_string(), ""), Duration::ZERO);
+        let (_, held) = test_service(&base);
+        assert_eq!(held.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap().id, "run-ticket");
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/runs/run-ticket/stop HTTP/1.1")));
+        assert_eq!(sent_body(&captured), json!({}));
+
+        let (base, _, request) = serve_once(response("200 OK", &json!({"run": ticket_run()}).to_string(), ""), Duration::ZERO);
+        let (_, ready) = phase2_service(&base);
+        assert_eq!(ready.schedule_run_start_now("org-1", SCHEDULE, "run-ticket", false).unwrap_err().code, "cloud_workspace_request_invalid");
+        assert_eq!(ready.schedule_run_start_now("org-1", SCHEDULE, "../run", true).unwrap_err().code, "cloud_workspace_request_invalid");
+        ready.schedule_run_start_now("org-1", SCHEDULE, "run-ticket", true).unwrap();
+        let captured = request.join().unwrap();
+        assert!(captured.text.starts_with(&format!("POST /v1/desktop/orgs/org-1/cloud-schedules/{SCHEDULE}/runs/run-ticket/start-now HTTP/1.1")));
+        assert_eq!(sent_body(&captured), json!({ "confirmProviderSpend": true }));
+
+        // Another run's answer is not this one's, and a cap keeps its reason.
+        let mut other = ticket_run();
+        other["id"] = json!("run-other");
+        let (base, _, request) = serve_once(response("200 OK", &json!({"run": other}).to_string(), ""), Duration::ZERO);
+        let (_, service) = phase2_service(&base);
+        assert_eq!(service.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap_err().code, "cloud_workspace_request_outcome_unknown");
+        request.join().unwrap();
+        // A code from a newer server is a refusal with its name, never "could not be reached"; other text stays here.
+        for (status, code, named) in [("409 Conflict", "cloud_ticket_moon_phase", true), ("409 Conflict", "Ask <b>Sam</b> first", false),
+            ("409 Conflict", "some_other_refusal", false), ("409 Conflict", "cloud_ticket_sk4f9a", false), ("503 Service Unavailable", "cloud_ticket_moon_phase", false)] {
+            let (base, _, request) = serve_once(response(status, &json!({"error": code}).to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            let error = service.schedule_run_stop("org-1", SCHEDULE, "run-ticket").unwrap_err();
+            assert_eq!((error.code.as_str(), error.refused.and_then(|refused| refused.refused_code).as_deref()), ("cloud_workspace_unavailable", named.then_some(code)));
+            request.join().unwrap();
+        }
+        for code in ["cloud_ticket_spend_cap_reached", "cloud_ticket_running_limit_reached", "cloud_ticket_run_over", "cloud_ticket_runs_disabled", "cloud_ticket_daily_cap_reached",
+            "cloud_ticket_cap_below_one_hour", "cloud_ticket_provider_bills_asleep", "cloud_ticket_github_permission_missing",
+            "cloud_ticket_agent_cannot_work", "cloud_ticket_mode_cannot_work", "cloud_ticket_held"] {
+            let (base, _, request) = serve_once(response("409 Conflict", &json!({"error": code}).to_string(), ""), Duration::ZERO);
+            let (_, service) = phase2_service(&base);
+            assert_eq!(service.schedule_run_start_now("org-1", SCHEDULE, "run-ticket", true).unwrap_err().code, code);
+            request.join().unwrap();
         }
     }
 

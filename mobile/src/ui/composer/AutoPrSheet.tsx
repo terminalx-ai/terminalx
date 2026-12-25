@@ -63,7 +63,7 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
           <View style={styles.words}>
             <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>Auto PR</Text>
             <Text style={[styles.about, { color: palette.muted }]}>
-              {unavailable ?? (view.on ? view.note ?? autoPrPromise(view.autoMerge && !view.mergeLocked, from) : "Off. The agent works, and the pull request is yours to open.")}
+              {unavailable ?? (view.on ? view.note ?? autoPrPromise(view.autoMerge && !view.mergeLocked, from) : (!view.running && view.note) || "Off. The agent works, and the pull request is yours to open.")}
             </Text>
           </View>
           <Switch accessibilityLabel="Auto PR" value={on} disabled={fixed || !!unavailable} onValueChange={(next) => onChange({ on: next })} trackColor={{ true: palette.accent }} />

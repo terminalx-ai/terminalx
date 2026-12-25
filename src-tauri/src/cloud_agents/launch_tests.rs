@@ -158,6 +158,7 @@ fn make(dir: &Path, api: Arc<FakeApi>, starter: Arc<FakeStarter>, incarnation: &
         incarnation: incarnation.into(),
         root: dir.join("workspace"),
         cancel_poll: CANCEL_POLL,
+        clone_retry: Vec::new(),
     }
 }
 
@@ -603,6 +604,7 @@ fn native_launch_child() {
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root,
         cancel_poll: CANCEL_POLL,
+        clone_retry: Vec::new(),
     };
 
     assert_eq!(launcher.pass().unwrap(), Pass::Settled("started".into()), "{case}");
@@ -722,6 +724,7 @@ fn cloning(dir: &Path, workspace: &str, remote: &Path, api: Arc<FakeApi>, starte
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root: dir.join(workspace),
         cancel_poll: CANCEL_POLL,
+        clone_retry: Vec::new(),
     }
 }
 
@@ -882,6 +885,7 @@ fn a_launch_counts_as_work_while_it_runs() {
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root,
         cancel_poll: CANCEL_POLL,
+        clone_retry: Vec::new(),
     };
     assert_eq!(launcher.pass().unwrap(), Pass::Settled("started".into()));
     assert_eq!(*checkout.0.lock().unwrap(), [true]);
@@ -1004,10 +1008,58 @@ fn a_create_canceled_while_git_runs_kills_it_and_starts_nothing() {
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root,
         cancel_poll: Duration::ZERO,
+        clone_retry: Vec::new(),
     };
     assert_eq!(launcher.pass().unwrap(), Pass::Settled("canceled".into()));
     assert!(starter.starts.lock().unwrap().is_empty());
     assert!(api.completions.lock().unwrap().is_empty(), "a canceled launch reports no outcome");
+}
+
+/// The first requests of a machine that boots may find our server or GitHub
+/// away for a moment, and a launch that failed is not begun again.
+#[cfg(unix)]
+#[test]
+fn a_clone_that_was_stopped_by_something_that_passes_is_tried_again() {
+    const AWAY: &str = "terminalx: no GitHub access for acme/app: GitHub did not answer the TerminalX server; try again shortly (github_app_unavailable)\nfatal: could not read Password: terminal prompts disabled";
+    const REFUSED: &str = "terminalx: no GitHub access for acme/app: the GitHub App installation no longer grants access to acme/app; an organization admin can grant it on GitHub (github_repository_not_granted)\nfatal: could not read Password: terminal prompts disabled";
+    struct Failing(std::sync::Mutex<Vec<(&'static str, &'static str)>>);
+    impl Checkout for Failing {
+        fn clone_missing(&self, _repository: &Repository, _within: Duration, _canceled: &dyn Fn() -> bool) -> std::result::Result<(), CloneError> {
+            self.0.lock().unwrap().pop().map_or(Ok(()), |(category, detail)| Err(CloneError::failed(category, detail)))
+        }
+        fn prepare(&self, repository: &Repository, work_branch: &str) -> Result<Branch> {
+            Ok(Branch { path: repository.path.clone(), branch: work_branch.into(), head: "0".repeat(40) })
+        }
+    }
+    let run = |failures: Vec<(&'static str, &'static str)>| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        let api = FakeApi::new(Some(claim(vec![to_clone(&root, "app", None), to_clone(&root, "lib", None)])));
+        let checkout = Arc::new(Failing(std::sync::Mutex::new(failures)));
+        let launcher = Launcher {
+            api: api.clone(),
+            starter: Arc::new(FakeStarter::default()),
+            checkout: checkout.clone(),
+            store: Store::open(dir.path()),
+            incarnation: "incarnation-aaaaaaaaaaaa".into(),
+            root,
+            cancel_poll: CANCEL_POLL,
+            clone_retry: vec![Duration::from_millis(1); 3],
+        };
+        let settled = launcher.pass().unwrap();
+        let category = api.completions.lock().unwrap().last().and_then(|outcome| outcome.category.clone());
+        let left = checkout.0.lock().unwrap().len();
+        (settled, category, left)
+    };
+    let started = (Pass::Settled("started".into()), None, 0);
+    assert_eq!(run(vec![("repository-access-denied", AWAY)]), started);
+    assert_eq!(run(vec![("repository-clone-failed", "fatal: early EOF"), ("repository-clone-timed-out", "Operation too slow"), ("repository-access-denied", AWAY)]), started);
+    // Not for ever, all repositories together.
+    assert_eq!(run(vec![("repository-access-denied", AWAY); 5]), (Pass::Settled("failed".into()), Some("repository-access-denied".into()), 1));
+    // What a person has to change first is said at once.
+    for (category, detail) in [("repository-access-denied", REFUSED), ("repository-access-denied", "remote: Repository not found."), ("repository-branch-not-found", "Remote branch x not found"), ("workspace-disk-full", "No space left on device"), ("repository-path-occupied", "exists")] {
+        assert_eq!(run(vec![("repository-clone-failed", "never reached"), (category, detail)]), (Pass::Settled("failed".into()), Some(category.into()), 1), "{category}");
+    }
 }
 
 #[cfg(unix)]
@@ -1034,6 +1086,7 @@ fn an_unreachable_api_is_not_a_cancel() {
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root,
         cancel_poll: Duration::ZERO,
+        clone_retry: Vec::new(),
     };
     assert_eq!(launcher.pass().unwrap(), Pass::Settled("started".into()));
 }
@@ -1215,6 +1268,7 @@ fn linked(dir: &Path, remote: &Path, api: Arc<FakeApi>, starter: Arc<FakeStarter
         incarnation: "incarnation-aaaaaaaaaaaa".into(),
         root: root.clone(),
         cancel_poll: CANCEL_POLL,
+        clone_retry: Vec::new(),
     };
     (launcher, root, base.join("var-lib").join("workspace"))
 }

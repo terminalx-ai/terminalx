@@ -275,7 +275,7 @@ impl Peer {
         }
     }
 
-    fn granted(&self, capability: &str) -> bool {
+    pub(super) fn granted(&self, capability: &str) -> bool {
         self.granted.lock().unwrap().as_ref().is_some_and(|granted| granted.contains(capability))
     }
 
@@ -952,6 +952,7 @@ impl WorkspaceRpc {
                 }
             }),
         );
+        rpc.relay_automation_events(&sink);
         for event in SESSION_EVENTS {
             let weak = Arc::downgrade(&rpc);
             let updated = event == "session_updated";
@@ -989,7 +990,7 @@ impl WorkspaceRpc {
 
     // ---- what this runtime serves (PRO-340) --------------------------------
 
-    fn is_machine(&self) -> bool {
+    pub(super) fn is_machine(&self) -> bool {
         matches!(self.scope, Scope::Machine { .. })
     }
 
@@ -1004,6 +1005,10 @@ impl WorkspaceRpc {
 
     pub(super) fn owns_project_path(&self, project_path: &str) -> bool {
         self.owns(project_path, None)
+    }
+
+    pub(super) fn session_manager_for_parity(&self) -> Option<&SessionManager> {
+        self.sessions.as_ref()
     }
 
     pub(super) fn authority_for_parity(&self, peer: &Peer) -> Authority {
@@ -1362,7 +1367,7 @@ impl WorkspaceRpc {
         self.agents.get().ok_or_else(|| RpcError::new("unavailable", "agent tabs are not served by this runtime"))
     }
 
-    fn live_peers(&self) -> Vec<Arc<Peer>> {
+    pub(super) fn live_peers(&self) -> Vec<Arc<Peer>> {
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|_, peer| peer.strong_count() > 0);
         peers.values().filter_map(Weak::upgrade).collect()
@@ -2316,16 +2321,16 @@ impl WorkspaceRpc {
         }).await
     }
 
-    /// Run an admitted call. On a machine, a session made, a terminal opened
-    /// or an update asked for goes in the machine's activity log (PRO-357),
+    /// Run an admitted call. On a machine, a session made, a terminal opened,
+    /// an update asked for or an automation changed goes in the machine's activity log (PRO-357),
     /// with the project's name or the version and nothing else.
     async fn execute(self: &Arc<Self>, peer: &Arc<Peer>, method: &str, params: Value, ticket: crate::data_privacy::Ticket) -> Result<Value, RpcError> {
-        let noted = self.is_machine() && matches!(method, "session.create" | "pty.create" | "machine.update");
+        let noted = self.is_machine() && (matches!(method, "session.create" | "pty.create" | "machine.update") || super::automations_rpc::is_configuration_method(method));
         let asked_project = params["projectId"].as_str().map(str::to_string);
         let asked_version = params["version"].as_str().filter(|_| method == "machine.update").map(str::to_string);
         let result = self.run_method(peer, method, params, ticket).await;
         if let (true, Ok(value), Some(access)) = (noted, &result, self.machine_access.get()) {
-            let project = value["projectId"].as_str().or(value["session"]["projectId"].as_str()).map(str::to_string).or(asked_project);
+            let project = value["projectId"].as_str().or(value["session"]["projectId"].as_str()).or(value["automation"]["projectId"].as_str()).map(str::to_string).or(asked_project);
             access.note(&peer.device_id, method, project.as_deref(), asked_version.as_deref());
         }
         result
@@ -2444,7 +2449,7 @@ impl WorkspaceRpc {
                 | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
-        ) || super::parity_rpc::is_configuration_method(method);
+        ) || super::parity_rpc::is_configuration_method(method) || super::automations_rpc::is_configuration_method(method);
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
         // block acknowledgement of a queued request behind a partial write.
@@ -2551,6 +2556,7 @@ impl WorkspaceRpc {
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
+            automations if super::automations_rpc::handles_method(automations) => self.handle_automations_rpc(peer, automations, params),
             parity if super::parity_rpc::handles_method(parity) => self.handle_parity_rpc(peer, parity, params),
             git if git.starts_with("git.") => project()?
                 .git
@@ -7884,6 +7890,7 @@ fn params_project(project_id: &Option<String>) -> Value {
 fn pipeline_on_the_wire(mut pipeline: Value) -> Value {
     if let Some(fields) = pipeline.as_object_mut() {
         fields.remove("issueBody");
+        fields.remove("task");
     }
     pipeline
 }

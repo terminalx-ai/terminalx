@@ -23,6 +23,7 @@ use crate::store::projects::IssuePipelineSettings;
 
 use super::gate::{self, same_commit, Facts, Gate, StopReason, Wait};
 use super::carry::{BaseMerges, Carry};
+use super::ticket::{waited, MergeAnswer, MergeAsk};
 use super::verdict::{self, AuthorReport, Decision, LocalChecks, ReviewChecks, ReviewError, SecurityPass, Verdict};
 use super::{categories, in_trial, prompts, store, trial, HeadWait, MergeRecord, MergeRequest, MergedBy, Pipeline, PipelineChecks, PrLink, Role, SessionRef, Stage, State, SwitchActor, Switches};
 
@@ -30,8 +31,17 @@ use super::{categories, in_trial, prompts, store, trial, HeadWait, MergeRecord, 
 mod ci_fix_steps;
 pub use ci_fix_steps::{fix_checks_now, pull_requests_being_fixed, set_fix_checks_by};
 
+#[path = "ticket_steps.rs"]
+mod ticket_steps;
+pub use ticket_steps::{end_ticket, start_ticket, take_up, ticket_begun, ticket_woke, turn_unanswered};
+
 /// How long checks may stay unfinished before a person is asked to look.
 pub const CHECKS_WAIT_MINUTES: u32 = 60;
+/// Seconds a merge is tried again for, from when it first lost the race with
+/// another one. As in a cloud workspace.
+const MERGE_AGAIN_FOR: i64 = 600;
+/// Seconds until the Apps that check nothing are asked for again after GitHub gave no answer.
+const QUIET_APPS_AGAIN: i64 = 600;
 /// How long an author at work on an answer may be idle before its report is
 /// taken as never coming.
 const IDLE_MINUTES: i64 = 2;
@@ -122,6 +132,9 @@ pub trait Host: Send + Sync {
     fn pause(&self) {}
     /// Type a prompt into a session's tab.
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()>;
+    /// Whether a conversation's agent would start signed in. A prompt typed at
+    /// a sign-in screen is never read, and nothing after it would say so.
+    fn signed_in(&self, _who: &SessionRef) -> Result<()> { Ok(()) }
     /// Whether a conversation's agent is in a turn, or has a prompt waiting for it.
     /// Whether the branch in `cwd` has work that is new since it was at
     /// `from`, at the time `since`.
@@ -135,6 +148,9 @@ pub trait Host: Send + Sync {
     fn holds_message(&self, _who: &SessionRef) -> bool { false }
     /// Whether the turn a conversation is in began with a message known to be a person's.
     fn asked_by_person(&self, _who: &SessionRef) -> bool { false }
+    /// Whether nobody but its automation had a hand in this pipeline of a
+    /// ticket on a computer, so that it goes on by itself after a sleep.
+    fn unattended(&self, _pipeline: &Pipeline) -> bool { false }
     /// Whether `commit` is on no remote branch the checkout knows of.
     fn unpushed(&self, _cwd: &Path, _commit: &str) -> bool { false }
     /// Stop a conversation's agent, and whatever it left running in the
@@ -156,6 +172,13 @@ pub trait Host: Send + Sync {
     fn last_reply(&self, _session: &SessionRef) -> Option<(DateTime<Utc>, String)> {
         None
     }
+    /// Remove the locks a git command left in a ticket's checkout when the
+    /// workspace was stopped under it, and name them ([`super::locks`]).
+    fn clear_dead_locks(&self, _cwd: &Path, _branch: &str) -> Vec<String> { Vec::new() }
+    /// When a tab's last turn began, if it ended on an error of its agent or
+    /// of the connection. `None` for one that finished, still runs, or was
+    /// stopped by somebody.
+    fn broken_turn(&self, _who: &SessionRef) -> Option<DateTime<Utc>> { None }
     /// An independent tab in the author's session, for the review.
     fn open_reviewer(&self, pipeline: &Pipeline, author: &SessionEntry) -> Result<SessionRef>;
     fn workspace_idle(&self, pipeline: &Pipeline, _cwd: &Path) -> Result<bool> {
@@ -202,6 +225,12 @@ pub trait Host: Send + Sync {
     /// Whether the turn a conversation is in, or was in last, began with that
     /// request and nothing else.
     fn turn_for(&self, _who: &SessionRef, _pipeline_id: &str) -> bool { false }
+    /// Whether the branch a pull request goes into requires any check,
+    /// reported yet or not.
+    fn base_requires_checks(&self, _pr: &PrSnapshot) -> Result<bool> { bail!("Branch protection cannot be read on this host") }
+    /// The Apps that open check suites on pull requests into `base` and put
+    /// nothing in, in the repository of this one.
+    fn quiet_apps(&self, _pr_url: &str, _base: &str) -> Result<crate::github::QuietApps> { bail!("Apps cannot be read on this host") }
     /// The latest try of each Actions run.
     fn run_attempts(&self, _pr_url: &str, _runs: &[u64]) -> Result<Vec<crate::github::checks::RunAttempt>> { bail!("Actions runs cannot be read on this host") }
     /// Run the failed jobs of a check's Actions run again.
@@ -240,6 +269,10 @@ pub trait Host: Send + Sync {
     fn comment(&self, cwd: &Path, number: u64, body: &str) -> Result<String>;
     /// Merge only if the head is still `commit`.
     fn merge(&self, cwd: &Path, number: u64, method: &str, commit: &str) -> Result<PinnedMerge>;
+    /// Ask the server a ticket came from to merge a verified result. The
+    /// server decides, and merges with its own authority. An error is no
+    /// answer: the merge may have been made or not.
+    fn ask_to_merge(&self, _ask: &MergeAsk) -> Result<MergeAnswer> { bail!("There is no server to ask for a merge on this host") }
     /// The issue's text, for the reviewer. `None` when the tracker cannot be read.
     fn issue_body(&self, project_path: &str, issue: &IssueRef) -> Option<String>;
     /// Move the issue to its tracker's review state. `Ok(None)` when the
@@ -251,6 +284,22 @@ pub trait Host: Send + Sync {
 
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Whether GitHub refused a merge because another one came first, and asks for
+/// it again. `gh` puts the name of the interface before GitHub's words.
+fn lost_the_race(refusal: &str) -> bool {
+    let words = refusal.trim_start();
+    words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Base branch was modified")
+}
+
+/// Whether GitHub refused a merge for a conflict. The look before it saw none,
+/// so another merge brought it in, and GitHub had not worked that out yet.
+/// The second is `gh`'s own sentence, with its advice in the lines below.
+fn met_a_conflict(refusal: &str) -> bool {
+    let words = refusal.trim_start();
+    words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Pull Request has merge conflicts")
+        || words.lines().next().is_some_and(|line| line.contains(" is not mergeable: the merge commit cannot be cleanly created"))
 }
 
 fn short(commit: &str) -> &str {
@@ -267,8 +316,32 @@ fn list(items: &[String]) -> String {
 
 /// Steps running now, anywhere in this process.
 static STEPS: AtomicUsize = AtomicUsize::new(0);
+/// Those and every look at GitHub, which [`STEPS`] leaves out because looking
+/// at a parked pipeline is no reason to keep a workspace awake.
+static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
 
-struct Running;
+struct UnderWay;
+
+impl UnderWay {
+    fn start() -> Self {
+        UNDER_WAY.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How many steps of any kind are under way: before a workspace is stopped,
+/// they are given the time to finish and write down what they did.
+pub(crate) fn under_way() -> usize {
+    UNDER_WAY.load(Ordering::SeqCst)
+}
+
+pub(crate) struct Running;
 
 /// Set while the runtime is handed to its successor (#765): no step starts,
 /// since a step's thread would not go over with the runtime.
@@ -286,8 +359,15 @@ impl Running {
     }
 }
 
-/// How many steps are running now: a handover picks a moment when none is.
-#[cfg(unix)]
+/// Counted as a step until it is dropped, for work that is a step's before and
+/// after it runs one: a handover waits for all of it.
+#[must_use]
+pub(crate) fn step_under_way() -> Running {
+    Running::start()
+}
+
+/// How many steps are running now: a handover picks a moment when none is,
+/// and a ticket's workspace is not said to be waiting while one is.
 pub(crate) fn steps_running() -> usize {
     STEPS.load(Ordering::Relaxed)
 }
@@ -333,7 +413,8 @@ impl Drop for Running {
 /// resolver left running when it ended its turn. A
 /// cloud workspace counts them as running turns, so it is not put to sleep
 /// halfway (`cloud_activity`). A look at a pipeline parked on a person is not
-/// counted: it would keep an idle workspace awake. A wait counts for
+/// counted: it would keep an idle workspace awake. Nor is a ticket that waits
+/// for its checks: the server wakes its workspace when they finish. A wait counts for
 /// [`CHECKS_WAIT_MINUTES`] from when it began and no longer, whether or not
 /// GitHub could be read meanwhile; the poller then stops it for a person.
 pub fn holding() -> usize {
@@ -341,7 +422,10 @@ pub fn holding() -> usize {
 }
 
 pub(crate) fn holding_at(now: DateTime<Utc>) -> usize {
-    let waits = store::waits().into_iter().filter(|since| (now - *since).num_minutes() < i64::from(CHECKS_WAIT_MINUTES)).count();
+    let waits = store::waits().into_iter().filter(|wait| {
+        let waited = if wait.ticket { super::awake::elapsed(wait.since, now) } else { now - wait.since };
+        waited.num_minutes() < i64::from(CHECKS_WAIT_MINUTES)
+    }).count();
     STEPS.load(Ordering::Relaxed) + waits
 }
 
@@ -575,7 +659,7 @@ fn review_overdue(pipeline: &Pipeline, now: DateTime<Utc>) -> bool {
     pipeline.stage == Stage::Review
         && pipeline.state == State::Working
         && !pipeline.reminded
-        && pipeline.review_pending_since.as_deref().and_then(|since| DateTime::parse_from_rfc3339(since).ok()).is_some_and(|since| (now - since.with_timezone(&Utc)).num_minutes() >= i64::from(REVIEW_CHECKS_MINUTES))
+        && pipeline.review_pending_since.as_deref().and_then(|since| DateTime::parse_from_rfc3339(since).ok()).is_some_and(|since| waited(pipeline, since.with_timezone(&Utc), now).num_minutes() >= i64::from(REVIEW_CHECKS_MINUTES))
 }
 
 /// Whether a conflict resolver has waited on work it left running for as
@@ -584,7 +668,7 @@ fn resolution_overdue(pipeline: &Pipeline, now: DateTime<Utc>) -> bool {
     pipeline.stage == Stage::Resolve
         && pipeline.state == State::Working
         && !pipeline.reminded
-        && pipeline.resolution.as_ref().and_then(|resolution| resolution.waiting_since.as_deref()).and_then(|since| DateTime::parse_from_rfc3339(since).ok()).is_some_and(|since| (now - since.with_timezone(&Utc)).num_minutes() >= i64::from(RESOLVE_CHECKS_MINUTES))
+        && pipeline.resolution.as_ref().and_then(|resolution| resolution.waiting_since.as_deref()).and_then(|since| DateTime::parse_from_rfc3339(since).ok()).is_some_and(|since| waited(pipeline, since.with_timezone(&Utc), now).num_minutes() >= i64::from(RESOLVE_CHECKS_MINUTES))
 }
 
 /// Whether a review was set aside because the branch moved during it, and
@@ -621,6 +705,17 @@ struct Step<'a> {
     /// The pipeline came to an end in this step: its conversations are told
     /// once the step's work is done.
     ended: Option<Ending>,
+    /// The review about to be asked for is one a sleep cut off: the reviewer
+    /// is given the whole request again, in the same round.
+    review_cut_off: bool,
+}
+
+/// The project's settings, as a ticket's run has them.
+fn settings_for(pipeline: &Pipeline, project: IssuePipelineSettings) -> IssuePipelineSettings {
+    match &pipeline.ticket_run {
+        Some(ticket) => ticket.settings(project, pipeline.max_rounds),
+        None => project,
+    }
 }
 
 /// Run one step on a pipeline. A stopped pipeline takes no step unless a
@@ -636,6 +731,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
     let _request = crate::github_process::scope();
     // Track stage work separately from read-only requests and timer passes.
     let _running = (on_error == OnError::NeedsYou).then(Running::start);
+    let _under_way = UnderWay::start();
     let lock = step_lock(id);
     let _guard = if on_error == OnError::Background {
         match lock.try_lock() {
@@ -651,10 +747,10 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
     let author = host.session(&pipeline.author.session_id).ok();
     let cwd = author.as_ref().map(|session| PathBuf::from(&session.cwd)).filter(|cwd| cwd.is_dir()).unwrap_or_else(|| PathBuf::from(&pipeline.project_path));
     let (settings, settings_error) = match host.settings(&pipeline.project_path) {
-        Ok(settings) => (settings, None),
-        Err(error) => (IssuePipelineSettings::default(), Some(format!("{error:#}"))),
+        Ok(settings) => (settings_for(&pipeline, settings), None),
+        Err(error) => (settings_for(&pipeline, IssuePipelineSettings::default()), Some(format!("{error:#}"))),
     };
-    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None };
+    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None, review_cut_off: false };
     if follow {
         step.follow_session();
     }
@@ -832,7 +928,7 @@ impl Step<'_> {
     }
 
     fn seconds_since(&self, at: &str) -> Option<i64> {
-        DateTime::parse_from_rfc3339(at).ok().map(|at| (self.host.now() - at.with_timezone(&Utc)).num_seconds())
+        DateTime::parse_from_rfc3339(at).ok().map(|at| waited(&self.p, at.with_timezone(&Utc), self.host.now()).num_seconds())
     }
 
     // ---- a session's turn ended ------------------------------------------
@@ -901,8 +997,9 @@ impl Step<'_> {
                     self.push_and_review()?;
                 }
             }
-            // Asked something on the way: the work goes on as it was. Sent findings, it was not asked but told.
-            AuthorReport::Answered if self.p.stage == Stage::Work => {}
+            // Asked something on the way: the work goes on as it was. Sent findings, it was not asked
+            // but told, and nobody asks a ticket's author: no other turn would follow.
+            AuthorReport::Answered if self.p.stage == Stage::Work && !self.nobody_watches() => {}
             AuthorReport::NotDone { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
@@ -967,6 +1064,12 @@ impl Step<'_> {
         if self.settings_error.is_some() { return Some("The project's Autopilot settings could not be read, so nothing is opened."); }
         if !self.settings.enabled { return Some("Autopilot is off for this project, so nothing is opened."); }
         if !super::auto_pr::launch(self.author.as_ref()?, &self.settings).on { return Some("Auto PR is off here now, so nothing is opened."); }
+        // Asked again: it may have started while this one waited.
+        match carried_by_another(self.host, Some(&self.p.id), self.author.as_ref()?, &self.p.branch) {
+            Ok(false) => {}
+            Ok(true) => return Some("Another Autopilot run carries this branch, so nothing is opened here."),
+            Err(_) => return Some("The other Autopilot runs could not be read, so nothing is opened."),
+        }
         // Not written: going ahead would merge what the person has said not to.
         self.held_to_now().is_err().then_some("The run's switches could not be saved, so nothing is opened.")
     }
@@ -1065,7 +1168,7 @@ impl Step<'_> {
         let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
         let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
         if seen.0 != turn { *seen = (turn, now); }
-        let over = (now - seen.1).num_minutes() >= IDLE_MINUTES;
+        let over = waited(&self.p, seen.1, now).num_minutes() >= IDLE_MINUTES;
         if over { idle.remove(&self.p.id); }
         !over
     }
@@ -1531,7 +1634,8 @@ impl Step<'_> {
         if self.p.standby { return Ok(false); }
         let enabled = store::get(&self.p.id)?.resolve_conflicts;
         if !enabled || self.p.stopped || self.p.state == State::Merged || self.settings_error.is_some() { return Ok(false); }
-        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind)) { return Ok(false); }
+        // A merge that was refused may have met a conflict nobody saw before.
+        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind | StopReason::MergeRefused { .. })) { return Ok(false); }
         let workspace = self.host.workspace(&self.cwd)?;
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) || workspace.ahead_of_base == 0 { return Ok(false); }
         // `required`: whether a merge of the base is due whatever git finds here.
@@ -1939,8 +2043,10 @@ impl Step<'_> {
             }
             None => {
                 let title = issue.as_ref().map(|issue| issue.title.as_str()).or_else(|| self.author.as_ref().map(|author| author.title.as_str())).unwrap_or(&self.p.branch);
-                let body = prompts::session_pull_request_body(issue.as_ref(), title, self.p.summary.as_deref());
-                let number = self.host.create_pull_request(&self.cwd, title, &body)?;
+                let (mut title, mut body) = (title.to_string(), prompts::session_pull_request_body(issue.as_ref(), title, self.p.summary.as_deref()));
+                // Nobody reads a ticket's before it is merged.
+                if self.p.ticket_run.is_some() { (title, body) = (prompts::without_skipped_checks(&title), prompts::without_skipped_checks(&body)); }
+                let number = self.host.create_pull_request(&self.cwd, &title, &body)?;
                 let pr = self.host.pull_request(&self.cwd, number)?;
                 self.record("pullRequest", format!("Opened pull request #{number}.")).url = Some(pr.url.clone());
                 pr
@@ -1948,6 +2054,7 @@ impl Step<'_> {
         };
         self.host.associate_pull_request(&self.p.author.session_id, &self.cwd, &pr)?;
         self.p.pr = Some(PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() });
+        self.note_head(&pr);
         if self.p.ci_fix.is_none() { self.p.ci_fix = ci_fix_steps::earlier(&pr.url, &self.p.id, self.settings.fix_checks().max_rounds); }
         // The pull request exists whatever happens to the rest of this step.
         self.save()?;
@@ -1986,7 +2093,8 @@ impl Step<'_> {
     /// it was read, so this one is in the same round. A review asked for while
     /// the pipeline waits on such a branch is too.
     fn request_review_with(&mut self, by_person: bool, again: bool) -> Result<()> {
-        let again = again || self.p.head_wait.is_some();
+        let cut_off = std::mem::take(&mut self.review_cut_off);
+        let again = again || cut_off || self.p.head_wait.is_some();
         if self.p.stage != Stage::Resolve && self.watch_conflicts()? { return Ok(()); }
         let link = self.p.pr.clone().context("There is no pull request to review yet.")?;
         self.doing = "Reading the pull request";
@@ -2008,6 +2116,7 @@ impl Step<'_> {
             pr = self.host.pull_request(&self.cwd, link.number)?;
             tries += 1;
         }
+        self.note_head(&pr);
         self.doing = "Starting the review";
         if !same_commit(&workspace.head, &pr.head_sha) {
             bail!("The workspace is at {} and the pull request is at {}. Push or pull so they match, then review again.", short(&workspace.head), short(&pr.head_sha));
@@ -2044,9 +2153,11 @@ impl Step<'_> {
         // The commit a CI fix was pushed as: its review is not a round either,
         // since fixes have a limit of their own.
         let ci_fix = self.p.ci_fix.as_ref().and_then(|fix| fix.pushed(&pr.head_sha).map(|round| (round.round, round.checks.clone())));
+        // Except for a ticket, whose rounds bound everything it may cost.
+        let own_limit = ci_fix.is_some() && self.p.ticket_run.is_none();
         // The light check is not a round, so the limit does not refuse it,
         // and neither does the round a moving branch took away.
-        if merge_check.is_none() && !again && ci_fix.is_none() && self.p.round >= self.p.max_rounds {
+        if merge_check.is_none() && !again && !own_limit && self.p.round >= self.p.max_rounds {
             if !by_person {
                 let reason = match self.p.verdict.as_ref() {
                     // It passed: the review the head needs is what is missing, not a fix.
@@ -2087,7 +2198,7 @@ impl Step<'_> {
             }
         };
         let previous = self.p.review_commit.clone().filter(|_| !first);
-        let issue_body = if first { self.p.issue_body.clone().or_else(|| self.p.issue.as_ref().and_then(|issue| self.host.issue_body(&self.p.project_path, issue))) } else { None };
+        let issue_body = if first || cut_off { self.p.issue_body.clone().or_else(|| self.p.issue.as_ref().and_then(|issue| self.host.issue_body(&self.p.project_path, issue))) } else { None };
         let request = prompts::ReviewRequest { issue: self.p.issue.as_ref(), issue_body: issue_body.as_deref(), pr_number: pr.number, pr_url: &pr.url, commit: &pr.head_sha, base: &base, security_areas: &self.p.security_areas };
         // The commit whose verdict a light check would carry forward.
         let checked = merge_check.as_ref().and(self.p.verdict.as_ref()).map(|verdict| verdict.commit.clone());
@@ -2096,19 +2207,31 @@ impl Step<'_> {
         let prompt = match (&merge_check, &checked) {
             (Some(merges), Some(reviewed)) => prompts::merge_check(&request, reviewed, merges),
             _ if first => prompts::review(&request),
+            _ if cut_off => prompts::review_cut_off(&request),
             _ => match overtaken.as_deref() {
                 Some(overtaken) => prompts::review_moved(&request, overtaken),
                 None => prompts::review_again(&request, previous.as_deref()),
             },
         };
 
+        // As with the issue's text: whoever has read it once still knows it.
+        let prompt = match self.p.task.as_deref().filter(|_| first || cut_off) {
+            Some(task) => format!("{prompt}\n\n{}", prompts::automation_task(task)),
+            None => prompt,
+        };
         let prompt = match &ci_fix {
             Some((_, checks)) => format!("{prompt}\n\n{}", super::ci_fix_prompt::reviewer_note(checks)),
             None => prompt,
         };
+        let prompt = if self.p.ticket_run.is_some() {
+            let agent = self.host.session(&reviewer.session_id)?.tab(&reviewer.tab_id).map(|tab| tab.harness.clone()).unwrap_or_default();
+            format!("{prompt}\n\n{}", prompts::ticket_reviewer_note(&agent))
+        } else {
+            prompt
+        };
         let before = (self.p.round, self.p.review_commit.clone(), self.p.review_requested_at.clone(), self.p.merge_check.clone(), self.p.head_wait.clone(), self.p.moved_reviews);
         self.p.reviewer = Some(reviewer.clone());
-        if checked.is_none() && !again && ci_fix.is_none() {
+        if checked.is_none() && !again && !own_limit {
             self.p.round += 1;
         }
         if !again {
@@ -2122,6 +2245,8 @@ impl Step<'_> {
         self.p.waiting_since = None;
         self.p.merge_requested = None;
         self.p.merge_refused = None;
+        // GitHub is given its time anew for each commit.
+        if let Some(ticket) = self.p.ticket_run.as_mut() { ticket.mergeability_since = None; }
         let note = match &checked {
             Some(reviewed) => format!(
                 "The branch only merged {} since review {} of {} passed {}: the reviewer conversation is checking what the {} changed at {}. This is not a review round.",
@@ -2133,7 +2258,7 @@ impl Step<'_> {
                 short(&pr.head_sha),
             ),
             None if again => format!("Review {} of {} again: the reviewer conversation is reading {}. This is the same round.", self.p.round, self.p.max_rounds, short(&pr.head_sha)),
-            None if ci_fix.is_some() => format!("The reviewer conversation is reading CI fix {} at {}. This is not a review round.", ci_fix.as_ref().map_or(0, |(round, _)| *round), short(&pr.head_sha)),
+            None if own_limit => format!("The reviewer conversation is reading CI fix {} at {}. This is not a review round.", ci_fix.as_ref().map_or(0, |(round, _)| *round), short(&pr.head_sha)),
             None => format!("Review {} of {}: the reviewer conversation is reading {}.", self.p.round, self.p.max_rounds, short(&pr.head_sha)),
         };
         self.enter(Stage::Review, note.clone());
@@ -2243,7 +2368,8 @@ impl Step<'_> {
         self.enter(Stage::Address, note);
         self.save()?;
         let author = self.p.author.clone();
-        self.host.send(&author, &prompts::address(&verdict.findings, &verdict.commit, &pr_url, verdict.round, self.p.max_rounds))?;
+        let prompt = prompts::address(&verdict.findings, &verdict.commit, &pr_url, verdict.round, self.p.max_rounds);
+        self.host.send(&author, &if self.p.ticket_run.is_some() { prompts::for_ticket(&prompt) } else { prompt })?;
         self.p.findings_sent_round = verdict.round;
         let open = verdict.findings.len();
         self.record("findingsSent", format!("Sent {open} finding{} to the author session ({blocking} of medium severity or higher).", if open == 1 { "" } else { "s" })).session_id = Some(author.session_id);
@@ -2475,7 +2601,14 @@ impl Step<'_> {
         Ok(true)
     }
 
-    fn evaluate_snapshot(&mut self, pr: PrSnapshot, merger: Merger) -> Result<()> {
+    fn evaluate_snapshot(&mut self, mut pr: PrSnapshot, merger: Merger) -> Result<()> {
+        // The server leaves these out as well, or keeps waiting when it knows
+        // better: it reads GitHub again and makes the merge. A pipeline that
+        // merges by itself leaves out only the Apps it knows to check nothing
+        // here (`gate::decide_past_quiet_apps`, below).
+        if self.p.ticket_run.is_some() {
+            pr.leave_out_silent_suites();
+        }
         // Reopened on GitHub after this run ended with it, while another run
         // carries it: this one stays ended.
         if pr.state == "OPEN" && ending_of(&self.p) == Some(Ending::Closed) && refuse_taken(self.host, &pr.url, Some(&self.p.id)).is_err() { return Ok(()); }
@@ -2491,6 +2624,7 @@ impl Step<'_> {
         }
         // Listed again below only where this pass waits on the checks or stops on them.
         let previous_checks = self.p.checks.take();
+        self.note_head(&pr);
         // Adoption waits for the original author to yield the checkout. It
         // does not trust an agent's assertion that an earlier review passed.
         if pr.state == "OPEN" && self.p.round == 0 && self.p.events.iter().any(|event| event.kind == "adopted") {
@@ -2513,6 +2647,7 @@ impl Step<'_> {
             && self.p.verdict.as_ref().is_some_and(|verdict| !same_commit(&verdict.commit, &pr.head_sha))
             && !self.halted() && self.ready_for_review(&pr.head_sha)?
         {
+            if self.moved_by_nobody_known(&pr.head_sha) { return Ok(()); }
             return self.request_review(false);
         }
         if merger == Merger::Agent && pr.state == "OPEN" {
@@ -2527,7 +2662,7 @@ impl Step<'_> {
         if checked_before != self.p.local_check {
             // A local command may take minutes: CI and project policy must be
             // read again after it, before deciding whether to merge.
-            self.settings = self.host.settings(&self.p.project_path)?;
+            self.settings = settings_for(&self.p, self.host.settings(&self.p.project_path)?);
             return self.evaluate(merger);
         }
         let link = PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() };
@@ -2550,25 +2685,48 @@ impl Step<'_> {
         let by_person = merger == Merger::Person;
         let (auto_merge, _) = self.switches();
         let local_checked = self.p.local_check.as_ref().is_some_and(|check| same_commit(&check.head, &pr.head_sha) && self.settings.local_check_command.as_deref() == Some(check.command.as_str()));
-        let decision = gate::decide_with_local(&Facts {
-            auto_merge: by_person || auto_merge,
-            require_person: !by_person && self.settings.require_person,
-            cloud: !by_person && self.p.cloud,
-            verdict: verdict.as_ref(),
-            pr: &pr,
-            security_areas: &self.p.security_areas,
-            protected: if by_person { &[] } else { &protected },
-            ignored_checks: &self.settings.ignored_checks,
-            allow_no_ci: self.settings.allow_no_ci,
-            // A person pressing Merge takes on what a review by reading alone leaves open.
-            checks_vouched: by_person || local_checked,
-        }, self.settings.local_checks_only && local_checked);
+        let verified = !by_person && self.p.cloud && self.p.ticket_run.as_ref().is_some_and(|ticket| ticket.verified);
+        let decide = |pr: &PrSnapshot| {
+            let facts = Facts {
+                auto_merge: by_person || auto_merge,
+                require_person: !by_person && self.settings.require_person,
+                cloud: !by_person && self.p.cloud,
+                verdict: verdict.as_ref(),
+                pr,
+                security_areas: &self.p.security_areas,
+                protected: if by_person { &[] } else { &protected },
+                ignored_checks: &self.settings.ignored_checks,
+                allow_no_ci: self.settings.allow_no_ci,
+                // A person pressing Merge takes on what a review by reading alone leaves open.
+                checks_vouched: by_person || local_checked,
+            };
+            if verified { gate::decide_verified(&facts) } else { gate::decide_with_local(&facts, self.settings.local_checks_only && local_checked, || self.host.base_requires_checks(pr)) }
+        };
+        let mut asked = None;
+        // A cloud workspace's token reads no other pull request, and its server decides.
+        let (decision, left_out) = if self.p.cloud || self.p.ticket_run.is_some() { (decide(&pr), gate::LeftOut::default()) } else {
+            let head = pr.head_sha.clone();
+            let first_seen = self.p.quiet_apps.as_ref().filter(|known| same_commit(&known.head, &head)).and_then(|known| DateTime::parse_from_rfc3339(&known.at).ok()).map(|at| at.with_timezone(&Utc));
+            gate::decide_past_quiet_apps(&mut pr, self.host.now(), first_seen, decide, || self.quiet_apps(&link, &head, &mut asked))
+        };
+        if let Some(asked) = asked {
+            self.p.quiet_apps = Some(asked);
+            // The questions took a while. A check that began meanwhile decides
+            // as any other: the pull request is read again, and the answer is kept.
+            if !left_out.is_empty() {
+                self.p.checks = previous_checks;
+                return self.evaluate(merger);
+            }
+        }
+        if !left_out.is_empty() { self.note_left_out(&left_out, &link, &pr.head_sha); }
         self.p.stage = Stage::Merge;
         self.p.pr = Some(link.clone());
         let waited_since = self.p.waiting_since.clone();
         if !matches!(decision, Gate::Wait(_)) {
             self.p.waiting_since = None;
         }
+        // While the server is asked, its own answer says whether that wait goes on.
+        if !matches!(decision, Gate::Wait(Wait::Mergeability) | Gate::Merge { .. }) { self.mergeable(true); }
         let passes = matches!(decision, Gate::Merge { .. } | Gate::ReadyToMerge(_));
         if passes && reviewed_head { self.checks_passed(&pr.head_sha); }
         // A merge GitHub took for this head and has not made yet (a merge
@@ -2589,7 +2747,9 @@ impl Step<'_> {
         }
         match decision {
             Gate::Merged => {
-                let by = self.p.merge_requested.as_ref().map(|request| request.by).unwrap_or(MergedBy::Elsewhere);
+                // Asked for, and the answer never came: this is the answer.
+                let asked = self.p.ticket_run.as_ref().and_then(|ticket| ticket.merge_asked.as_deref()).is_some_and(|asked| same_commit(asked, &pr.head_sha));
+                let by = self.p.merge_requested.as_ref().map(|request| request.by).unwrap_or(if asked { MergedBy::Pipeline } else { MergedBy::Elsewhere });
                 self.merged(&link, &pr.head_sha, by);
             }
             Gate::Merge { commit } => {
@@ -2599,11 +2759,15 @@ impl Step<'_> {
                     self.needs_you(settings_unread(&error));
                     return Ok(());
                 }
+                // Never with the workspace's own token, whoever asks.
+                if self.p.cloud {
+                    return self.ask_server(&pr, &link, previous_checks, waited_since);
+                }
                 self.merge(&link, &commit, merger)?;
             }
             Gate::Wait(wait) => {
                 let since = self.p.waiting_since.clone().unwrap_or_else(|| self.stamp());
-                let waited = DateTime::parse_from_rfc3339(&since).map(|since| (self.host.now() - since.with_timezone(&Utc)).num_minutes()).unwrap_or(0);
+                let waited = self.seconds_since(&since).unwrap_or(0) / 60;
                 self.p.waiting_since = Some(since.clone());
                 match wait {
                     // Every check there is has passed: said at once, since
@@ -2623,8 +2787,11 @@ impl Step<'_> {
                         let note = self.waiting_note(&pr.head_sha, &names).unwrap_or_else(|| format!("Waiting for checks on {}: {}.", short(&pr.head_sha), list(&names)));
                         self.settle(State::Waiting, None, note);
                     }
-                    Wait::Mergeability if waited >= i64::from(CHECKS_WAIT_MINUTES) => {
-                        self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: "GitHub has not said whether the branch can be merged.".into() });
+                    // GitHub works it out anew after every merge into the base.
+                    // That answers nothing it refused.
+                    Wait::Mergeability if self.refused(&pr.head_sha) => self.p.waiting_since = None,
+                    Wait::Mergeability if if self.p.ticket_run.is_some() { self.mergeable(false) } else { waited >= i64::from(CHECKS_WAIT_MINUTES) } => {
+                        self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: if self.p.ticket_run.is_some() { super::ticket::not_let_through() } else { "GitHub has not said whether the branch can be merged.".into() } });
                     }
                     Wait::Mergeability => self.settle(State::Waiting, None, "Waiting for GitHub to work out whether the branch merges."),
                 }
@@ -2663,6 +2830,31 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// Asked once for a head, however often it is looked at: one answer takes
+    /// up to twenty-two questions. One that could not be read is asked for
+    /// again after a while. `asked` is what is to be kept of it.
+    fn quiet_apps(&self, link: &PrLink, head: &str, asked: &mut Option<super::AskedQuietApps>) -> Result<crate::github::QuietApps> {
+        let known = self.p.quiet_apps.as_ref().filter(|known| same_commit(&known.head, head));
+        if let Some(known) = known.filter(|known| known.apps.is_some() || self.seconds_since(&known.at).is_some_and(|since| since < QUIET_APPS_AGAIN)) {
+            return known.apps.clone().context("they could not be read a few minutes ago");
+        }
+        let apps = self.host.quiet_apps(&link.url, &link.base);
+        *asked = Some(super::AskedQuietApps { head: head.into(), at: self.stamp(), apps: apps.as_ref().ok().cloned() });
+        apps
+    }
+
+    /// Said once for a head: else nobody could tell why it was merged past them.
+    fn note_left_out(&mut self, left_out: &gate::LeftOut, link: &PrLink, head: &str) {
+        for (apps, why) in [(&left_out.never, "not checked anything here lately"), (&left_out.on_branch_only, "checked none of the last pull requests here")] {
+            if apps.is_empty() { continue; }
+            let message = format!("Not waited for: {}. {} {why}.", apps.join(", "), if apps.len() == 1 { "It has" } else { "They have" });
+            if self.p.events.iter().any(|event| event.message == message && event.commit.as_deref().is_some_and(|commit| same_commit(commit, head))) { continue; }
+            let event = self.record("note", message);
+            event.commit = Some(head.into());
+            event.url = Some(link.url.clone());
+        }
+    }
+
     /// Keep the checks the merge is waiting on, or stopped on, for the issue
     /// page to list (#881): every check on the head, required ones GitHub has
     /// not reported yet as `expected`, and how long the wait has lasted. A
@@ -2697,10 +2889,10 @@ impl Step<'_> {
             return Ok(());
         }
         // A commit GitHub refused is not offered to it again every few
-        // minutes. A person asking, or a new head, is a new question.
-        if merger == Merger::Pipeline && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit)) {
-            return Ok(());
-        }
+        // minutes. A person asking, or a new head, is a new question, and so
+        // is one that waited for something since: left alone, it would be
+        // shown as waiting for ever.
+        if merger == Merger::Pipeline && self.refused(commit) { return Ok(()); }
         let by = if merger == Merger::Person { MergedBy::Person } else { MergedBy::Pipeline };
         self.doing = "Merging the pull request";
         // Noted before the call: if the answer is lost on the way back, the
@@ -2718,6 +2910,19 @@ impl Step<'_> {
             Ok(PinnedMerge::HeadMoved { head }) => {
                 self.p.merge_requested = None;
                 self.needs_you(StopReason::HeadMoved { reviewed: commit.to_string(), head });
+            }
+            // Another merge came first. One verified decision is one try, so
+            // no loop belongs around the merge: GitHub's "again" is taken up by
+            // the next look, which reads and decides everything anew.
+            Ok(PinnedMerge::Refused(message)) if merger != Merger::Person && lost_the_race(&message) && self.may_try_again(commit) => {
+                self.p.merge_requested = None;
+                self.settle(State::Waiting, None, format!("Another change was merged into {} at the same moment. The merge of {} is tried again.", link.base, short(commit)));
+            }
+            // The same, but it left a conflict: the next look sees that as well,
+            // and has it resolved.
+            Ok(PinnedMerge::Refused(message)) if merger != Merger::Person && met_a_conflict(&message) && self.may_try_again(commit) => {
+                self.p.merge_requested = None;
+                self.settle(State::Waiting, None, format!("Another change was merged into {} first, and GitHub finds a conflict with it. {} is looked at again.", link.base, short(commit)));
             }
             Ok(PinnedMerge::Refused(message)) => {
                 self.p.merge_requested = None;
@@ -2739,6 +2944,39 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the pipeline stands at GitHub's refusal to merge `commit`.
+    fn refused(&self, commit: &str) -> bool {
+        self.p.state == State::NeedsYou
+            && matches!(self.p.reason, Some(StopReason::MergeRefused { .. }))
+            && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit))
+    }
+
+    /// Whether the merge of `commit` may lose the race once more: for a while
+    /// from the first time it did.
+    fn may_try_again(&mut self, commit: &str) -> bool {
+        let since = self.p.base_moved.take().filter(|moved| same_commit(&moved.commit, commit)).map_or_else(|| self.stamp(), |moved| moved.since);
+        let again = self.seconds_since(&since).is_some_and(|since| since < MERGE_AGAIN_FOR);
+        self.p.base_moved = Some(super::BaseMoved { commit: commit.to_string(), since });
+        again
+    }
+
+    /// A ticket stands at a person, and its machine is still awake: whether
+    /// its pull request was merged or closed, moved to another commit (GitHub
+    /// shows a push a while after the turn that made it), or has a conflict.
+    /// Nothing is asked again about the commit the person has. The server
+    /// would be told that the ticket waits for something else, and the machine
+    /// would not come to its sleep.
+    fn look_for_news(&mut self) -> Result<()> {
+        let Some(link) = self.p.pr.clone() else { return Ok(()) };
+        self.doing = "Reading the pull request";
+        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        if pr.state != "OPEN" { return self.notice_outcome(); }
+        if self.p.stage == Stage::Merge && self.p.verdict.as_ref().is_some_and(|verdict| !same_commit(&verdict.commit, &pr.head_sha)) {
+            return self.evaluate_snapshot(pr, Merger::Pipeline);
+        }
+        self.watch_conflicts().map(drop)
     }
 
     /// For a pipeline that is not at the merge stage: has its pull request
@@ -2817,6 +3055,7 @@ impl Step<'_> {
             Stage::Merge => {
                 // A person asking is reason to put a refused merge to GitHub once more.
                 self.p.merge_refused = None;
+                self.ask_anew();
                 self.evaluate(Merger::Pipeline)
             }
         }
@@ -3117,11 +3356,35 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
             Ok(())
         });
     }
-    if switches.standby { if let Some(reason) = super::auto_pr::reports_elsewhere(&session) { bail!(reason); } }
+    if switches.standby {
+        if let Some(reason) = super::auto_pr::reports_elsewhere(&session) { bail!(reason); }
+        if super::auto_pr::left_to_its_automation(&session) { bail!("This session's automation says what happens to its work."); }
+    }
     let pipeline = new_pipeline(host, &session, tab_id, switches, issue_body, actor)?;
     store::insert(&pipeline)?;
     host.changed(&pipeline);
     Ok(pipeline)
+}
+
+/// A text kept for the reviewer, cut to what a prompt can carry.
+fn kept_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut end = text.len().min(ISSUE_BODY_LIMIT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = if end < text.len() { format!("{}\n\n[…]", &text[..end]) } else { text.to_string() };
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// Keep what the automation behind a pipeline asks for, before its author
+/// hears of it. `prompt` is the automation's as saved, never the one the
+/// author is sent: that has the issue's text filled in.
+pub fn keep_task(host: &dyn Host, id: &str, prompt: &str) -> Result<Pipeline> {
+    run(host, id, false, OnError::Report, |step| {
+        step.p.task = kept_text(prompt);
+        Ok(())
+    })
 }
 
 /// A message asked for a run on standby in a session that has a run. One on
@@ -3140,6 +3403,20 @@ fn stand_by_with(host: &dyn Host, existing: Pipeline, tab_id: &str) -> Result<Pi
     })
 }
 
+/// Whether a run that somebody asked for, other than `own`, carries this
+/// branch, by the measure of [`refuse_taken`]. One that is only on by default
+/// leaves the branch to it: two would push over each other. In a cloud
+/// workspace the project does not say it: a ticket's session belongs to the
+/// workspace, and one beside it in the same checkout to the repository.
+fn carried_by_another(host: &dyn Host, own: Option<&str>, session: &SessionEntry, branch: &str) -> Result<bool> {
+    let same = |other: &SessionEntry| other.project_path == session.project_path
+        || super::admission::same_checkout(Path::new(&other.cwd), Path::new(&session.cwd));
+    Ok(store::list()?.iter().any(|held| {
+        Some(held.id.as_str()) != own && !held.standby && !held.stopped && ending_of(held).is_none()
+            && held.branch == branch && host.session(&held.author.session_id).is_ok_and(|other| same(&other))
+    }))
+}
+
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
@@ -3156,6 +3433,9 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     if workspace.default_branch.as_deref() == Some(branch) {
         bail!("This session runs on {branch} itself, so there is no branch to open a pull request from. Start the issue in a worktree to have it carried to a pull request.");
     }
+    if switches.standby && carried_by_another(host, None, session, branch)? {
+        bail!("Another Autopilot run carries this branch.");
+    }
     let now = stamp(host.now());
     let cloud = host.cloud();
     // Left to the project, a session started from an issue starts with both
@@ -3169,13 +3449,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // and not merging either starts one outside it.
     let starts_in_trial = !cloud && (switches.trial == Some(true) || (settings.in_trial() && (switches.trial.is_none() || switches.auto_merge == Some(true))));
     let auto_merge = !cloud && !starts_in_trial && switches.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(from_issue));
-    let issue_body = issue_body.map(str::trim).filter(|body| !body.is_empty()).map(|body| {
-        let mut end = body.len().min(ISSUE_BODY_LIMIT);
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end < body.len() { format!("{}\n\n[…]", &body[..end]) } else { body.to_string() }
-    });
+    let issue_body = issue_body.and_then(kept_text);
     let mut pipeline = Pipeline {
         id: uuid::Uuid::now_v7().to_string(),
         project_path: session.project_path.clone(),
@@ -3198,7 +3472,10 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
             preserve_resolution_edits: false,
         author_followed: false,
         cloud,
+        ticket_run: None,
+        continued: 0,
         issue_body,
+        task: None,
         stopped: false,
         stage: Stage::Work,
         state: State::Working,
@@ -3218,6 +3495,8 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         verdict: None,
         failed_local_checks: Vec::new(),
         local_check: None,
+        quiet_apps: None,
+        base_moved: None,
         checking_locally: false,
         security_areas: Vec::new(),
         summary: None,
@@ -3426,6 +3705,9 @@ pub fn turn_completed(host: &dyn Host, session_id: &str, tab_id: &str, final_mes
     let result = run(host, &pipeline.id, true, OnError::NeedsYou, |step| {
         if step.p.role_of(session_id, tab_id) != Some(role) { return Ok(()); }
         if step.reconcile_resolver().is_err() { return Ok(()); }
+        // A turn that came to its end: the next sleep to cut one off is a new one.
+        step.p.continued = 0;
+        if let Some(ticket) = step.p.ticket_run.as_mut() { ticket.continued = 0; }
         let ended = ending_of(&step.p);
         match role {
             // Stopped or not, its turn ending releases the checkout it holds.
@@ -3511,24 +3793,36 @@ pub(crate) fn retry_interrupted_resolver<T>(host: &dyn Host, session_id: &str, t
 pub fn answered(host: &dyn Host, session_id: &str, tab_id: &str) {
     match taking_part_now(host, session_id, tab_id) {
         Some((pipeline, Role::Author)) => answer_if_stopped(host, &pipeline),
-        Some((pipeline, Role::Reviewer)) if held_review(&pipeline) => review_resumed(host, &pipeline.id),
+        Some((pipeline, role @ (Role::Reviewer | Role::Resolver))) if held_message(&pipeline) == Some(role) => message_sent(host, &pipeline.id, role),
         _ => {}
     }
 }
 
-/// Whether a review is stopped only because the reviewer's message was held.
-fn held_review(pipeline: &Pipeline) -> bool {
-    pipeline.stage == Stage::Review && pipeline.state == State::NeedsYou
-        && matches!(&pipeline.reason, Some(StopReason::SessionStopped { role, detail }) if role == Role::Reviewer.label() && detail.ends_with(SEND_HELD))
+/// Whether a review or a conflict resolution is stopped only because the
+/// message for its agent was held, and whose message that is.
+fn held_message(pipeline: &Pipeline) -> Option<Role> {
+    let role = match pipeline.stage {
+        Stage::Review => Role::Reviewer,
+        Stage::Resolve => Role::Resolver,
+        _ => return None,
+    };
+    let held = pipeline.state == State::NeedsYou
+        && matches!(&pipeline.reason, Some(StopReason::SessionStopped { role: stopped, detail }) if stopped == role.label() && detail.ends_with(SEND_HELD));
+    held.then_some(role)
 }
 
-/// The message held for the reviewer was sent: the review goes on.
-fn review_resumed(host: &dyn Host, id: &str) {
+/// The message held for the reviewer or the conflict resolver was sent: its
+/// stage goes on.
+fn message_sent(host: &dyn Host, id: &str, role: Role) {
     if let Err(error) = run(host, id, false, OnError::Report, |step| {
-        let Some(reviewer) = step.p.reviewer.clone().filter(|_| held_review(&step.p)) else { return Ok(()) };
-        if step.host.agent_busy(&reviewer) && step.host.asked_by_person(&reviewer) {
-            step.settle(State::Working, None, "The reviewer has its message; waiting for its verdict.");
-            step.record("answered", "The message held for the reviewer was sent.").session_id = Some(reviewer.session_id);
+        let (who, waiting_for) = match role {
+            Role::Resolver => (step.p.resolver.clone(), "its resolution"),
+            _ => (step.p.reviewer.clone(), "its verdict"),
+        };
+        let Some(who) = who.filter(|_| held_message(&step.p) == Some(role)) else { return Ok(()) };
+        if step.host.agent_busy(&who) && step.host.asked_by_person(&who) {
+            step.settle(State::Working, None, format!("The {} has its message; waiting for {waiting_for}.", role.label()));
+            step.record("answered", format!("The message held for the {} was sent.", role.label())).session_id = Some(who.session_id);
         }
         Ok(())
     }) {
@@ -3536,9 +3830,10 @@ fn review_resumed(host: &dyn Host, id: &str) {
     }
 }
 
-/// TerminalX could not type a message into the author's or the reviewer's
-/// terminal, and holds it for a person. The turn that message was for never
-/// began, so nothing else would end the wait. `why` is what the terminal shows.
+/// TerminalX could not type a message into the terminal of one of a
+/// pipeline's agents, and holds it for a person. The turn that message was for
+/// never began, so nothing else would end the wait. `why` is what the terminal
+/// shows.
 pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) {
     let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else { return };
     let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
@@ -3546,7 +3841,7 @@ pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) 
         let waiting_on_it = match role {
             Role::Author => matches!(step.p.stage, Stage::Work | Stage::Address) || step.p.answered.is_some(),
             Role::Reviewer => step.p.stage == Stage::Review,
-            Role::Resolver => false,
+            Role::Resolver => step.p.stage == Stage::Resolve,
         };
         // Sent already, by the time this step has the pipeline: nothing waits.
         if waiting_on_it && !step.p.standby && step.p.role_of(session_id, tab_id) == Some(role) && step.p.state == State::Working && step.host.holds_message(&who) {
@@ -3584,9 +3879,22 @@ pub fn turn_failure(interrupted: bool) -> &'static str {
 
 /// A turn ended without finishing: interrupted, or the agent's process went.
 pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) {
+    turn_broke(host, session_id, tab_id, detail, false);
+}
+
+/// [`turn_failed`], for whoever can ask whether a ticket is still this
+/// computer's. Yes where the computer slept in the turn: the pipeline is left
+/// at work then, and [`take_up`] goes on with it once that is known.
+#[must_use]
+pub fn turn_failed_or_slept(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str) -> bool {
+    turn_broke(host, session_id, tab_id, detail, true)
+}
+
+fn turn_broke(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str, can_ask: bool) -> bool {
     let Some((pipeline, role)) = taking_part_now(host, session_id, tab_id) else {
-        return;
+        return false;
     };
+    let mut slept = false;
     // A resolver a person interrupted leaves its merge to them; one whose
     // agent went leaves it to the pipeline.
     let interrupted = detail.contains("interrupted") || detail.contains("tab was closed");
@@ -3600,6 +3908,17 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
             Role::Reviewer => step.p.stage == Stage::Review,
             Role::Resolver => step.p.stage == Stage::Resolve,
         };
+        let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
+        if waiting_on_it && step.broke_asleep(role, &who) {
+            // A cloud workspace is its ticket's alone. A computer's claim may
+            // have run out in its sleep.
+            if step.p.ticket_run.is_some() { return step.go_on(Some(&who), true); }
+            if can_ask {
+                step.record("note", format!("The computer slept during the {} session's turn. TerminalX asks whether the ticket is still its own before it goes on.", role.label()));
+                slept = true;
+                return Ok(());
+            }
+        }
         // Termination releases the checkout even if Stop changed the state
         // while the resolver was still running. Stop itself must not release it.
         let resolution = if role == Role::Resolver { step.p.resolution.take() } else { None };
@@ -3620,9 +3939,10 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
         }
         Ok(())
     });
-    if let Err(error) = result {
+    if let Err(error) = &result {
         log::warn!("issue pipeline {}: {error:#}", pipeline.id);
     }
+    slept && result.is_ok()
 }
 
 fn taking_part(session_id: &str, tab_id: &str) -> Option<(Pipeline, Role)> {
@@ -3975,10 +4295,13 @@ pub fn poll(host: &dyn Host) {
         let at_gate = pipeline.stage == Stage::Merge;
         // Left alone for so long that only its end is looked for.
         let mut left = false;
+        // A ticket at a person between its looks: only what is new is looked for.
+        let mut between = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
-            State::Waiting | State::Working => at_gate || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || waits_on_moved_head(&pipeline),
+            // So is a ticket's at any stage: its workspace is paid for while it works.
+            State::Waiting | State::Working => at_gate || pipeline.ticket_run.is_some() || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || waits_on_moved_head(&pipeline),
             // Parked on a person, at any stage: they may have merged or
             // closed the pull request by hand.
             State::ReadyToMerge | State::NeedsYou => {
@@ -3991,14 +4314,17 @@ pub fn poll(host: &dyn Host) {
                 let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
                 left = !recent && !resolving;
-                due
+                // Its machine sleeps two minutes after it came to a person, or
+                // after that person left again: the next look would never come.
+                between = !due && recent && pipeline.ticket_run.is_some();
+                due || between
             }
             State::Merged | State::Stopped => false,
         };
         if !due {
             continue;
         }
-        LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now);
+        if !between { LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now); }
         // GitHub being unreachable for a pass changes nothing and is tried again.
         let look = |step: &mut Step<'_>| {
             // Checks someone reran weeks later must not merge it, nor a branch
@@ -4014,6 +4340,7 @@ pub fn poll(host: &dyn Host) {
             if step.p.answered.is_some() && step.look_waits() {
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
+            if between { return step.look_for_news(); }
             if step.watch_conflicts()? {
                 // A resolver whose pull request is still open, and that has
                 // waited on its own work for as long as it is given.
@@ -4027,7 +4354,7 @@ pub fn poll(host: &dyn Host) {
             log::warn!("issue pipeline {}: {error:#}", pipeline.id);
             // But not for ever: a wait that has run out stops for a person
             // even while GitHub cannot be read, as it would once it could.
-            let ran_out = pipeline.state == State::Waiting && store::waiting_since(&pipeline).is_some_and(|since| (now - since).num_minutes() >= i64::from(CHECKS_WAIT_MINUTES));
+            let ran_out = pipeline.state == State::Waiting && store::waiting_since(&pipeline).is_some_and(|since| waited(&pipeline, since, now).num_minutes() >= i64::from(CHECKS_WAIT_MINUTES));
             if ran_out {
                 let message = format!("It waited {CHECKS_WAIT_MINUTES} minutes for GitHub, and GitHub could not be read: {error:#}");
                 let stop = |step: &mut Step<'_>| {
@@ -4067,18 +4394,37 @@ fn recover_reservations(host: &dyn Host, pipelines: &[Pipeline], interrupted: bo
     }
 }
 
+/// [`recover_except`] where nobody takes any pipeline up again.
+#[cfg(test)]
+pub fn recover(host: &dyn Host) {
+    recover_except(host, &std::collections::HashSet::new());
+}
+
 /// After the app starts: whatever a pipeline was in the middle of did not
 /// survive the restart, and it says so rather than showing "working" for ever.
-pub fn recover(host: &dyn Host) {
-    let Ok(pipelines) = store::list() else {
+/// `taken_up` are the pipelines that go on by themselves instead ([`take_up`]):
+/// nobody sits in front of a ticket an automation started.
+pub fn recover_except(host: &dyn Host, taken_up: &std::collections::HashSet<String>) {
+    let Ok(mut pipelines) = store::list() else {
         return;
     };
+    pipelines.retain(|pipeline| !taken_up.contains(&pipeline.id));
     recover_reservations(host, &pipelines, true);
 
+    park(host, pipelines, "TerminalX was closed before it finished.");
+}
+
+/// What [`recover_except`] does, for one that a person had a hand in after it
+/// was to be taken up. `closed` says what cut it off.
+pub fn leave_to_a_person(host: &dyn Host, pipeline: &Pipeline, closed: &str) {
+    recover_reservations(host, std::slice::from_ref(pipeline), true);
+    park(host, vec![pipeline.clone()], closed);
+}
+
+fn park(host: &dyn Host, pipelines: Vec<Pipeline>, closed: &str) {
     // One on standby was in the middle of nothing.
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && !pipeline.standby && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
         let result = run(host, &pipeline.id, false, OnError::NeedsYou, |step| {
-            let closed = "TerminalX was closed before it finished.";
             let reason = match step.p.stage {
                 // The turn a person's answer started, at whatever stage it was answered.
                 _ if step.p.answered.is_some() => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },
@@ -4129,11 +4475,17 @@ pub fn handed_over(host: &dyn Host) {
 /// before the restart, whose step was lost with it (its turn ended after the
 /// pipeline last changed), is taken now. Only what the restart did end is
 /// said: a turn that was running in the author's or the reviewer's tab
-/// (`interrupted`), and a pull request that was being opened.
+/// (`interrupted`), and a pull request that was being opened. A ticket's
+/// pipeline has nobody to say it to, and takes up again what was cut off
+/// ([`ticket_steps::pick_up`]).
 pub fn resume(host: &dyn Host, interrupted: &[(String, String)]) {
     let Ok(pipelines) = store::list() else {
         return;
     };
+    let (tickets, pipelines): (Vec<_>, Vec<_>) = pipelines.into_iter().partition(|pipeline| pipeline.ticket_run.is_some());
+    for ticket in &tickets {
+        ticket_steps::pick_up(host, ticket, interrupted);
+    }
     recover_reservations(host, &pipelines, true);
     let ended = |session: &SessionRef| interrupted.iter().any(|(session_id, tab_id)| *session_id == session.session_id && *tab_id == session.tab_id);
     let restarted = "The workspace's runtime restarted during its turn.";

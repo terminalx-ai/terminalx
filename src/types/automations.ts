@@ -180,15 +180,41 @@ export interface Automation {
   issueTrigger?: AutomationIssueTrigger | null;
   /** A Linear issue or pull request source; never set with issueTrigger. */
   eventTrigger?: AutomationEventTrigger | null;
+  /** One that runs on a paired machine (`@/lib/machineAutomations`). Its `id`, `projectPath` and `sessionId` are then keys, never a path here. */
+  machine?: MachinePlace | null;
   /** A bot's duty (PRO-471): listed on its bot's Duties tab, not on the Automations page. */
   bot?: import("@/types/botDuties").DutyOwner | null;
   created: string;
   modified: string;
 }
 
+/** Which machine an automation runs on, and what that machine calls it. */
+export interface MachinePlace {
+  machineId: string;
+  automationId: string;
+  projectName: string;
+  /** What a change says it was made from: the machine refuses one made from an older state. */
+  revision: string;
+}
+
+/** Whether a computer has what an automation needs (`automations/readiness.rs`). */
+export interface AutomationReadiness {
+  ready: boolean;
+  /** `owner/name` on GitHub, where the project has one. */
+  repository?: string;
+  items: {
+    id: string;
+    /** Only `missing` keeps the automation switched off. */
+    standing: "ready" | "missing" | "unknown" | "advice";
+    text: string;
+    /** To run on that computer, as typed. */
+    commands?: string[];
+  }[];
+}
+
 export type AutomationInput = Omit<
   Automation,
-  "id" | "nextRunAt" | "lastRunAt" | "lastOutcome" | "created" | "modified" | "bot"
+  "id" | "nextRunAt" | "lastRunAt" | "lastOutcome" | "created" | "modified" | "bot" | "machine"
 >;
 
 export type AutomationTrigger =
@@ -263,6 +289,10 @@ export interface AutomationRun {
   precheck?: AutomationPrecheckResult | null;
   error?: string | null;
   reported?: AutomationReported | null;
+  /** What to know about its ticket and the other computers and cloud machines that watch it. */
+  ticketNote?: string | null;
+  /** The Autopilot run that carries its ticket on, until that comes out. */
+  awaitsPipeline?: string | null;
   repeatCount: number;
   lastRepeatAt?: string | null;
   /** A duty's run: what its reply reported, and to whom (PRO-471). */

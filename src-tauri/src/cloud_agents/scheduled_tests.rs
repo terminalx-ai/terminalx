@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::super::ticket::tests::{self as tickets, FakePipelines};
 use super::*;
 
 const PROMPT: &str = "Summarise what changed since yesterday";
@@ -16,6 +17,10 @@ fn run(id: &str) -> Run {
         prompt: PROMPT.into(),
         max_run_minutes: 1,
         target: None,
+        issue: None,
+        autopilot: None,
+        repository: None,
+        work_branch: None,
     }
 }
 
@@ -132,6 +137,13 @@ struct FakeAgent {
     target_running: bool,
     /// Each prompt typed into a named tab: `(session, tab, prompt)`.
     sent_into: Mutex<Vec<(String, String, String)>>,
+    /// The pipelines tickets are handed over to.
+    pipelines: Arc<FakePipelines>,
+    /// What the ticket's checkout is said to be, in order; then it is there.
+    unready: Mutex<VecDeque<Unready>>,
+    ticket_fails: bool,
+    /// Looks at the GitHub CLI until there is one a ticket can be handed in with.
+    github_cli_comes_after: AtomicUsize,
 }
 
 impl FakeAgent {
@@ -158,6 +170,10 @@ impl FakeAgent {
             refuse_target: None,
             target_running: false,
             sent_into: Mutex::default(),
+            pipelines: Arc::default(),
+            unready: Mutex::default(),
+            ticket_fails: false,
+            github_cli_comes_after: AtomicUsize::new(0),
         }
     }
 }
@@ -171,6 +187,13 @@ impl Agent for FakeAgent {
         self.sign_in_required
     }
 
+    fn github_cli(&self) -> anyhow::Result<()> {
+        let left = self.github_cli_comes_after.load(Ordering::SeqCst);
+        if left == 0 { return Ok(()); }
+        self.github_cli_comes_after.store(left - 1, Ordering::SeqCst);
+        Err(anyhow!("the GitHub CLI is not installed"))
+    }
+
     fn start(&self, run: &Run, _title: &str) -> Result<(String, String), StartError> {
         if self.start_fails {
             return Err(StartError::NotStarted(anyhow!("no session")));
@@ -178,6 +201,19 @@ impl Agent for FakeAgent {
         self.started.lock().unwrap().push(new_tab(run));
         *self.record.lock().unwrap() = self.record_path.lock().unwrap().as_ref().and_then(|path| std::fs::read_to_string(path).ok());
         Ok(("session-1".into(), "tab-1".into()))
+    }
+
+    fn checkout(&self, _job: &Job<'_>) -> Result<PathBuf, Unready> {
+        self.unready.lock().unwrap().pop_front().map_or_else(|| Ok("/workspace/widgets".into()), Err)
+    }
+
+    fn start_ticket(&self, run: &Run, job: &Job<'_>, _place: &Path) -> Result<StartedTicket, StartError> {
+        self.pipelines.insert(job.ticket_run(&run.run_id));
+        if self.ticket_fails {
+            return Err(StartError::SendFailed { session_id: "session-1".into(), tab_id: "tab-1".into(), error: anyhow!("the pane is closed") });
+        }
+        self.started.lock().unwrap().push(new_tab(run));
+        Ok(StartedTicket { session_id: "session-1".into(), tab_id: "tab-1".into(), pipeline_id: tickets::PIPELINE.into() })
     }
 
     fn send_into(&self, run: &Run, session_id: &str, tab_id: &str) -> Result<bool, TargetError> {
@@ -251,7 +287,7 @@ struct Rig {
 
 fn fast() -> Timing {
     let ms = Duration::from_millis;
-    Timing { claim_every: ms(30_000), not_offered_every: ms(300_000), minute: ms(60_000), interrupt_grace: ms(40), start_grace: ms(60_000), heartbeat: ms(60_000), approval_grace: ms(60_000), tick: ms(2) }
+    Timing { claim_every: ms(30_000), not_offered_every: ms(300_000), minute: ms(60_000), interrupt_grace: ms(40), start_grace: ms(60_000), heartbeat: ms(60_000), approval_grace: ms(60_000), checkout_grace: ms(40), github_cli_grace: ms(40), tick: ms(2) }
 }
 
 fn rig_in(dir: tempfile::TempDir, api: Arc<FakeApi>, agent: FakeAgent, timing: Timing) -> Rig {
@@ -275,6 +311,8 @@ fn rig_in(dir: tempfile::TempDir, api: Arc<FakeApi>, agent: FakeAgent, timing: T
             Box::new(Held(held.clone()))
         }),
         approver: Arc::new(move || approver.load(Ordering::SeqCst)),
+        pipelines: agent.pipelines.clone(),
+        tickets: Arc::new(TicketStore::open(&state)),
     };
     Rig { dir, api, agent, runner }
 }
@@ -501,7 +539,7 @@ fn a_restart_in_the_middle_of_a_run_fails_it_and_never_sends_the_prompt_again() 
     assert!(rig.agent.started.lock().unwrap().is_empty());
     assert!(rig.runner.store.get().is_none());
 
-    let rig = restarted(Record::Started { run_id: "run_1".into(), session_id: "session-9".into(), tab_id: "tab-9".into() }, Vec::new());
+    let rig = restarted(Record::Started { run_id: "run_1".into(), session_id: "session-9".into(), tab_id: "tab-9".into(), pipeline_id: None }, Vec::new());
     rig.runner.pass().unwrap();
     let reports = rig.api.reports.lock().unwrap().clone();
     assert_eq!(reports, [failed("run_1", "runtime-error", Some(("session-9".into(), "tab-9".into())))]);
@@ -695,7 +733,7 @@ fn a_report_carries_only_what_the_server_accepts() {
         keys
     };
     assert_eq!(keys(&failed("run_1", "timed-out", None)), ["category", "outcome", "runId"]);
-    let started = Report { run_id: "run_1".into(), outcome: "started".into(), category: None, session_id: Some("s".into()), tab_id: Some("t".into()) };
+    let started = Report { run_id: "run_1".into(), outcome: "started".into(), category: None, session_id: Some("s".into()), tab_id: Some("t".into()), pipeline_id: None };
     assert_eq!(keys(&started), ["outcome", "runId", "sessionId", "tabId"]);
     // The categories this runtime reports are ones the server lists (§24.4).
     let listed = [
@@ -820,4 +858,247 @@ fn scheduled_run_wire_format_and_targeted_messages() {
     a_message_waiting_for_an_approval_nobody_can_give_is_ended_and_says_so();
     a_message_past_its_limit_is_interrupted_and_reported_timed_out();
     a_claim_names_the_tab_of_a_message_and_a_run_without_one_starts_a_tab();
+}
+// ---- a run that carries a ticket -------------------------------------------------
+
+fn ticket(id: &str) -> Run {
+    Run { issue: Some(tickets::issue()), autopilot: Some(tickets::autopilot()), repository: Some(tickets::repository()), work_branch: Some("terminalx/ticket-12".into()), ..run(id) }
+}
+
+fn finished() -> FakeAgent {
+    FakeAgent::new(&[Turn::Pending, Turn::Running, Turn::Ended(TurnStatus::Ok)])
+}
+
+#[test]
+fn a_ticket_is_handed_over_to_its_pipeline_when_its_first_turn_ends() {
+    let rig = rig(vec![ticket("run_1")], finished());
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("started", None), end("handed-over", None)]);
+    let report = rig.api.reports.lock().unwrap().last().unwrap().clone();
+    assert_eq!(serde_json::to_value(&report).unwrap(), json!({ "runId": "run_1", "outcome": "handed-over", "sessionId": "session-1", "tabId": "tab-1", "pipelineId": tickets::PIPELINE }));
+    // Its pipeline may be asking the agent something by now: it is neither interrupted nor stopped.
+    assert_eq!((rig.agent.interrupts.load(Ordering::SeqCst), rig.agent.stops.load(Ordering::SeqCst)), (0, 0));
+    assert!(rig.agent.pipelines.ended().is_empty() && rig.runner.store.get().is_none());
+    let open = rig.runner.tickets.get().unwrap();
+    assert_eq!((open.run_id.as_str(), open.pipeline_id.as_str(), open.handed_over, open.seq), ("run_1", tickets::PIPELINE, true, 0));
+    // Somebody in the workspace stopped the turn: the pipeline says so, and has the work.
+    let stopped = self::rig(vec![ticket("run_1")], FakeAgent::new(&[Turn::Running, Turn::Ended(TurnStatus::Aborted)]));
+    stopped.runner.pass().unwrap();
+    assert_eq!(stopped.api.ends(), [end("handed-over", None)]);
+}
+
+#[test]
+fn a_ticket_that_does_not_add_up_is_refused_before_anything_is_started() {
+    type Change = fn(&mut Run);
+    let cases: [(&str, &str, Change); 11] = [
+        ("no settings", RUNTIME_ERROR, |run| run.autopilot = None),
+        ("no ticket", RUNTIME_ERROR, |run| run.issue = None),
+        ("no branch", PROJECT_UNAVAILABLE, |run| run.work_branch = None),
+        ("no repository", PROJECT_UNAVAILABLE, |run| run.repository = None),
+        ("a branch that is none", RUNTIME_ERROR, |run| run.work_branch = Some("--upload-pack=x".into())),
+        ("somebody's tab", RUNTIME_ERROR, |run| run.target = message("x").target),
+        ("an unknown merge", RUNTIME_ERROR, |run| run.autopilot.as_mut().unwrap().merge = "always".into()),
+        ("a mode that asks about everything", RUNTIME_ERROR, |run| run.mode = Some("manual".into())),
+        ("a mode that changes nothing", RUNTIME_ERROR, |run| run.mode = Some("plan".into())),
+        ("bypass permissions", RUNTIME_ERROR, |run| run.mode = Some("bypassPermissions".into())),
+        ("a command as its instruction", "shell-command-forbidden", |run| run.prompt = "!rm -rf .".into()),
+    ];
+    for (what, category, change) in cases {
+        let mut run = ticket("run_1");
+        change(&mut run);
+        let rig = rig(vec![run], finished());
+        rig.runner.pass().unwrap();
+        assert_eq!(rig.api.reports(), [end("failed", Some(category))], "{what}");
+        assert!(rig.agent.started.lock().unwrap().is_empty() && rig.runner.tickets.get().is_none(), "{what}");
+    }
+    // A branch or a repository without a ticket says nothing: an ordinary run.
+    let plain = rig(vec![Run { work_branch: Some("x".into()), ..run("run_1") }], finished());
+    plain.runner.pass().unwrap();
+    assert_eq!(plain.api.ends(), [end("completed", None)]);
+}
+
+#[test]
+fn a_ticket_that_could_not_be_handed_in_is_refused_before_its_agent_starts() {
+    let without = || FakeAgent { github_cli_comes_after: AtomicUsize::new(usize::MAX), ..finished() };
+    let rig = rig(vec![ticket("run_1")], without());
+    let began = Instant::now();
+    rig.runner.pass().unwrap();
+    assert!(began.elapsed() >= fast().github_cli_grace, "it may still be on its way");
+    assert_eq!(rig.api.reports(), [end("failed", Some("github-cli-missing"))]);
+    assert!(rig.agent.started.lock().unwrap().is_empty() && rig.runner.tickets.get().is_none() && rig.runner.store.get().is_none());
+    // A server from before that category hears one it knows, once.
+    let api = FakeApi::with(vec![ticket("run_1")]);
+    *api.unknown_category.lock().unwrap() = Some("github-cli-missing".into());
+    let old = rig_in(tempfile::tempdir().unwrap(), api, without(), fast());
+    old.runner.pass().unwrap();
+    assert_eq!(old.api.reports(), [end("failed", Some("runtime-error"))]);
+    assert!(old.runner.store.get().is_none());
+    // One that comes while the ticket waits for it is in time.
+    let late = self::rig(vec![ticket("run_1")], FakeAgent { github_cli_comes_after: AtomicUsize::new(3), ..finished() });
+    late.runner.pass().unwrap();
+    assert_eq!(late.api.ends(), [end("handed-over", None)]);
+    // A run without a ticket needs none.
+    let plain = self::rig(vec![run("run_1")], without());
+    plain.runner.pass().unwrap();
+    assert_eq!(plain.api.ends(), [end("completed", None)]);
+}
+
+#[test]
+fn a_second_ticket_is_not_taken_while_one_is_open() {
+    let rig = rig(vec![ticket("run_1"), ticket("run_2")], finished());
+    rig.runner.pass().unwrap();
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.ends(), [end("handed-over", None), end("failed", Some("runtime-error"))]);
+    assert_eq!((rig.agent.started.lock().unwrap().len(), rig.runner.tickets.get().unwrap().run_id.as_str()), (1, "run_1"));
+}
+
+#[test]
+fn a_ticket_waits_for_its_checkout_and_gives_up_when_none_comes() {
+    let agent = finished();
+    *agent.unready.lock().unwrap() = [Unready::Missing("not cloned".into()), Unready::BeingSetUp, Unready::BeingSetUp].into();
+    let rig = rig(vec![ticket("run_1")], agent);
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.ends(), [end("handed-over", None)]);
+
+    let agent = finished();
+    *agent.unready.lock().unwrap() = (0..10_000).map(|_| Unready::Missing("not cloned".into())).collect();
+    let rig = self::rig(vec![ticket("run_1")], agent);
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("failed", Some("project-unavailable"))]);
+    assert!(rig.agent.started.lock().unwrap().is_empty());
+    assert_eq!(rig.agent.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_ticket_whose_run_fails_leaves_no_pipeline_at_work() {
+    // The server lets go of the ticket, so nothing may go on with it here.
+    for (turn, category) in [(Turn::Ended(TurnStatus::Error), "agent-failed"), (Turn::Exited, "agent-exited"), (Turn::Gone, "canceled")] {
+        let rig = rig(vec![ticket("run_1")], FakeAgent::new(&[Turn::Running, turn]));
+        rig.runner.pass().unwrap();
+        assert_eq!(rig.api.ends(), [end("failed", Some(category))]);
+        assert_eq!((rig.agent.pipelines.ended(), rig.runner.tickets.get()), (vec![tickets::PIPELINE.to_string()], None), "{category}");
+    }
+    let timing = Timing { minute: Duration::from_millis(30), ..fast() };
+    let late = rig_in(tempfile::tempdir().unwrap(), FakeApi::with(vec![ticket("run_1")]), FakeAgent::new(&[Turn::Running]), timing);
+    late.runner.pass().unwrap();
+    assert_eq!((late.api.ends(), late.agent.pipelines.ended().len()), (vec![end("failed", Some("timed-out"))], 1));
+    let unsent = rig(vec![ticket("run_1")], FakeAgent { ticket_fails: true, ..finished() });
+    unsent.runner.pass().unwrap();
+    assert_eq!((unsent.api.reports(), unsent.agent.pipelines.ended().len()), (vec![end("failed", Some("agent-start-failed"))], 1));
+}
+
+#[test]
+fn a_ticket_whose_first_turn_breaks_because_the_workspace_slept_is_handed_over() {
+    for turn in [Turn::Ended(TurnStatus::Error), Turn::Exited] {
+        let agent = FakeAgent::new(&[Turn::Running, turn]);
+        agent.pipelines.slept.store(true, Ordering::SeqCst);
+        let rig = rig(vec![ticket("run_1")], agent);
+        rig.runner.pass().unwrap();
+        assert_eq!(rig.api.ends(), [end("handed-over", None)]);
+        // The pipeline is at it again: nothing here stops it or its agent.
+        assert_eq!((rig.agent.pipelines.ended().len(), rig.agent.stops.load(Ordering::SeqCst)), (0, 0));
+        assert!(rig.runner.tickets.get().unwrap().handed_over);
+    }
+    // A run without a ticket has nothing that would go on with it, and a tab somebody removed is gone.
+    for (run, turn, category) in [(run("run_1"), Turn::Ended(TurnStatus::Error), "agent-failed"), (ticket("run_1"), Turn::Gone, "canceled")] {
+        let agent = FakeAgent::new(&[Turn::Running, turn]);
+        agent.pipelines.slept.store(true, Ordering::SeqCst);
+        let rig = rig(vec![run], agent);
+        rig.runner.pass().unwrap();
+        assert_eq!(rig.api.ends(), [end("failed", Some(category))]);
+    }
+}
+
+#[test]
+fn a_ticket_the_server_ended_stops_its_pipeline_whenever_that_is_heard() {
+    // At a heartbeat of its first turn.
+    let timing = Timing { heartbeat: Duration::from_millis(5), ..fast() };
+    let api = FakeApi::with(vec![ticket("run_1")]);
+    *api.settled_after.lock().unwrap() = Some(1);
+    let rig = rig_in(tempfile::tempdir().unwrap(), api, FakeAgent::new(&[Turn::Running]), timing);
+    rig.runner.pass().unwrap();
+    assert_eq!((rig.agent.pipelines.ended().len(), rig.runner.tickets.get()), (1, None));
+    // As the answer to the handover.
+    let api = FakeApi::with(vec![ticket("run_1")]);
+    *api.settled_after.lock().unwrap() = Some(1);
+    let rig = rig_in(tempfile::tempdir().unwrap(), api, finished(), fast());
+    rig.runner.pass().unwrap();
+    assert_eq!((rig.agent.pipelines.ended().len(), rig.runner.tickets.get()), (1, None));
+    assert!(rig.runner.store.get().is_none());
+}
+
+#[test]
+fn a_question_nobody_answers_in_the_first_turn_hands_the_ticket_over_with_it() {
+    let timing = Timing { approval_grace: Duration::from_millis(40), ..fast() };
+    let agent = FakeAgent::new(&[Turn::Running]);
+    agent.pipelines.ask("session-1", "tab-1", "Which database?");
+    let rig = rig_in(tempfile::tempdir().unwrap(), FakeApi::with(vec![ticket("run_1")]), agent, timing.clone());
+    let began = Instant::now();
+    rig.runner.pass().unwrap();
+    assert!(began.elapsed() >= timing.approval_grace);
+    // Neither a failure of the run nor one of the automation.
+    assert_eq!(rig.api.ends(), [end("handed-over", None)]);
+    assert_eq!(rig.agent.pipelines.unanswered.lock().unwrap().iter().map(|asked| asked.why.as_str()).collect::<Vec<_>>(), ["Which database?"]);
+    assert!(rig.agent.pipelines.ended().is_empty());
+
+    // An agent that fell back to asking about everything is not waited for.
+    let agent = FakeAgent::new(&[Turn::Running]);
+    agent.pipelines.fall_back("session-1", "tab-1");
+    let rig = self::rig(vec![ticket("run_1")], agent);
+    let began = Instant::now();
+    rig.runner.pass().unwrap();
+    assert!(began.elapsed() < fast().approval_grace);
+    assert_eq!(rig.api.ends(), [end("handed-over", None)]);
+
+    // Somebody who may answer is there: it is theirs, up to the run's limit.
+    let timing = Timing { approval_grace: Duration::from_millis(10), minute: Duration::from_millis(60), ..fast() };
+    let agent = FakeAgent::new(&[Turn::Running]);
+    agent.pipelines.ask("session-1", "tab-1", "Which database?");
+    agent.approver.store(true, Ordering::SeqCst);
+    let rig = rig_in(tempfile::tempdir().unwrap(), FakeApi::with(vec![ticket("run_1")]), agent, timing);
+    rig.runner.pass().unwrap();
+    assert!(rig.agent.pipelines.unanswered.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_handover_the_server_did_not_hear_is_said_again_and_reported_on_only_then() {
+    let rig = rig(vec![ticket("run_1")], finished());
+    // `started` and every try of the handover are lost.
+    rig.api.fail_reports.store(1 + REPORT_ATTEMPTS as usize, Ordering::SeqCst);
+    rig.runner.pass().unwrap();
+    assert!(!rig.runner.tickets.get().unwrap().handed_over);
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("handed-over", None)]);
+    assert!(rig.runner.tickets.get().unwrap().handed_over && rig.runner.store.get().is_none());
+}
+
+#[test]
+fn a_restart_in_a_tickets_first_turn_hands_it_over_and_one_before_it_ends_it() {
+    let started = || Record::Started { run_id: "run_1".into(), session_id: "session-1".into(), tab_id: "tab-1".into(), pipeline_id: Some(tickets::PIPELINE.into()) };
+    let rig = restarted(started(), Vec::new());
+    rig.agent.pipelines.insert(crate::issue_pipeline::ticket::TicketRun { run_id: "run_1".into(), ..Default::default() });
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("handed-over", None)]);
+    assert!(rig.runner.tickets.get().unwrap().handed_over && rig.agent.started.lock().unwrap().is_empty());
+    // Nobody can say how its pipeline stands: the run is not called failed for that.
+    let rig = restarted(started(), Vec::new());
+    rig.agent.pipelines.unreadable.store(true, Ordering::SeqCst);
+    assert!(rig.runner.pass().is_err() && rig.api.reports().is_empty() && rig.runner.store.get().is_some());
+    // Its pipeline is not there any more.
+    let rig = restarted(started(), Vec::new());
+    rig.runner.pass().unwrap();
+    assert_eq!(rig.api.reports(), [end("failed", Some("runtime-error"))]);
+    // Claimed, and nobody knows whether the author got the ticket.
+    let rig = restarted(Record::Claimed { run_id: "run_1".into() }, Vec::new());
+    rig.agent.pipelines.insert(crate::issue_pipeline::ticket::TicketRun { run_id: "run_1".into(), ..Default::default() });
+    rig.runner.pass().unwrap();
+    assert_eq!((rig.api.reports(), rig.agent.pipelines.ended().len()), (vec![end("failed", Some("runtime-error"))], 1));
+}
+
+#[test]
+fn a_record_from_before_tickets_still_reads() {
+    let record: Record = serde_json::from_value(json!({ "stage": "started", "runId": "run_1", "sessionId": "s", "tabId": "t" })).unwrap();
+    assert_eq!(record, Record::Started { run_id: "run_1".into(), session_id: "s".into(), tab_id: "t".into(), pipeline_id: None });
+    let plain = Record::Started { run_id: "run_1".into(), session_id: "s".into(), tab_id: "t".into(), pipeline_id: None };
+    assert!(!serde_json::to_string(&plain).unwrap().contains("pipelineId"));
 }

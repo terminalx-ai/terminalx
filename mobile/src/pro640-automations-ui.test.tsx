@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudOrgSchedule, CloudOrgScheduleRun } from "@mobile/cloud/api";
+import { CloudApiError, type CloudOrgSchedule, type CloudOrgScheduleRun } from "@mobile/cloud/api";
 import type {
   AutomationRun,
   DeviceScope,
@@ -77,10 +77,9 @@ vi.mock("expo-router", async () => {
       replace: mocks.replace,
       back: mocks.back,
     }),
-    useFocusEffect: (cb: () => void) => {
-      useEffect(() => {
-        cb();
-      }, []);
+    // As the real one on a screen in front: again for each new callback, after the last one's clean-up.
+    useFocusEffect: (cb: () => void | (() => void)) => {
+      useEffect(() => cb(), [cb]);
     },
   };
 });
@@ -1192,5 +1191,185 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
         confirmProviderSpend: true,
       }),
     );
+  });
+
+  const ticketSchedule = (fields: Partial<CloudOrgSchedule> = {}) =>
+    sampleOrg({
+      id: "org-tickets", name: "Take ready tickets", schedule: null, workspaceMode: "fresh", nextRunAt: null,
+      githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [{ field: "label", operator: "is", value: "agent-ready" }], allowForkPullRequests: false },
+      tickets: { working: 1, asleep: 2, needsYou: 1, queued: 0 },
+      spend: { currency: "EUR", last24hMicros: 1_250_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 },
+      ...fields,
+    });
+  const ticketRunOf = (id: string, fields: Partial<CloudOrgScheduleRun> = {}): CloudOrgScheduleRun => ({
+    id, scheduledFor: Date.now(), trigger: "github", state: "working", issue: { number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" },
+    phase: "working", awakeSeconds: 2700, costMicros: 90_000, ...fields,
+  });
+  const byId = (id: string) => container.querySelector(`[data-testid='${id}']`) as HTMLButtonElement | null;
+
+  it("shows a ticket automation's tickets and spend in the list, and a row it can only partly read beside it", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule(), sampleOrg({ id: "org-odd", name: "Later", schedule: null, partlyRead: true, lastRun: undefined, lastRunAt: null, nextRunAt: null })] }) };
+    mocks.params = { scope: "organization" };
+    await render(<AutomationsListScreen />);
+    await waitFor(() => expect(byId("automation-status-org-tickets")).not.toBeNull());
+    expect(byId("automation-status-org-tickets")!.textContent).toBe("1 needs you · 1 working · 2 asleep");
+    expect(byId("automation-spend-org-tickets")!.textContent).toBe("€1.25 of €5.00 in the last 24 hours, computer time only");
+    expect(byId("automation-trigger-org-tickets")!.textContent).toContain("A ticket is ready");
+    expect(byId("automation-trigger-org-odd")!.textContent).toContain("Set up in a newer version");
+    expect(byId("automation-spend-org-odd")).toBeNull();
+  });
+
+  it("shows each ticket's phase, why it waits and its cost, and stops one after a question", async () => {
+    const runs = [
+      ticketRunOf("r-asleep", { phase: "asleep", needs: "checks", pr: { number: 40, url: "https://github.com/acme/app/pull/40" } }),
+      ticketRunOf("r-new", { phase: "rehearsing-merge", waitReason: "moon-phase" }),
+      ticketRunOf("r-asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" }),
+      ticketRunOf("r-over", { state: "completed", phase: "merged" }),
+    ];
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule()], runs }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r-asks", { state: "canceled", phase: "ended", category: "stopped-by-user" })) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r-asks")).not.toBeNull());
+
+    // What needs a person is first, what is over last.
+    expect([...container.querySelectorAll("[data-testid^='run-row-']")].map((row) => row.getAttribute("data-testid"))).toEqual(["run-row-r-asks", "run-row-r-asleep", "run-row-r-new", "run-row-r-over"]);
+    expect(byId("ticket-summary")!.textContent).toContain("Computer time only. Storage and model usage are not included.");
+    expect(byId("run-row-r-asks")!.textContent).toContain("Needs youVM asleepWhich port should it use?");
+    expect(byId("run-row-r-asleep")!.textContent).toContain("It goes on by itself when they finish. Its VM is asleep, no machine time is counted.");
+    expect(byId("run-row-r-asleep")!.textContent).toContain("Pull request #40 · Awake 45 min · €0.09");
+    expect(byId("run-row-r-new")!.textContent).toContain("Rehearsing merge");
+    expect(byId("run-row-r-new")!.textContent).toContain("Waiting: moon phase.");
+    // Nothing here that this app cannot do for tickets.
+    expect(byId("detail-run-now-button")).toBeNull();
+    expect(byId("detail-edit-button")).toBeNull();
+    expect(byId("detail-edit-elsewhere")!.textContent).toContain("on a computer");
+    expect(container.textContent).not.toContain("Edit to replace the prompt");
+    expect(byId("stop-ticket-r-over")).toBeNull();
+    expect(byId("stop-ticket-r-new")).not.toBeNull();
+
+    await act(async () => { byId("stop-ticket-r-asks")!.click(); });
+    expect(cloudApi.stopOrgScheduleRun).not.toHaveBeenCalled();
+    expect(mocks.alert).toHaveBeenCalledWith("Stop #12?", expect.stringContaining("free to be taken again"), expect.any(Array));
+    const buttons = mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+    await act(async () => { buttons.find((button) => button.text === "Stop")?.onPress?.(); });
+    expect(cloudApi.stopOrgScheduleRun).toHaveBeenCalledWith("org-1", "org-tickets", "r-asks");
+
+    await act(async () => { byId("detail-enabled-switch")!.click(); });
+    expect(cloudApi.setOrgScheduleEnabled).toHaveBeenCalledWith("org-1", "org-tickets", false);
+    await waitFor(() => expect(container.textContent).toContain("Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep."));
+
+    await act(async () => { byId("detail-delete-button")!.click(); });
+    expect(mocks.alert).toHaveBeenLastCalledWith('Delete "Take ready tickets"?', expect.stringContaining("Its 4 tickets stop. VMs are switched off and archived."), expect.any(Array));
+  });
+
+  it("shows a VM that is on after its run ended, with Stop, and what the alarm is about", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "v1.2", kind: "tag", commit: "9c04be1aa77d0e55" } })], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "agent-exited", awake: true })] }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r1", { state: "failed", phase: "ended", awake: true })) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("stop-ticket-r1")).not.toBeNull());
+    expect(byId("run-row-r1")!.textContent).toContain("EndedVM still onAgent exited.");
+    expect(container.textContent).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    await act(async () => { byId("stop-ticket-r1")!.click(); });
+    expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
+  });
+
+  it("shows the first ticket to whoever has looked since before it came", async () => {
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })], runs: [] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("run-row-r1")).toBeNull();
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1")]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+      // A look that fails says nothing and takes nothing away.
+      cloudApi.listOrgScheduleRuns.mockRejectedValueOnce(new Error("The network was lost."));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(byId("run-row-r1")).not.toBeNull();
+      expect(container.textContent).not.toContain("The network was lost.");
+      // Nor does a slow one put an older state back.
+      let late: (runs: CloudOrgScheduleRun[]) => void = () => {};
+      cloudApi.listOrgScheduleRuns.mockImplementationOnce(() => new Promise<CloudOrgScheduleRun[]>((resolve) => { late = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1", { state: "completed", phase: "merged" })]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")!.textContent).toContain("Merged"));
+      await act(async () => { late([ticketRunOf("r1")]); });
+      expect(byId("run-row-r1")!.textContent).toContain("Merged");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says why a run ended without a result", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "github-cli-missing" })] }) };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")?.textContent).toContain("Its workspace has no GitHub CLI that can open a pull request, so the agent was not started."));
+  });
+
+  it("says that a changed test waits for a person, where the others are merged without one", async () => {
+    for (const [merge, shown] of [["verified", true], ["person", false], ["queue", false]] as const) {
+      mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge } })], runs: [] }) };
+      mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("ticket-summary")!.textContent!.includes("Merges when verified. A ticket that changes an existing test waits for you; one that only adds tests does not.")).toBe(shown);
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+    }
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge: "verified", mergeChangedTests: true } })], runs: [] }) };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("ticket-summary")?.textContent).toContain("Merges when verified. A ticket that changes an existing test is merged too."));
+  });
+
+  it("says what is missing when a ticket automation cannot be resumed", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "by-user" })], runs: [] }), setOrgScheduleEnabled: vi.fn(async () => { throw new CloudApiError("cloud_ticket_repository_not_connected", 422); }) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("detail-enabled-switch")).not.toBeNull());
+    await act(async () => { byId("detail-enabled-switch")!.click(); });
+    await waitFor(() => expect(container.textContent).toContain("Connect every private repository of this workspace through the GitHub App first."));
+  });
+
+  it("offers a member no Stop, and tells an admin why one was refused", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1")] }), stopOrgScheduleRun: vi.fn(async () => { throw new CloudApiError("cloud_ticket_moon_phase", 409); }) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("stop-ticket-r1")).not.toBeNull());
+    await act(async () => { byId("stop-ticket-r1")!.click(); });
+    await act(async () => { (mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((button) => button.text === "Stop")?.onPress?.(); });
+    await waitFor(() => expect(container.textContent).toContain("The server refused this (cloud_ticket_moon_phase)."));
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    mocks.cloudSnapshot.organizations[0].organization.role = "member";
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+    expect(byId("stop-ticket-r1")).toBeNull();
+  });
+
+  it("does not save an automation this form cannot hold, and keeps the filters of one it can", async () => {
+    const pullRequests = sampleOrg({ id: "org-pr", schedule: null, githubTrigger: { repositoryId: "row-1", event: "opened", filters: [{ field: "label", operator: "is", value: "review" }], allowForkPullRequests: false } });
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule(), pullRequests] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { id: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => expect(container.textContent).toContain("Edit this one on a computer"));
+    expect(byId("edit-save-button")!.disabled).toBe(true);
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    mocks.params = { id: "org-pr", source: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => expect((byId("edit-name-input") as unknown as HTMLInputElement).value).toBe("Nightly Dependency Audit"));
+    await act(async () => { setInputValue(byId("edit-name-input") as unknown as HTMLInputElement, "Review requests"); });
+    await act(async () => { byId("edit-save-button")!.click(); });
+    expect(cloudApi.updateOrgSchedule).toHaveBeenCalledWith("org-1", "org-pr", expect.objectContaining({ name: "Review requests", githubTrigger: pullRequests.githubTrigger }));
   });
 });

@@ -203,7 +203,16 @@ impl Sessions {
     }
 
     pub fn save_automation(&self, id: Option<&str>, input: crate::automations::AutomationInput) -> Result<crate::automations::Automation> {
-        self.call("runtime.session.automationSave", json!({"id":id,"input":input}))
+        // Switching one on looks first whether what it needs is there.
+        self.0.call_within("runtime.session.automationSave", json!({"id":id,"input":input}), Self::readiness_timeout())
+    }
+
+    /// Room for what [`crate::automations::readiness`] asks of agents, git and GitHub.
+    fn readiness_timeout() -> std::time::Duration { std::time::Duration::from_secs(90) }
+
+    /// What this computer still needs for `input` to run (`readiness::Report`).
+    pub fn automation_readiness(&self, input: crate::automations::AutomationInput) -> Result<Value> {
+        self.0.call_within("runtime.session.automationReadiness", json!({"input":input}), Self::readiness_timeout())
     }
 
     pub fn delete_automation(&self, id: &str) -> Result<()> {

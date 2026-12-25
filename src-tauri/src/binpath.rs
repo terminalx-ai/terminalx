@@ -147,6 +147,11 @@ pub fn set_priority_dir(dir: &std::path::Path) -> bool {
     !login_path_was_read() && PRIORITY_DIR.set(dir.to_string_lossy().into_owned()).is_ok()
 }
 
+/// The directory [`set_priority_dir`] put first, if any.
+pub fn priority_dir() -> Option<&'static std::path::Path> {
+    PRIORITY_DIR.get().map(std::path::Path::new)
+}
+
 #[cfg(unix)]
 fn login_path_was_read() -> bool {
     LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).is_some()

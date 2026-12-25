@@ -731,6 +731,7 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
       status: p.status,
       process: p.process,
       followUps: p.followUps ?? [],
+      followUpsPaused: !!p.followUpsPaused,
       history: p.history ?? null,
       reset: p.reset ?? null,
       lastSeq: upTo ?? current.info.lastSeq,

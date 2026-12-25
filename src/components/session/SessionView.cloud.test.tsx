@@ -280,12 +280,14 @@ class FakeRuntime implements WorkspaceTransport {
       runtimeGeneration: this.generation,
       runtimeEpoch: this.epoch,
       runtimeVersion: "0.3.0",
-      capabilities: ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "keys/1", "agents/1", ...this.composer(), ...(this.followUps ? (["follow-ups/1"] as const) : []), ...(this.transfer ? (["workspace-transfer/3"] as const) : []), ...(this.pendingDesktopOpen ? (["cloud-desktop/1"] as const) : [])],
+      capabilities: ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "keys/1", "agents/1", ...this.composer(), ...(this.followUps ? (["follow-ups/1"] as const) : []), ...(this.pausesFollowUps ? (["follow-ups/2"] as const) : []), ...(this.transfer ? (["workspace-transfer/3"] as const) : []), ...(this.pendingDesktopOpen ? (["cloud-desktop/1"] as const) : [])],
       authority,
     });
   }
   /** #1328: whether the runtime takes changes to its held follow-ups (`follow-ups/1`). */
   followUps = false;
+  /** Whether the runtime can pause and reorder them (`follow-ups/2`). */
+  pausesFollowUps = false;
   transfer = false;
   pendingDesktopOpen = false;
   /** PRO-22: what `session.commands` answers; null is a runtime from before `composer/1`. */
@@ -930,6 +932,30 @@ describe("cloud session actions", () => {
     await waitFor(() => expect(within(tray).getByRole("button", { name: "Delete follow-up 1" }).hasAttribute("disabled")).toBe(false), { timeout: 3_000 });
     fireEvent.click(within(tray).getByRole("button", { name: "Delete follow-up 1" }));
     await waitFor(() => expect(enqueued.filter((entry) => entry.kind === "follow-up").map((entry) => entry.payload)).toContainEqual({ op: "withdraw", followUpId: "cmd-a" }), { timeout: 3_000 });
+    expect(guard.violations).toEqual([]);
+  });
+
+  it("says that the runtime's held follow-ups are paused, and resumes them", async () => {
+    setCatalog(withFollowUpKind(workspaceItem("ready")));
+    runtime.followUps = true;
+    runtime.pausesFollowUps = true;
+    const held = [{ clientCommandId: "cmd-a", text: "then run the tests", actorId: null }];
+    runtime.tabs = [tabInfo({ status: "in_progress", followUps: held, followUpsPaused: true })];
+    render(wrap(<CloudHarness />));
+    await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
+    await act(async () => runtime.connect());
+    const tray = await screen.findByRole("region", { name: "Held follow-ups" });
+    await waitFor(() => expect(within(tray).getByTestId("held-paused").textContent).toBe("Paused"));
+    expect(within(tray).queryByText("Sends after agent finishes working")).toBeNull();
+    fireEvent.click(within(tray).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(enqueued.find((entry) => entry.kind === "follow-up")?.payload).toEqual({ op: "pause", paused: false }));
+
+    // The runtime's word decides, not the click.
+    runtime.tabs = [tabInfo({ status: "in_progress", followUps: held })];
+    await act(async () => runtime.notify("session.tabs", { tabs: runtime.tabs }));
+    await waitFor(() => expect(within(tray).queryByTestId("held-paused")).toBeNull());
+    expect(within(tray).getByText("Sends after agent finishes working")).toBeTruthy();
+    expect(within(tray).getByRole("button", { name: /Pause queue/ })).toBeTruthy();
     expect(guard.violations).toEqual([]);
   });
 

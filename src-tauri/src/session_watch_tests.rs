@@ -4231,6 +4231,8 @@ while True:
             os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
             break
 "#).unwrap();
+    // The stand-in makes a file before it writes it.
+    let written = |file: &std::path::Path| std::fs::metadata(file).is_ok_and(|file| file.len() > 0);
     let mut rig = Rig::new();
     rig.pane = SessionManager::pane_id(TAB);
     if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
@@ -4284,12 +4286,14 @@ while True:
 
     // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
     rig.tick();
-    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up; the screen: {:?}", rig.manager.terminals.screen(&rig.pane, |screen| screen.contents()));
 
     // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    assert!(rig.observer.answered.lock().unwrap().is_empty());
     rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    assert_eq!(*rig.observer.answered.lock().unwrap(), [(SESSION.to_string(), TAB.to_string())], "whoever carries a ticket is told that a person answered");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !chosen.exists() {
+    while !written(&chosen) {
         assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4297,7 +4301,7 @@ while True:
     assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !delivered.exists() {
+    while !written(&delivered) {
         assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4351,6 +4355,29 @@ fn a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat()
     assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "Keep auto (1m tokens)", "Down, then Enter");
     assert_eq!(prompt_told(&rig), Some(None), "the card is taken down with the dialog");
     assert_eq!(rig.status(), TabStatus::Idle, "back to what it was");
+}
+
+/// Whoever ends a turn nobody answers asks here for its question. One from
+/// before the message was typed is none of a turn's: the Escape that ends a
+/// turn would answer it.
+fn a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message() {
+    let Some((rig, _dir, chosen)) = offer_rig() else { return };
+    rig.pane_draws();
+    rig.advance(Duration::from_secs(1));
+    rig.tick();
+    let asked = || rig.manager.question_in_turn(SESSION, TAB).and_then(|prompt| prompt.title);
+    assert_eq!(asked(), None, "no turn is open");
+
+    rig.rt.lock().unwrap().turn_open = true;
+    assert_eq!(asked().as_deref(), Some("We recommend compacting earlier"));
+    let awaits = |seq: Option<u64>| if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine { p.awaiting_delivery = seq };
+    awaits(Some(1));
+    assert_eq!(asked(), None, "its message is not in the agent's hands yet");
+    awaits(None);
+    // A request a hook told of is asked under its own name.
+    rig.rt.lock().unwrap().pending.insert("ask-1".into(), PendingAsk { tool_use_id: "tool-1".into(), tool_name: "Bash".into(), input: json!({}), suggestions: Vec::new() });
+    assert_eq!(asked(), None);
+    assert!(!chosen.exists(), "looking presses no key");
 }
 
 /// A CLI that keeps redrawing something around the dialog (a timer) never
@@ -5088,6 +5115,7 @@ fn session_watch_batch_12() {
     a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
     a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
     a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
+    a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message();
 }
 
 #[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
@@ -6009,9 +6037,19 @@ fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
     let path = crate::paths::canonicalize(&cwd).unwrap();
     assert_eq!(settings["projects"][path.to_str().unwrap()]["trust_level"].as_str(), Some("untrusted"));
     assert!(!crate::store::configuration::is_agent_trusted(&cwd));
+    // A ticket's reviewer is a later chat of the same session.
+    let mut later = entry.clone();
+    let mut author = later.tabs[0].clone();
+    author.id = "the-author".into();
+    later.tabs.insert(0, author);
+    assert!(project_override(&later).is_some(), "every chat of an automation's session, not only its first");
+    let mut taken_up = later.clone();
+    taken_up.tabs[1].provider_session_id = Some("0199aaaa-0000-7000-8000-000000000000".into());
+    assert!(project_override(&taken_up).is_some(), "and one that is taken up again");
 
     crate::store::configuration::approve_agent_trust(&cwd).unwrap();
     assert!(project_override(&entry).is_none(), "honor existing hash-bound approval");
+    assert!(project_override(&later).is_none(), "in a later chat as well");
     std::fs::create_dir(cwd.join(".codex")).unwrap();
     std::fs::write(cwd.join(".codex/config.toml"), "model = 'changed'").unwrap();
     assert!(project_override(&entry).is_some(), "changed project config requires fresh approval");

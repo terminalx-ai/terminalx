@@ -634,7 +634,7 @@ fn settle_asker(rt: &mut TabRuntime) {
     rt.asker.settle(|seq| waiting.contains(&seq));
 }
 
-type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer);
+type ScreenPromptScan = (Option<Instant>, Option<tui::ScreenPrompt>, tui::Composer, claude::pty::InPlace);
 
 /// How the wait for a pane's CLI to listen ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1412,6 +1412,9 @@ const STARTUP_EXIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How long after a new tab was added its first start is told apart
 /// (PRO-291): the window that opened it watches it that long.
 const FIRST_START_WATCH: Duration = Duration::from_secs(10);
+/// How long after its last sign of life an agent of a ticket's run may be woken
+/// by work it left running and still find its folder question answered.
+const WAKES_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// What a new tab's first start came to (PRO-291).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2459,12 +2462,14 @@ fn pending_memory() -> std::time::Duration {
 }
 
 /// What a terminal shows in place of an empty input box, for a person who has
-/// to deal with it: the question it asks, where that can be read.
-fn held_by_terminal(rt: &TabRuntime, choice: bool) -> String {
+/// to deal with it: the question it asks, where that can be read. `words` are
+/// those of a first screen that is no list of choices.
+fn held_by_terminal(rt: &TabRuntime, choice: bool, words: Option<&str>) -> String {
     let asked = match &rt.engine {
         Engine::Cli(p) => p.input.prompt.shown.as_ref().and_then(|prompt| prompt.title.as_deref()).map(str::trim).filter(|title| !title.is_empty()),
         _ => None,
-    };
+    }
+    .or(words);
     match (choice, asked) {
         (true, Some(title)) => format!("Its terminal asks \"{title}\""),
         (true, None) => "Its terminal waits for an answer".into(),
@@ -2476,6 +2481,14 @@ fn held_by_terminal(rt: &TabRuntime, choice: bool) -> String {
 static INPUT_OCCUPIED_TIMEOUT_FOR_TESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 fn input_occupied_timeout() -> std::time::Duration {
+    unless_a_test_says(tui::INPUT_OCCUPIED_TIMEOUT)
+}
+
+fn unannounced_timeout() -> std::time::Duration {
+    unless_a_test_says(tui::UNANNOUNCED_TIMEOUT)
+}
+
+fn unless_a_test_says(timeout: std::time::Duration) -> std::time::Duration {
     #[cfg(test)]
     {
         let millis = INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst);
@@ -2483,7 +2496,7 @@ fn input_occupied_timeout() -> std::time::Duration {
             return std::time::Duration::from_millis(millis);
         }
     }
-    tui::INPUT_OCCUPIED_TIMEOUT
+    timeout
 }
 
 /// Per-tab message-activity fast-path state so repeated `Delta::TextDelta` chunks
@@ -3430,9 +3443,9 @@ impl SessionManager {
         }
         if provider == ProviderKind::Codex
             && entry.automation.is_some()
-            && entry.tabs.first().is_some_and(|first| first.id == tab.id)
             && !store::configuration::is_agent_trusted(Path::new(tab_cwd))
         {
+            // Every chat of the session, a ticket's reviewer among them.
             // With no explicit trust level, Codex can persist trust on thread/start.
             // Scope the restriction to this launch. A dotted -c key would split
             // worktree paths such as .raccoon/worktrees into multiple TOML keys.
@@ -5458,10 +5471,13 @@ impl SessionManager {
     /// One it can read is shown with its choices once it has stood still:
     /// the pane quiet for a moment, or the same question read on two passes
     /// in a row (a CLI that keeps redrawing a timer around it). Its input box
-    /// gone for two looks in a row, with nothing readable in its place, is a
-    /// question too, one the chat can only send the reader to the terminal
-    /// for. Either has the tab waiting on the reader, and its going puts the
-    /// tab back. A question a hook asked has its own card, and is left to it.
+    /// gone, with the same thing in its place on two looks in a row, is a
+    /// question too, one the chat can only name and send the reader to the
+    /// terminal for. Not that the pane is quiet: the CLI goes on blinking the
+    /// dot beside the command it holds. Only where nothing on the screen sets
+    /// that thing apart does it take a quiet pane. Either has the tab waiting
+    /// on the reader, and its going puts the tab back. A question a hook asked
+    /// has its own card, and is left to it.
     /// A CLI that is no longer there to ask (stopped, exited, left the
     /// terminal, starting again) asks nothing: a question shown is taken down.
     fn watch_screen_prompt(&self, rt: &mut TabRuntime, drawn: Option<Instant>, quiet: Option<Duration>) {
@@ -5485,15 +5501,15 @@ impl SessionManager {
         let Ok(_typing) = writer.as_ref().map_or(Ok(None), |writer| writer.try_lock().map(Some)) else { return };
         // Skip redundant 5s VT100 screen scans when pane output has not advanced
         // since the previous scan, reusing the cached screen parse (P-82).
-        let cached = self.screen_prompt_scans.lock().unwrap().get(&key).and_then(|(last_drawn, read, composer)| {
-            (*last_drawn == drawn).then(|| (read.clone(), composer.clone()))
+        let cached = self.screen_prompt_scans.lock().unwrap().get(&key).and_then(|(last_drawn, read, composer, in_place)| {
+            (*last_drawn == drawn).then(|| (read.clone(), composer.clone(), in_place.clone()))
         });
-        let (read, composer) = match cached {
-            Some(pair) => pair,
+        let (read, composer, in_place) = match cached {
+            Some(seen) => seen,
             None => {
-                let Some(pair) = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), claude::pty::composer(screen))) else { return };
-                self.screen_prompt_scans.lock().unwrap().insert(key, (drawn, pair.0.clone(), pair.1.clone()));
-                pair
+                let Some(seen) = self.terminals.screen(&pane, |screen| (claude::pty::terminal_prompt(screen), claude::pty::composer(screen), claude::pty::in_place_of_the_box(screen))) else { return };
+                self.screen_prompt_scans.lock().unwrap().insert(key, (drawn, seen.0.clone(), seen.1.clone(), seen.2.clone()));
+                seen
             }
         };
         let quiet = quiet.unwrap_or_default();
@@ -5513,13 +5529,27 @@ impl SessionManager {
                 }
                 Some(prompt)
             }
-            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen && quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
-                state.unread_passes = state.unread_passes.saturating_add(1);
-                if state.unread_passes < 2 && state.shown.is_none() {
-                    return;
+            None if ready_marked && composer == tui::Composer::Unseen && state.box_seen => match in_place {
+                claude::pty::InPlace::Something(said) => {
+                    state.unread_passes = 0;
+                    if state.candidate.as_ref() != Some(&said) && state.shown.is_none() {
+                        state.candidate = Some(said);
+                        return;
+                    }
+                    Some(said)
                 }
-                Some(tui::ScreenPrompt::unread())
-            }
+                claude::pty::InPlace::Unknown if quiet >= SCREEN_PROMPT_UNREAD_QUIET => {
+                    state.unread_passes = state.unread_passes.saturating_add(1);
+                    if state.unread_passes < 2 && state.shown.is_none() {
+                        return;
+                    }
+                    Some(tui::ScreenPrompt::unread())
+                }
+                claude::pty::InPlace::Unknown | claude::pty::InPlace::Box => {
+                    state.unread_passes = 0;
+                    None
+                }
+            },
             None => {
                 state.unread_passes = 0;
                 None
@@ -7807,6 +7837,35 @@ impl SessionManager {
             });
         }
         found
+    }
+
+    /// Whether nobody sits in front of a tab, since it works on a ticket: in
+    /// the cloud workspace made for one, or in the worktree an automation gave
+    /// its run on this computer.
+    fn works_on_a_ticket(&self, rt: &Mutex<TabRuntime>) -> bool {
+        let (session, tab) = {
+            let rt = rt.lock().unwrap();
+            (rt.session_id.clone(), rt.tab_id.clone())
+        };
+        crate::issue_pipeline::store::works_on_a_ticket(&session, &tab)
+            || index::get(&session).is_ok_and(|entry| entry.tab(&tab).is_some_and(|tab| crate::automations::ticket_folder::is_of_a_ticket_run(&entry, tab)))
+    }
+
+    /// A question the agent's terminal shows in the middle of a turn and that
+    /// no hook reported, so that it is none of [`Self::pending_permissions`].
+    ///
+    /// Not one from before the message was typed. A turn is ended with an
+    /// Escape, and there that is an answer: "No" to a key, the end of the CLI
+    /// at its folder question. Such a message is held instead
+    /// ([`held_by_terminal`]).
+    pub(crate) fn question_in_turn(&self, session_id: &str, tab_id: &str) -> Option<tui::ScreenPrompt> {
+        let rt = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = rt.lock().unwrap();
+        let Engine::Cli(cli) = &rt.engine else { return None };
+        if !rt.turn_open || !rt.pending.is_empty() || cli.awaiting_delivery.is_some() {
+            return None;
+        }
+        cli.input.prompt.shown.clone()
     }
 
     /// The startup observer must never wait behind a child launch holding a
@@ -10738,6 +10797,37 @@ impl SessionManager {
         self.background_work(session_id, tab_id).is_some()
     }
 
+    /// Nobody is there to say that a ticket's run may work in its worktree
+    /// ([`claude::trust::ticket`]). Where the repository was approved in the
+    /// app, [`claude::trust::prepare`] has said it. Asked at every prompt of
+    /// every Claude tab: the reading of files comes after what the entry says.
+    fn answer_for_a_ticket(entry: &index::SessionEntry, tab: &TabEntry, account: Option<&Path>) {
+        let cwd = tab.effective_cwd(&entry.cwd);
+        if !crate::automations::ticket_folder::is_of_a_ticket_run(entry, tab) || claude::trust::is_trusted(cwd) {
+            return;
+        }
+        if let Err(error) = claude::trust::ticket::answer(account, cwd, (&entry.id, &tab.id), chrono::Utc::now()) {
+            log::warn!("answer the folder question of {}/{} in {cwd}: {error:#}", entry.id, tab.id);
+        }
+    }
+
+    /// Whether the tab's Claude CLI still reads whether its folder is trusted:
+    /// while it starts, in a turn, and between a turn and the work it left
+    /// running, which wakes another without a prompt. Such work is not waited
+    /// for longer than [`WAKES_WITHIN`]: a server it started has no end.
+    pub(crate) fn turn_reads_folder_trust(&self, session_id: &str, tab_id: &str, now: Instant) -> bool {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        let watch = {
+            let rt = runtime.lock().unwrap();
+            let Engine::Cli(cli) = &rt.engine else { return false };
+            if cli.by_hand.is_some() || !self.terminals.is_running(&cli.pane_id) { return false; }
+            if !cli.ready.marked() || Self::automation_runtime_busy(&rt) { return true; }
+            if now.saturating_duration_since(rt.last_activity) >= WAKES_WITHIN { return false; }
+            rt.background.clone()
+        };
+        watch.is_some_and(|watch| watch.lock().unwrap().outstanding(chrono::Utc::now()).is_some())
+    }
+
     fn automation_runtime_busy(rt: &TabRuntime) -> bool {
         rt.turn_open || rt.stopping || !rt.pending.is_empty() || !rt.queued.is_empty()
             || rt.held_queue.keeps_runtime_busy() || rt.status == TabStatus::Waiting
@@ -13001,7 +13091,7 @@ impl SessionManager {
         }
         let on = AccountLaunch::of(kind, &grant);
         let launch = match kind {
-            CliKind::Claude => self.claude_launch(rt, entry, tab, &exe, grant.route.as_ref(), &on)?,
+            CliKind::Claude => self.claude_launch(rt, entry, tab, &exe, &grant, &on)?,
             CliKind::Codex => self.codex_launch(rt, entry, tab, &exe, &mut env, &grant, &on)?,
         };
         // The reader has been told about a substitution already.
@@ -13258,7 +13348,8 @@ impl SessionManager {
     /// conversation with no file is refused ("No conversation found") and
     /// the CLI exits on the spot, so one that never started — or whose file
     /// has gone — is started again under the same id (#663).
-    fn claude_launch(&self, rt: &TabRuntime, entry: &index::SessionEntry, tab: &TabEntry, exe: &Path, route: Option<&crate::cloud_grants::RouteLaunch>, on: &AccountLaunch) -> Result<CliLaunch> {
+    fn claude_launch(&self, rt: &TabRuntime, entry: &index::SessionEntry, tab: &TabEntry, exe: &Path, grant: &crate::cloud_grants::LaunchGrant, on: &AccountLaunch) -> Result<CliLaunch> {
+        let route = grant.route.as_ref();
         // An added account's `projects` is a link to the person's own, so a
         // conversation resumes on whichever account the tab runs on; it is
         // followed from where this CLI writes.
@@ -13333,6 +13424,14 @@ impl SessionManager {
         if let Some(style) = store::settings::claude_output_style_setting_value(&loaded_settings.agents.claude_output_style) {
             settings["outputStyle"] = serde_json::Value::String(style.to_string());
         }
+        // Nobody is there to agree to auto mode, which the automation's owner
+        // chose. An insurance: neither 2.1.285 nor 2.1.358 asked when probed
+        // on a new machine. 2.1.285 does read the line from here, and leaves
+        // out the notice it otherwise opens with.
+        let for_ticket = crate::issue_pipeline::store::works_on_a_ticket(&entry.id, &tab.id);
+        if for_ticket || crate::automations::ticket_folder::is_of_a_ticket_run(entry, tab) {
+            settings["skipAutoPermissionPrompt"] = true.into();
+        }
         // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
         let mcp_config = if loaded_settings.experimental.agent_tools_mcp {
             match crate::mcp_server::write_claude_mcp_config(exe) {
@@ -13390,12 +13489,16 @@ impl SessionManager {
         // checkout when they made the session.
         // In the account's own `.claude.json` when the tab runs on one.
         let trusted = match on.home.as_deref() {
+            // The dialogs alone: `is_trusted` above still says no, and keeps
+            // the repository's own settings out.
+            dir if for_ticket => claude::trust::prepare_for_ticket(dir, tab_cwd, grant.organization_key()),
             Some(dir) => claude::trust::prepare_in(dir, tab_cwd),
             None => claude::trust::prepare(tab_cwd),
         };
         if let Err(e) = trusted {
             log::warn!("prepare the Claude Code config for {}: {e:#}", tab_cwd);
         }
+        Self::answer_for_a_ticket(entry, tab, on.home.as_deref());
         let derived = claude::transcript::transcript_in(&projects, tab_cwd, &provider_id);
         // The folder derived from the checkout is where the CLI files what
         // it starts here, and a file it reports has to be in it — or be this
@@ -14688,7 +14791,10 @@ impl SessionManager {
             )));
         }
         let tab = entry.tab(&rt.tab_id).ok_or_else(|| anyhow!("tab not found"))?;
-        self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        let started = self.start_cli(&mut rt, rt_arc, entry, tab, true)?;
+        if !started && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude) {
+            Self::answer_for_a_ticket(entry, tab, account_dirs(CliKind::Claude, Some(tab)).0.as_deref());
+        }
         let (pane, ready, stops) = match &rt.engine {
             Engine::Cli(p) => (p.pane_id.clone(), p.ready.clone(), p.input.stops),
             _ => bail!("the agent is not running"),
@@ -14916,6 +15022,15 @@ impl SessionManager {
             if let Some(ready) = &ready {
                 let readiness = manager.wait_ready(&pane, ready, shared.as_ref(), mobile.as_ref(), || privacy.as_ref().is_some_and(|ticket| !ticket.valid()) || policy_revoked() || stopped(&rt_arc.lock().unwrap()));
                 stage("ready", serde_json::json!({ "readiness": readiness.as_str() }));
+                // A first screen of Claude Code's that is no list of choices,
+                // as the sign-in is. Nobody reads a notice in a ticket's tab:
+                // the message is held as at any other question, and its
+                // pipeline asks a person. Not Codex's: the wait below does not
+                // know its sign-in menu, and would type into it.
+                let readiness = match readiness {
+                    Readiness::Blocked(_) if ready.announces_start() && manager.works_on_a_ticket(&rt_arc) => Readiness::Ready,
+                    other => other,
+                };
                 let mut rt = rt_arc.lock().unwrap();
                 // Stop or a restart may have replaced the CLI while waiting.
                 if !matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, ready)) {
@@ -15000,7 +15115,9 @@ impl SessionManager {
                                 manager.needs_recovery(&mut rt, RecoveryKind::DeliveryUnconfirmed, crate::recovery_log::Source::Delivery);
                             } else {
                                 // Nothing more happens in the tab until a person acts.
-                                let why = held_by_terminal(&rt, choice);
+                                let first_screen = matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Claude && !p.ready.marked());
+                                let words = first_screen.then(|| manager.terminals.read_output(&pane)).flatten().and_then(|output| claude::pty::blocking_words(&output));
+                                let why = held_by_terminal(&rt, choice, words);
                                 let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
                                 drop(rt);
                                 manager.observer.message_held(&session, &tab, &why);
@@ -15370,6 +15487,11 @@ impl SessionManager {
     /// something only for a moment, a CLI still drawing it empty after
     /// taking the prompt before, is waited out without a word.
     ///
+    /// Not so for a ticket's Claude Code that has yet to say it is up: it may
+    /// be asking something nobody foresaw, which our Enter would answer, and
+    /// nobody is there to see it. It is waited for
+    /// ([`tui::UNANNOUNCED_TIMEOUT`]), and is then a person's.
+    ///
     /// Every message sent and not yet typed is said to be waiting, not only
     /// this one: those behind it in the pane's line cannot get to the box
     /// before it. A command the app types for itself is nobody's message and
@@ -15397,7 +15519,13 @@ impl SessionManager {
         let mut waiting = false;
         let mut last_choice = false;
         let max_wait = input_occupied_timeout();
+        let alone = kind == CliKind::Claude && self.works_on_a_ticket(rt_arc);
+        // Held back only because the CLI has not said that it is up.
+        let mut unannounced = false;
         let outcome = loop {
+            if unannounced && ready.settled() {
+                (unannounced, held_since) = (false, None);
+            }
             let screen_state = match kind {
                 CliKind::Claude => {
                     let (composer, prompt) = self
@@ -15409,6 +15537,9 @@ impl SessionManager {
                         // the user can answer it (e.g. Claude's folder trust
                         // dialog) without waiting for the watcher, and never
                         // fall through to typing Enter into a default "No, exit".
+                        // The pane is let go of first: a click on what is
+                        // shown is refused for as long as somebody types.
+                        *held = None;
                         let mut rt = rt_arc.lock().unwrap();
                         if rt.pending.is_empty()
                             && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
@@ -15422,12 +15553,22 @@ impl SessionManager {
                         && self.terminals.read_output(pane).and_then(|out| claude::pty::blocking_screen(&out)).is_some()
                     {
                         tui::Composer::Choice
+                    } else if composer == tui::Composer::Unseen && alone && !ready.settled() && (unannounced || held_since.is_none()) {
+                        unannounced = true;
+                        tui::Composer::Choice
                     } else {
                         composer
                     }
                 }
                 CliKind::Codex => self.terminals.screen(pane, codex::pty::composer).unwrap_or(tui::Composer::Unseen),
             };
+            if matches!(screen_state, tui::Composer::Empty | tui::Composer::Holds(_)) {
+                // The first command of a turn may stop on something before the
+                // watcher has looked once.
+                if let Engine::Cli(p) = &mut rt_arc.lock().unwrap().engine {
+                    if Arc::ptr_eq(&p.ready, &ready) { p.input.prompt.box_seen = true; }
+                }
+            }
             match screen_state {
                 tui::Composer::Empty => {
                     // Re-acquire the writer lock and re-verify the screen once
@@ -15469,8 +15610,9 @@ impl SessionManager {
                 }
             }
             if let Some(since) = held_since {
+                let max_wait = if unannounced { unannounced_timeout() } else { max_wait };
                 if since.elapsed() >= max_wait {
-                    stage("input_occupied_timeout", serde_json::json!({ "choice": last_choice, "timeout_ms": max_wait.as_millis() as u64 }));
+                    stage("input_occupied_timeout", serde_json::json!({ "choice": last_choice, "unannounced": unannounced, "timeout_ms": max_wait.as_millis() as u64 }));
                     break InputWait::TimedOut { choice: last_choice };
                 }
             }
@@ -15952,6 +16094,15 @@ impl SessionManager {
                     }
                 }
                 rt.last_activity = Instant::now();
+                // Typed into the terminal, or begun by the CLI itself: no
+                // prompt of the app's came before it to answer for it.
+                if kind == CliKind::Claude && (frame.event == "UserPromptSubmit" || !rt.turn_open) {
+                    if let Ok(entry) = index::get(&frame.session) {
+                        if let Some(tab) = entry.tab(&frame.tab) {
+                            Self::answer_for_a_ticket(&entry, tab, account_dirs(kind, Some(tab)).0.as_deref());
+                        }
+                    }
+                }
                 if frame.event == "UserPromptSubmit" {
                     // A slash command the CLI runs on a schedule is work, not
                     // a command typed at it that may never end.

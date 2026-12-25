@@ -2191,7 +2191,7 @@ function CloudChatTabMenu({
             />
           )}
           <span className="min-w-0 truncate">{labelOf(activeTab)}</span>
-          <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">
+          <span className="shrink-0 font-mono text-xs tabular-nums text-faint">
             {activeIndex + 1}/{session.tabs.length}
           </span>
           <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />

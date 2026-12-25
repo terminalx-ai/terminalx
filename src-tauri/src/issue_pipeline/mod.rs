@@ -27,10 +27,13 @@
 //! workspace is: the desktop backend for a project on this computer
 //! ([`desktop`]), the workspace's runtime for a cloud one ([`runtime`]). A
 //! cloud workspace never merges by itself: it stops at *Ready to merge*, and
-//! a person merges from the issue page with their own `gh`, pinned the same way.
+//! a person merges from the issue page with their own `gh`, pinned the same
+//! way. One that carries a ticket for an automation that has verified results
+//! merged asks the server to do it instead ([`ticket`]).
 
 pub mod admission;
 pub mod auto_pr;
+pub mod awake;
 pub mod carry;
 pub mod categories;
 pub mod ci_fix;
@@ -43,9 +46,11 @@ pub mod engine;
 mod engine_tests;
 pub mod gate;
 pub mod host;
+pub mod locks;
 pub mod prompts;
 pub mod runtime;
 pub mod store;
+pub mod ticket;
 pub mod trial;
 pub mod verdict;
 
@@ -189,7 +194,8 @@ pub struct Pipeline {
     pub trial: Option<trial::Trial>,
     #[serde(default)]
     pub resolve_conflicts: bool,
-    /// "Fix failed checks", for this run. Never on in a cloud workspace.
+    /// "Fix failed checks", for this run. In a cloud workspace only on for a
+    /// ticket, inside its review rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fix_checks: bool,
     /// Started because automation is on by default in the chat box, not for a
@@ -236,11 +242,27 @@ pub struct Pipeline {
     /// the merge is a person's, made from their computer with their own `gh`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud: bool,
+    /// The ticket of a cloud automation this workspace was started for. A
+    /// field of its own, not another state: a build that does not know it
+    /// shows a cloud workspace's pipeline, which a person merges.
+    #[serde(default, deserialize_with = "ticket::record", skip_serializing_if = "Option::is_none")]
+    pub ticket_run: Option<ticket::TicketRun>,
+    /// How often in a row a restart of this computer's runtime cut off a turn
+    /// that was then taken up again. A cloud ticket counts its own
+    /// ([`ticket::TicketRun::continued`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub continued: u32,
     /// The issue's text as the session was started with it, for the
     /// reviewer, where the tracker cannot be read again (a cloud workspace
     /// has no Linear key, and its GitHub token no access to issues).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_body: Option<String>,
+    /// What the automation that started this asks for, for the reviewer: as
+    /// its owner wrote it, its `{{placeholders}}` not filled in, so that no
+    /// word of the issue's is taken for the owner's. Kept from the start,
+    /// since the automation may be edited meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default)]
     pub stopped: bool,
     pub stage: Stage,
@@ -298,6 +320,12 @@ pub struct Pipeline {
     pub failed_local_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_check: Option<LocalCheck>,
+    /// Which Apps check nothing here, as asked for the newest head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_apps: Option<AskedQuietApps>,
+    /// Since when the merge of a commit has lost the race with other ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_moved: Option<BaseMoved>,
     #[serde(default)]
     pub checking_locally: bool,
     /// The areas of the reviewed diff that called for a security pass.
@@ -374,6 +402,23 @@ pub struct HeadWait {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseMoved {
+    pub commit: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedQuietApps {
+    pub head: String,
+    pub at: String,
+    /// `None`: GitHub gave no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<crate::github::QuietApps>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

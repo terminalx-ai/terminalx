@@ -56,6 +56,15 @@ it("promises a merge only where it makes one", () => {
   for (const mine of [view({ autoMerge: false }), view({ mergeLocked: "This project has a person merge" })]) expect(said(mine)).toContain("goes to a reviewed pull request. You merge it.");
 });
 
+it("says why it is off where the Mac gives a reason, and nothing of a run that was stopped", () => {
+  const said = (shown: AutoPrView) => { draw(<AutoPrSheet visible view={shown} canChange onChange={() => {}} onClose={() => {}} />); return container.textContent; };
+  const note = "Off. This session's automation says what happens to its work.";
+  expect(said(view({ on: false, note }))).toContain(note);
+  expect(box("Auto PR").disabled).toBe(false);
+  expect(said(view({ on: false }))).toContain("the pull request is yours to open");
+  expect(said(view({ on: false, running: true, note: "Reviewing." }))).toContain("the pull request is yours to open");
+});
+
 it("is named for assistive technology by how it stands", () => {
   expect([view(), view({ on: false }), view({ unavailable: "x" })].map((v) => [autoPrLabel(v), autoPrActive(v)])).toEqual([
     ["Auto PR: on", true], ["Auto PR: off", false], ["Auto PR: not available here", false],

@@ -21,7 +21,7 @@ describe("CloudAutomationTriggerPicker", () => {
   it("moves focus and the single selection between Schedule and ready GitHub with arrow keys", async () => {
     const onChange = vi.fn();
     function Form() {
-      const [value, setValue] = useState<"timer" | "github" | "webhook">("timer");
+      const [value, setValue] = useState<React.ComponentProps<typeof CloudAutomationTriggerPicker>["value"]>("timer");
       return <CloudAutomationTriggerPicker value={value} githubAvailable onChange={(next) => {
         onChange(next);
         setValue(next);
@@ -49,6 +49,58 @@ describe("CloudAutomationTriggerPicker", () => {
     fireEvent.keyUp(schedule, { key: "ArrowUp" });
     expect(group.getAllByRole("radio", { checked: true })).toEqual([schedule]);
     expect(onChange.mock.calls).toEqual([["github"], ["timer"]]);
+  });
+
+  it("chooses with a key that is let go before the focus has moved", async () => {
+    const onChange = vi.fn();
+    function Form() {
+      const [value, setValue] = useState<React.ComponentProps<typeof CloudAutomationTriggerPicker>["value"]>("timer");
+      return <><CloudAutomationTriggerPicker value={value} githubAvailable ticketsAvailable onChange={(next) => {
+        onChange(next);
+        setValue(next);
+      }} /><button type="button">Elsewhere</button></>;
+    }
+
+    render(<Form />);
+    const radio = (name: string) => screen.getByRole("radio", { name });
+    const press = (from: string, key: string, to: string) => {
+      act(() => radio(from).focus());
+      // No timer runs between the two, as on a busy computer.
+      fireEvent.keyDown(radio(from), { key });
+      fireEvent.keyUp(radio(from), { key });
+      expect(document.activeElement).toBe(radio(to));
+      expect(screen.getAllByRole("radio", { checked: true })).toEqual([radio(to)]);
+    };
+    press("Schedule", "ArrowDown", "A ticket is ready");
+    press("A ticket is ready", "ArrowUp", "Schedule");
+    press("Schedule", "ArrowUp", "GitHub event");
+    press("GitHub event", "ArrowDown", "Schedule");
+    expect(onChange.mock.calls).toEqual([["ticket"], ["timer"], ["github"], ["timer"]]);
+
+    // Nothing moves the focus later on: it would close what was opened next.
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Elsewhere" }));
+
+    // Two quick presses go two steps, each from where the focus is.
+    onChange.mockClear();
+    act(() => radio("Schedule").focus());
+    for (let press = 0; press < 2; press++) {
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      fireEvent.keyUp(document.activeElement!, { key: "ArrowDown" });
+    }
+    expect(document.activeElement).toBe(radio("GitHub event"));
+    expect(screen.getAllByRole("radio", { checked: true })).toEqual([radio("GitHub event")]);
+    expect(onChange.mock.calls).toEqual([["ticket"], ["github"]]);
+    fireEvent.click(radio("Schedule"));
+
+    // Held down, the key goes on, and each choice is told once.
+    onChange.mockClear();
+    act(() => radio("Schedule").focus());
+    fireEvent.keyDown(radio("Schedule"), { key: "ArrowDown" });
+    fireEvent.keyDown(radio("A ticket is ready"), { key: "ArrowDown", repeat: true });
+    expect(document.activeElement).toBe(radio("GitHub event"));
+    expect(onChange.mock.calls).toEqual([["ticket"], ["github"]]);
   });
 
   it("offers Webhook with its own readiness while GitHub is held", () => {

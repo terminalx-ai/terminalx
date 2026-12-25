@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn launch(pane: &str, phase: Phase) -> Launch {
     Launch { startup_proven: false, id: uuid::Uuid::new_v4().to_string(), pane: pane.into(), generation: "generation".into(), pid: Some(42),
         category: Category::Agent, evidence: Evidence::Readiness, phase, started_at: 0, last_progress_at: 0,
-        exit_code: None, cpu_time: None, resident_bytes: None, pid_birth: None, recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None }
+        exit_code: None, cpu_time: None, resident_bytes: None, pid_birth: None, recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None, boot: None }
 }
 
 fn never_ready_children_make_one_incident_and_escalate_without_metadata_changes() {

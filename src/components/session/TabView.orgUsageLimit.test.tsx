@@ -38,9 +38,16 @@ vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: ({ onClose, onDeliv
 
 vi.mock("./RemoteHandoffDialog", () => ({ RemoteHandoffDialog: ({ agent, purpose }: { agent: string; purpose: { kind: string } }) =>
   <div role="dialog" aria-label="Hand off on the runtime">{`${agent} ${purpose.kind}`}</div> }));
+/** A connected runtime that grants nothing beyond the basics. */
+const connectedClient = { connection: { state: "connected" }, onState: () => () => undefined, hasCapability: () => false };
 vi.mock("@/lib/cloudModels", async importOriginal => {
   const original = await importOriginal<typeof import("@/lib/cloudModels")>();
   return { ...original, useRuntimeModels: (client: unknown) => client ? { agents: mocks.runtimeAgents, models: [] } : null,
+    useRuntimeModelsState: (client: unknown) => {
+      const reading = client ? { agents: mocks.runtimeAgents, models: [] } : null;
+      return { reading, remembered: reading, loading: false, error: null, retry: async () => undefined };
+    },
+    useCloudAntigravityStatus: () => ({ checked: false, signedIn: null, installed: null, refresh: async () => undefined }),
     usePickerModels: () => ({ models: [], refresh: async () => undefined, loaded: true, foreign: false }) };
 });
 vi.mock("@/lib/account", () => {
@@ -71,7 +78,7 @@ const emit = (payload: Payload) => act(() => applyEvent(event(payload)));
 function cloudBackend(login: "organization" | "route" | null): SessionBackend {
   const local = localSessionBackend(session.id);
   return { ...local, key: "cloud:org-1:ws-1", caps: { ...local.caps, local: false, recovery: false }, agentLogin: () => login,
-    handoff: {} as NonNullable<SessionBackend["handoff"]>, modelClient: {} as NonNullable<SessionBackend["modelClient"]> };
+    handoff: {} as NonNullable<SessionBackend["handoff"]>, modelClient: connectedClient as unknown as NonNullable<SessionBackend["modelClient"]> };
 }
 function Harness({ backend }: { backend: SessionBackend }) {
   const store = useSessionStore();

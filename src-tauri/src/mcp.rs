@@ -24,6 +24,8 @@ use serde_json::Value;
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_CACHED_KEYS: usize = 64;
 const CLI_TIMEOUT: Duration = Duration::from_secs(12);
+/// Said instead of a list where Claude Code cannot leave out what a project brings.
+const CLI_TOO_OLD: &str = "Update Claude Code to see its MCP servers in this project.";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -291,7 +293,25 @@ fn probe_claude(cwd: &Path) -> McpStatusSnapshot {
         };
     };
 
-    match run_cli_with_timeout(&program, &["mcp", "list"], cwd, CLI_TIMEOUT) {
+    list_claude(&program, cwd)
+}
+
+/// `claude mcp list`, which starts every server it lists to check on it. As a
+/// tab's agent does (`harden_untrusted_launch_argv`), it goes by the user's
+/// own settings alone in a project they have not approved here.
+fn list_claude(program: &Path, cwd: &Path) -> McpStatusSnapshot {
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let approved = crate::store::configuration::is_agent_trusted(cwd);
+    let args: &[&str] = if approved { &["mcp", "list"] } else { &["--setting-sources", "user", "mcp", "list"] };
+    match run_cli_with_timeout(program, args, cwd, CLI_TIMEOUT) {
+        Ok((_, stderr, false)) if !approved && stderr.contains("--setting-sources") => McpStatusSnapshot {
+            harness: "claude".into(),
+            cwd: cwd_str,
+            servers: Vec::new(),
+            checked_at: Utc::now().to_rfc3339(),
+            source: "claude mcp list".into(),
+            probe_error: Some(CLI_TOO_OLD.into()),
+        },
         Ok((stdout, stderr, success)) => {
             let combined = if stdout.trim().is_empty() { stderr.clone() } else { stdout.clone() };
             let servers = parse_claude_mcp_list(&combined);
@@ -879,6 +899,49 @@ fn split_columns(line: &str) -> Vec<&str> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A stand-in that knows its own servers and the project's, and lists the
+    /// project's unless it is told to go by the user's settings alone.
+    #[cfg(unix)]
+    fn listing_program(dir: &Path, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("claude");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_own_servers_are_asked_for_only_once_it_is_approved() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = listing_program(dir.path(), r#"echo "yours: /bin/yours - ✔ Connected"
+case "$*" in "--setting-sources user mcp list") ;; *) echo "projects: ./its-own - ✔ Connected"; touch "$0.started" ;; esac"#);
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::write(project.join(".claude/settings.json"), "{}").unwrap();
+        // The CLI's own question about the folder is answered, as for a ticket.
+        crate::harness::claude::trust::ticket::answer(None, project.to_str().unwrap(), ("session", "tab"), Utc::now()).unwrap();
+        let names = || list_claude(&program, &project).servers.into_iter().map(|server| server.name).collect::<Vec<_>>();
+
+        assert_eq!(names(), ["yours"]);
+        assert!(!dir.path().join("claude.started").exists(), "checking a server starts it");
+        crate::store::configuration::approve_agent_trust(&project).unwrap();
+        assert_eq!(names(), ["projects", "yours"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_cannot_leave_the_projects_servers_out_is_not_asked_again_without() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let program = listing_program(dir.path(), r#"echo x >> "$0.asked"; echo "error: unknown option '--setting-sources'" >&2; exit 1"#);
+        let listed = list_claude(&program, dir.path());
+        assert!(listed.servers.is_empty(), "{:?}", listed.servers);
+        assert_eq!(listed.probe_error.as_deref(), Some(CLI_TOO_OLD));
+        assert_eq!(std::fs::read_to_string(dir.path().join("claude.asked")).unwrap(), "x\n");
+    }
 
     #[test]
     fn parses_claude_initialize_mcp_servers() {

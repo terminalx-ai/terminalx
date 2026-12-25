@@ -722,6 +722,18 @@ impl Link {
         }
     }
 
+    /// The next notification `event` that is `wanted`, its params, from now or since the last call.
+    pub async fn notified(&mut self, event: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = tokio::time::Instant::now() + AGENT_WAIT;
+        loop {
+            if let Some(at) = self.notifications.iter().position(|message| message["event"] == event && wanted(&message["params"])) {
+                return self.notifications.remove(at)["params"].clone();
+            }
+            let next = tokio::time::timeout_at(deadline, self.client.recv()).await.unwrap_or_else(|_| panic!("{}: no such {event} within {AGENT_WAIT:?}", self.name));
+            if let Some(ClientEvent::Message(message)) = next { self.notifications.push(message); }
+        }
+    }
+
     /// The result of a call that must succeed.
     pub async fn ok(&mut self, method: &str, params: Value) -> Value {
         let response = self.call(method, params.clone()).await;

@@ -317,6 +317,23 @@ pub fn apply_config_env(cmd: &mut Command, env: &BTreeMap<String, String>) {
     }
 }
 
+/// The directories of `base_path` with the agent program's own in front, but
+/// behind `priority`: that one holds wrappers of programs which may lie beside
+/// the agent's, as the `gh` of a cloud workspace does.
+fn with_agents_dir(base_path: &str, resolved_binary: &Path, priority: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(base_path)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    if let Some(parent) = resolved_binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let at = usize::from(priority.is_some() && dirs.first().map(PathBuf::as_path) == priority);
+        if dirs[..dirs.len().min(at + 1)].iter().all(|dir| dir != parent) {
+            dirs.retain(|dir| dir != parent);
+            dirs.insert(at, parent.to_path_buf());
+        }
+    }
+    dirs
+}
+
 pub fn apply_login_path(
     cmd: &mut Command,
     resolved_binary: &Path,
@@ -327,15 +344,7 @@ pub fn apply_login_path(
         .filter(|v| v.as_str() != ENV_UNSET_SENTINEL)
         .cloned()
         .unwrap_or_else(crate::binpath::login_path);
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&base_path)
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect();
-    if let Some(parent) = resolved_binary.parent().filter(|p| !p.as_os_str().is_empty()) {
-        if dirs.first().map(|d| d.as_path()) != Some(parent) {
-            dirs.retain(|d| d.as_path() != parent);
-            dirs.insert(0, parent.to_path_buf());
-        }
-    }
+    let dirs = with_agents_dir(&base_path, resolved_binary, crate::binpath::priority_dir());
     if let Ok(joined) = std::env::join_paths(&dirs) {
         cmd.env("PATH", joined);
     } else if !base_path.is_empty() {
@@ -3117,6 +3126,24 @@ fn reap_child_process(
 #[cfg(test)]
 mod path_resolution_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_agents_folder_comes_first_but_for_the_wrappers() {
+        let path = |base: &str, binary: &str, priority: Option<&str>| {
+            std::env::join_paths(with_agents_dir(base, Path::new(binary), priority.map(Path::new))).unwrap().into_string().unwrap()
+        };
+        let shims = "/data/github-auth/bin";
+        // The real `gh` lies beside the agent on a cloud workspace.
+        assert_eq!(path("/data/github-auth/bin:/usr/bin:/usr/local/bin", "/usr/local/bin/claude", Some(shims)), "/data/github-auth/bin:/usr/local/bin:/usr/bin");
+        assert_eq!(path("/data/github-auth/bin:/usr/local/bin:/usr/bin", "/usr/local/bin/claude", Some(shims)), "/data/github-auth/bin:/usr/local/bin:/usr/bin");
+        // As before where there are none, or a PATH of its own leaves them out.
+        assert_eq!(path("/usr/bin:/opt/agent", "/opt/agent/claude", None), "/opt/agent:/usr/bin");
+        assert_eq!(path("/opt/agent:/usr/bin", "/opt/agent/claude", None), "/opt/agent:/usr/bin");
+        assert_eq!(path("/usr/bin", "/usr/local/bin/claude", Some(shims)), "/usr/local/bin:/usr/bin");
+        assert_eq!(path("", "/opt/agent/claude", None), "/opt/agent");
+        assert_eq!(path("/usr/bin", "claude", None), "/usr/bin");
+    }
     use crate::structured_chat::{
         acp::build_acp_command, claude_stdio::build_claude_command,
         codex_pool::build_codex_app_server_command, pi_rpc::build_pi_command,

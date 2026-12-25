@@ -41,6 +41,12 @@ impl Github for PausedGithub {
         }
         Ok(snapshot)
     }
+    fn quiet_apps(&self, repository: &str, branch: &str) -> Result<QuietApps> {
+        ReadersGh.quiet_apps(repository, branch)
+    }
+    fn base_requires_checks(&self, repository: &str, branch: &str) -> Result<bool> {
+        ReadersGh.base_requires_checks(repository, branch)
+    }
     fn merge(&self, repository: &str, number: u64, method: &str, commit: &str) -> Result<PinnedMerge> {
         if self.after_merge {
             // A physical refusal followed by the outer merge's reconciliation.

@@ -2305,6 +2305,29 @@ pub async fn cloud_schedules_pause_all(
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedules_pause_all(org_id.as_deref()))
 }
 
+/// Stop one ticket's run of a cloud automation.
+#[tauri::command]
+pub async fn cloud_schedule_run_stop(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_stop(&org_id, &schedule_id, &run_id))
+}
+
+/// Start a queued ticket's run now. It starts billed compute, which the person confirmed.
+#[tauri::command]
+pub async fn cloud_schedule_run_start_now(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    confirm_provider_spend: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_start_now(&org_id, &schedule_id, &run_id, confirm_provider_spend))
+}
+
 /// Switch who may see a cloud workspace: `organization` so it can be shared,
 /// `private` to hide it again (the server revokes every share with it).
 #[tauri::command]
@@ -2954,6 +2977,13 @@ pub async fn automation_delete(window: tauri::WebviewWindow, state: State<'_, Ap
     require_main_window(&window)?;
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || sessions.delete_automation(&id).map_err(err)).await.map_err(err)?
+}
+
+/// What this computer still needs before the automation can be switched on.
+#[tauri::command]
+pub async fn automation_readiness(state: State<'_, AppState>, input: crate::automations::AutomationInput) -> CmdResult<serde_json::Value> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.automation_readiness(input).map_err(err)).await.map_err(err)?
 }
 
 /// The editor's Try it for an automation's first check (PRO-484). The owner
@@ -8348,6 +8378,17 @@ pub async fn work_claims_list(project_path: String, provider: String, issue_urls
 #[tauri::command]
 pub fn work_claims_set_cloud(sessions: Vec<crate::work_claims::claims::CloudSession>, state: tauri::State<'_, crate::AppState>) {
     state.work_claims.set_cloud(sessions);
+}
+
+/// Take a GitHub ticket for this computer before a session starts on it by
+/// hand. Answers who has it when that is somebody else, and in what words;
+/// nothing else keeps the person from starting.
+#[tauri::command]
+pub async fn ticket_claim_take(issue: index::IssueRef, state: tauri::State<'_, crate::AppState>) -> CmdResult<Option<String>> {
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::automations::ticket_claims::take_by_hand(account.as_ref(), &issue, chrono::Utc::now()).map(|holder| holder.words()))
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

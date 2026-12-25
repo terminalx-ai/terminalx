@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 
@@ -229,5 +230,59 @@ describe("Organization automations list", () => {
     fireEvent.click(within(confirmBox).getByRole("button", { name: "Pause all" }));
     await screen.findByText("Paused 2 cloud automations in the organization.");
     expect(pauseAll).toHaveBeenCalledWith("org-a");
+  });
+
+  it("shows a ticket automation by its tickets and its spend, and offers no run without a ticket", async () => {
+    cloudAutomations.mockResolvedValue({ schedules: [{
+      ...cloudRow, name: "Ready tickets", webhookTrigger: null, updatedAt: 1,
+      githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] },
+      tickets: { working: 2, asleep: 1, needsYou: 1, queued: 0 },
+      spend: { currency: "EUR", last24hMicros: 5_000_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 },
+      lastRun: { id: "r1", scheduledFor: 1, trigger: "github", state: "failed" },
+    }] });
+    render(<OrganizationAutomationsList {...props} />);
+    const row = (await screen.findByText("Ready tickets")).closest("tr")!;
+    expect(row.textContent).toContain("A ticket is ready");
+    expect(row.textContent).toContain("1 needs you · 2 working · 1 asleep");
+    expect(row.textContent).toContain("€5.00 of €5.00 in the last 24 hours");
+    expect(screen.getAllByText(/computer time only\. Storage and model usage are not included/)).toHaveLength(1);
+    expect(row.textContent).toContain("Daily cap reached");
+    // The newest of many runs would misreport the automation.
+    expect(row.textContent).not.toContain("Failed");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Actions for Ready tickets" }), { key: "ArrowDown" });
+    expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Run now" })).toBeNull();
+  });
+
+  it("counts a ticket that comes while the list is on screen, and reads nothing again for other automations", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const ofTickets = (working: number) => ({ schedules: [{ ...cloudRow, name: "Ready tickets", webhookTrigger: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] }, tickets: { working, asleep: 0, needsYou: 0, queued: 0 } }] });
+      cloudAutomations.mockResolvedValue(ofTickets(0));
+      const list = render(<OrganizationAutomationsList {...props} />);
+      expect((await screen.findByText("Ready tickets")).closest("tr")!.textContent).toContain("No tickets at work");
+      cloudAutomations.mockResolvedValue(ofTickets(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      // A look that fails leaves what was read.
+      cloudAutomations.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
+      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      list.unmount();
+
+      cloudAutomations.mockClear();
+      cloudAutomations.mockResolvedValue({ schedules: [cloudRow] });
+      render(<OrganizationAutomationsList {...props} />);
+      await screen.findByText("Cloud check");
+      await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS * 3); });
+      expect(cloudAutomations).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("shows a ticket automation's last run where the server says nothing about its tickets", async () => {
+    cloudAutomations.mockResolvedValue({ schedules: [{ ...cloudRow, name: "Ready tickets", webhookTrigger: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] }, lastRun: { id: "r1", scheduledFor: 1, trigger: "github", state: "completed" } }] });
+    render(<OrganizationAutomationsList {...props} />);
+    const row = (await screen.findByText("Ready tickets")).closest("tr")!;
+    expect(within(row).getByText("Completed")).toBeTruthy();
   });
 });

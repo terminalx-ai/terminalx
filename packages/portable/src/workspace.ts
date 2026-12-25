@@ -112,8 +112,9 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * `machine/9` (PRO-487): `machine.setListen`, choosing where the machine
  * listens and whether it answers public callers. `machine.describe` says
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
+ * `automations/1`: the machine's own automations, read and changed from here.
  */
-export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9"] as const;
+export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "automations/1"] as const;
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
 
 /**
@@ -141,6 +142,15 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.prepareContinuation": "machine/8",
   "session.checkFailures": "machine/8",
   "machine.setListen": "machine/9",
+  "automations.list": "automations/1",
+  "automations.runs": "automations/1",
+  "automations.readiness": "automations/1",
+  "automations.save": "automations/1",
+  "automations.setEnabled": "automations/1",
+  "automations.delete": "automations/1",
+  "automations.runNow": "automations/1",
+  "automations.saveAutopilot": "automations/1",
+  "automations.leaveTrial": "automations/1",
   "pipeline.list": "pipeline/1",
   "pipeline.act": "pipeline/1",
   "pipeline.resolveConflicts": "pipeline/1",
@@ -326,6 +336,12 @@ export const MUTATING_METHODS = new Set([
   "swarm.setSticky",
   "semanticReview.postComment",
   "verifyPr.run",
+  "automations.save",
+  "automations.setEnabled",
+  "automations.delete",
+  "automations.runNow",
+  "automations.saveAutopilot",
+  "automations.leaveTrial",
   "verifyPr.cancel",
   "automations.pendingReviews.approve",
   "automations.pendingReviews.reject",

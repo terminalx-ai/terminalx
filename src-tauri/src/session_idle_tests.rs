@@ -248,6 +248,54 @@ fn an_agent_waiting_on_a_background_command_is_not_stopped_until_it_reports_in()
     assert!(!rig.running());
 }
 
+/// What the folder question of a ticket's run stays answered for
+/// ([`claude::trust::ticket`]). A server the agent started has no end, and a
+/// message in the CLI's own queue begins a turn without a prompt of the app's.
+#[test]
+fn work_left_running_needs_the_folder_answer_for_a_while_and_a_queued_message_until_it_is_taken() {
+    let rig = Rig::new(json!({}));
+    rig.manager.ensure_started(SESSION, TAB).unwrap();
+    rig.wait("the CLI to run", || rig.running() && rig.ran.exists());
+    let needed = |later: Duration| rig.manager.turn_reads_folder_trust(SESSION, TAB, Instant::now() + later);
+    assert!(needed(WAKES_WITHIN), "it may still show its first screens");
+    let tail = match &rig.rt().lock().unwrap().engine {
+        Engine::Cli(cli) => {
+            cli.ready.mark();
+            cli.tail.clone()
+        }
+        _ => panic!("the CLI is not running"),
+    };
+    assert!(!needed(Duration::ZERO));
+
+    let transcript = claude::transcript::transcript_in(&crate::agent_data::claude_projects_root().unwrap(), rig.checkout.to_str().unwrap(), "0b6c2f3e-6f4d-4f0e-9d37-7d2f4c1b9a21");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    tail.retarget(&transcript);
+    let server = [
+        json!({ "type": "assistant", "uuid": "a-1", "timestamp": index::now(), "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_dev", "name": "Bash", "input": { "command": "npm run dev", "run_in_background": true } }] } }),
+        json!({ "type": "user", "uuid": "u-1", "timestamp": index::now(), "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_dev", "content": "Command running in background with ID: bdev" }] }, "toolUseResult": { "backgroundTaskId": "bdev" } }),
+    ];
+    std::fs::write(&transcript, server.map(|record| format!("{record}\n")).concat()).unwrap();
+    rig.wait("the server to be read of", || needed(Duration::ZERO));
+    assert!(!needed(WAKES_WITHIN));
+
+    rig.manager.send(SESSION, TAB, "First".into(), Vec::new()).unwrap();
+    assert!(rig.manager.send(SESSION, TAB, "Second".into(), Vec::new()).unwrap().queued);
+    let between_turns = |taken: bool| {
+        let rt = rig.rt();
+        let mut rt = rt.lock().unwrap();
+        rt.turn_open = false;
+        let Engine::Cli(cli) = &mut rt.engine else { panic!("the CLI is not running") };
+        cli.awaiting_delivery = None;
+        if taken {
+            cli.echoed.clear();
+        }
+    };
+    between_turns(false);
+    assert!(needed(WAKES_WITHIN));
+    between_turns(true);
+    assert!(!needed(WAKES_WITHIN));
+}
+
 /// A process one of its commands left running is still in the agent's
 /// process group, and a stop would end it: the agent waits on it.
 #[test]
