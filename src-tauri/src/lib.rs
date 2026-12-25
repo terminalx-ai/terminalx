@@ -1919,6 +1919,7 @@ pub fn run() {
             commands::sessions_handoff_fence,
             commands::sessions_handoff_device,
             swarm_board::commands::swarm_remote_turn_completed,
+            swarm_board::commands::swarm_resume_remote_workers,
             session_recovery::commands::session_auto_resume_arm,
             session_recovery::commands::session_auto_resume_cancel,
             session_recovery::commands::session_auto_resume_snooze,
@@ -2193,6 +2194,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "sessions_handoff_fence"
             | "sessions_handoff_device"
             | "swarm_remote_turn_completed"
+            | "swarm_resume_remote_workers"
             | "mcp_gateway_save_config"
             | "mcp_gateway_set_token"
             | "mcp_gateway_clear_token"
@@ -2308,6 +2310,7 @@ mod navigation_guard_tests {
             "sessions_handoff_fence",
             "sessions_handoff_device",
             "swarm_remote_turn_completed",
+            "swarm_resume_remote_workers",
             "mcp_gateway_save_config",
             "mcp_gateway_set_token",
             "mcp_gateway_clear_token",

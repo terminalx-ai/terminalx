@@ -1215,14 +1215,26 @@ impl ControlService {
                         let kept = killed.kept_worktree.as_ref().map(|path| {
                             format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name)
                         });
+                        let kept = kept.or_else(|| {
+                            killed.still_running.as_ref().filter(|_| !killed.member.machine_target.kind.is_local()).map(|why| {
+                                let name = &killed.member.name;
+                                if killed.member.stop_pending {
+                                    format!("@{name} was taken off the swarm, but its agent may still be running on its device ({why}). It is stopped when that device connects again. If the device will not come back, kill @{name} again to forget it and free its name.")
+                                } else {
+                                    format!("@{name} is forgotten and its name is free, but its agent may still be running on its device ({why}). TerminalX will not stop it any more: stop it on that device.")
+                                }
+                            })
+                        });
                         let _ = mgr.record_host_tool_event(&swarm_id, kept.is_some(), kept.as_deref());
                         let mut answer = json!({
                             "swarmId": swarm_id,
                             "member": killed.member,
                             "swarmUrl": url,
                         });
-                        if let (Some(path), Some(note)) = (killed.kept_worktree, kept) {
+                        if let Some(path) = killed.kept_worktree {
                             answer["keptWorktree"] = json!(path);
+                        }
+                        if let Some(note) = kept {
                             answer["note"] = json!(note);
                         }
                         Ok(answer)

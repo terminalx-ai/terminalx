@@ -222,6 +222,11 @@ pub(crate) fn pairing_route(params: &Value) -> Result<&'static str, ControlError
     }
 }
 
+/// The machine took back this computer's access: only pairing again gives it back.
+fn access_removed(state: &Value) -> bool {
+    state["state"].as_str() == Some("accessRemoved")
+}
+
 /// Only the fingerprint's letters and digits count: `cef4 2468…` is `CEF4·2468·…`.
 fn fingerprint_digits(fingerprint: &str) -> String {
     fingerprint.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
@@ -421,7 +426,8 @@ mod desktop {
         if inspected["alreadyPaired"].as_bool() == Some(true) {
             let all = machines_and_states(connections)?;
             let id = inspected["machine"]["machineId"].as_str().unwrap_or_default();
-            if let Some((machine, state)) = all.iter().find(|(machine, _)| machine["machineId"].as_str() == Some(id)) {
+            // A machine that removed this computer's access needs the new code, as its error says.
+            if let Some((machine, state)) = all.iter().find(|(machine, state)| machine["machineId"].as_str() == Some(id) && !access_removed(state)) {
                 let mut answer = row(machine, state);
                 answer["alreadyPaired"] = json!(true);
                 return Ok(answer);
@@ -439,6 +445,8 @@ mod desktop {
         let machine = &result["machine"];
         // The window reads its machines again when it hears of one it does not know, and attaches it.
         let id = machine["machineId"].as_str().unwrap_or_default();
+        // Paired again after its access was removed: its connection stopped then, and dials again now.
+        connections.try_again(id);
         sink.emit(crate::machines::connect::CONNECTION_CHANGED_EVENT, &json!({ "machineId": id, "state": { "state": "idle" } }));
         let mut answer = row(machine, &json!({ "state": "idle" }));
         answer["fingerprint"] = inspected["fingerprint"].clone();
@@ -579,6 +587,14 @@ mod tests {
         assert_eq!(key_machine("machine:m1:p:s"), Some("m1"));
         assert_eq!(key_machine("machine:"), None);
         assert_eq!(key_machine("cloud:o:w"), None);
+    }
+
+    #[test]
+    fn only_a_machine_that_removed_our_access_is_paired_again() {
+        assert!(access_removed(&json!({ "state": "accessRemoved" })));
+        for state in ["direct", "relay", "idle", "offline", "reconnecting", "disconnected"] {
+            assert!(!access_removed(&json!({ "state": state })), "{state}");
+        }
     }
 
     #[test]

@@ -154,6 +154,13 @@ impl MachineConnections {
         &self.machines
     }
 
+    /// Dial again now, also after the machine removed or refused this computer's access.
+    pub(crate) fn try_again(&self, machine_id: &str) {
+        if let Some(owner) = self.owners.get(machine_id) {
+            owner.try_again();
+        }
+    }
+
     /// `terminalx machines remove`: as Settings → Machines → Remove.
     pub(crate) fn forget(&self, machine_id: &str) -> Result<bool> {
         self.remove(machine_id)
@@ -325,9 +332,7 @@ pub async fn machines_connections(connections: tauri::State<'_, Arc<MachineConne
 /// tries once more. Nothing to do for a machine that is not attached.
 #[tauri::command]
 pub fn machines_reconnect(machine_id: String, connections: tauri::State<'_, Arc<MachineConnections>>) {
-    if let Some(owner) = connections.owners.get(&machine_id) {
-        owner.try_again();
-    }
+    connections.try_again(&machine_id);
 }
 
 impl MachineConnections {

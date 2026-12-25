@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useSecondsLeft } from "@/components/pairing/pairingText";
 import { errorMessage } from "@/lib/api";
+import { reconnectMachine } from "@/lib/machineConnections";
 import { machinesApi } from "@/lib/machines";
 import { dismissMachineToast, noteMachinePairFailed } from "@/lib/machineToasts";
 import { MACHINE_CODE_PREFIX, type InspectedMachineCode, type MachinePairingFailure, type MachineRoute, type PairedMachine } from "@/types/machines";
@@ -101,6 +102,8 @@ export function useMachinePairing({ askOnRead, onPaired }: { askOnRead: boolean;
         }
       }
       if (attempt.current !== mine) return;
+      // Paired again: its connection may have stopped when the machine removed this computer's access.
+      if (found.alreadyPaired) void reconnectMachine(machine.machineId);
       setStep({ kind: "paired", inspected: found, machine });
       onPaired?.(machine);
     } catch (error) {

@@ -105,6 +105,9 @@ pub struct RemoteWorkerSpawnInput {
     pub workspace_mode: SwarmWorkspaceMode,
     pub brief: String,
     pub initial_prompt: String,
+    /// The coordinator's permission mode: without one the device would use its own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
     pub machine_target: SwarmMachineTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -812,6 +815,7 @@ impl FleetSwarmRelay {
             "agent": harness,
             "model": req.model,
             "effort": req.effort,
+            "mode": req.permission_mode,
             "workspaceMode": req.workspace_mode,
             "project": req.project,
             "cwd": req.cwd,
@@ -905,7 +909,7 @@ impl FleetSwarmRelay {
         let mentioned_coordinator = mentions.iter().any(|m| m == "coordinator" || m == "all");
 
         let posted_message = if !trimmed.is_empty() {
-            let mut tags = vec!["remote-relay".to_string()];
+            let mut tags = vec![crate::swarm_board::REMOTE_RELAY_TAG.to_string()];
             if detected_done {
                 tags.push("done".to_string());
             } else if detected_blocked {
@@ -1064,6 +1068,7 @@ impl crate::swarm_host::SwarmRemoteDispatcher for FleetSwarmRelay {
             workspace_mode: req.workspace_mode,
             brief: req.brief.clone(),
             initial_prompt: req.initial_prompt.clone(),
+            permission_mode: req.permission_mode.clone(),
             machine_target: req.machine_target.clone(),
             project: req.project.clone(),
             cwd: req.cwd.clone(),
