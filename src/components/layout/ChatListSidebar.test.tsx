@@ -266,13 +266,13 @@ describe("the archive in the chat list (#718)", () => {
 });
 
 
-describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
+describe("a bot's chats (PRO-468)", () => {
   afterEach(async () => {
     botStore.resetBotsForTests();
     (await import("@/lib/experimentalSettings")).resetExperimentalSettingsForTests();
   });
 
-  it("keeps bot sessions under Bots in list layout and merges active bot sessions into unified live StatusGroups in status layout", async () => {
+  it("keeps the Bots panel visible and bot sessions under their bot in both list and status layouts", async () => {
     const experimental = await import("@/lib/experimentalSettings");
     experimental.noteExperimentalSettings({
       nativeCodex: false,
@@ -310,37 +310,49 @@ describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
     expect(listTitles).not.toContain("Talk slack-run");
     cleanup();
 
-    // By-status layout (SuperDesign 45.09): active bot sessions seamlessly join Needs attention / Running / Unread / Idle
-    // with a compact bot-name badge + source icon, without duplicating BotsSidebarSection.
+    // By-status layout: BotsSidebarSection stays visible above Sessions and bot sessions stay under their bot
+    // without duplicating into the status groups.
     prefs.setPrefs({ sidebarLayout: "status" });
     mount();
-    expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
-    expect(screen.getByRole("button", { name: "Needs attention 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Running 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Unread 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Idle 3" })).toBeTruthy();
+    const botsSection = screen.getByTestId("bots-sidebar-section");
+    expect(botsSection).toBeTruthy();
+    expect(within(botsSection).getByTestId("bot-row").textContent).toContain("Atlas");
+    const botSessionRows = within(botsSection).getAllByTestId("bot-session-row");
+    expect(botSessionRows.map((row) => row.getAttribute("data-session"))).toEqual([
+      "gh-ask",
+      "slack-run",
+      "home",
+      "duty-unread",
+    ]);
 
-    const needsGroup = document.querySelector<HTMLElement>('[data-status-group="needs_attention"]')!;
-    const needsBadge = within(needsGroup).getByTestId("row-bot-badge");
-    expect(needsBadge.textContent).toBe("Atlas");
-    expect(needsBadge.getAttribute("data-bot-source")).toBe("github");
+    // Only non-bot sessions (and orphaned bot sessions whose bot is gone) appear in the status groups.
+    expect(screen.queryByRole("button", { name: /^Needs attention / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Running / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Unread / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
 
-    const runningGroup = document.querySelector<HTMLElement>('[data-status-group="running"]')!;
-    const runningBadge = within(runningGroup).getByTestId("row-bot-badge");
-    expect(runningBadge.textContent).toBe("Atlas");
-    expect(runningBadge.getAttribute("data-bot-source")).toBe("slack");
-
-    const unreadGroup = document.querySelector<HTMLElement>('[data-status-group="unread"]')!;
-    expect(within(unreadGroup).getByTestId("row-bot-badge").getAttribute("data-bot-source")).toBe("duty");
-
-    // Archived bot sessions are not included in live status groups.
     const statusTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
-    expect(statusTitles).toContain("Home chat");
+    expect(statusTitles).toContain("Talk plain");
+    expect(statusTitles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
+    expect(statusTitles).not.toContain("Home chat");
+    expect(statusTitles).not.toContain("Talk slack-run");
     expect(statusTitles).not.toContain("Talk bot-archived");
 
-    // Clicking a bot session in status layout selects that exact session.
-    fireEvent.click(within(runningGroup).getByRole("button", { name: "Talk slack-run" }));
+    // Clicking a bot session inside the Bots panel in status layout selects that exact session.
+    fireEvent.click(within(botsSection).getByRole("button", { name: "Talk slack-run, Slack" }));
     expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
+
+    // Next/Previous session navigation includes sessions listed under Bots in status layout too.
+    const { adjacentSession } = await import("@/lib/sessionNavigation");
+    const destinations = store.getSessionStore().sessions.map((entry) => ({
+      id: entry.id,
+      archived: entry.archived,
+      pinned: entry.pinned,
+      created: entry.created,
+      modified: entry.modified,
+      lastMessageAt: entry.lastMessageAt,
+    }));
+    expect(adjacentSession(destinations, "gh-ask", 1)).toBe("slack-run");
   });
 });
 

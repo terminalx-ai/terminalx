@@ -2,7 +2,7 @@ import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
-import { BotsSidebarSection, BotSourceIcon, botSourceLabel } from "@/components/bots/BotsSidebarSection";
+import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { botChatTitle } from "@/components/bots/BotChatRow";
 import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
@@ -50,7 +50,7 @@ import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
-import { actingBotOf, listedUnderBot, type BotSessionSource } from "@/lib/botChats";
+import { actingBotOf, listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { hasEscapeOverlay, registerHotkey, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -2656,7 +2656,6 @@ export function ConversationRow({
   linkTo,
   inArchive = false,
   worker = false,
-  botBadge = null,
 }: {
   session: SessionEntry;
   sortId?: string;
@@ -2685,8 +2684,6 @@ export function ConversationRow({
   inArchive?: boolean;
   /** Drawn under its lead (PRO-281): named by its piece, marked by its piece's state, with its model's tier. */
   worker?: boolean;
-  /** Compact bot-name badge + source icon when a bot session appears inside unified StatusGroups (SuperDesign 45.09). */
-  botBadge?: { name: string; roleTemplateId: string; source: BotSessionSource } | null;
 }) {
   const sort = useSidebarSortable(sortId);
   const visibility = useSidebarVisibility();
@@ -2909,20 +2906,6 @@ export function ConversationRow({
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
               {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
               {!shape && unreadDot}
-              {botBadge && (
-                <span
-                  data-testid="row-bot-badge"
-                  data-bot-source={botBadge.source}
-                  title={`${botBadge.name} · ${botSourceLabel(botBadge.source)}`}
-                  className={cn(
-                    "inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-full bg-surface-subtle px-1.5 py-0.5 text-2xs font-medium text-muted-foreground ring-1 ring-inset ring-hairline",
-                    yieldsToRowActions,
-                  )}
-                >
-                  <BotSourceIcon source={botBadge.source} className="size-2.5 shrink-0" />
-                  <span className="truncate">{botBadge.name}</span>
-                </span>
-              )}
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
               {statusPill && (
