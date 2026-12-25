@@ -42,19 +42,28 @@ impl Choice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Launch { pub on: bool, pub resolve_conflicts: bool, pub auto_merge: bool, pub trial: bool }
 
-pub(super) fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
-    launch_with(session.auto_pr, settings, session.cwd != session.project_path)
+/// Said of a session an automation made, while nobody chose otherwise there.
+const AUTOMATION_SAYS: &str = "Off. This session's automation says what happens to its work.";
+
+/// An automation has its own word on pull requests and merging: in a session it
+/// made, or a copy of one, only a person turns Auto PR on, and nobody has.
+pub(super) fn left_to_its_automation(session: &SessionEntry) -> bool {
+    session.automation.is_some() && session.auto_pr.on.is_none()
 }
 
-/// `own_branch`: the session works in a worktree. The project's own folder is
-/// shared with whatever else is done there, so only a person turns it on.
-fn launch_with(choice: Choice, settings: &IssuePipelineSettings, own_branch: bool) -> Launch {
+pub(super) fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
+    launch_with(session.auto_pr, settings, session.cwd != session.project_path && !left_to_its_automation(session))
+}
+
+/// `by_default`: whether it is on where nobody chose. Not in the project's own
+/// folder, which is shared with whatever else is done there.
+fn launch_with(choice: Choice, settings: &IssuePipelineSettings, by_default: bool) -> Launch {
     let trial = settings.in_trial();
     // As a session started from an issue starts, which is one a person started too.
     let auto_merge = !settings.require_person && !trial && choice.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(true));
     let resolve_conflicts = choice.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(true));
     // A project that turned both off, and nobody turned one on here.
-    let on = choice.on.unwrap_or(own_branch && (auto_merge || resolve_conflicts || trial || settings.require_person));
+    let on = choice.on.unwrap_or(by_default && (auto_merge || resolve_conflicts || trial || settings.require_person));
     Launch { on, resolve_conflicts, auto_merge, trial }
 }
 
@@ -144,9 +153,10 @@ fn view_of(session: &SessionEntry, project: Option<&projects::Project>, run: Opt
         };
     }
     let next = launch(session, &settings);
+    let note = if next.on { refusal(session).map(|why| format!("It could not start: {why}")) }
+        else { left_to_its_automation(session).then(|| AUTOMATION_SAYS.into()) };
     View { unavailable: refuses(session, project, &settings), on: next.on, resolve_conflicts: next.resolve_conflicts, auto_merge: next.auto_merge,
-        merge_locked: merge_locked(&settings, next.trial), running: false,
-        note: refusal(session).filter(|_| next.on).map(|why| format!("It could not start: {why}")) }
+        merge_locked: merge_locked(&settings, next.trial), running: false, note }
 }
 
 pub fn view(session_id: &str) -> anyhow::Result<View> {
