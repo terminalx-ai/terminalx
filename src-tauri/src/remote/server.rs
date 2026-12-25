@@ -7600,7 +7600,7 @@ impl WorkspaceRpc {
         )
         .map_err(|_| RpcError::invalid("issue must include provider, id, identifier, title and url"))?;
         check_issue(&issue)?;
-        let updated = crate::work_claims::link_issue(&session.id, issue)
+        let updated = crate::session_issue::link_issue(&session.id, issue)
             .map_err(|error| RpcError::invalid(format!("{error:#}")))?;
         self.sink.emit("session_updated", &updated);
         Ok(json!({ "session": updated }))
@@ -7609,7 +7609,7 @@ impl WorkspaceRpc {
     /// `session/7`: unlink any tracker issue from a visible remote session.
     fn session_unlink_issue(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
-        let updated = crate::work_claims::unlink_issue(&session.id).map_err(RpcError::internal)?;
+        let updated = crate::session_issue::unlink_issue(&session.id).map_err(RpcError::internal)?;
         self.sink.emit("session_updated", &updated);
         Ok(json!({ "session": updated }))
     }
