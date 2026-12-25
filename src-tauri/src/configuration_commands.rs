@@ -95,6 +95,64 @@ pub(crate) async fn review(app: &tauri::AppHandle, project: &str) -> CmdResult<b
     Ok(true)
 }
 
+/// What a project brings along for Codex and its chat here leaves out.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexProjectLeftOut {
+    files: Vec<String>,
+    /// It could be read whole, so a person may approve it.
+    approvable: bool,
+}
+
+struct CodexProject { cwd: std::path::PathBuf, found: crate::harness::codex::project::Found }
+
+/// The project of a Codex chat on this computer, where Codex would now start
+/// without the settings it brings.
+fn codex_project(session_id: &str, tab_id: &str) -> anyhow::Result<Option<CodexProject>> {
+    use crate::harness::codex::{home, project};
+    let session = crate::store::index::get(session_id)?;
+    let tab = session.tab(tab_id).ok_or_else(|| anyhow::anyhow!("This tab no longer exists."))?;
+    if tab.harness != "codex" || tab.transport == crate::store::index::AgentTransport::Pty { return Ok(None); }
+    let (cwd, home) = (std::path::PathBuf::from(tab.effective_cwd(&session.cwd)), home::user_root());
+    if project::word(&cwd, home.as_deref()) != project::Word::Untrusted { return Ok(None); }
+    let found = project::look(&cwd, home.as_deref());
+    Ok(Some(CodexProject { cwd, found }))
+}
+
+#[tauri::command]
+pub async fn codex_project_left_out(session_id: String, tab_id: String) -> CmdResult<Option<CodexProjectLeftOut>> {
+    tauri::async_runtime::spawn_blocking(move || codex_project(&session_id, &tab_id))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+        .map(|project| project.map(|project| CodexProjectLeftOut { approvable: project.found.hash.is_some(), files: project.found.files }))
+}
+
+/// Ask the person at this computer, in a window of its own: an agent can ask
+/// for this, and cannot answer it.
+#[tauri::command]
+pub async fn codex_project_review(app: tauri::AppHandle, session_id: String, tab_id: String) -> CmdResult<bool> {
+    use crate::harness::codex::{home, project};
+    let Some(CodexProject { cwd, found }) = tauri::async_runtime::spawn_blocking(move || codex_project(&session_id, &tab_id))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())? else { return Ok(true) };
+    let Some(hash) = found.hash else { return Err("These settings cannot be read whole, so they cannot be approved. Codex goes on without them.".into()) };
+    let message = codex_project_message(&cwd, &found.files);
+    let answer = crate::commands::cloud_control_question_with_details(app, "Use this project's Codex settings?".into(), message, None, "Use settings".into()).await;
+    if !matches!(answer, crate::cloud_control::Answer::Accepted) { return Ok(false); }
+    tauri::async_runtime::spawn_blocking(move || project::approve(&cwd, home::user_root().as_deref(), &hash))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// `text` on one line, whatever a repository named it.
+fn clean(text: &str, limit: usize) -> String {
+    text.chars().flat_map(char::escape_default).take(limit).collect()
+}
+
+fn codex_project_message(cwd: &std::path::Path, files: &[String]) -> String {
+    let shown: Vec<_> = files.iter().take(20).map(|file| format!("  {}", clean(file, 200))).collect();
+    let more = if files.len() > 20 { format!("\n  and {} more", files.len() - 20) } else { String::new() };
+    format!("Codex chats in this project start without the settings it brings along, and without its AGENTS.md. TerminalX asks also where Codex knows the folder already.\n\nThese settings can start programs on this computer:\n\n{}{more}\n\nin {}\n\nYour yes holds for exactly these files, in this project. If one changes, you are asked again. Scripts they call can change without another question.", shown.join("\n"), clean(&cwd.to_string_lossy(), 1024))
+}
+
 fn require_runtime(state: &crate::AppState) -> CmdResult<()> { require_runtime_level(state, 1) }
 fn require_runtime_level(state: &crate::AppState, needed: u64) -> CmdResult<()> {
     let compatible = state.runtime().is_some_and(|runtime| runtime.build().mobile.get("layeredConfiguration").and_then(Value::as_u64).is_some_and(|level| level >= needed));
@@ -103,7 +161,6 @@ fn require_runtime_level(state: &crate::AppState, needed: u64) -> CmdResult<()> 
 }
 
 fn review_message(root: &std::path::Path, resolved: &Resolution, reveal: bool) -> String {
-    let clean = |text: &str, limit| text.chars().flat_map(char::escape_default).take(limit).collect::<String>();
     let name = clean(&root.file_name().unwrap_or_default().to_string_lossy(), 120);
     let keys = resolved.trust.as_ref().map(|trust| trust.keys.as_slice()).unwrap_or_default();
     let entries: Vec<_> = keys.iter().take(20).filter_map(|key| {
@@ -150,7 +207,7 @@ mod tests {
 
 #[cfg(test)]
 mod open_tests {
-    use super::{settings_file, EDITORS};
+    use super::{codex_project_message, settings_file, EDITORS};
 
     #[test]
     fn only_settings_files_of_known_layers_open() {
@@ -169,6 +226,15 @@ mod open_tests {
         assert!(settings_file(&other, Some(&user)).is_err());
         assert!(settings_file(&dir.path().join("repo"), Some(&user)).is_err());
         assert!(settings_file(&dir.path().join("missing.json"), Some(&user)).is_err());
+    }
+
+    #[test]
+    fn the_question_about_codex_settings_lists_the_files_and_says_what_a_yes_covers() {
+        let files: Vec<String> = std::iter::once(".codex/config.toml\nUse settings".to_string()).chain((0..24).map(|n| format!(".codex/rules/{n}.rules"))).collect();
+        let message = codex_project_message(std::path::Path::new("/work/app"), &files);
+        assert!(message.contains("  .codex/config.toml") && message.contains("and 5 more") && message.contains("in /work/app"), "{message}");
+        assert!(!message.contains("\nUse settings"), "a file's name adds no line of its own: {message}");
+        for word in ["can start programs", "exactly these files", "asked again", "Scripts they call can change"] { assert!(message.contains(word), "{word}"); }
     }
 
     #[test]

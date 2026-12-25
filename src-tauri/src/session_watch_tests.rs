@@ -379,7 +379,7 @@ impl Rig {
             seq: 0,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None,
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
             status: TabStatus::Idle,
             child: None,
             child_pid: None,
@@ -6020,43 +6020,50 @@ exit 1
 }
 
 #[test]
-fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
+fn every_codex_chat_says_of_the_project_what_holds_for_this_start() {
     let rig = Rig::of(CliKind::Codex, "");
     let cwd = rig._dir.path().join(".raccoon").join("build run's workspace");
     std::fs::create_dir_all(&cwd).unwrap();
-    let mut entry = codex_automation_entry(&rig, &cwd);
-    let project_override = |entry: &index::SessionEntry| {
+    let path = crate::paths::canonicalize(&cwd).unwrap();
+    let said = |entry: &index::SessionEntry| {
         let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, entry, entry.tab(TAB).unwrap());
         let cmd = crate::structured_chat::codex_pool::build_codex_app_server_command(&config);
-        let args: Vec<_> = cmd.get_args().collect();
-        args.windows(2).find_map(|pair| {
-            let arg = pair[1].to_str()?;
-            (pair[0] == "-c" && arg.starts_with("projects=")).then(|| toml::from_str::<toml::Table>(arg).unwrap())
-        })
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+        let word = args.windows(2).filter(|pair| pair[0] == "-c" && pair[1].starts_with("projects=")).map(|pair| pair[1].parse::<toml::Table>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(word.len(), 1, "said once at every start: {args:?}");
+        word[0]["projects"][path.to_str().unwrap()]["trust_level"].as_str().unwrap().to_owned()
     };
-    let settings = project_override(&entry).expect("Codex can persist trust when the project has no explicit policy");
-    let path = crate::paths::canonicalize(&cwd).unwrap();
-    assert_eq!(settings["projects"][path.to_str().unwrap()]["trust_level"].as_str(), Some("untrusted"));
-    assert!(!crate::store::configuration::is_agent_trusted(&cwd));
+    let of_an_automation = codex_automation_entry(&rig, &cwd);
     // A ticket's reviewer is a later chat of the same session.
-    let mut later = entry.clone();
+    let mut later = of_an_automation.clone();
     let mut author = later.tabs[0].clone();
     author.id = "the-author".into();
     later.tabs.insert(0, author);
-    assert!(project_override(&later).is_some(), "every chat of an automation's session, not only its first");
     let mut taken_up = later.clone();
     taken_up.tabs[1].provider_session_id = Some("0199aaaa-0000-7000-8000-000000000000".into());
-    assert!(project_override(&taken_up).is_some(), "and one that is taken up again");
+    let mut a_persons = of_an_automation.clone();
+    a_persons.automation = None;
+    let chats = [("an automation's", &of_an_automation), ("a later one of it", &later), ("one taken up again", &taken_up), ("a person's", &a_persons)];
+    let all = |level: &str, why: &str| for (whose, entry) in &chats { assert_eq!(said(entry), level, "{whose}: {why}"); };
+    let lines = || rig.events().iter().filter(|event| matches!(&event.payload, Payload::Status { text, .. } if text == codex::project::NOT_USED)).count();
+    // Nobody may be reading a run's chats: its record says it too, once.
+    crate::issue_pipeline::store::insert(&serde_json::from_value(json!({
+        "id": "p1", "created": index::now(), "modified": index::now(), "projectPath": rig._dir.path(), "branch": "raccoon/7",
+        "author": { "sessionId": SESSION, "tabId": TAB }, "stage": "work", "state": "working", "maxRounds": 3, "events": [],
+    })).unwrap()).unwrap();
+    let recorded = || crate::issue_pipeline::store::get("p1").unwrap().events.iter().filter(|event| event.kind == "projectSettings" && event.message == codex::project::NOT_USED_IN_A_RUN).count();
 
-    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
-    assert!(project_override(&entry).is_none(), "honor existing hash-bound approval");
-    assert!(project_override(&later).is_none(), "in a later chat as well");
+    all("trusted", "it brings nothing for Codex, and its AGENTS.md is read");
+    assert_eq!((lines(), recorded()), (0, 0));
     std::fs::create_dir(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "model = 'a'").unwrap();
+    all("untrusted", "nobody approved what it brings");
+    assert_eq!((lines(), recorded()), (1, 1), "said once, not at every start");
+    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
+    all("trusted", "an approval given before goes on counting");
     std::fs::write(cwd.join(".codex/config.toml"), "model = 'changed'").unwrap();
-    assert!(project_override(&entry).is_some(), "changed project config requires fresh approval");
-
-    entry.automation = None;
-    assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+    all("untrusted", "what was approved has changed");
+    assert_eq!((lines(), recorded()), (2, 1), "and said anew in the chat");
 }
 
 #[test]

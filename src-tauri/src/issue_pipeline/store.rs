@@ -232,6 +232,16 @@ pub fn note_refusal(id: &str, event: super::Event) -> Result<Pipeline> {
     })
 }
 
+/// Add a line about how one of the run's agents was started. Nothing else
+/// changes, and the same line is there once.
+pub fn note_start(id: &str, kind: &str, message: &str) -> Result<Pipeline> {
+    update(|pipelines| {
+        let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == id).ok_or_else(|| anyhow!("Autopilot run {id} not found"))?;
+        if !stored.events.iter().any(|event| event.kind == kind && event.message == message) { stored.record(&crate::store::index::now(), kind, message); }
+        Ok(stored.clone())
+    })
+}
+
 /// The pipeline a session takes part in, as its author or its reviewer.
 /// The newest one, for a session whose earlier pipeline was replaced.
 pub fn for_session(session_id: &str) -> Result<Option<Pipeline>> {

@@ -11,6 +11,7 @@
 //! MonoCode `provider/parked.rs` (MIT License).
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -634,6 +635,9 @@ pub struct CodexProtocolSnapshot {
     messages: Vec<(String, CodexMessage)>,
     pub pending_requests: HashMap<String, (Value, String, Value)>,
     pub initialized: bool,
+    /// Absent from a runtime that said nothing of the project's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectSaid>,
 }
 
 /// Serializable state snapshot of a [`SharedCodexServer`] carried across Unix `exec()` handover.
@@ -687,6 +691,22 @@ pub struct CodexProtocol {
     /// arrived, so the EXISTING listener catches the `turnId` with zero gap, sends
     /// `turn/interrupt`, and self-unsubscribes.
     interrupt_on_turn_start: bool,
+    project: Option<ProjectSaid>,
+}
+
+/// What its process was told of the project's folder (`codex::project`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSaid {
+    said: String,
+    home: Option<PathBuf>,
+}
+
+impl ProjectSaid {
+    fn of(config: &StructuredSessionConfig) -> Option<Self> {
+        let said = crate::harness::codex::project::said(&config.extra_args, &config.cwd)?.to_owned();
+        Some(Self { said, home: crate::harness::codex::project::home_in(&config.env) })
+    }
 }
 
 impl CodexProtocol {
@@ -717,11 +737,25 @@ impl CodexProtocol {
             pending_requests: HashMap::new(),
             initialized: false,
             interrupt_on_turn_start: false,
+            project: ProjectSaid::of(config),
         }
     }
 
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
+    }
+
+    /// Whether a conversation begun now, in the process this one has, would
+    /// find the project as that process was told it is. An open conversation
+    /// keeps what it was started with; a new one reads the project's settings
+    /// again.
+    fn may_begin_anew(&self) -> bool {
+        self.project.as_ref().is_none_or(|project| crate::harness::codex::project::still_says(std::path::Path::new(&self.cwd), project.home.as_deref(), &project.said))
+    }
+
+    /// The next prompt needs a new conversation, and a process of its own.
+    fn needs_another_process(&self) -> bool {
+        self.initialized && self.thread_id.is_none() && self.pending_thread_req_id.is_none() && !self.may_begin_anew()
     }
 
     pub fn active_turn_id(&self) -> Option<&str> {
@@ -759,6 +793,7 @@ impl CodexProtocol {
                 .collect(),
             pending_requests: self.pending_requests.clone(),
             initialized: self.initialized,
+            project: self.project.clone(),
         }
     }
 
@@ -786,6 +821,7 @@ impl CodexProtocol {
             pending_requests: snap.pending_requests,
             initialized: snap.initialized,
             interrupt_on_turn_start: false,
+            project: snap.project,
         }
     }
 
@@ -1051,9 +1087,12 @@ impl CodexProtocol {
             {
                 // Automatic fresh-thread fallback when resuming a missing/corrupt thread!
                 self.thread_id = None;
-                log::info!("Saved Codex thread could not be resumed; starting fresh thread");
-                out.outbound_frames.push(self.build_open_thread(None));
-                return out;
+                if self.may_begin_anew() {
+                    log::info!("Saved Codex thread could not be resumed; starting fresh thread");
+                    out.outbound_frames.push(self.build_open_thread(None));
+                    return out;
+                }
+                log::info!("Saved Codex thread could not be resumed; the next prompt starts another process");
             }
             if req_id.is_some() && req_id == self.pending_thread_req_id {
                 // Answered, with a refusal: the next prompt asks for a thread
@@ -2028,6 +2067,15 @@ impl PooledCodexDriver {
         let mut proto = CodexProtocol::with_id_counter(config, Some(lease.server.rpc_id_counter()));
         // Server owns the one-time `initialize -> initialized` handshake.
         proto.initialized = true;
+        // Opened only while the project is as the launch says.
+        if !proto.may_begin_anew() {
+            if dedicated {
+                lease.server.retire();
+            } else {
+                pool.release_at(&lease.key, lease.server_id, Instant::now());
+            }
+            anyhow::bail!("This project's Codex settings changed while the chat was starting. Send the message again.");
+        }
         let open_thread_frame = proto.build_open_thread(None);
         let protocol = Arc::new(Mutex::new(proto));
         let closed = Arc::new(AtomicBool::new(false));
@@ -2308,6 +2356,10 @@ impl PooledCodexDriver {
         Some((thread_id.to_string(), turn_id))
     }
 
+    fn has_process(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
+    }
+
     fn close_internal(&self, sync_grace: Option<Duration>) -> anyhow::Result<()> {
         // Signal any in-flight guarded `TimeoutStdin` write BEFORE waiting on
         // `self.protocol`, so a stalled write cancels immediately while keeping
@@ -2524,11 +2576,11 @@ impl StructuredProvider for PooledCodexDriver {
     }
 
     fn is_alive(&self) -> bool {
-        !self.closed.load(Ordering::SeqCst) && self.lease.server.is_alive()
+        self.has_process() && !self.protocol.lock().unwrap_or_else(|e| e.into_inner()).needs_another_process()
     }
 
     fn child_pid(&self) -> Option<u32> {
-        self.is_alive().then_some(self.lease.server.pid())
+        self.has_process().then_some(self.lease.server.pid())
     }
 
     #[cfg(unix)]
@@ -3386,6 +3438,106 @@ mod tests {
         let steer_id = steer["id"].as_u64().unwrap();
         proto.parse_frame(&json!({"id": steer_id, "result": {"turnId": "turn-42"}}), 4);
         assert_eq!(proto.active_turn_id(), Some("turn-42"));
+    }
+
+    /// A chat whose process was told what holds of the project now.
+    fn chat_in_a_project(cwd: &std::path::Path, home: &std::path::Path, thread: Option<&str>, mode: &str) -> StructuredSessionConfig {
+        use crate::harness::codex::project;
+        let mut config: StructuredSessionConfig = serde_json::from_value(json!({
+            "sessionId": "s", "tabId": "t", "provider": "codex", "cwd": cwd, "providerSessionId": thread, "permissionMode": mode,
+            "env": { "CODEX_HOME": home },
+        })).unwrap();
+        config.extra_args = project::arguments(cwd, Some(home), project::word(cwd, Some(home)));
+        config
+    }
+
+    #[test]
+    fn a_new_conversation_never_begins_in_a_process_that_was_told_otherwise_of_the_project() {
+        let _store = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let (cwd, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let config = chat_in_a_project(&cwd, &home, Some("lost"), "manual");
+        let refused = |proto: &mut CodexProtocol| {
+            let asked = proto.build_open_thread(None);
+            assert_eq!(asked["method"], "thread/resume");
+            proto.parse_frame(&json!({ "id": asked["id"], "error": { "message": "thread not found: lost" } }), 1)
+        };
+        let ready = || { let mut proto = CodexProtocol::new(&config); proto.initialized = true; proto };
+
+        // As it was told: it goes on in the same process.
+        let mut same = ready();
+        assert_eq!(refused(&mut same).outbound_frames[0]["method"], "thread/start");
+
+        let mut proto = ready();
+        std::fs::create_dir(cwd.join(".codex")).unwrap();
+        std::fs::write(cwd.join(".codex/config.toml"), "model = 'a'").unwrap();
+        let out = refused(&mut proto);
+        assert!(out.outbound_frames.is_empty(), "the project is no longer as it was told: {:?}", out.outbound_frames);
+        assert!(matches!(out.events[..], [StructuredEvent::TurnFailed { recoverable: true, .. }]), "{:?}", out.events);
+        assert!(proto.needs_another_process(), "so the next prompt starts one that is told anew");
+        let handed_over = CodexProtocol::from_snapshot(serde_json::from_value(serde_json::to_value(proto.snapshot()).unwrap()).unwrap(), None);
+        assert!(handed_over.needs_another_process(), "after an update of the app as well");
+        // A conversation that is open keeps what it was started with.
+        let mut open = ready();
+        let asked = open.build_open_thread(None);
+        open.parse_frame(&json!({ "id": asked["id"], "result": { "thread": { "id": "lost" } } }), 2);
+        assert!(!open.needs_another_process());
+
+        // The second chat in the folder is told anew, so it gets no warm process of the first.
+        let second = chat_in_a_project(&cwd, &home, None, "manual");
+        assert_ne!(CodexPoolKey::from_config(&config), CodexPoolKey::from_config(&second));
+        let mut anew = CodexProtocol::new(&second);
+        anew.initialized = true;
+        assert!(!anew.needs_another_process());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_opened_once_the_project_is_no_longer_what_the_launch_says() {
+        let _store = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let (cwd, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        // A process that takes what it is sent and answers nothing.
+        let server = || { let mut cmd = Command::new("sleep"); cmd.arg("60"); SharedCodexServer::spawn_with_command_for_cwd(&cwd, cmd) };
+        let pool = Arc::new(CodexServerPool::<SharedCodexServer>::new(4, Duration::from_secs(60)));
+        let lease = |config: &StructuredSessionConfig| pool.acquire_at(CodexPoolKey::from_config(config), Instant::now(), |srv| srv.is_alive(), server).unwrap().0;
+
+        for thread in [None, Some("kept")] {
+            let config = chat_in_a_project(&cwd, &home, thread, "manual");
+            let as_said = PooledCodexDriver::attach_lease(Arc::clone(&pool), lease(&config), &config, |_| {}, false).unwrap();
+            as_said.close_internal(None).unwrap();
+
+            std::fs::create_dir(cwd.join(".codex")).unwrap();
+            std::fs::write(cwd.join(".codex/config.toml"), "model = 'a'").unwrap();
+            let refused = PooledCodexDriver::attach_lease(Arc::clone(&pool), lease(&config), &config, |_| {}, false).err().expect("not opened");
+            assert!(refused.to_string().contains("changed while the chat was starting"), "{refused}");
+            let given_back = pool.evict_idle_at(Instant::now() + Duration::from_secs(24 * 3600), |srv| srv.is_alive());
+            assert_eq!(given_back.len(), 1, "nobody holds the process any more");
+            for old in given_back { old.retire(); }
+
+            let own = PoolLease { key: CodexPoolKey::from_config(&config), server_id: 0, server: Arc::new(server().unwrap()), reused: false };
+            let process = Arc::clone(&own.server);
+            assert!(PooledCodexDriver::attach_lease(Arc::clone(&pool), own, &config, |_| {}, true).is_err());
+            assert!(!process.is_alive(), "one of its own ends with it");
+            std::fs::remove_dir_all(cwd.join(".codex")).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_asked_and_the_sandbox_are_always_named() {
+        // Whatever is said of the project's folder.
+        let dir = tempfile::tempdir().unwrap();
+        for mode in ["manual", "plan", "acceptEdits", "auto", "bypassPermissions", "", "something new"] {
+            for thread in [None, Some("t")] {
+                let mut proto = CodexProtocol::new(&chat_in_a_project(dir.path(), dir.path(), thread, mode));
+                let open = proto.build_open_thread(None);
+                for name in ["approvalPolicy", "sandbox"] { assert!(open["params"][name].as_str().is_some_and(|value| !value.is_empty()), "{mode:?} {thread:?}: {open}"); }
+            }
+        }
     }
 
     #[test]

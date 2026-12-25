@@ -194,7 +194,7 @@ fn bring_native_thread(env: &[(String, String)], thread: &str) -> Result<()> {
 
 /// Whether native Codex runs in a cloud workspace's home of its own: where
 /// `cloud_grants` gives Codex launches the workspace's credential.
-fn in_workspace() -> bool {
+pub(super) fn in_workspace() -> bool {
     #[cfg(test)]
     if tests::cloud_stand_in().is_some() { return true; }
     crate::cloud_grants::installed().is_some()
@@ -822,6 +822,10 @@ impl SessionManager {
                 log::warn!("record the account {session}/{tab} started on: {error:#}");
             }
         }
+        // Last, so that what is said of the project's folder is as it is now.
+        let home = env.iter().rev().find(|(name, _)| name == "CODEX_HOME").map(|(_, home)| PathBuf::from(home)).or_else(codex::home::user_root);
+        let said = self.codex_project_word(rt_arc, &index::get(session)?, cwd, home.as_deref());
+        with_server(&mut native.args, said);
         let sink = Arc::new(StdioSink { manager: self.clone(), rt: rt_arc.clone(), launch: launch.clone(), startup_stderr_bytes: Mutex::new(0), startup_stderr: Mutex::new(String::new()) });
         #[cfg(test)]
         tests::before_native_spawn();

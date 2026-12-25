@@ -21,6 +21,7 @@ pub(crate) mod owned_transport;
 #[allow(dead_code)]
 pub(crate) mod lifecycle_admission;
 pub(crate) mod plan;
+pub mod project;
 pub mod pty;
 pub mod rollout;
 pub mod stdio;
