@@ -276,7 +276,9 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "automations" => return Ok(serde_json::to_value(crate::store::automations::list()?)?),
         "automationRuns" => return Ok(serde_json::to_value(crate::store::automations::list_runs(string(&params, "id")?)?)?),
         "automationIssues" => return Ok(serde_json::to_value(crate::automations::issue_states()?)?),
-        "automationSave" => return Ok(serde_json::to_value(crate::automations::save_definition(&manager.automation_host(), params["id"].as_str(), serde_json::from_value(params["input"].clone())?)?)?),
+        "automationSave" => return Ok(serde_json::to_value(crate::automations::manage::save(&manager.automation_host(), params["id"].as_str(), serde_json::from_value(params["input"].clone())?, None)?)?),
+        // Asked here and not in the window: what automations find is what this process finds.
+        "automationReadiness" => return Ok(serde_json::to_value(crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(params["input"].clone())?)))?),
         "automationDelete" => { crate::automations::remove_definition(&manager.automation_host(), string(&params, "id")?)?; return Ok(Value::Null); }
         "automationPrecheckTry" => return Ok(serde_json::to_value(crate::automations::precheck::try_precheck(serde_json::from_value(params["input"].clone())?)?)?),
         "automationRun" => return Ok(serde_json::to_value(crate::automations::precheck::run_now(&manager.automation_host(), string(&params, "id")?)?)?),
@@ -400,6 +402,13 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "ensureStarted" if params["opened"].as_bool() == Some(true) => { manager.start_on_open(session, tab)?; Value::Null }
         "ensureStarted" => { manager.ensure_started(session, tab)?; Value::Null }
         "events" => serde_json::to_value(manager.load_events(session, tab)?)?,
+        "eventsTail" => serde_json::to_value(manager.load_events_tail(
+            session,
+            tab,
+            params["before"].as_u64(),
+            params["limit"].as_u64().map(|n| n as usize),
+            params["shown"].as_bool() == Some(true),
+        )?)?,
         "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || {
             let events = manager.load_events(session, tab)?;
             Ok(if params["shown"].as_bool() == Some(true) { super::history::without_copies(events) } else { events })

@@ -43,7 +43,7 @@ function pipeline(patch: Partial<IssuePipeline> = {}): IssuePipeline {
     branch: "raccoon/433-carry",
     author: { sessionId: "cloud:org-a:ws-1:s1", tabId: "t1" }, reviewer: { sessionId: "cloud:org-a:ws-1:s2", tabId: "t2" },
     autoMerge: false, stopped: false, stage: "merge", state: "readyToMerge",
-    reason: { kind: "cloudWorkspace" }, note: "Reviewed, checks passed. A cloud workspace does not merge by itself: merge it from the issue page, with your own GitHub sign-in, or on GitHub.",
+    reason: { kind: "cloudWorkspace" }, note: "Reviewed, checks passed. A person merges this one: on GitHub, or from its issue page in TerminalX with your own GitHub sign-in.",
     pr: { number: 7, url: "https://github.com/acme/api/pull/7", base: "main" },
     round: 1, maxRounds: 3, reviewCommit: C1,
     verdict: { commit: C1, decision: "merge", securityPass: "notNeeded", findings: [], round: 1, at: "2026-10-18T10:05:00.000Z" },

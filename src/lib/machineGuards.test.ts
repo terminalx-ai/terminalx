@@ -28,6 +28,7 @@ const MACHINE_PROJECT = "machine:cs1uhCLEB_ttCYaQ:1_xp39fWQj0RTKD0";
 const REVIEWED: Record<string, { count: number; why: string }> = {
   "src/types/target.ts": { count: 6, why: "the key helpers themselves; isLocalKey refuses cloud, machine and guest keys" },
   "src/components/cloud/CloudPorts.tsx": { count: 1, why: "resolveCloudWorkspaceTarget: extracts cloud org/workspace IDs for hosted preview links only; returns null for machine keys" },
+  "src/components/chat/TurnBlock.tsx": { count: 1, why: "isRemoteSession: names cloud: and machine: side by side, so a machine session is remote like a cloud one and never this Mac's" },
   "src/components/layout/AppShell.tsx": { count: 2, why: "cloudKey and archive shortcut: only cloud sessions take the cloud branch; machine sessions have their own explicit branch" },
   "src/components/portfolio/portfolioData.ts": { count: 1, why: "openPortfolioThread: local sessions take isLocalKey first, machine sessions take machineKeyKind next, and only cloud sessions reach openCloudSession" },
   "src/lib/cloudSelection.ts": { count: 1, why: "accepts only a cloud session key" },

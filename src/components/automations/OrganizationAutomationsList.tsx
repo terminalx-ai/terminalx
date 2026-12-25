@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAutomationFence, useAutomationScope } from "@/components/cloud/CloudAutomationScope";
 import { OrganizationAutomationEditor, openSchedulesDialog, type OrganizationAutomationDraft } from "@/components/cloud/CloudSchedulesDialog";
 import { Segmented } from "@/components/ui/controls";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
-import { describeTiming, runText, scheduleErrorMessage, whenText } from "@/lib/cloudSchedules";
+import { describeTiming, runText, scheduleFailureMessage, whenText } from "@/lib/cloudSchedules";
+import { COMPUTE_ONLY, TICKET_EVENT, ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText, ticketsMayChange } from "@terminalx/portable/ticketRuns";
+import { useTicketRefresh } from "@/lib/ticketRefresh";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -14,7 +16,6 @@ import { confirmInApp } from "@/lib/confirm";
 import { WebhookSecretDialog } from "@/components/cloud/WebhookDetails";
 import { copyText } from "@/lib/clipboard";
 import { consoleUrl } from "@/lib/consoleUrl";
-import { errorCode } from "@/lib/cloudTerminals";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
@@ -28,6 +29,8 @@ export interface LocalRow {
   name: string;
   trigger: string;
   paused: boolean;
+  /** The paired machine it runs on; absent for this computer's. */
+  place?: string;
   lastRun?: { label: string; at?: string; tone?: string };
   onRunNow?: () => void;
   onEdit?: () => void;
@@ -49,7 +52,18 @@ export function OrganizationAutomationsList(props: Props) {
   return <ScopedList key={JSON.stringify([stamp, props.organizationId, allowed])} {...props} cloudAllowed={allowed} />;
 }
 
+const startedByTickets = (row: CloudAutomationDto) => row.githubTrigger?.event === TICKET_EVENT;
+
+/** A ticket automation's tickets and spend, for the place of a last run: it has many runs at once. */
+function ticketLines(row: CloudAutomationDto) {
+  const counts = ticketCounts(row.tickets);
+  const spend = ticketSpend(row.spend);
+  if (!startedByTickets(row) || (!counts && !spend)) return undefined;
+  return { counts: counts && ticketCountsText(counts), needsYou: Boolean(counts?.needsYou), spend: spend && ticketSpendText(spend), capped: spend !== null && ticketCapReached(spend) };
+}
+
 function cloudTrigger(row: CloudAutomationDto): string {
+  if (startedByTickets(row)) return "A ticket is ready";
   if (row.githubTrigger) return "GitHub";
   if (row.webhookTrigger) return "Webhook";
   return row.schedule ? describeTiming(row.schedule) : "—";
@@ -93,6 +107,16 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
     });
     return () => { active = false; };
   }, [capture, cloudAllowed, organizationId, listVersion, refreshVersion]);
+  const lookAgain = useCallback(async () => {
+    const current = capture();
+    try {
+      const { schedules } = await api.cloudAutomations(null, organizationId);
+      if (current()) setCloud(schedules);
+    } catch {
+      /* what was read last stays; the next look tries again */
+    }
+  }, [capture, organizationId]);
+  useTicketRefresh(cloudAllowed && loaded && cloud.some(ticketsMayChange), lookAgain);
 
   const [running, setRunning] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -141,7 +165,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
         : `Paused ${paused} cloud automation${paused === 1 ? "" : "s"} in the organization.`);
       setRefreshVersion((version) => version + 1);
     } catch (error) {
-      if (current()) setEditError(scheduleErrorMessage(errorCode(error)));
+      if (current()) setEditError(scheduleFailureMessage(error));
     } finally {
       if (current()) setPausingAll(false);
     }
@@ -161,7 +185,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
       const editable = await api.cloudAutomationEdit(organizationId, row.id);
       if (current()) setDraft({ ...editable, kind });
     } catch (error) {
-      if (current()) setEditError(scheduleErrorMessage(errorCode(error)));
+      if (current()) setEditError(scheduleFailureMessage(error));
     } finally {
       inFlight.current = false;
       if (current()) setOpening(false);
@@ -197,9 +221,10 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
       name: row.name,
       paused: row.paused,
       trigger: row.trigger,
-      by: ThisComputer,
-      source: ThisComputer,
+      by: row.place ?? ThisComputer,
+      source: row.place ?? ThisComputer,
       workspaceName: undefined as string | undefined,
+      tickets: undefined as ReturnType<typeof ticketLines>,
       latestRun: row.lastRun
         ? { label: row.lastRun.label, at: row.lastRun.at ?? "", tone: row.lastRun.tone ?? "tx-pill-neutral" }
         : undefined,
@@ -221,6 +246,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
         by: row.creator?.displayName?.trim() || "—",
         source: "Cloud",
         workspaceName: resolvedName !== "Cloud workspace" ? resolvedName : undefined,
+        tickets: ticketLines(row),
         latestRun: row.lastRun
           ? {
               label: runText(row.lastRun),
@@ -236,7 +262,8 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
           const url = consoleUrl(row.consoleUrl);
           return url ? () => void copyLink(url) : undefined;
         })(),
-        run: row.state === "active" ? () => void runNow(row) : undefined,
+        // Without a ticket there is nothing for such an automation to run on.
+        run: row.state === "active" && !startedByTickets(row) ? () => void runNow(row) : undefined,
         open: () => {
           if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: resolvedName });
         },
@@ -423,7 +450,13 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                       </td>
                       <td title={row.trigger} className="truncate px-3 py-2.5 text-muted-foreground">{row.trigger}</td>
                       <td className="px-3 py-2.5 text-muted-foreground">
-                        {row.latestRun ? (
+                        {row.tickets ? (
+                          <span className="flex min-w-0 flex-col gap-0.5" data-testid="automation-tickets">
+                            {row.tickets.counts && <span className={cn(row.tickets.needsYou && "font-medium text-foreground")}>{row.tickets.counts}</span>}
+                            {row.tickets.spend && <span className="text-2xs tabular-nums">{row.tickets.spend}</span>}
+                            {row.tickets.capped && <span className="tx-status-pill tx-pill-waiting self-start text-2xs">Daily cap reached</span>}
+                          </span>
+                        ) : row.latestRun ? (
                           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <span className={cn("tx-status-pill shrink-0 text-2xs", row.latestRun.tone)}>{row.latestRun.label}</span>
                             {row.latestRun.at && <span className="truncate text-2xs text-faint">· {row.latestRun.at}</span>}
@@ -467,6 +500,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
             </table>
           </div>
         )}
+        {rows.some((row) => row.tickets?.spend) && <p className="mt-2 px-1 text-2xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>}
         {loading && <SkeletonRows rows={rows.length ? 1 : 4} className="mt-2" />}
         {rows.length === 0 && !loading && hasFilters && allRows.length > 0 && (
           <div className="mt-4 flex min-h-40 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-hairline bg-card/40 px-6 py-8 text-center">

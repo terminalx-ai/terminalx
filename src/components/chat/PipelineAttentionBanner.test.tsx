@@ -1,0 +1,184 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IssuePipeline } from "@/types/issuePipeline";
+import type { CloudCatalogState } from "@/lib/cloudCatalog";
+
+const mocks = vi.hoisted(() => ({
+  actOnAnyPipeline: vi.fn(async () => {}),
+  openExternalWebUrl: vi.fn(async () => {}),
+  showPanelTab: vi.fn(),
+  pipelines: [] as IssuePipeline[],
+  catalog: { orgs: {}, createMemory: {} } as unknown as CloudCatalogState,
+}));
+
+vi.mock("@/lib/issuePipeline", async (original) => ({
+  ...(await original<typeof import("@/lib/issuePipeline")>()),
+  actOnAnyPipeline: mocks.actOnAnyPipeline,
+  useIssuePipelines: () => mocks.pipelines,
+}));
+
+vi.mock("@/lib/cloudCatalog", async (original) => ({
+  ...(await original<typeof import("@/lib/cloudCatalog")>()),
+  useCloudCatalog: () => mocks.catalog,
+}));
+
+vi.mock("@/lib/externalUrl", () => ({
+  openExternalWebUrl: mocks.openExternalWebUrl,
+}));
+
+vi.mock("@/lib/panelRequests", () => ({
+  showPanelTab: mocks.showPanelTab,
+}));
+
+import { PipelineAttentionBanner, SessionPipelineAttentionBanner } from "./PipelineAttentionBanner";
+
+function pipeline(patch: Partial<IssuePipeline> = {}): IssuePipeline {
+  return {
+    id: "pipe-1",
+    projectPath: "/repo",
+    branch: "raccoon/fix",
+    author: { sessionId: "sess-1", tabId: "tab-1" },
+    autoMerge: false,
+    resolveConflicts: true,
+    stopped: false,
+    stage: "merge",
+    state: "needsYou",
+    round: 1,
+    maxRounds: 3,
+    securityAreas: [],
+    events: [],
+    created: "2026-12-25T12:48:10Z",
+    modified: "2026-12-25T14:14:07Z",
+    pr: { number: 2129, url: "https://github.com/acme/repo/pull/2129", base: "main" },
+    ...patch,
+  };
+}
+
+describe("PipelineAttentionBanner", () => {
+  beforeEach(() => {
+    mocks.actOnAnyPipeline.mockReset().mockResolvedValue(undefined);
+    mocks.openExternalWebUrl.mockReset().mockResolvedValue(undefined);
+    mocks.showPanelTab.mockReset();
+    mocks.pipelines = [];
+    mocks.catalog = { orgs: {}, createMemory: {} } as unknown as CloudCatalogState;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows the stalled-checks reason, PR link, and actions when canAct is true", async () => {
+    const stalled = pipeline({
+      reason: {
+        kind: "checksStalled",
+        minutes: 60,
+        names: ["cursor (check_suites #1)", "xcode-cloud (check_suites #2)"],
+      },
+      note: "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+    });
+
+    render(<PipelineAttentionBanner pipeline={stalled} canAct />);
+
+    const banner = screen.getByTestId("pipeline-attention-banner");
+    expect(banner.textContent).toContain("Needs you");
+    expect(banner.textContent).toContain("PR #2129");
+    expect(banner.textContent).toContain(
+      "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(mocks.actOnAnyPipeline).toHaveBeenCalledWith(stalled, "advance"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show progress" }));
+    expect(mocks.showPanelTab).toHaveBeenCalledWith("branch");
+
+    fireEvent.click(screen.getByRole("button", { name: /PR #2129/ }));
+    expect(mocks.openExternalWebUrl).toHaveBeenCalledWith("https://github.com/acme/repo/pull/2129");
+  });
+
+  it("keeps the banner informational and omits mutation buttons when canAct is false", () => {
+    const ready = pipeline({
+      state: "readyToMerge",
+      note: "Reviewed and checks passed. Ready to merge.",
+    });
+    render(<PipelineAttentionBanner pipeline={ready} />);
+
+    const banner = screen.getByTestId("pipeline-attention-banner");
+    expect(banner.textContent).toContain("Ready to merge");
+    expect(banner.textContent).toContain("Reviewed and checks passed. Ready to merge.");
+    expect(screen.queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Show progress" })).toBeTruthy();
+  });
+
+  it("gates cloud pipeline mutation buttons on workspace manage authority and manager role", () => {
+    const cloudPipe = pipeline({
+      cloud: true,
+      place: { orgId: "org-1", workspaceId: "ws-1", projectKey: "cloud:org-1:acme/repo", repository: "acme/repo", readAt: 1 },
+      note: "Checks have not finished after 60 minutes: cursor.",
+    });
+    mocks.pipelines = [cloudPipe];
+    mocks.catalog = {
+      orgs: {
+        "org-1": {
+          workspaces: [{ workspace: { id: "ws-1", authority: "participate", you: { role: "member", canApprove: false } } }],
+        },
+      },
+      createMemory: {},
+    } as unknown as CloudCatalogState;
+
+    const { rerender } = render(<SessionPipelineAttentionBanner sessionId="sess-1" canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Checks have not finished");
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+    mocks.catalog = {
+      orgs: {
+        "org-1": {
+          workspaces: [{ workspace: { id: "ws-1", authority: "manage", you: { role: "manager", canApprove: true } } }],
+        },
+      },
+      createMemory: {},
+    } as unknown as CloudCatalogState;
+    rerender(<SessionPipelineAttentionBanner sessionId="sess-1" canAct />);
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+
+  it("catches openExternalWebUrl rejections and clears stale errors when the pipeline transitions", async () => {
+    mocks.openExternalWebUrl.mockRejectedValueOnce(new Error("Could not open browser"));
+    const first = pipeline({
+      note: "Checks stalled.",
+      modified: "2026-12-25T14:14:07Z",
+    });
+    const { rerender } = render(<PipelineAttentionBanner pipeline={first} canAct />);
+
+    fireEvent.click(screen.getByRole("button", { name: /PR #2129/ }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not open browser"));
+
+    // Transitioning out of attention and back (or updating modified/id) clears the old error.
+    rerender(<PipelineAttentionBanner pipeline={pipeline({ state: "working", note: "Checking.", modified: "2026-12-25T14:15:00Z" })} canAct />);
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+
+    rerender(<PipelineAttentionBanner pipeline={pipeline({ state: "needsYou", note: "Checks stalled again.", modified: "2026-12-25T14:16:00Z" })} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows Merge when readyToMerge with canAct and hides for non-attention states", () => {
+    const ready = pipeline({
+      state: "readyToMerge",
+      note: "Reviewed and checks passed. Ready to merge.",
+    });
+    const { rerender } = render(<PipelineAttentionBanner pipeline={ready} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Ready to merge");
+    expect(screen.getByRole("button", { name: "Merge" })).toBeTruthy();
+
+    rerender(<PipelineAttentionBanner pipeline={pipeline({ state: "working", note: "Opening PR." })} canAct />);
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+
+    rerender(<PipelineAttentionBanner pipeline={pipeline({ reason: { kind: "pullRequestClosed" }, note: "Closed." })} canAct />);
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+  });
+});

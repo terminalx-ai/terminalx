@@ -5051,3 +5051,84 @@ async fn phase1b_terminal_prompt_unread_ai_assist_and_mcp_status_over_rpc() {
     let mcp = call(&f.rpc, &viewer, "session.mcpStatus", json!({ "sessionId": session.id, "tabId": tab_id })).await.unwrap();
     assert!(mcp["servers"].is_array());
 }
+
+/// D4 (`session/7`): `session.linkIssue` and `session.unlinkIssue` over RPC.
+#[tokio::test]
+async fn session_link_issue_and_unlink_issue_over_rpc() {
+    let _home = crate::store::temp_home();
+    let f = fixture();
+    let session = seed_session(&f.root, "LinkIssue", None);
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "driver", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    let (owner, _oe) = Peer::for_user("owner-d4".into(), Authority::Manage, Some("owner".into()));
+    let (driver, _de) = Peer::for_user("driver-d4".into(), Authority::Participate, Some("driver".into()));
+    let (viewer, _ve) = Peer::for_user("viewer-d4".into(), Authority::Participate, Some("viewer".into()));
+    let (legacy, _le) = Peer::for_user("legacy-d4".into(), Authority::Manage, Some("owner".into()));
+
+    let want = json!({ "protocol": PROTOCOL, "want": ["session/1", "session/7", "collab/1"] });
+    let hello = call(&f.rpc, &owner, "rpc.hello", want.clone()).await.unwrap();
+    assert!(hello["capabilities"].as_array().unwrap().contains(&json!("session/7")));
+    call(&f.rpc, &driver, "rpc.hello", want.clone()).await.unwrap();
+    call(&f.rpc, &viewer, "rpc.hello", want).await.unwrap();
+    call(&f.rpc, &legacy, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "session/6"] })).await.unwrap();
+
+    let issue = json!({
+        "provider": "github",
+        "id": "42",
+        "identifier": "#42",
+        "title": "Fix cloud issue linking",
+        "url": "https://github.com/acme/repo/issues/42",
+    });
+
+    // Capability and role gates.
+    assert_eq!(
+        code(call(&f.rpc, &legacy, "session.linkIssue", json!({ "sessionId": session.id, "issue": issue, "clientRequestId": "link-legacy-1" })).await),
+        "capability_not_granted"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.linkIssue", json!({ "sessionId": session.id, "issue": issue, "clientRequestId": "link-viewer-1" })).await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.unlinkIssue", json!({ "sessionId": session.id, "clientRequestId": "unlink-viewer-1" })).await),
+        "forbidden"
+    );
+
+    // Invalid issue rejected by check_issue.
+    assert_eq!(
+        code(call(&f.rpc, &owner, "session.linkIssue", json!({
+            "sessionId": session.id,
+            "issue": { "provider": "github", "id": "42", "identifier": "#42", "title": "Bad", "url": "http://example.com/42" },
+            "clientRequestId": "link-bad-1",
+        })).await),
+        "invalid_params"
+    );
+
+    // Driver links issue; store index updated.
+    let linked = call(&f.rpc, &driver, "session.linkIssue", json!({
+        "sessionId": session.id,
+        "issue": issue,
+        "clientRequestId": "link-driver-1",
+    }))
+    .await
+    .unwrap();
+    assert_eq!(linked["session"]["issue"]["identifier"], "#42");
+    assert_eq!(linked["session"]["issueWork"]["link"], "manual");
+    assert_eq!(crate::store::index::get(&session.id).unwrap().issue.unwrap().url, "https://github.com/acme/repo/issues/42");
+
+    // Owner unlinks issue; URL recorded in issueWork.unlinked.
+    let unlinked = call(&f.rpc, &owner, "session.unlinkIssue", json!({
+        "sessionId": session.id,
+        "clientRequestId": "unlink-owner-1",
+    }))
+    .await
+    .unwrap();
+    assert!(unlinked["session"]["issue"].is_null());
+    let stored = crate::store::index::get(&session.id).unwrap();
+    assert!(stored.issue.is_none());
+    assert!(stored.issue_work.unlinked.contains(&"https://github.com/acme/repo/issues/42".to_string()));
+}

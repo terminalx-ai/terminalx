@@ -352,6 +352,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
   );
 
   const followUps = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [], [agents.tabs]);
+  const followUpsPaused = useCallback((tabId: string) => !!agents.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, [agents.tabs]);
   const settingsNotice = useCallback(
     (tabId: string) => {
       const tab = agents.tabs.find((candidate) => candidate.tabId === tabId);
@@ -381,6 +382,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         authority: state.state === "connected" ? state.authority : null,
         outbox: agents.outbox,
         followUps,
+        followUpsPaused,
         wake,
         you: null,
         collabClient: null,
@@ -391,7 +393,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         agentProcess,
         signIn,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, agents.outbox, followUps, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, agents.outbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn],
   );
   // While the machine is away the composer says so, and nothing is queued here (docs/MACHINES.md decision 3).
   const backend = useMemo(

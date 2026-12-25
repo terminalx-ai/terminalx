@@ -1189,4 +1189,21 @@ describe("a GitLab project", () => {
     await screen.findByText(mr.title);
     expect(screen.queryByRole("button", { name: "Mark ready" })).toBeNull();
   });
+
+  it("D6: builds a GitHub PR stack client-side from fetched PRs for cloud workspaces", async () => {
+    const { buildPrStackFromPrs } = await import("./PrPanel");
+    const basePr = { ...openPr, number: 10, title: "Base PR", url: "https://github.com/acme/app/pull/10", head: "feat/base", base: "main", state: "OPEN" as const, isDraft: false };
+    const childPr = { ...openPr, number: 11, title: "Child PR", url: "https://github.com/acme/app/pull/11", head: "feat/child", base: "feat/base", state: "OPEN" as const, isDraft: false };
+    const stack = buildPrStackFromPrs([basePr, childPr], 11);
+    expect(stack).not.toBeNull();
+    expect(stack?.rootBase).toBe("main");
+    expect(stack?.source).toBe("github");
+    expect(stack?.currentNumber).toBe(11);
+    expect(stack?.items.map((item) => item.number)).toEqual([10, 11]);
+    expect(stack?.items[1]?.isCurrent).toBe(true);
+    expect(stack?.items[1]?.blockedBy).toBe(10);
+
+    // Single PR is not a stack.
+    expect(buildPrStackFromPrs([basePr], 10)).toBeNull();
+  });
 });

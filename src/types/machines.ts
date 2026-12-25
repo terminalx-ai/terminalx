@@ -58,6 +58,8 @@ export type MachineActivityKind =
   | "projectAdded"
   | "projectRemoved"
   | "update"
+  | "automationChanged"
+  | "automationRun"
   | "revoked"
   | "expired"
   | "held"

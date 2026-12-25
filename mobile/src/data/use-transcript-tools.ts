@@ -13,6 +13,7 @@ import { isSessionMediaPath } from "./media-path";
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
+import { withoutStatusBlock } from "@terminalx/portable/transcript";
 import type {
   ControlResult,
   DeviceScope,
@@ -100,10 +101,13 @@ function extractSearchableSegments(
         ? [{ part: "prompt", kind: "prompt", text: normalizeWhitespace(payload.text) }]
         : [];
     case "assistant_text":
-    case "text":
-      return typeof payload.text === "string" && payload.text.trim()
-        ? [{ part: "assistant", kind: "assistant", text: normalizeWhitespace(payload.text) }]
+    case "text": {
+      if (typeof payload.text !== "string") return [];
+      const visible = withoutStatusBlock(payload.text);
+      return visible.trim()
+        ? [{ part: "assistant", kind: "assistant", text: normalizeWhitespace(visible) }]
         : [];
+    }
     case "assistant_reasoning":
     case "thinking":
       return typeof payload.text === "string" && payload.text.trim()
@@ -133,8 +137,9 @@ function extractSearchableSegments(
     }
     case "turn_completed": {
       const out: { part: string; kind: TranscriptHitKind; text: string }[] = [];
-      if (payload.status !== "ok" && typeof payload.finalText === "string" && payload.finalText.trim()) {
-        out.push({ part: "failure", kind: "error", text: normalizeWhitespace(payload.finalText) });
+      if (payload.status !== "ok" && typeof payload.finalText === "string") {
+        const visible = withoutStatusBlock(payload.finalText);
+        if (visible.trim()) out.push({ part: "failure", kind: "error", text: normalizeWhitespace(visible) });
       }
       if (typeof payload.detail === "string" && payload.detail.trim()) {
         out.push({ part: "failure_detail", kind: "error", text: normalizeWhitespace(payload.detail) });
@@ -493,9 +498,9 @@ export function buildSideQuestionContext(
     } else if (
       (payload.type === "assistant_text" || payload.type === "text")
       && typeof payload.text === "string"
-      && payload.text.trim()
     ) {
-      turnLines.push(`Assistant: ${payload.text.trim()}`);
+      const visible = withoutStatusBlock(payload.text).trim();
+      if (visible) turnLines.push(`Assistant: ${visible}`);
     }
   }
 

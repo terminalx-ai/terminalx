@@ -9,22 +9,47 @@ use url::Url;
 const MIN_ORG_SLUG_LEN: usize = 3;
 const MAX_ORG_SLUG_LEN: usize = 40;
 
-/// A validated cloud workspace deep link (`<scheme>://o/<org-id>/w/<number>`, PRO-163).
+/// A validated cloud workspace deep link
+/// (`<scheme>://o/<org-id>/w/<number>[?session=<id>[&tab=<id>[&turn=<id>]]]`, PRO-163).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceLink {
     pub org: String,
     pub number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 
 impl WorkspaceLink {
     pub fn valid(&self) -> bool {
         let bytes = self.org.as_bytes();
-        (MIN_ORG_SLUG_LEN..=MAX_ORG_SLUG_LEN).contains(&bytes.len())
+        let base_ok = (MIN_ORG_SLUG_LEN..=MAX_ORG_SLUG_LEN).contains(&bytes.len())
             && bytes.first().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             && bytes.last().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
             && self.number > 0
-            && self.number <= i32::MAX as u32
+            && self.number <= i32::MAX as u32;
+        if !base_ok {
+            return false;
+        }
+        if self.session.as_deref().is_some_and(|id| !is_tab_link_id(id)) {
+            return false;
+        }
+        if let Some(tab) = self.tab.as_deref() {
+            if self.session.is_none() || !is_tab_link_id(tab) {
+                return false;
+            }
+        }
+        if let Some(turn) = self.turn.as_deref() {
+            if self.session.is_none() || self.tab.is_none() || !is_tab_link_id(turn) {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -164,16 +189,17 @@ impl DesktopLinks {
             && matches!(url.path(), "" | "/") && url.query().is_none() && url.fragment().is_some()
     }
 
-    /// A strictly shaped cloud workspace link (`<scheme>://o/<org-id>/w/<number>`):
+    /// A strictly shaped cloud workspace link
+    /// (`<scheme>://o/<org-id>/w/<number>[?session=<id>[&tab=<id>[&turn=<id>]]]`):
     /// this build's scheme, host `o`, valid 3..=40 char org ID, positive i32 number
-    /// without leading zeros, and no credentials, port, trailing slash, query, or fragment.
+    /// without leading zeros, optional canonical `session`/`tab`/`turn` query params,
+    /// and no credentials, port, trailing slash, unknown query params, or fragment.
     pub fn workspace_link(self, url: &Url) -> Option<WorkspaceLink> {
         if !self.accepts_scheme(url.scheme())
             || url.host_str() != Some("o")
             || !url.username().is_empty()
             || url.password().is_some()
             || url.port().is_some()
-            || url.query().is_some()
             || url.fragment().is_some()
         {
             return None;
@@ -189,11 +215,42 @@ impl DesktopLinks {
             return None;
         }
         let number: u32 = parts[3].parse().ok()?;
-        let link = WorkspaceLink { org: parts[1].to_owned(), number };
+        let (session, tab, turn) = match url.query() {
+            None => (None, None, None),
+            Some("") => return None,
+            Some(query) => {
+                let mut session: Option<String> = None;
+                let mut tab: Option<String> = None;
+                let mut turn: Option<String> = None;
+                for pair in query.split('&') {
+                    let (key, value) = pair.split_once('=')?;
+                    if !is_tab_link_id(value) {
+                        return None;
+                    }
+                    match key {
+                        "session" if session.is_none() => session = Some(value.to_owned()),
+                        "tab" if tab.is_none() => tab = Some(value.to_owned()),
+                        "turn" if turn.is_none() => turn = Some(value.to_owned()),
+                        _ => return None,
+                    }
+                }
+                (session, tab, turn)
+            }
+        };
+        let link = WorkspaceLink { org: parts[1].to_owned(), number, session, tab, turn };
         if !link.valid() {
             return None;
         }
-        let canonical = format!("{}://o/{}/w/{}", url.scheme(), link.org, link.number);
+        let mut canonical = format!("{}://o/{}/w/{}", url.scheme(), link.org, link.number);
+        if let Some(session) = &link.session {
+            canonical.push_str(&format!("?session={session}"));
+            if let Some(tab) = &link.tab {
+                canonical.push_str(&format!("&tab={tab}"));
+                if let Some(turn) = &link.turn {
+                    canonical.push_str(&format!("&turn={turn}"));
+                }
+            }
+        }
         (url.as_str() == canonical).then_some(link)
     }
 
@@ -1049,27 +1106,44 @@ mod tests {
     #[test]
     fn workspace_links_are_strict_and_build_scoped() {
         let release = DesktopLinks::Release;
+        let ws = |org: &str, number: u32| WorkspaceLink { org: org.into(), number, session: None, tab: None, turn: None };
         assert_eq!(
             release.workspace_link(&Url::parse("terminalx://o/acme-team/w/19").unwrap()),
-            Some(WorkspaceLink { org: "acme-team".into(), number: 19 })
+            Some(ws("acme-team", 19))
         );
         assert_eq!(
             release.workspace_link(&Url::parse("terminalx-next://o/abc/w/1").unwrap()),
-            Some(WorkspaceLink { org: "abc".into(), number: 1 })
+            Some(ws("abc", 1))
         );
         let max_slug = "a".repeat(MAX_ORG_SLUG_LEN);
         assert_eq!(
             release.workspace_link(&Url::parse(&format!("terminalx://o/{max_slug}/w/2147483647")).unwrap()),
-            Some(WorkspaceLink { org: max_slug.clone(), number: i32::MAX as u32 })
+            Some(ws(&max_slug, i32::MAX as u32))
         );
         assert_eq!(
             DesktopLinks::Dev.workspace_link(&Url::parse("terminalx-dev://o/acme/w/1").unwrap()),
-            Some(WorkspaceLink { org: "acme".into(), number: 1 })
+            Some(ws("acme", 1))
         );
         assert_eq!(
             release.route(&Url::parse("terminalx://o/acme-team/w/19").unwrap()),
-            Some(DesktopLink::Workspace(WorkspaceLink { org: "acme-team".into(), number: 19 }))
+            Some(DesktopLink::Workspace(ws("acme-team", 19)))
         );
+        // Optional session, tab, and turn query params (D2).
+        assert_eq!(
+            release.workspace_link(&Url::parse("terminalx://o/acme-team/w/19?session=sess_1").unwrap()),
+            Some(WorkspaceLink { org: "acme-team".into(), number: 19, session: Some("sess_1".into()), tab: None, turn: None })
+        );
+        assert_eq!(
+            release.workspace_link(&Url::parse("terminalx://o/acme-team/w/19?session=sess_1&tab=tab-2").unwrap()),
+            Some(WorkspaceLink { org: "acme-team".into(), number: 19, session: Some("sess_1".into()), tab: Some("tab-2".into()), turn: None })
+        );
+        assert_eq!(
+            release.workspace_link(&Url::parse("terminalx://o/acme-team/w/19?session=sess_1&tab=tab-2&turn=turn_7").unwrap()),
+            Some(WorkspaceLink { org: "acme-team".into(), number: 19, session: Some("sess_1".into()), tab: Some("tab-2".into()), turn: Some("turn_7".into()) })
+        );
+        // Existing `{ org, number }` JSON still deserializes cleanly for cloud_workspace_link_resolve.
+        let legacy: WorkspaceLink = serde_json::from_str(r#"{"org":"acme-team","number":19}"#).unwrap();
+        assert_eq!(legacy, ws("acme-team", 19));
 
         let too_long_slug = "a".repeat(MAX_ORG_SLUG_LEN + 1);
         let cases = vec![
@@ -1085,6 +1159,11 @@ mod tests {
             "terminalx://o/acme/w/1/extra".to_owned(),
             "terminalx://o/acme/w/1?token=x".to_owned(),
             "terminalx://o/acme/w/1?".to_owned(),
+            "terminalx://o/acme/w/1?tab=tab-1".to_owned(),
+            "terminalx://o/acme/w/1?session=s1&turn=t1".to_owned(),
+            "terminalx://o/acme/w/1?tab=t1&session=s1".to_owned(),
+            "terminalx://o/acme/w/1?session=s1&session=s2".to_owned(),
+            "terminalx://o/acme/w/1?session=../bad".to_owned(),
             "terminalx://o/acme/w/1#x".to_owned(),
             "terminalx://user@o/acme/w/1".to_owned(),
             "terminalx://o:123/acme/w/1".to_owned(),
@@ -1118,8 +1197,8 @@ mod tests {
     fn pending_workspace_link_is_retained_until_matching_clear() {
         let pending = PendingWorkspaceLink::default();
         assert_eq!(pending.peek(), None);
-        let first = WorkspaceLink { org: "acme-team".into(), number: 12 };
-        let second = WorkspaceLink { org: "acme-team".into(), number: 19 };
+        let first = WorkspaceLink { org: "acme-team".into(), number: 12, session: None, tab: None, turn: None };
+        let second = WorkspaceLink { org: "acme-team".into(), number: 19, session: Some("s1".into()), tab: Some("t1".into()), turn: None };
         pending.set(first.clone());
         // Peeking while signed out does not consume the link; it remains across sign-in.
         assert_eq!(pending.peek(), Some(first.clone()));

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import cases from "./pipelineNeedsPersonCases.json";
 import trialCases from "./pipelineInTrialCases.json";
-import { inTrial, needsPerson, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
+import { inTrial, needsPerson, pipelineAttention, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
 
 it.each(cases)("$name: needs a person is $needsPerson", ({ pipeline, needsPerson: expected }) => {
   expect(needsPerson(pipeline)).toBe(expected);
@@ -36,4 +36,54 @@ it("says what a run is doing about a failed check, and leaves the rest to the or
   // The fix in review, and a run at rest, say what they are.
   expect(label("working", "waiting", { stage: "review" })).toBe("In review");
   expect(["needsYou", "readyToMerge", "stopped", "merged"].map((state) => label(state, "fixing"))).toEqual(["Needs you", "Ready to merge", "Stopped", "Merged"]);
+});
+
+it("describes why a pipeline needs a person for the chat banner, and hides when no attention is needed", () => {
+  expect(pipelineAttention(null)).toBeNull();
+  expect(pipelineAttention({ state: "working", note: "Opening pull request." })).toBeNull();
+  expect(pipelineAttention({ state: "waiting", note: "Waiting for checks." })).toBeNull();
+  expect(pipelineAttention({ state: "needsYou", standby: true, note: "Standing by." })).toBeNull();
+  expect(pipelineAttention({ state: "needsYou", reason: { kind: "pullRequestClosed" }, note: "Pull request #12 was closed." })).toBeNull();
+
+  expect(pipelineAttention({
+    state: "needsYou",
+    stage: "merge",
+    reason: { kind: "checksStalled" },
+    note: "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+    pr: { number: 2129, url: "https://github.com/acme/repo/pull/2129" },
+  })).toEqual({
+    label: "Needs you",
+    tone: "warning",
+    detail: "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+    pr: { number: 2129, url: "https://github.com/acme/repo/pull/2129" },
+  });
+
+  expect(pipelineAttention({
+    state: "needsYou",
+    stage: "merge",
+    reason: { kind: "checksFailed" },
+    note: "Required checks failed: test.",
+  })).toEqual({
+    label: "Required check failed",
+    tone: "failed",
+    detail: "Required checks failed: test.",
+  });
+
+  expect(pipelineAttention({
+    state: "readyToMerge",
+    stage: "merge",
+    note: "Reviewed and checks passed. Ready to merge.",
+  })).toEqual({
+    label: "Ready to merge",
+    tone: "add",
+    detail: "Reviewed and checks passed. Ready to merge.",
+  });
+
+  // Accepts legacy string reason from SanitizedPipeline as well as missing note fallbacks.
+  expect(pipelineAttention({ state: "needsYou", reason: "pullRequestClosed" })).toBeNull();
+  expect(pipelineAttention({ state: "needsYou", reason: { kind: "authorNotDone", detail: "Which table holds plans?" } })).toEqual({
+    label: "Needs you",
+    tone: "warning",
+    detail: "Which table holds plans?",
+  });
 });

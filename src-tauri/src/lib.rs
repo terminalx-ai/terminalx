@@ -310,6 +310,7 @@ mod session;
 mod sidebar_activity;
 mod session_archive;
 mod session_usage;
+mod session_issue;
 mod session_names;
 mod session_title;
 mod session_fork;
@@ -1019,6 +1020,8 @@ pub fn run() {
             commands::cloud_schedule_edit,
             commands::cloud_schedule_patch,
             commands::cloud_schedules_pause_all,
+            commands::cloud_schedule_run_stop,
+            commands::cloud_schedule_run_start_now,
             commands::cloud_workspace_set_access,
             commands::phase2_desktop_contracts_available,
             commands::cloud_workspace_follow_put,
@@ -1217,6 +1220,7 @@ pub fn run() {
             commands::automation_update,
             commands::automation_delete,
             commands::automation_precheck_try,
+            commands::automation_readiness,
             commands::automation_run_now,
             commands::automation_list_pending_reviews,
             commands::automation_approve_pending_review,
@@ -1351,6 +1355,7 @@ pub fn run() {
             commands::diff_media_content,
             commands::log_commits,
             commands::load_tab_events,
+            commands::load_tab_events_tail,
             commands::prepare_continuation,
             commands::send_message,
             commands::store_attachments,
@@ -1604,6 +1609,7 @@ pub fn run() {
             commands::set_merged_cleanup_settings,
             commands::work_claims_list,
             commands::work_claims_set_cloud,
+            commands::ticket_claim_take,
             commands::work_status_settings,
             commands::set_work_status_settings,
             commands::agent_settings,

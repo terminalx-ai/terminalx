@@ -14,10 +14,11 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
+import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { useConversationView } from "@/lib/conversationView";
 import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
 import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
@@ -84,14 +85,16 @@ import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, t
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
+import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
 import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
-import { useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
-import { useAccount } from "@/lib/account";
+import { getAccount, useAccount } from "@/lib/account";
+import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { ResetChatDialog } from "./ResetChatDialog";
@@ -376,9 +379,11 @@ export function TabView({
   const events = view.events();
   const talked = view.conversationsWithMessages();
   // The ones before the current that have anything in them, newest first.
+  // While older tail pages remain unloaded, keep recorded past conversations
+  // selectable so their markers outside the newest tail stay reachable.
   const earlier = useMemo(
-    () => (tab.history ?? []).filter((past) => talked.has(past.id ?? null)).reverse(),
-    [tab.history, talked],
+    () => (tab.history ?? []).filter((past) => log.hasMoreOlder || talked.has(past.id ?? null)).reverse(),
+    [tab.history, talked, log.hasMoreOlder],
   );
   const eventRecovery = useMemo(() => (readOnly ? null : recoveryFromEvents(events)), [events, readOnly]);
   // PRO-30: on a shared cloud workspace, who may send, stop and answer here.
@@ -529,6 +534,14 @@ export function TabView({
     if (viewing && !(tab.history ?? []).some((past) => (past.id ?? null) === (viewing.id ?? null))) setViewing(null);
   }, [tab.history, viewing]);
 
+  // Viewing a past conversation on a tail-loaded local tab needs the older
+  // pages where that conversation lives.
+  useEffect(() => {
+    if (local && viewing && log.hasMoreOlder) {
+      void loadAllOlderTabEvents(backend.logSessionId, tab.id);
+    }
+  }, [local, viewing, log.hasMoreOlder, backend.logSessionId, tab.id]);
+
   /** Start the tab's agent again on one of its conversations, in the place of the idle shell. */
   const resume = useCallback(
     (target: Resumable) => {
@@ -668,7 +681,11 @@ export function TabView({
   const { followUps } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
-  const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
+  const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  const heldQueue = useMemo(
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events)),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, events],
+  );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
     return () => noteTabHeldCount(tab.id, 0);
@@ -1003,11 +1020,21 @@ export function TabView({
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
   const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
-  // "Copy link to turn" (G29): an app link to this tab at that turn. Links open this computer's tabs only.
-  const turnLinkFor = useMemo(
-    () => (local ? (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey) : undefined),
-    [local, session.id, tab.id],
-  );
+  // "Copy link to turn" (G29): app link for local tabs; workspace web link with session/tab/turn for cloud tabs.
+  const turnLinkFor = useMemo(() => {
+    if (local) return (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey);
+    const parsed = parseCloudWorkspaceKey(session.id);
+    if (!parsed?.sessionId) return undefined;
+    const item = findCloudWorkspace(getCloudCatalog(), parsed.orgId, parsed.workspaceId);
+    if (!item) return undefined;
+    const orgSlug = getAccount().status.organizations?.find((org) => org.id === item.workspace.orgId)?.slug;
+    if (!cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId, tab: tab.id })) return undefined;
+    return (turnKey: string) => {
+      const url = cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId!, tab: tab.id, turn: turnKey });
+      if (!url) return Promise.reject(new Error("Refresh this workspace to get its link."));
+      return Promise.resolve(url);
+    };
+  }, [local, session.id, tab.id]);
   const cancelPendingSend = useCallback(() => {
     const pendingOp = sendState.pending;
     if (!pendingOp) return;
@@ -2080,8 +2107,34 @@ export function TabView({
       setInlineSignIn(null);
     },
   } : null;
-  const autoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
-  const autoResumeSwitchTarget = tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
+  const localAutoResumeState = useSessionAutoResume(backend.logSessionId, tab.id, local);
+  const recoveryRef = useRef(recovery);
+  recoveryRef.current = recovery;
+  const remoteAutoResumeCanFire = !local && !readOnly && backend.caps.write && !gate?.blocked;
+  const remoteAutoResumeCanFireRef = useRef(remoteAutoResumeCanFire);
+  remoteAutoResumeCanFireRef.current = remoteAutoResumeCanFire;
+  const remoteAutoResumeState = useRemoteSessionAutoResume(backend.key, tab.id, !local, {
+    onFire: async (prompt) => {
+      await backend.send(tab.id, prompt, []);
+    },
+    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current,
+  });
+  const autoArmedUsageTurnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (local) return;
+    if (recovery !== "usage_limit" || !remoteAutoResumeCanFire) {
+      autoArmedUsageTurnRef.current = null;
+      return;
+    }
+    const turnMarker = `${tab.id}:${lastTurn?.key ?? "usage_limit"}`;
+    if (autoArmedUsageTurnRef.current === turnMarker) return;
+    if (remoteAutoResumeState.entry) return;
+    autoArmedUsageTurnRef.current = turnMarker;
+    remoteAutoResumeState.arm(Date.now() + DEFAULT_AUTO_RESUME_SNOOZE_MS);
+  }, [local, recovery, remoteAutoResumeCanFire, tab.id, lastTurn?.key, remoteAutoResumeState]);
+  const autoResumeState = local ? localAutoResumeState : remoteAutoResumeState;
+  // Security invariant (D5): NEVER auto-switch org-owned accounts on cloud workspaces.
+  const autoResumeSwitchTarget = local && tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
   const autoResumeControl: AutoResumeControls | null = autoResumeState.entry
     ? {
         entry: autoResumeState.entry,
@@ -2107,6 +2160,13 @@ export function TabView({
     !backend.readOnlyReason &&
     (!shared?.you || shared.you.listed === false || shared.you.role === "manager"),
   );
+  const cloudWorkspace = cloudParsed ? findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace : undefined;
+  const cloudAuthority = backend.modelClient?.connection.state === "connected"
+    ? backend.modelClient.connection.authority
+    : (cloudWorkspace?.authority ?? null);
+  const canActOnPipeline = local
+    ? Boolean(!readOnly && backend.caps.write && !backend.readOnlyReason)
+    : Boolean(!readOnly && canManageCloudWorkspace && cloudAuthority === "manage");
   const cloudAntigravitySignIn =
     !local && cloudParsed && tab.harness === "antigravity"
       ? canManageCloudWorkspace
@@ -2375,14 +2435,21 @@ export function TabView({
     openAgentHandoff(session, tab, tab.harness, plan, true);
   }, [session, tab]);
   const handleSavePlan = useCallback(async (filename: string, content: string): Promise<string | null> => {
-    if (!backend.storeFiles) return null;
-    const bytes = new TextEncoder().encode(content);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    const data = btoa(binary);
-    const stored = await backend.storeFiles([{ name: filename, data, mediaType: "text/markdown" }]);
-    return stored[0]?.name ?? filename;
-  }, [backend]);
+    if (backend.storeFiles) {
+      const bytes = new TextEncoder().encode(content);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      const data = btoa(binary);
+      const stored = await backend.storeFiles([{ name: filename, data, mediaType: "text/markdown" }]);
+      return stored[0]?.name ?? filename;
+    }
+    const client = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
+    if (client?.hasCapability("fs/1") && !backend.readOnlyReason) {
+      const saved = await writeRemoteFile(client, filename, content, undefined);
+      return saved.path || filename;
+    }
+    return null;
+  }, [backend, local]);
   const handleLeavePlanMode = useCallback(() => {
     if (gate && !gate.mayConfigure) return;
     void backend.setPermissionMode(tab.id, "manual").catch((e) => setError(local ? actionFailure(e, "Couldn’t change the permission mode. Try again.") : commandError(e)));
@@ -2419,6 +2486,14 @@ export function TabView({
   const remoteClient = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
   const remoteAiAssist = !!remoteClient?.hasCapability("ai-assist/1");
   const remoteMcpStatus = !!remoteClient?.hasCapability("mcp-status/1");
+  // One function for as long as it asks the same tab: the control asks again whenever it gets another.
+  const fetchRemoteMcpStatus = useCallback(
+    (_cwd: string, harness: string, refresh?: boolean) => {
+      if (!remoteClient) return Promise.reject(new Error("This workspace is disconnected. Reconnect and try again."));
+      return remoteClient.mcpStatus({ sessionId: backend.logSessionId, tabId: tab.id, harness, refresh }) as unknown as Promise<import("@/lib/api").McpStatusSnapshot>;
+    },
+    [remoteClient, backend.logSessionId, tab.id],
+  );
   const activeSideQuestionRef = useRef<string | null>(null);
   const cancelActiveSideQuestion = useCallback(() => {
     const id = activeSideQuestionRef.current;
@@ -2581,6 +2656,13 @@ export function TabView({
     tab.permissionMode,
   ]);
 
+  const handleLoadOlder = useCallback(() => {
+    void loadOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+  const handleEnsureAllLoaded = useCallback(() => {
+    void loadAllOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <Chat
@@ -2608,6 +2690,11 @@ export function TabView({
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
+      hasMoreOlder={local && !terminalTab && Boolean(log.hasMoreOlder)}
+      loadingOlder={local && !terminalTab && Boolean(log.loadingOlder)}
+      olderLoadError={local && !terminalTab ? (log.olderLoadError ?? null) : null}
+      onLoadOlder={local && !terminalTab ? handleLoadOlder : undefined}
+      onEnsureAllLoaded={local && !terminalTab ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
@@ -2620,7 +2707,7 @@ export function TabView({
             ? (plan) => setRemoteHandoff({ agent: tab.harness, purpose: { kind: "retry", prompt: plan }, actions: handoff })
             : undefined
       }
-      onSavePlan={backend.storeFiles ? handleSavePlan : undefined}
+      onSavePlan={backend.storeFiles || (!local && remoteClient?.hasCapability("fs/1") && !backend.readOnlyReason) ? handleSavePlan : undefined}
       onLeavePlanMode={handleLeavePlanMode}
       onSendQueuedNow={backend.sendQueuedNow && !gate?.blocked ? sendQueuedNow : undefined}
       sending={sending}
@@ -2665,7 +2752,7 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
+          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? (local && log.hasMoreOlder ? undefined : transcript.turns[0]?.prompt?.text)}
           cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
           remote={!local}
           fileSourceKey={fileSourceKey}
@@ -2683,6 +2770,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} canAct={canActOnPipeline} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
@@ -2729,15 +2817,13 @@ export function TabView({
               <McpStatusControl
                 cwd={backend.checkoutPath ?? backend.logSessionId}
                 harness={tab.harness}
-                fetchStatus={(_cwd, harness, refresh) =>
-                  remoteClient.mcpStatus({ sessionId: backend.logSessionId, tabId: tab.id, harness, refresh }) as unknown as Promise<import("@/lib/api").McpStatusSnapshot>
-                }
+                fetchStatus={fetchRemoteMcpStatus}
               />
             ) : undefined,
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
-            onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
+            onLinkIssue: (local && session.kind !== "quick") || (!local && cloudParsed?.sessionId && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
             autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local

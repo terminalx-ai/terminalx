@@ -250,6 +250,8 @@ export function AboutUpdatesSection({
                 <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {state.kind === "none" && !showFailedInstall
                     ? "You have the latest version."
+                    : state.kind === "noFeed"
+                      ? `Couldn't check: there is no update information for this computer's system yet. You have ${version || "this version"}.`
                     : state.kind === "error" && !showFailedInstall && !showFailedDownload
                       ? <span className="text-destructive">{state.message}</span>
                       : state.kind === "available" && !showFailedInstall

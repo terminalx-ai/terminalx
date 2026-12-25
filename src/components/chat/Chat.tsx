@@ -142,6 +142,11 @@ export const Chat = memo(function Chat({
   loading = false,
   loadError = null,
   onRetryLoad,
+  hasMoreOlder = false,
+  loadingOlder = false,
+  olderLoadError = null,
+  onLoadOlder,
+  onEnsureAllLoaded,
   footer,
   onSendQueuedNow,
   sending = null,
@@ -222,6 +227,16 @@ export const Chat = memo(function Chat({
   loadError?: string | null;
   /** Read the saved conversation again, offered once a load fails or runs long. */
   onRetryLoad?: () => void;
+  /** Whether older saved turns remain before the currently loaded tail. */
+  hasMoreOlder?: boolean;
+  /** True while an older page of saved turns is currently loading. */
+  loadingOlder?: boolean;
+  /** Error from the last older-page fetch, offered with a Retry button. */
+  olderLoadError?: string | null;
+  /** Fetch the next older page of saved turns (on upward scroll near top or button click). */
+  onLoadOlder?: () => void;
+  /** Fetch all remaining older turns on demand (e.g. when Find in chat opens). */
+  onEnsureAllLoaded?: () => void;
   footer: React.ReactNode;
   /** Send a message queued behind the running turn now, where the backend can (local). */
   onSendQueuedNow?: (seq: number) => void;
@@ -358,7 +373,10 @@ export const Chat = memo(function Chat({
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [footerHeight, setFooterHeight] = useState(0);
-  const find = useChatFind({ root, scroller, transcript, footerHeight });
+  const find = useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder, onEnsureAllLoaded });
+  const olderState = useRef({ hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder });
+  olderState.current = { hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder };
+  const prevHeadTurn = useRef<{ key: string | undefined; top: number }>({ key: undefined, top: 0 });
 
   const follow = useCallback((on: boolean) => {
     pinned.current = on;
@@ -456,6 +474,27 @@ export const Chat = memo(function Chat({
     return changed;
   }, []);
 
+  // Anchor viewport when older turns prepend at the top while unpinned so scrollTop
+  // stays on the exact message the user was reading and does not re-trigger top loads.
+  useLayoutEffect(() => {
+    const prev = prevHeadTurn.current;
+    const headKey = turns[0]?.key;
+    const headTop = turnTops[0] ?? 0;
+    if (prev.key && headKey && prev.key !== headKey && !pinned.current) {
+      const shiftedIndex = turnIndices.current.get(prev.key);
+      const el = scroller.current;
+      if (shiftedIndex !== undefined && shiftedIndex > 0 && el) {
+        const delta = (turnTops[shiftedIndex] ?? 0) - prev.top;
+        if (delta > 0) {
+          el.scrollTop += delta;
+          lastTop.current = el.scrollTop;
+          readView();
+        }
+      }
+    }
+    prevHeadTurn.current = { key: headKey, top: headTop };
+  }, [turns, turnTops, readView]);
+
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
@@ -545,6 +584,13 @@ export const Chat = memo(function Chat({
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
+      // User scrolled upward near the top of a tail-loaded conversation: fetch the next older page.
+      if (moved < 0 && !pinned.current && top < 240) {
+        const older = olderState.current;
+        if (older.hasMoreOlder && !older.loadingOlder && !older.olderLoadError && older.onLoadOlder) {
+          older.onLoadOlder();
+        }
+      }
       readView();
     };
     const keyHost = root.current ?? el;
@@ -942,12 +988,32 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && !hasMoreOlder && !loadingOlder && !olderLoadError && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
           {beforeTurns}
+          {!loading && loadError == null && (loadingOlder ? (
+            <div role="status" data-testid="chat-load-earlier-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+              <ProcessingMark tone="current" decorative className="size-3" />
+              Loading earlier messages…
+            </div>
+          ) : olderLoadError ? (
+            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+                <span className="truncate">Couldn't load earlier messages. Try again.</span>
+              </span>
+              {onLoadOlder && <Button variant="secondary" size="xs" className="shrink-0" onClick={() => { follow(false); onLoadOlder(); }}>Retry</Button>}
+            </div>
+          ) : hasMoreOlder && onLoadOlder ? (
+            <div className="mb-4 flex justify-center" data-testid="chat-load-earlier">
+              <Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => { follow(false); onLoadOlder(); }}>
+                Load earlier messages
+              </Button>
+            </div>
+          ) : null)}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
           {turns.slice(start, end).map((rawTurn, i) => {
             const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;

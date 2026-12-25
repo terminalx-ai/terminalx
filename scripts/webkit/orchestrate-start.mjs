@@ -34,7 +34,7 @@ function issueSetup({ provider, enabled }) {
     gh_available: true, github_repo: "demo/project", linear_status: { connected: true }, linear_teams: [],
     issues_list: [issue], issue_details: issue, issue_comments: { comments: [], nextCursor: null },
     preview_workspace_name: "42-move-settings-reads",
-    work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
+    ticket_claim_take: null, work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
     load_tab_events: [],
     send_message: (args) => {
       window.__FIRST_PROMPT__ = args.text;

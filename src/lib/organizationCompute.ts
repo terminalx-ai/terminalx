@@ -34,6 +34,14 @@ export interface ComputePolicy {
    */
   maxCreatesPerMemberPerHour?: number | null;
   maxCreatesPerMemberPerDay?: number | null;
+  /**
+   * What all ticket automations of the organization together may spend on
+   * computer time in any 24 hours and in a month, in millionths of the
+   * currency of `automationSpend`. Null: no cap. Undefined: the server does
+   * not have the setting, so it is neither shown nor sent.
+   */
+  maxDailyAutomationSpendMicros?: number | null;
+  maxMonthlyAutomationSpendMicros?: number | null;
   maxIdleSuspendMinutes: number | null;
   allowedMachineClasses: Record<string, string[]>;
   allowedLocations: Record<string, string[]>;
@@ -80,6 +88,8 @@ export interface ComputePolicyView {
    * (PRO-371). The whole is null from a server that does not report them.
    */
   createBudgetDefaults: { perHour: number | null; perDay: number | null } | null;
+  /** What the ticket automations have spent on computer time, and the currency of their caps. Null from a server without ticket runs. */
+  automationSpend?: { currency: string; mixed: boolean; last24hMicros: number; monthMicros: number } | null;
   contextRevision: string;
 }
 
@@ -91,6 +101,8 @@ export type ComputePolicyEdit = Pick<
   maxRunningWorkspacesPerMember?: number | null;
   maxCreatesPerMemberPerHour?: number | null;
   maxCreatesPerMemberPerDay?: number | null;
+  maxDailyAutomationSpendMicros?: number | null;
+  maxMonthlyAutomationSpendMicros?: number | null;
   /**
    * Marks a save from a desktop that reads a null `maxWorkspaces` as no limit
    * (PRO-371). One from before it showed that null as 1 and saved the 1 back,
@@ -210,6 +222,8 @@ export function normalizePolicyView(value: unknown): ComputePolicyView {
       ...("maxRunningWorkspacesPerMember" in policy ? { maxRunningWorkspacesPerMember: number(policy.maxRunningWorkspacesPerMember) } : {}),
       ...("maxCreatesPerMemberPerHour" in policy ? { maxCreatesPerMemberPerHour: number(policy.maxCreatesPerMemberPerHour) } : {}),
       ...("maxCreatesPerMemberPerDay" in policy ? { maxCreatesPerMemberPerDay: number(policy.maxCreatesPerMemberPerDay) } : {}),
+      ...("maxDailyAutomationSpendMicros" in policy ? { maxDailyAutomationSpendMicros: number(policy.maxDailyAutomationSpendMicros) } : {}),
+      ...("maxMonthlyAutomationSpendMicros" in policy ? { maxMonthlyAutomationSpendMicros: number(policy.maxMonthlyAutomationSpendMicros) } : {}),
       maxIdleSuspendMinutes: number(policy.maxIdleSuspendMinutes),
       allowedMachineClasses: allowList(policy.allowedMachineClasses),
       allowedLocations: allowList(policy.allowedLocations),
@@ -234,6 +248,9 @@ export function normalizePolicyView(value: unknown): ComputePolicyView {
     runningWorkspaceCeiling: number(value.runningWorkspaceCeiling),
     createBudgetDefaults: isObject(value.createBudgetDefaults)
       ? { perHour: number(value.createBudgetDefaults.perHour), perDay: number(value.createBudgetDefaults.perDay) }
+      : null,
+    automationSpend: isObject(value.automationSpend) && typeof value.automationSpend.currency === "string" && value.automationSpend.currency
+      ? { currency: value.automationSpend.currency, mixed: value.automationSpend.mixedCurrency === true, last24hMicros: number(value.automationSpend.last24hMicros) ?? 0, monthMicros: number(value.automationSpend.monthMicros) ?? 0 }
       : null,
     contextRevision: typeof value.contextRevision === "string" ? value.contextRevision : "",
   };

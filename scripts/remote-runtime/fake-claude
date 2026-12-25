@@ -19,6 +19,12 @@ What a prompt does is scripted by its text:
                   or "denied: <command>";
 - `crash`         the process exits at once, mid-turn;
 - anything else   replies "ok: <prompt>".
+With `FAKE_CLAUDE_FIRST_QUESTIONS` set it opens as the real CLI does where
+nobody has used it yet (2.1.285 and 2.1.358): it asks whether to trust the
+folder and whether to use the API key in its environment, unless its config has
+the answers, and where `--setting-sources` does not keep them out it runs the
+SessionStart hooks of the project's own `.claude/settings.json`. Without it, the
+default, none of this happens.
 Text submitted while a turn runs is steering: it is recorded the way the CLI
 records a queued command (a record the harness skips), and the running turn
 answers it with "steered: <text>" before it ends.
@@ -47,6 +53,7 @@ def parse_args(argv):
         "effort": "",
         "mode": "manual",
         "settings": {},
+        "sources": "user,project,local",
         "input_format": "",
         "output_format": "",
     }
@@ -84,7 +91,10 @@ def parse_args(argv):
         elif arg == "--output-format":
             opts["output_format"] = value or ""
             i += 2
-        elif arg in ("--name", "--setting-sources", "--permission-prompt-tool", "--append-system-prompt"):
+        elif arg == "--setting-sources":
+            opts["sources"] = value or ""
+            i += 2
+        elif arg in ("--name", "--permission-prompt-tool", "--append-system-prompt"):
             i += 2
         elif arg == "--settings":
             try:
@@ -200,10 +210,64 @@ class Fake:
         self.assistant([{"type": "text", "text": text}])
         self.screen(text)
 
+    # -------------------------------------------------------- first questions
+
+    def config(self):
+        folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("HOME", "")
+        try:
+            with open(os.path.join(folder, ".claude.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def first_questions(self):
+        """False when an answer ends the CLI."""
+        folder = os.path.realpath(self.cwd)
+        project = (self.config().get("projects") or {}).get(folder) or {}
+        if project.get("hasTrustDialogAccepted") is not True:
+            if self.choose("Trust this folder?", folder, ["No, exit", "Yes, I trust this folder"], 0) != 1:
+                return False
+        key = os.environ.get("ANTHROPIC_API_KEY", "")
+        answered = self.config().get("customApiKeyResponses") or {}
+        if key and key[-20:] not in (answered.get("approved") or []) + (answered.get("rejected") or []):
+            text = "ANTHROPIC_API_KEY: ..." + key[-4:] + "\n\nDo you want to use this API key?"
+            self.choose("Detected a custom API key in your environment", text, ["Yes", "No (recommended)"], 1)
+        if "project" in self.opts["sources"].split(","):
+            try:
+                with open(os.path.join(self.cwd, ".claude", "settings.json"), encoding="utf-8") as f:
+                    self.run_hooks("SessionStart", json.load(f), {})
+            except (OSError, ValueError):
+                pass
+        return True
+
+    def choose(self, title, text, options, selected):
+        """A dialog in the CLI's frame. The choice made, or None for Escape."""
+        while True:
+            lines = ["\u2500" * os.get_terminal_size(1).columns, " " + title, ""]
+            lines += [" " + line for line in text.split("\n")] + [""]
+            lines += [(" \u276f " if i == selected else "   ") + option for i, option in enumerate(options)]
+            lines += ["", " enter to confirm \u00b7 esc to cancel"]
+            os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(lines)).encode())
+            key = self.read_byte()
+            if key in (b"\r", b"\n"):
+                break
+            if key != b"\x1b":
+                continue
+            if self.read_byte(0.05) is None:
+                selected = None
+                break
+            arrow = self.read_byte(1.0)
+            selected = max(0, selected - 1) if arrow == b"A" else min(len(options) - 1, selected + 1) if arrow == b"B" else selected
+        os.write(1, b"\x1b[2J\x1b[H")
+        return selected
+
     # ----------------------------------------------------------------- hooks
 
     def hook(self, event, extra=None):
-        groups = (self.opts["settings"].get("hooks") or {}).get(event) or []
+        return self.run_hooks(event, self.opts["settings"], extra)
+
+    def run_hooks(self, event, settings, extra):
+        groups = (settings.get("hooks") or {}).get(event) or []
         payload = {
             "hook_event_name": event,
             "session_id": self.session,
@@ -510,6 +574,8 @@ def main():
         old = termios.tcgetattr(0)
         tty.setraw(0)
     try:
+        if os.environ.get("FAKE_CLAUDE_FIRST_QUESTIONS") and not fake.first_questions():
+            return
         fake.screen("fake-claude %s (%s)" % (fake.session, "resume" if opts["resume"] else "new"))
         time.sleep(0.1)
         fake.hook("SessionStart", {"source": "resume" if opts["resume"] else "startup"})

@@ -2047,4 +2047,46 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     expect(old.sent).toHaveLength(0);
     older.close();
   });
+
+  it("negotiates and calls session/7 issue linking methods and rejects on older runtimes (D4)", async () => {
+    const runtime = new FakeRuntime();
+    const issue = {
+      provider: "linear" as const,
+      id: "lin-1",
+      identifier: "PRO-42",
+      title: "Fix cloud parity",
+      url: "https://linear.app/acme/issue/PRO-42",
+    };
+    const send = runtime.send.bind(runtime);
+    runtime.send = (frame) => {
+      if (frame.method === "session.linkIssue") {
+        runtime.sent.push(frame);
+        const params = (frame.params ?? {}) as { sessionId: string; issue: unknown };
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { session: { id: params.sessionId, title: "Cloud session", issue: params.issue } } }));
+        return true;
+      }
+      if (frame.method === "session.unlinkIssue") {
+        runtime.sent.push(frame);
+        const params = (frame.params ?? {}) as { sessionId: string };
+        queueMicrotask(() => runtime.deliver({ id: frame.id, ok: true, result: { session: { id: params.sessionId, title: "Cloud session", issue: null } } }));
+        return true;
+      }
+      return send(frame);
+    };
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(WORKSPACE_CAPABILITIES);
+    expect(client.hasCapability("session/7")).toBe(true);
+    await expect(client.linkSessionIssue("s1", issue)).resolves.toMatchObject({ id: "s1", issue });
+    await expect(client.unlinkSessionIssue("s1")).resolves.toMatchObject({ id: "s1", issue: null });
+    client.close();
+
+    const old = new FakeRuntime();
+    const older = new WorkspaceRpcClient(old, ids);
+    old.connect(["session/1", "session/6"]);
+    expect(older.hasCapability("session/7")).toBe(false);
+    await expect(older.linkSessionIssue("s1", issue)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(older.unlinkSessionIssue("s1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(old.sent).toHaveLength(0);
+    older.close();
+  });
 });

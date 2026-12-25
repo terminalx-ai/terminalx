@@ -10,6 +10,7 @@ import {
   Webhook,
   XCircle,
 } from "lucide-react-native";
+import { ticketCapReached, ticketCounts, ticketCountsText, ticketSpend, ticketSpendText } from "@terminalx/portable/ticketRuns";
 import type { UnifiedAutomation } from "@mobile/data/use-automations";
 import { useTheme } from "@mobile/ui/theme";
 import {
@@ -65,11 +66,17 @@ export function AutomationRow({
   const badgeColors = toneColors(palette, badge.tone);
   const status = runStatusMeta(automation.lastOutcome);
   const statusColors = toneColors(palette, status.tone);
-  const isFailed = status.bucket === "failed" && automation.enabled;
+  // A ticket automation has many runs at once: their counts say more than how the newest one went.
+  const tickets = ticketCounts(automation.organization?.tickets);
+  const spend = ticketSpend(automation.organization?.spend);
+  const capped = spend !== null && ticketCapReached(spend);
+  const isFailed = !tickets && status.bucket === "failed" && automation.enabled;
   const lastWhen = formatRelativeTime(automation.lastRunAt);
   const nextWhen = automation.enabled ? formatNextRun(automation.nextRunAt) : "Off";
 
-  const statusLine = !automation.enabled
+  const statusLine = tickets
+    ? automation.enabled ? ticketCountsText(tickets) : `Paused · ${ticketCountsText(tickets)}`
+    : !automation.enabled
     ? lastWhen
       ? `${automation.pausedReason ?? "Paused"} · Last ${status.label.toLowerCase()} ${lastWhen}`
       : (automation.pausedReason ?? "Paused")
@@ -83,7 +90,7 @@ export function AutomationRow({
     null;
   const rightMeta = !automation.enabled
     ? "Off"
-    : nextWhen ?? (pollMinutes ? `Polls every ${pollMinutes}m` : "Ready");
+    : tickets ? null : nextWhen ?? (pollMinutes ? `Polls every ${pollMinutes}m` : "Ready");
 
   const cardBorder = isFailed ? toneColors(palette, "danger").border : palette.border;
 
@@ -176,7 +183,7 @@ export function AutomationRow({
 
       <View style={[styles.footer, { borderTopColor: palette.border }]}>
         <View style={styles.statusRow}>
-          {automation.enabled && status.bucket === "running" ? (
+          {tickets ? null : automation.enabled && status.bucket === "running" ? (
             <View style={[styles.runningDot, { backgroundColor: palette.info }]} />
           ) : automation.enabled && status.bucket === "ok" && automation.lastOutcome ? (
             <CheckCircle2 size={13} color={palette.success} />
@@ -189,7 +196,9 @@ export function AutomationRow({
             style={[
               styles.statusText,
               {
-                color: !automation.enabled
+                color: tickets
+                  ? automation.enabled && tickets.needsYou ? palette.warning : palette.muted
+                  : !automation.enabled
                   ? palette.faint
                   : status.bucket === "running" || status.bucket === "ok" || status.bucket === "failed"
                     ? statusColors.fg
@@ -210,6 +219,11 @@ export function AutomationRow({
           {rightMeta}
         </Text>
       </View>
+      {spend ? (
+        <Text testID={`automation-spend-${automation.id}`} style={[styles.nextText, { color: capped ? palette.warning : palette.muted }]}>
+          {`${ticketSpendText(spend)}, computer time only${capped ? ". Daily cap reached" : ""}`}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }

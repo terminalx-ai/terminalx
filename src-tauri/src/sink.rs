@@ -229,6 +229,7 @@ mod desktop {
 
         fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
             crate::issue_pipeline::desktop::message_held(self, session_id, tab_id, why);
+            crate::automations::message_held(self, session_id, tab_id, why);
         }
     }
 }

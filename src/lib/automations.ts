@@ -3,6 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import { automationsApi } from "@/lib/api";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun } from "@/types/automations";
 import { noteAutomationFailure } from "@/lib/notify";
+import {
+  createMachineAutomation,
+  deleteMachineAutomation,
+  isMachineAutomationId,
+  loadMachineAutomationRuns,
+  runMachineAutomationNow,
+  updateMachineAutomation,
+} from "@/lib/machineAutomations";
+import { isMachineKey } from "@/types/target";
 
 interface State {
   loaded: boolean;
@@ -103,7 +112,10 @@ export async function refreshAutomations() {
   });
 }
 
+// Each of these takes a paired machine's automation too, and asks that machine: its id, or its project's key, says so.
+
 export function loadAutomationRuns(automationId: string): Promise<AutomationRun[]> {
+  if (isMachineAutomationId(automationId)) return loadMachineAutomationRuns(automationId);
   const pending = loading.get(automationId);
   if (pending) return pending;
   set({ loadingRuns: { ...state.loadingRuns, [automationId]: true } });
@@ -122,19 +134,23 @@ export function loadAutomationRuns(automationId: string): Promise<AutomationRun[
 }
 
 export async function createAutomation(input: AutomationInput) {
+  if (isMachineKey(input.projectPath)) return createMachineAutomation(input);
   const automation = await automationsApi.create(input);
   const exists = state.automations.some((value) => value.id === automation.id);
   set({ automations: exists ? state.automations.map((value) => (value.id === automation.id ? automation : value)) : [...state.automations, automation] });
   return automation;
 }
 
-export async function updateAutomation(id: string, input: AutomationInput) {
+/** `from`: the revision a machine's automation was opened at, so that a change made there meanwhile is not lost. */
+export async function updateAutomation(id: string, input: AutomationInput, from?: string) {
+  if (isMachineAutomationId(id)) return updateMachineAutomation(id, input, from);
   const automation = await automationsApi.update(id, input);
   set({ automations: state.automations.map((value) => (value.id === id ? automation : value)) });
   return automation;
 }
 
 export async function deleteAutomation(id: string) {
+  if (isMachineAutomationId(id)) return deleteMachineAutomation(id);
   await automationsApi.remove(id);
   const runs = { ...state.runs };
   const issueStates = { ...state.issueStates };
@@ -144,6 +160,7 @@ export async function deleteAutomation(id: string) {
 }
 
 export async function runAutomationNow(id: string) {
+  if (isMachineAutomationId(id)) return runMachineAutomationNow(id);
   const run = await automationsApi.runNow(id);
   // The run's own events may have arrived first (a quick first check): the
   // pending run returned here must not replace its outcome or come back.

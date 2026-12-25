@@ -233,6 +233,34 @@ window.__PW_FIXTURE__ = window.__PW_FIXTURE__ || { cloud: true, localProjects: 3
   // Fixture scripts loaded after this one add answers (a value, or a function
   // of the command's arguments) and emit native events through `__PW_STUB__`.
   let id = 1;
+  // The newest page of a tab's saved chat, cut from whatever `load_tab_events` answers: a check
+  // sets one history, and both calls tell the same. The rules are `select_events_tail`'s in
+  // src-tauri/src/session.rs: a page ends at 15 prompts, 600 events or 2 MiB, whichever comes
+  // first, and `before` asks for the page older than that `seq`.
+  answers.load_tab_events_tail = async ({ sessionId, tabId, before, limit }) => {
+    if (!("load_tab_events" in answers)) return new Promise(() => undefined);
+    const load = answers.load_tab_events;
+    const saved = (typeof load === "function" ? await load({ sessionId, tabId }) : load) ?? [];
+    const older = before == null ? saved : saved.filter((event) => event.seq < before);
+    const maxPrompts = Math.min(Math.max(limit ?? 15, 1), 50);
+    let start = older.length;
+    let prompts = 0;
+    let bytes = 0;
+    while (start > 0 && prompts < maxPrompts && older.length - start < 600) {
+      const event = older[start - 1];
+      const size = JSON.stringify(event).length;
+      if (start < older.length && bytes + size > 2 * 1024 * 1024) break;
+      bytes += size;
+      start--;
+      if (!event.subagent && event.payload.type === "user_message" && !event.payload.queued) prompts++;
+    }
+    const page = { events: older.slice(start), hasMoreOlder: start > 0, oldestSeq: older[start]?.seq ?? null };
+    if (start > 0 && older[start].payload.type !== "conversation") {
+      const leading = older.slice(0, start).findLast((event) => event.payload.type === "conversation")?.payload.id;
+      if (leading) page.leadingConversation = leading;
+    }
+    return page;
+  };
   const callbacks = new Map();
   const listening = new Map();
   window.__PW_STUB__ = {

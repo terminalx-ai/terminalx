@@ -2932,6 +2932,259 @@ sleep 600
     assert_eq!(held().len(), 1, "nothing is held of it, so nobody is told so");
 }
 
+/// A first screen that is no list of choices. The reader of a chat is told and
+/// sends again. A ticket's agent has no reader: Claude Code's message is held,
+/// and its pipeline hears what the screen says. Whoever's tab it is and
+/// whichever CLI, no key goes into such a screen.
+#[cfg(unix)]
+#[test]
+fn a_first_screen_that_is_no_list_of_choices_gets_no_key_and_holds_a_tickets_message() {
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
+    let _reset = ResetTimeout;
+    for (kind, screen, held) in [
+        (CliKind::Claude, "Select login method:\\r\\n", &["the ticket"][..]),
+        (CliKind::Codex, "> 1. Sign in with ChatGPT\\r\\n  2. Sign in with Device Code\\r\\n  3. Provide your own API key\\r\\n\\r\\n  Press enter to continue\\r\\n", &[][..]),
+    ] {
+        let rig = Rig::of(kind, "");
+        rig.run_in_pane(&format!("stty raw -echo\nprintf 'CLI-IS-UP\\r\\n{screen}'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf 'A-KEY-CAME'\nsleep 600\n"));
+        let send = |text: &str| {
+            assert!(!rig.compose(text, 0));
+            let (ready, seq, stops) = {
+                let rt = rig.rt.lock().unwrap();
+                let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+                (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
+            };
+            rig.manager.type_prompt(&rig.rt, &rig.pane, text.into(), vec![], PromptDelivery { ready: Some(ready), seq: Some(seq), stops, ..Default::default() });
+            // Its turn is over once it was not typed, whether it is held or not.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while rig.rt.lock().unwrap().turn_open {
+                assert!(Instant::now() < deadline, "{kind:?}: {text:?} was typed, or waits for ever: {:?}", rig.said());
+                std::thread::sleep(MOMENT);
+            }
+            rig.rt.lock().unwrap().held_queue.items.iter().map(|item| item.text.clone()).collect::<Vec<_>>()
+        };
+        assert!(send("a reader's message").is_empty());
+
+        let pipeline = json!({
+            "id": "p1", "projectPath": "/work", "branch": "terminalx/ticket-12", "stage": "work", "state": "working", "maxRounds": 3, "cloud": true,
+            "author": { "sessionId": SESSION, "tabId": TAB }, "ticketRun": { "runId": "csr_1", "verified": true, "mergeMethod": "squash" },
+            "created": index::now(), "modified": index::now(),
+        });
+        crate::issue_pipeline::store::insert(&serde_json::from_value(pipeline).unwrap()).unwrap();
+        assert_eq!(send("the ticket"), held);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !held.is_empty() && rig.observer.held.lock().unwrap().is_empty() && Instant::now() < deadline { std::thread::sleep(MOMENT); }
+        let told: Vec<_> = held.iter().map(|_| "Its terminal asks \"Select login method\"").collect();
+        assert_eq!(*rig.observer.held.lock().unwrap(), told);
+        assert!(!rig.pane_has_said("A-KEY-CAME"), "a key went into the first screen");
+        assert_ne!(rig.rt.lock().unwrap().recovery, Some(RecoveryKind::DeliveryUnconfirmed));
+    }
+}
+
+/// The tab is an automation's run for a ticket on this computer, in the
+/// worktree it was given: nobody sits in front of that either.
+#[cfg(unix)]
+fn on_a_ticket_of_this_computer(project: &Path) {
+    let worktree = project.join("worktrees/fix-dates");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let run = json!({ "runId": "run-1", "runNumber": 1, "automationId": "watch", "trigger": "issue", "status": "running", "sessionId": SESSION, "tabId": TAB, "worktreeName": "fix-dates" });
+    store::automations::insert_run(serde_json::from_value(run).unwrap()).unwrap();
+    let entry = json!({
+        "id": SESSION, "title": "#7 Dates", "created": index::now(), "modified": index::now(), "projectPath": project, "cwd": worktree, "worktreeName": "fix-dates",
+        "issue": { "provider": "github", "id": "7", "identifier": "#7", "title": "Dates", "url": "https://github.com/acme/web/issues/7" },
+        "automation": { "id": "watch", "name": "Watch", "runId": "run-1", "runNumber": 1 },
+        "tabs": [{ "id": TAB, "harness": "claude", "created": index::now() }],
+    });
+    index::update(|sessions| {
+        sessions.retain(|session| session.id != SESSION);
+        sessions.push(serde_json::from_value(entry.clone()).unwrap());
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The tab works on a ticket: nobody sits in front of it.
+#[cfg(unix)]
+fn on_a_ticket() {
+    let pipeline = json!({
+        "id": "p1", "projectPath": "/work", "branch": "terminalx/ticket-12", "stage": "work", "state": "working", "maxRounds": 3, "cloud": true,
+        "author": { "sessionId": SESSION, "tabId": TAB }, "ticketRun": { "runId": "csr_1", "verified": true, "mergeMethod": "squash" },
+        "created": index::now(), "modified": index::now(),
+    });
+    crate::issue_pipeline::store::insert(&serde_json::from_value(pipeline).unwrap()).unwrap();
+}
+
+/// A first screen nobody foresaw, in words nobody knows and with no list. Our
+/// Enter would answer whatever it asks.
+#[cfg(unix)]
+#[test]
+fn a_tickets_message_is_not_typed_into_a_first_screen_nobody_knows() {
+    struct ResetTimeout;
+    impl Drop for ResetTimeout {
+        fn drop(&mut self) {
+            INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    INPUT_OCCUPIED_TIMEOUT_FOR_TESTS.store(500, std::sync::atomic::Ordering::SeqCst);
+    let _reset = ResetTimeout;
+    for in_the_cloud in [true, false] {
+        let rig = Rig::of(CliKind::Claude, "");
+        if in_the_cloud { on_a_ticket() } else { on_a_ticket_of_this_computer(&rig._dir.path().canonicalize().unwrap()) }
+        rig.run_in_pane("stty raw -echo\nprintf 'CLI-IS-UP\\r\\nOur terms have changed. Press Enter to accept them.\\r\\n'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf 'A-KEY-CAME'\nsleep 600\n");
+        assert!(!rig.compose("the ticket", 0));
+        let (ready, seq, stops) = {
+            let rt = rig.rt.lock().unwrap();
+            let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+            (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
+        };
+        rig.manager.type_prompt(&rig.rt, &rig.pane, "the ticket".into(), vec![], PromptDelivery { ready: Some(ready), seq: Some(seq), stops, ..Default::default() });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while rig.observer.held.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "nobody was told: {:?}", rig.said());
+            std::thread::sleep(MOMENT);
+        }
+        assert_eq!(*rig.observer.held.lock().unwrap(), ["Its terminal waits for an answer"]);
+        assert_eq!(rig.rt.lock().unwrap().held_queue.items.iter().map(|item| item.text.clone()).collect::<Vec<_>>(), ["the ticket"]);
+        assert!(!rig.pane_has_said("A-KEY-CAME"), "a key went into it");
+    }
+}
+
+/// A machine with too much to do: the CLI is there, and says so late.
+#[cfg(unix)]
+#[test]
+fn a_tickets_message_waits_for_a_cli_that_is_slow_to_say_it_is_up_and_is_typed_once() {
+    let rig = Rig::of(CliKind::Claude, "");
+    on_a_ticket();
+    rig.run_in_pane(
+        r#"stty raw -echo
+printf 'CLI-IS-UP\r\nLoading\r\n'
+stty min 1 time 0
+got=''
+while :; do
+  got="$got$(dd bs=65536 count=1 2>/dev/null | od -An -c | tr -d ' \n')"
+  case "$got" in *'[201~'*'[201~'*) printf 'TYPED-TWICE' ;; *'[201~'*'\r'*) printf 'PROMPT-SUBMITTED' ;; esac
+done
+"#,
+    );
+    assert!(!rig.compose("the ticket", 0));
+    let (ready, seq, stops) = {
+        let rt = rig.rt.lock().unwrap();
+        let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+        (cli.ready.clone(), cli.awaiting_delivery.unwrap(), cli.input.stops)
+    };
+    rig.manager.type_prompt(&rig.rt, &rig.pane, "the ticket".into(), vec![], PromptDelivery { ready: Some(ready.clone()), seq: Some(seq), stops, ..Default::default() });
+    // Longer than a quiet screen is waited for, and than any other tab's would be.
+    rig.chat_says("waiting: the ticket");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!rig.pane_has_said("PROMPT-SUBMITTED"));
+    ready.mark();
+    assert_eq!(rig.pane_says(&["PROMPT-SUBMITTED"]), "PROMPT-SUBMITTED");
+    rig.typed();
+    assert!(!rig.pane_has_said("TYPED-TWICE"));
+    assert!(rig.observer.held.lock().unwrap().is_empty() && rig.rt.lock().unwrap().held_queue.items.is_empty(), "no person is needed for it");
+}
+
+/// At the first command auto mode checks through a gateway, the CLI has
+/// something to say first, and does nothing more until a key comes. The dot
+/// beside the command it holds goes on blinking, so the pane is never quiet.
+#[cfg(unix)]
+#[test]
+fn a_dialog_without_choices_in_the_middle_of_a_turn_is_a_question_though_the_pane_never_rests() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/claude/fixtures");
+    for (notice, title) in [("notice_gateway_2_1_285.bin", true), ("notice_gateway_2_1_358.bin", true), ("composer_working.bin", false)] {
+        let rig = Rig::of(CliKind::Claude, "");
+        let answered = rig._dir.path().join("answered");
+        rig.run_in_pane_sized(
+            &format!(
+                r#"stty raw -echo
+printf '\033]0;CLI-IS-UP\007'
+cat '{notice}'
+printf '\033]0;DRAWN\007'
+while [ ! -e '{answered}' ]; do
+  printf '\0337\033[1;1H*\0338'; sleep 0.1
+  printf '\0337\033[1;1H \0338'; sleep 0.1
+done
+printf '\033[2J\033[H'
+cat '{idle}'
+printf '\033]0;ANSWERED\007'
+sleep 600
+"#,
+                notice = fixtures.join(notice).display(),
+                idle = fixtures.join("composer_idle.bin").display(),
+                answered = answered.display(),
+            ),
+            110,
+            45,
+        );
+        rig.pane_says(&["DRAWN"]);
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.turn_open = true;
+            let Engine::Cli(cli) = &mut rt.engine else { unreachable!() };
+            cli.ready.mark();
+            cli.input.prompt.box_seen = true;
+        }
+        // The watcher's look: something was drawn just now.
+        let look = || {
+            rig.manager.watch_screen_prompt(&mut rig.rt.lock().unwrap(), Some(Instant::now()), Some(Duration::ZERO));
+            rig.manager.question_in_turn(SESSION, TAB)
+        };
+        assert_eq!(look(), None, "{notice}: once may be a frame half drawn");
+        let asked = look();
+        assert_eq!(asked.is_some(), title, "{notice}: {asked:?}");
+        if title {
+            assert!(asked.unwrap().title.unwrap().starts_with("We're changing auto mode"));
+            assert_eq!(rig.rt.lock().unwrap().status, TabStatus::Waiting);
+            // Somebody pressed a key there.
+            std::fs::write(&answered, b"").unwrap();
+            rig.pane_says(&["ANSWERED"]);
+            assert_eq!(look(), None);
+            assert_eq!(rig.rt.lock().unwrap().status, TabStatus::InProgress);
+        }
+    }
+}
+
+/// One that is gone at the second look was no question.
+#[cfg(unix)]
+#[test]
+fn a_dialog_seen_only_once_is_told_to_nobody_and_the_box_is_known_from_the_first_message_on() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/claude/fixtures");
+    let rig = Rig::of(CliKind::Claude, "");
+    let gone = rig._dir.path().join("gone");
+    let (idle, notice) = (fixtures.join("composer_idle.bin"), fixtures.join("notice_gateway_2_1_358.bin"));
+    rig.run_in_pane_sized(
+        &format!(
+            "stty raw -echo\nprintf '\\033]0;CLI-IS-UP\\007'\ncat '{0}'\nprintf '\\033]0;BOX\\007'\ndd bs=1 count=1 >/dev/null 2>&1\nprintf '\\033[2J\\033[H'\ncat '{1}'\nprintf '\\033]0;DRAWN\\007'\nwhile [ ! -e '{2}' ]; do sleep 0.05; done\nprintf '\\033[2J\\033[H'\ncat '{0}'\nprintf '\\033]0;GONE\\007'\nsleep 600\n",
+            idle.display(), notice.display(), gone.display()
+        ),
+        110,
+        45,
+    );
+    rig.pane_says(&["BOX"]);
+    assert!(!rig.compose("commit it", 0));
+    rig.type_composed("commit it");
+    rig.pane_says(&["DRAWN"]);
+    let box_seen = || matches!(&rig.rt.lock().unwrap().engine, Engine::Cli(cli) if cli.input.prompt.box_seen);
+    assert!(box_seen(), "no watcher has looked yet");
+    let look = || {
+        rig.manager.watch_screen_prompt(&mut rig.rt.lock().unwrap(), Some(Instant::now()), Some(Duration::ZERO));
+        let rt = rig.rt.lock().unwrap();
+        let Engine::Cli(cli) = &rt.engine else { unreachable!() };
+        cli.input.prompt.shown.clone()
+    };
+    rig.typed();
+    assert_eq!(look(), None);
+    std::fs::write(&gone, b"").unwrap();
+    rig.pane_says(&["GONE"]);
+    assert_eq!((look(), look()), (None, None));
+}
+
 /// Test 2 of #722: a transcript with two prompts that follow the same
 /// record. Claude Code dropped the first before answering it and took the
 /// second in its place: the first is marked replaced, never answered, and

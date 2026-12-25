@@ -693,6 +693,12 @@ first runtime with launch intents and the serve bootstrap.
 Protocol 2 adds scheduled runs (PRO-37): the server's
 `CLOUD_SCHEDULED_RUNS_MIN_RUNTIME_PROTOCOL` names it, and a server must accept
 protocol 2 before a runtime built with it is released.
+Protocol 4 adds ticket runs: a run may carry a GitHub issue and Autopilot
+settings, and the runtime works on it, reports on it and asks the server to
+merge a verified result. The server's `CLOUD_TICKET_RUNS_MIN_RUNTIME_PROTOCOL`
+names it, and a server must accept protocol 4 before a runtime built with it is
+released. Until then it keeps its last compatible runtime, which gets no
+tickets.
 
 The server only considers runtime prereleases. It picks the newest (by tag
 timestamp) whose protocol is within the range it implements, and never

@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -112,8 +112,9 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * `machine/9` (PRO-487): `machine.setListen`, choosing where the machine
  * listens and whether it answers public callers. `machine.describe` says
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
+ * `automations/1`: the machine's own automations, read and changed from here.
  */
-export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9"] as const;
+export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "automations/1"] as const;
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
 
 /**
@@ -141,6 +142,15 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.prepareContinuation": "machine/8",
   "session.checkFailures": "machine/8",
   "machine.setListen": "machine/9",
+  "automations.list": "automations/1",
+  "automations.runs": "automations/1",
+  "automations.readiness": "automations/1",
+  "automations.save": "automations/1",
+  "automations.setEnabled": "automations/1",
+  "automations.delete": "automations/1",
+  "automations.runNow": "automations/1",
+  "automations.saveAutopilot": "automations/1",
+  "automations.leaveTrial": "automations/1",
   "pipeline.list": "pipeline/1",
   "pipeline.act": "pipeline/1",
   "pipeline.resolveConflicts": "pipeline/1",
@@ -160,6 +170,8 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.dismissFastModeNotice": "session/5",
   "session.answerTerminalPrompt": "session/6",
   "session.setUnread": "session/6",
+  "session.linkIssue": "session/7",
+  "session.unlinkIssue": "session/7",
   "session.askSideQuestion": "ai-assist/1",
   "session.cancelSideQuestion": "ai-assist/1",
   "session.aiEdit": "ai-assist/1",
@@ -274,6 +286,8 @@ export const MUTATING_METHODS = new Set([
   "session.setFastMode",
   "session.dismissFastModeNotice",
   "session.update",
+  "session.linkIssue",
+  "session.unlinkIssue",
   "session.addTab",
   "session.delete",
   "session.toTerminal",
@@ -326,6 +340,12 @@ export const MUTATING_METHODS = new Set([
   "swarm.setSticky",
   "semanticReview.postComment",
   "verifyPr.run",
+  "automations.save",
+  "automations.setEnabled",
+  "automations.delete",
+  "automations.runNow",
+  "automations.saveAutopilot",
+  "automations.leaveTrial",
   "verifyPr.cancel",
   "automations.pendingReviews.approve",
   "automations.pendingReviews.reject",
@@ -2385,6 +2405,20 @@ export class WorkspaceRpcClient {
     if (patch.manualStatus !== undefined) this.assertCapability("session-status/1", "session.update");
     const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
     const result = await this.mutate<{ session: RuntimeSession }>("session.update", { sessionId, ...defined });
+    return result.session;
+  }
+
+  /** Link a tracker issue to a remote session (`session/7`). */
+  async linkSessionIssue(sessionId: string, issue: RuntimeIssueRef): Promise<RuntimeSession> {
+    this.assertCapability("session/7", "session.linkIssue");
+    const result = await this.mutate<{ session: RuntimeSession }>("session.linkIssue", { sessionId, issue });
+    return result.session;
+  }
+
+  /** Unlink any tracker issue from a remote session (`session/7`). */
+  async unlinkSessionIssue(sessionId: string): Promise<RuntimeSession> {
+    this.assertCapability("session/7", "session.unlinkIssue");
+    const result = await this.mutate<{ session: RuntimeSession }>("session.unlinkIssue", { sessionId });
     return result.session;
   }
 

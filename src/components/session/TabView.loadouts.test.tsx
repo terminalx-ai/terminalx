@@ -43,6 +43,7 @@ import { addFavourite } from "@/lib/favourites";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { continuationPrompt } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
+import { applyLiveTab, resetCloudAgents } from "@/lib/cloudAgents";
 import { useRef } from "react";
 import { useAttachmentDraft, useAttachments } from "@/components/chat/useImageAttachments";
 import { closeAgentHandoff, useDialogs } from "@/lib/dialogs";
@@ -772,21 +773,25 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     });
 
     const remoteTab = (tab: Partial<SessionEntry["tabs"][number]>, historyError: string | null = null) => {
-      const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
+      const addSessionTab = vi.fn(async (_sessionId: string, _: { agent: string }) => ({ tabId: "remote-tab-2" }));
+      const closeAgentTab = vi.fn(async () => {});
       const open = vi.fn(async (_: { agent: string; prompt: string }) => ({ tabId: "remote-tab-2", startError: null }));
       const agent = (id: string, name: string) => ({ id, name, models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === id) });
       const backend = {
         key: "cloud:org-1:ws-1", generation: 1, logSessionId: session.id,
         caps: { local: false, write: true, files: true, recovery: false, steer: false },
-        modelClient: { connection: { state: "connected" }, onState: () => () => {}, hasCapability: () => true, addSessionTab, listRuntimeAgents: async () => [agent("claude", "Claude Code"), agent("codex", "Codex")] },
+        modelClient: { connection: { state: "connected" }, onState: () => () => {}, hasCapability: () => true, addSessionTab, closeAgentTab, listRuntimeAgents: async () => [agent("claude", "Claude Code"), agent("codex", "Codex")] },
         handoff: { open, context: async () => ({ sessionId: session.id, tabId: session.tabs[0].id, title: "Work", cwd: "/w", provider: "claude", providerSessionId: null, sourceActive: false, transcriptPath: "/w/t.jsonl", fullUnavailableReason: null, lastPrompt: "Hello there", lastUpdate: null, partialCapture: null }) },
         historyError: () => historyError,
         openTab: () => () => {}, send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), setPermissionMode: vi.fn(), setTabStatus: vi.fn(),
         patchTab: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), resendUnsent: vi.fn(), markRead: vi.fn(),
       } as unknown as SessionBackend;
       const shown = { ...session.tabs[0], ...tab };
+      // The runtime lists the tab, so that replacing it really closes it there.
+      resetCloudAgents();
+      applyLiveTab({ organizationId: "org-1", workspaceId: "ws-1" }, { sessionId: session.id, tabId: shown.id, title: null, harness: "claude", model: "claude-opus-5-5", effort: "high", permissionMode: "default", status: "idle", process: "running", pendingPermissions: [], followUps: [], lastSeq: 1, created: session.created, modified: session.modified });
       render(<TooltipProvider><TabView session={{ ...session, tabs: [shown] }} tab={shown} backend={backend} active /></TooltipProvider>);
-      return { addSessionTab, open };
+      return { addSessionTab, closeAgentTab, open };
     };
 
     it.each([
@@ -797,23 +802,27 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     ])("continues a VM chat %s instead of replacing its tab", async (_, tab, error) => {
       setDraft("remote-tab-2", "");
       setDraft(session.tabs[0].id, "One more thing");
-      const { addSessionTab, open } = remoteTab(tab, error);
+      const { addSessionTab, closeAgentTab, open } = remoteTab(tab, error);
       await pickCodex();
-      await waitFor(() => expect(open).toHaveBeenCalledOnce());
-      expect(open.mock.calls[0][0]).toMatchObject({ agent: "codex" });
-      expect(open.mock.calls[0][0].prompt).toContain("/w/t.jsonl");
+      // The history is held for the new agent and goes with the next message, as in a local chat.
+      await waitFor(() => expect(pendingHandoff("remote-tab-2")).toContain("/w/t.jsonl"));
+      expect(addSessionTab).toHaveBeenCalledOnce();
+      expect(addSessionTab.mock.calls[0][1]).toMatchObject({ agent: "codex" });
       await waitFor(() => expect(getDraft("remote-tab-2")).toBe("One more thing"));
       expect(getDraft(session.tabs[0].id)).toBe("");
-      expect(addSessionTab).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(closeAgentTab).not.toHaveBeenCalled();
     });
 
     it.each([
       ["read and empty", { historyRead: true }],
       ["new, with nothing in it by the runtime's word", { historyRead: false, loadingHistory: true, hasMessages: false }],
     ])("still replaces a VM tab that is %s", async (_, tab) => {
-      const { addSessionTab, open } = remoteTab(tab);
+      const { addSessionTab, closeAgentTab, open } = remoteTab(tab);
       await pickCodex();
-      await waitFor(() => expect(addSessionTab).toHaveBeenCalledOnce());
+      await waitFor(() => expect(closeAgentTab).toHaveBeenCalledWith(session.id, session.tabs[0].id, true));
+      expect(addSessionTab).toHaveBeenCalledOnce();
+      expect(pendingHandoff("remote-tab-2")).toBeUndefined();
       expect(open).not.toHaveBeenCalled();
     });
   });

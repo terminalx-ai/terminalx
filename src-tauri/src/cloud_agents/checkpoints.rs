@@ -267,6 +267,15 @@ pub fn upload(agents: &CloudAgents, tab_id: &str) -> Result<(), CallError> {
 /// stored (or there was nothing to upload).
 pub fn final_checkpoint(agents: &CloudAgents, deadline: Instant) -> bool {
     agents.quiesce();
+    // A pipeline's step writes down what it did when it is done: a push or a
+    // pull request cut off before that would be looked for again after the
+    // stop. None begins from the poller now. Half of the time is kept for the
+    // transcripts, which are what this checkpoint is for.
+    let settle = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
+    while crate::issue_pipeline::engine::under_way() > 0 && Instant::now() < settle {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    super::ticket::flush_disk();
     let mut pending: Vec<String> = agents.tabs().into_iter().map(|tab| tab.tab_id).collect();
     loop {
         pending.retain(|tab_id| {
@@ -285,10 +294,14 @@ pub fn final_checkpoint(agents: &CloudAgents, deadline: Instant) -> bool {
             }
         });
         let now = Instant::now();
+        let out_of_time = now + FINAL_RETRY >= deadline;
+        // An agent in a turn went on working meanwhile, and the stop that
+        // follows waits for nothing it wrote.
+        if pending.is_empty() || out_of_time { super::ticket::flush_disk(); }
         if pending.is_empty() {
             return true;
         }
-        if now + FINAL_RETRY >= deadline {
+        if out_of_time {
             // Left for the regular flush, should the runtime keep running.
             for tab_id in pending {
                 agents.checkpoints.mark(&tab_id, false);

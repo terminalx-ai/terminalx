@@ -216,7 +216,17 @@ impl OrganizationComputeService {
         // null as 1 and would save the 1 back, so the server ignores an
         // unmarked 1 over a stored null. Sent only to a server that said it
         // has no workspace ceiling.
-        const OPTIONAL: [&str; 4] = ["maxRunningWorkspacesPerMember", "maxCreatesPerMemberPerHour", "maxCreatesPerMemberPerDay", "noLimitAware"];
+        //
+        // The spending caps of ticket automations, all of them together. A
+        // null is no cap; one left out leaves the stored cap as it is.
+        const OPTIONAL: [&str; 6] = [
+            "maxRunningWorkspacesPerMember",
+            "maxCreatesPerMemberPerHour",
+            "maxCreatesPerMemberPerDay",
+            "noLimitAware",
+            "maxDailyAutomationSpendMicros",
+            "maxMonthlyAutomationSpendMicros",
+        ];
         let object = policy.as_object().ok_or_else(|| OrganizationComputeError::local("cloud_workspace_request_invalid"))?;
         let required = object.len() - OPTIONAL.iter().filter(|key| object.contains_key(**key)).count();
         if required != KEYS.len() || !KEYS.iter().all(|key| object.contains_key(*key)) {
@@ -404,6 +414,25 @@ mod tests {
         let (base, server) = serve_once("200 OK", VIEW);
         service(&base).update_policy(&unmarked, &revision).unwrap();
         assert!(!server.join().unwrap().contains("noLimitAware"));
+    }
+
+    #[test]
+    fn forwards_the_automation_spending_caps_only_when_the_webview_sends_them() {
+        let revision = AccountManager::context_revision(&context());
+        let mut policy = json!({
+            "expectedVersion": 2, "maxWorkspaces": 4, "maxRunningWorkspaces": null, "maxIdleSuspendMinutes": null,
+            "allowedMachineClasses": {}, "allowedLocations": {}
+        });
+        let (base, server) = serve_once("200 OK", VIEW);
+        service(&base).update_policy(&policy, &revision).unwrap();
+        assert!(!server.join().unwrap().contains("AutomationSpendMicros"), "a server from before the caps is not sent them");
+
+        policy["maxDailyAutomationSpendMicros"] = json!(25_000_000u64);
+        policy["maxMonthlyAutomationSpendMicros"] = Value::Null;
+        let (base, server) = serve_once("200 OK", VIEW);
+        service(&base).update_policy(&policy, &revision).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.contains(r#""maxDailyAutomationSpendMicros":25000000"#) && request.contains(r#""maxMonthlyAutomationSpendMicros":null"#), "{request}");
     }
 
     #[test]

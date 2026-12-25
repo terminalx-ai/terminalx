@@ -2374,6 +2374,8 @@ impl crate::remote::machine::MachineAccess for HostAccess {
             "session.create" => activity::Kind::SessionCreated,
             "pty.create" => activity::Kind::TerminalOpened,
             "machine.update" => activity::Kind::Update,
+            "automations.save" | "automations.setEnabled" | "automations.delete" | "automations.saveAutopilot" | "automations.leaveTrial" => activity::Kind::AutomationChanged,
+            "automations.runNow" => activity::Kind::AutomationRun,
             _ => return,
         };
         let Some(host) = self.host.upgrade() else { return };

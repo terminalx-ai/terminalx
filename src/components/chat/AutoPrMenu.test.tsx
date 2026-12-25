@@ -232,6 +232,28 @@ it("leaves commands, base branches, folders, bots, runs' workers and other forge
   expect(screen.getByTestId("auto-pr-mode").textContent).toContain("You are working on main itself");
 });
 
+it("starts nothing by itself in a session an automation made, and says so, until a person turns it on there", async () => {
+  const chat = session({ automation: { id: "a", name: "Nightly", runId: "r", runNumber: 1 } });
+  upsertSession(chat);
+  const send = (text: string) => withAutoPr({ session: stored(chat.id), tabId: "t1", project, place, text });
+  render(<Menu of={chat} />);
+  expect(screen.getByRole("button", { name: "Auto PR: off" })).toBeTruthy();
+  open();
+  expect(screen.getByTestId("auto-pr-mode").textContent).toContain("This session's automation says what happens to its work.");
+  expect(await send("Why did you change this?")).toBe("Why did you change this?");
+  for (const patch of [{ requirePerson: true }, { trial: true }]) {
+    const of = { ...project, issuePipeline: { enabled: true, requirePerson: false, ...patch } } as Project;
+    expect(await withAutoPr({ session: stored(chat.id), tabId: "t1", project: of, place, text: "Go" })).toBe("Go");
+  }
+  expect(calls("issue_pipeline_stand_by")).toEqual([]);
+
+  fireEvent.click(screen.getByTestId("auto-pr-mode"));
+  await waitFor(() => expect(screen.getByTestId("auto-pr-mode").getAttribute("aria-checked")).toBe("true"));
+  expect(calls("set_session_auto_pr")).toEqual([{ sessionId: chat.id, choice: { on: true } }]);
+  expect(await send("Finish it")).toBe("Finish it\n\nBRIEF");
+  expect(calls("issue_pipeline_stand_by")).toHaveLength(1);
+});
+
 it("follows a project that turned it off, has a person merge, or is in Trial", async () => {
   const settings = (patch: object) => ({ ...project, issuePipeline: { enabled: true, requirePerson: false, ...patch } }) as Project;
   const start = async (of: Project) => { const before = calls("issue_pipeline_stand_by").length; await withAutoPr({ session: session(), tabId: "t1", project: of, place, text: "Go" }); return calls("issue_pipeline_stand_by").slice(before)[0]; };

@@ -18,6 +18,7 @@ pub mod mailbox;
 pub mod receipts;
 pub mod scheduled;
 pub mod slash;
+pub mod ticket;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

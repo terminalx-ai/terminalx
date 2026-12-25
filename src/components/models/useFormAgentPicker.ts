@@ -22,7 +22,10 @@ export interface FormAgentChoice {
   name: string;
   /** False lists it as "not installed"; it can still be chosen unless `disabled`. */
   available?: boolean;
+  /** Shown and not selectable, also not through a favourite or the search. */
   disabled?: boolean;
+  /** Why, on the agent's button. */
+  hint?: string;
 }
 
 export interface FormAgentPickerInput {
@@ -80,7 +83,7 @@ export function useFormAgentPicker(input: FormAgentPickerInput) {
     effortOnModel = "keep", unknownModelLabel = (id) => id, groupLabels, onPicked,
   } = input;
   const { query, setQuery, searchInputRef, resetQuery } = useAgentModelMenu();
-  const agentIds = useMemo(() => agents.map((agent) => norm(agent.id)), [agents]);
+  const agentIds = useMemo(() => agents.filter((agent) => !agent.disabled).map((agent) => norm(agent.id)), [agents]);
   const agentId = norm(value.agent);
   const own = useMemo(() => allModels.filter((m) => norm(m.harness) === agentId), [allModels, agentId]);
   const listed = !value.model || own.some((m) => m.id === value.model);
@@ -96,7 +99,7 @@ export function useFormAgentPicker(input: FormAgentPickerInput) {
       name: agent.name,
       available: agent.available,
       disabled: agent.disabled,
-      hint: agent.available === false && norm(agent.id) !== agentId ? "not installed" : undefined,
+      hint: agent.hint ?? (agent.available === false && norm(agent.id) !== agentId ? "not installed" : undefined),
     })),
     [agents, agentId],
   );

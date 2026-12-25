@@ -4,6 +4,15 @@ import { copyText } from "@/lib/clipboard";
 export interface WorkspaceLink {
   org: string;
   number: number;
+  session?: string;
+  tab?: string;
+  turn?: string;
+}
+
+export interface CloudSessionLinkTarget {
+  session?: string | null;
+  tab?: string | null;
+  turn?: string | null;
 }
 
 export interface ResolvedWorkspaceLink {
@@ -54,6 +63,23 @@ export function workspaceWebUrl(
     return `${origin.replace(/\/+$/, "")}/o/${orgSlug}/w/${workspace.number}`;
   }
   return null;
+}
+
+export function cloudSessionWebUrl(
+  workspace: Pick<CloudWorkspace, "webUrl" | "number">,
+  orgSlug?: string | null,
+  target?: CloudSessionLinkTarget | null,
+  origin = DEFAULT_CONSOLE_ORIGIN,
+): string | null {
+  const base = workspaceWebUrl(workspace, orgSlug, origin);
+  if (!base) return null;
+  if (!target?.session) return base;
+  const params = new URLSearchParams();
+  params.set("session", target.session);
+  if (target.tab) params.set("tab", target.tab);
+  if (target.turn) params.set("turn", target.turn);
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}${params.toString()}`;
 }
 
 export async function copyWorkspaceLink(

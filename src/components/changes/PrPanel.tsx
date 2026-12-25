@@ -112,6 +112,82 @@ function canQueue(pr: PullRequest): boolean {
     && !pr.isDraft && !pr.detailsError && pr.mergeable !== "CONFLICTING" && pr.mergeState !== "DIRTY";
 }
 
+/**
+ * Derive a GitHub PR stack client-side from already-fetched PRs' `base -> head` chain (D6).
+ * Used for cloud workspaces where local `gh.stack` is unavailable.
+ */
+export function buildPrStackFromPrs(prs: readonly PullRequest[], primaryNumber: number): PrStack | null {
+  const byNumber = new Map<number, PullRequest>();
+  const byHead = new Map<string, PullRequest>();
+  const byBase = new Map<string, PullRequest[]>();
+  for (const pr of prs) {
+    byNumber.set(pr.number, pr);
+    if (pr.head) byHead.set(pr.head, pr);
+    if (pr.base) {
+      const list = byBase.get(pr.base) ?? [];
+      list.push(pr);
+      byBase.set(pr.base, list);
+    }
+  }
+  const primary = byNumber.get(primaryNumber);
+  if (!primary) return null;
+
+  const visited = new Set<number>([primary.number]);
+  const ancestors: PullRequest[] = [];
+  let cursor: PullRequest | undefined = primary;
+  while (cursor?.base) {
+    const parent = byHead.get(cursor.base);
+    if (!parent || visited.has(parent.number)) break;
+    visited.add(parent.number);
+    ancestors.unshift(parent);
+    cursor = parent;
+  }
+
+  const descendants: PullRequest[] = [];
+  cursor = primary;
+  while (cursor?.head) {
+    const children: PullRequest[] = (byBase.get(cursor.head) ?? []).filter((c: PullRequest) => !visited.has(c.number));
+    const next: PullRequest | undefined = children.find((c: PullRequest) => c.state === "OPEN") ?? children[0];
+    if (!next) break;
+    visited.add(next.number);
+    descendants.push(next);
+    cursor = next;
+  }
+
+  const chain = [...ancestors, primary, ...descendants];
+  if (chain.length < 2) return null;
+
+  const items = chain.map((pr, index) => {
+    const prev = index > 0 ? chain[index - 1] : null;
+    const blockedBy = prev && prev.state === "OPEN" ? prev.number : null;
+    return {
+      number: pr.number,
+      title: pr.title,
+      url: pr.url,
+      state: pr.state,
+      isDraft: pr.isDraft,
+      base: pr.base,
+      head: pr.head,
+      headSha: pr.headSha ?? "",
+      isCurrent: pr.number === primaryNumber,
+      blockedBy,
+      needsRebase: false,
+      retargetedTo: null,
+      position: index + 1,
+    };
+  });
+  const openItems = items.filter((item) => item.state === "OPEN");
+  return {
+    rootBase: chain[0]!.base,
+    items,
+    openCount: openItems.length,
+    currentNumber: primaryNumber,
+    nextOpenNumber: openItems[0]?.number ?? null,
+    source: "github",
+    stackUrl: null,
+  };
+}
+
 export function PrPanel({
   cwd,
   sessionId,
@@ -367,11 +443,16 @@ export function PrPanel({
     return () => { cancelled = true; };
   }, [active, graphiteEnabled, cwd, tick]);
 
-  // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257).
+  // Detect stacked PRs from PR base chains when a primary PR is loaded (PRO-257, D6).
   const primaryPrNumber = visibleRows.find((row) => row.current && row.pr)?.pr?.number ?? visibleRows[0]?.pr?.number ?? null;
   useEffect(() => {
-    if (!active || !available || !primaryPrNumber || !source.prStack || source.cloud || gitlab) {
+    if (!active || !available || !primaryPrNumber || gitlab) {
       setPrStack(null);
+      return;
+    }
+    if (source.cloud || !source.prStack) {
+      const loadedPrs = visibleRows.map((row) => row.pr).filter((pr): pr is PullRequest => Boolean(pr));
+      setPrStack(buildPrStackFromPrs(loadedPrs, primaryPrNumber));
       return;
     }
     let cancelled = false;
@@ -380,7 +461,7 @@ export function PrPanel({
       () => { if (!cancelled) setPrStack(null); },
     );
     return () => { cancelled = true; };
-  }, [active, available, primaryPrNumber, source, tick, gitlab]);
+  }, [active, available, primaryPrNumber, source, tick, gitlab, visibleRows]);
 
   // A new pull request's description starts from the repository's template, as GitHub's own form does.
   const wantsTemplate = !!(cwd && !source.cloud && !selectedPr && inline && status && status.branch && status.branch !== status.defaultBranch);
@@ -748,12 +829,12 @@ export function PrPanel({
         // while the project check is still pending.
         const githubOnly = !gitlab && !isMergeRequestUrl(pr.url);
         const reviews = !githubOnly ? null : <ReviewThreads source={source} url={pr.url} number={pr.number} sessionId={sessionId} active={active} prState={pr.state} />;
-        // A check's log opens in a centre tab beside the chat (PRO-394, design 05.09); a cloud workspace's under the list.
+        // A check's log opens in a centre tab beside the chat (PRO-394, design 05.09, D6).
         const logSession = sessionId ?? (cwd ? `checkout:${cwd}` : undefined);
         const failures = pr.checks.filter(isFailingCheck).length;
-        const onOpenLog = !source.cloud && !gitlab && cwd && logSession ? (check: PrCheck) => {
+        const onOpenLog = !gitlab && logSession && (source.cloud || cwd) ? (check: PrCheck) => {
           if (!check.url || !check.actions) return;
-          openCheckLog(logSession, cwd, pr, { name: check.name, url: check.url, state: check.state, runId: check.actions.runId, jobId: check.actions.jobId, startedAt: check.startedAt, completedAt: check.completedAt, summary: check.summary }, failures);
+          openCheckLog(logSession, cwd ?? "", pr, { name: check.name, url: check.url, state: check.state, runId: check.actions.runId, jobId: check.actions.jobId, startedAt: check.startedAt, completedAt: check.completedAt, summary: check.summary }, failures, { cloud: Boolean(source.cloud) });
         } : undefined;
         const shown = editors.editors.find((entry) => entry.kind === "checkLog" && entry.sessionId === logSession && shownTab?.kind === "review" && shownTab.id === entry.id);
         const checks = <PrChecks pr={pr} source={source} disabled={!!working || loading || !fresh} fixBusy={fixBusy}

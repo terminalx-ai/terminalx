@@ -178,9 +178,10 @@ export function CompactingLine() {
  * turn ran, or one still queued for it. Under it, its time and where it is
  * (design 22.03): a small tick once the Mac has it, "Queued" while it waits.
  */
-export function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
+export function ReaderBubble({ text, ts, note, steered, images, delivery }: { text: string; ts?: string; note?: string; steered?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
   return <View style={styles.reader}>
+    {steered ? <Text style={[styles.deliveryNote, { color: palette.muted }]}>{steered}</Text> : null}
     {images?.length ? <PromptImages images={images} /> : null}
     {text.trim() || !images?.length ? <View style={[styles.promptBubble, { backgroundColor: palette.selected }]}><LinkedText style={[styles.body, { color: palette.ink }]}>{text}</LinkedText></View> : null}
     {note ? <Text style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
@@ -231,7 +232,7 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
   >
     {row.kind === "prompt" ? (
       <>
-        <ReaderBubble text={row.text} ts={row.ts} note={row.note} images={row.images} delivery={row.delivery} />
+        <ReaderBubble text={row.text} ts={row.ts} note={row.note} steered={row.steered} images={row.images} delivery={row.delivery} />
         {checkpoint && tools?.onOpenCheckpoint ? (
           <View style={styles.checkpointWrap}>
             <CheckpointBadge checkpoint={checkpoint} onPress={tools.onOpenCheckpoint} />

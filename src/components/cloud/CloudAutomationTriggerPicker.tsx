@@ -1,12 +1,13 @@
-import { useId } from "react";
+import { useId, useRef, type KeyboardEvent } from "react";
 import { RadioGroup } from "radix-ui";
-import { Clock, Github, Link2 } from "@/icons";
+import { CircleDot, Clock, Github, Link2 } from "@/icons";
 import type { AutomationForm } from "@/lib/cloudSchedules";
 
 type TriggerKind = AutomationForm["triggerKind"];
 
 const TRIGGERS = [
   { kind: "timer", label: "Schedule", description: "Hourly, daily, weekdays or weekly", icon: Clock },
+  { kind: "ticket", label: "A ticket is ready", description: "An open GitHub issue has your label; each gets a VM and Autopilot", icon: CircleDot },
   { kind: "github", label: "GitHub event", description: "A PR is opened, pushed or merged", icon: Github },
   { kind: "webhook", label: "Webhook", description: "Another tool posts JSON to a URL", icon: Link2 },
 ] as const;
@@ -16,15 +17,38 @@ export function CloudAutomationTriggerPicker({
   onChange,
   githubAvailable = false,
   webhookAvailable = false,
+  ticketsAvailable = false,
 }: {
   value: TriggerKind;
   onChange: (value: TriggerKind) => void;
   /** The form's existing readiness checks for the target organization. */
   githubAvailable?: boolean;
   webhookAvailable?: boolean;
+  /** Ticket runs, with the fresh workspace and the GitHub App they need. */
+  ticketsAvailable?: boolean;
 }) {
   const id = useId();
-  const available = { timer: true, github: githubAvailable === true, webhook: webhookAvailable === true };
+  const available = { timer: true, github: githubAvailable === true, webhook: webhookAvailable === true, ticket: ticketsAvailable === true };
+
+  const offered = TRIGGERS.filter(({ kind }) => available[kind]);
+  const moving = useRef(false);
+  // Radix moves the focus a moment after the key, and chooses only if the key is
+  // still down by then. A short press while the app is busy chose nothing, and
+  // the late focus took it from what was opened next. So the key press does both.
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (!step || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const radios = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')];
+    const at = radios.indexOf(event.target as HTMLElement);
+    if (at === -1) return;
+    event.preventDefault();
+    const next = (at + step + radios.length) % radios.length;
+    // With a key held down Radix answers the focus by choosing too.
+    moving.current = true;
+    radios[next].focus();
+    moving.current = false;
+    if (offered[next].kind !== value) onChange(offered[next].kind);
+  };
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -34,12 +58,13 @@ export function CloudAutomationTriggerPicker({
         orientation="vertical"
         value={available[value] ? value : ""}
         onValueChange={(next) => {
-          const trigger = TRIGGERS.find(({ kind }) => kind === next && available[kind]);
-          if (trigger) onChange(trigger.kind);
+          const trigger = offered.find(({ kind }) => kind === next);
+          if (trigger && !moving.current) onChange(trigger.kind);
         }}
+        onKeyDownCapture={onKeyDown}
         className="grid gap-1 rounded-xl border border-hairline bg-card p-1"
       >
-        {TRIGGERS.filter(({ kind }) => available[kind]).map(({ kind, label, description, icon: Icon }) => {
+        {offered.map(({ kind, label, description, icon: Icon }) => {
           const labelId = `${id}-${kind}-label`;
           const descriptionId = `${id}-${kind}-description`;
           return (

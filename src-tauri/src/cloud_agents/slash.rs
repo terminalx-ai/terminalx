@@ -202,6 +202,23 @@ fn outside_mention<'a>(line: &'a str, project: Option<&Path>) -> Option<&'a str>
     None
 }
 
+/// `text` with every mention [`check`] would refuse made prose, by a space
+/// after its `@`. For text a run only quotes: a ticket that names such a file
+/// is worked on, and the CLI attaches nothing for it.
+pub fn without_outside_mentions(text: &str, project: Option<&Path>) -> String {
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let mut line = line.to_string();
+        // Each pass takes one away and adds none, so this ends.
+        while let Some(mention) = outside_mention(&line, project) {
+            let at = mention.as_ptr() as usize - line.as_ptr() as usize;
+            line.insert(at + 1, ' ');
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 /// Whether a mentioned path names a file outside `project`, read as text
 /// (`.` and `..` resolved, no file system access): one under the home
 /// directory, an absolute one that is not under the project, or a relative
@@ -266,6 +283,18 @@ mod tests {
         let (kind, command) = refused(text);
         assert_eq!(kind, Kind::Slash, "{text:?}");
         command
+    }
+
+    #[test]
+    fn a_quoted_text_loses_its_mentions_of_files_outside_and_keeps_the_rest() {
+        let ticket = "See @/etc/hosts and @\"a b/../../x\", ask @alice, read @src/main.rs\n@~/.ssh/id_rsa\nmail dev@example.com";
+        let quoted = without_outside_mentions(ticket, Some(Path::new(PROJECT)));
+        assert_eq!(quoted, "See @ /etc/hosts and @ \"a b/../../x\", ask @alice, read @src/main.rs\n@ ~/.ssh/id_rsa\nmail dev@example.com");
+        assert_eq!(checked(&quoted, "claude"), Ok(()));
+        // Quoted line by line, as a run quotes it.
+        let block: String = quoted.lines().map(|line| format!("> {line}\n")).collect();
+        assert_eq!(checked(&format!("Work on it.\n{block}"), "claude"), Ok(()));
+        assert_eq!(without_outside_mentions("", None), "");
     }
 
     #[test]

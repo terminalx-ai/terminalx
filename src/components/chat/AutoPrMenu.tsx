@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { errorMessage } from "@/lib/api";
-import { autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
+import { autoPrLeftToAutomation, autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
 import { chooseAutoPr } from "@/lib/autoPrChoices";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
@@ -36,6 +36,8 @@ export interface AutoPrMenuProps {
   unavailable?: string | null;
   /** What it is doing now, in a sentence. */
   note?: string | null;
+  /** Why it is off, where that was not the person's own choice. */
+  off?: string | null;
   /** The words on the button; "Auto PR" until there is something to say. */
   status?: { label: string; attention: boolean } | null;
   busy?: boolean;
@@ -96,7 +98,7 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
 }
 
 /** The chat box's Auto PR menu: the mode, and the four things it does for the reader. */
-export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, status, busy = false, error, narrow = false, disabled = false, footer }: AutoPrMenuProps) {
+export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, off, status, busy = false, error, narrow = false, disabled = false, footer }: AutoPrMenuProps) {
   const menu = useRowMenu();
   const live = on && !unavailable;
   const merges = merge.on && !merge.locked;
@@ -136,7 +138,7 @@ export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, st
           <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
             <span className="font-medium text-foreground">Auto PR</span>
             <span className="text-2xs leading-snug text-muted-foreground">
-              {unavailable ?? (on ? note ?? autoPrPromise(merges) : "Off. The agent works, and the pull request is yours to open.")}
+              {unavailable ?? (on ? note ?? autoPrPromise(merges) : off ?? "Off. The agent works, and the pull request is yours to open.")}
             </span>
           </span>
           <Switch size="sm" checked={live} disabled={!!unavailable || busy} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
@@ -243,6 +245,7 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
       on={auto.on}
       onToggle={(on) => run(() => chooseAutoPr(session.id, { on }))}
       unavailable={unavailable}
+      off={autoPrLeftToAutomation(session)}
       resolve={{ on: auto.resolveConflicts, onChange: (resolveConflicts) => run(() => chooseAutoPr(session.id, { resolveConflicts })) }}
       merge={{ on: auto.autoMerge, onChange: (autoMerge) => run(() => chooseAutoPr(session.id, { autoMerge })), locked: mergeLocked }}
       error={error ?? (auto.on && auto.refused ? `It could not start: ${auto.refused}` : null)}

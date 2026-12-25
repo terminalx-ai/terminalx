@@ -166,6 +166,11 @@ fn session_parent_child() {
     let caller = json!({"session": lead["sessionId"], "tab": lead["tabId"]});
     let from_lead = json!({"sessionId": lead["sessionId"], "tabId": lead["tabId"]});
 
+    // "No pipeline" holds for the messages to come too: none of them starts one by default.
+    assert_eq!(index::get(lead["sessionId"].as_str().unwrap()).unwrap().auto_pr.on, Some(false));
+    let untold = create(json!({"noPipeline": false})).unwrap();
+    assert_eq!(index::get(untold["sessionId"].as_str().unwrap()).unwrap().auto_pr.on, None);
+
     // Started from inside the lead: the response and the index both say so.
     let worker = create(json!({"caller": caller})).unwrap();
     assert_eq!((&worker["parent"], &worker["session"]["parent"]), (&from_lead, &from_lead));

@@ -1465,3 +1465,6 @@ async fn a_one_root_runtime_has_no_machine_8() {
     assert_eq!(code(call(&rpc, &peer, "session.usage", json!({ "sessionId": "s" })).await), "capability_not_granted");
     terminals.kill_all();
 }
+
+#[path = "automations_rpc_tests.rs"]
+mod automations;

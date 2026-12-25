@@ -16,8 +16,11 @@ publish = false
 #     schedule's limit (PRO-37).
 # 3 = types a public API message into the tab its run names (`target`),
 #     refusing a tab that is gone or mid-turn (PRO-40).
+# 4 = carries a ticket (`issue` and `autopilot` of a run) with Autopilot:
+#     hands the run over to it, reports on it until it ends, may be suspended
+#     while it waits, and asks the server to merge a verified result.
 [package.metadata.terminalx]
-runtime-protocol = 3
+runtime-protocol = 4
 
 [[bin]]
 name = "terminalx-serve"
