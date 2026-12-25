@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Real WebKit verification for the middle-section PromptMap circular dot rail:
+//   - a long chat opens with its newest prompts' dots; scrolling up adds the older ones, page by page
 //   - circular dot geometry (6-7px equal w/h, rounded-full) and status attributes
 //   - scroll-spy accuracy (bottom edge last prompt active, top edge first prompt active, middle)
 //   - click-to-jump on a 60-prompt virtualized transcript + destination turn highlight pulse
@@ -13,6 +14,7 @@ import assert from "node:assert/strict";
 import { launch, open, openAgentTab, openConversation, report, serve } from "./harness.mjs";
 
 const TOTAL = 60;
+const FIRST_PAGE = 15; // DEFAULT_TAIL_TURNS in src-tauri/src/session.rs
 const ERROR_INDEX = 17; // 1-based Prompt 18
 
 const extra = `(() => {
@@ -84,10 +86,33 @@ try {
     await page.evaluate(() => document.fonts.ready);
 
     // Wait for initial follow-to-bottom + scroll-spy settle on the visible PromptMap.
-    const settledBottom = await waitUntil(async () =>
-      (await dots.count()) === TOTAL && (await dots.nth(TOTAL - 1).getAttribute("aria-current")) === "true",
+    const opened = await waitUntil(async () =>
+      (await dots.count()) === FIRST_PAGE && (await dots.nth(FIRST_PAGE - 1).getAttribute("aria-current")) === "true",
     );
-    assert.ok(settledBottom, `${colorScheme}: initial bottom dot (#${TOTAL}) did not activate`);
+    assert.ok(opened, `${colorScheme}: the chat did not open on the newest of its ${FIRST_PAGE} loaded prompts (${await dots.count()} dots)`);
+
+    // The reader scrolls up until every older page is there, then back down.
+    const whole = await waitUntil(async () => {
+      if ((await dots.count()) === TOTAL) return true;
+      await scroller.evaluate((el) => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+        el.scrollTop = el.scrollTop > 0 ? 0 : 200;
+      });
+      return false;
+    }, 20_000);
+    assert.ok(whole, `${colorScheme}: scrolling up loaded ${await dots.count()} of ${TOTAL} prompts`);
+    // Turns are measured as they come into view, so the bottom moves a few times: it has to hold still.
+    let still = 0;
+    const settledBottom = await waitUntil(async () => {
+      const atBottom = await scroller.evaluate((el) => {
+        const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (left > 1) el.scrollTop = el.scrollHeight;
+        return left <= 1;
+      });
+      still = atBottom && (await dots.nth(TOTAL - 1).getAttribute("aria-current")) === "true" ? still + 1 : 0;
+      return still >= 10;
+    });
+    assert.ok(settledBottom, `${colorScheme}: the bottom dot (#${TOTAL}) did not activate`);
 
     // 1. Circular dot geometry & status attributes.
     const dotMetrics = await nav.evaluate((navEl, errorIdx) => {
