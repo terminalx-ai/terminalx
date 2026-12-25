@@ -50,6 +50,18 @@ impl Need {
         Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: pushes || upkeep, pushes, autopilot, tickets, unasked: input.issue_trigger.is_some() || upkeep }
     }
 
+    /// Whether it would start an agent on outside text that cannot be held to
+    /// its own tools, and that nobody approved: each of its runs would end at once.
+    pub fn is_refused_its_agent(&self) -> bool {
+        self.unasked && !crate::outside_work::AGENTS.contains(&self.harness.as_str())
+    }
+
+    /// The same for what another computer sets up here, which may start no
+    /// other agent from a ticket even where a person approves each.
+    pub fn is_refused_from_elsewhere(&self) -> bool {
+        self.is_refused_its_agent() || self.starts_other_agents_from_tickets()
+    }
+
     /// Whether tickets would start another agent than [`TICKET_AGENTS`].
     pub fn starts_other_agents_from_tickets(&self) -> bool {
         self.tickets && !TICKET_AGENTS.contains(&self.harness.as_str())
@@ -164,7 +176,7 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
         Agent::SignedOut => item("agent", missing, &format!("{agent} is not signed in."), sign_in),
         Agent::Unknown => item("agent", unknown, &format!("Whether {agent} is signed in could not be told."), &[]),
     }];
-    if need.unasked && !crate::outside_work::AGENTS.contains(&need.harness.as_str()) {
+    if need.is_refused_its_agent() {
         items.push(item("ticketAgent", missing, "Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
     }
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {

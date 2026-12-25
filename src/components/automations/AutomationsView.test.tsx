@@ -384,6 +384,32 @@ describe("events that wait for approval", () => {
   });
 });
 
+describe("an automation whose agent may not work on tickets by itself", () => {
+  const trigger = { provider: "github" as const, repo: "acme/widgets", query: "label:raccoon state:open", pollIntervalMinutes: 5, maxRunsPerTick: 3, runOnExisting: false, report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } } };
+  const line = /^OpenCode is not started on tickets/;
+
+  it("says so in the list and in its own view, and opens the editor from there", async () => {
+    automationStore.automations = [{ ...automation("automation-1", "Tickets"), harness: "opencode", issueTrigger: trigger }];
+    render(<AutomationsView />);
+    expect(await screen.findByText("OpenCode is not started on tickets. Choose another agent.")).toBeTruthy();
+    fireEvent.click(screen.getByText("Tickets"));
+    expect(await screen.findByText(line)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Choose another agent" }));
+    expect(await screen.findByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
+  it("says nothing of one that is off, on a schedule, or with an agent that may", async () => {
+    automationStore.automations = [
+      { ...automation("automation-1", "Off"), harness: "opencode", issueTrigger: trigger, enabled: false },
+      { ...automation("automation-2", "By the clock"), harness: "opencode" },
+      { ...automation("automation-3", "With Codex"), harness: "codex", issueTrigger: trigger },
+    ];
+    render(<AutomationsView />);
+    expect(await screen.findByText("With Codex")).toBeTruthy();
+    expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
 describe("automation permission mode", () => {
   const permissions = () => screen.getByTitle("Permissions");
   const selectTrigger = (name: string) => pickCombo("Automation trigger", name);

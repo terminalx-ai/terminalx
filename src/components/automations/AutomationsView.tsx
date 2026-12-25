@@ -35,7 +35,7 @@ import {
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AutomationPendingReviewsPanel, useAutomationPendingReviews } from "./AutomationPendingReviewsPanel";
-import { formatPendingReviewLoadErrors, type AutomationReviewsRemoteOptions } from "@/lib/automationReviews";
+import { formatPendingReviewLoadErrors, isRefusedItsAgent, type AutomationReviewsRemoteOptions } from "@/lib/automationReviews";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationEditor, type AutomationEditorPrefill } from "@/components/automations/AutomationEditor";
@@ -227,6 +227,7 @@ function needsAttention(
     automation.lastOutcome === "timedOut" ||
     Boolean(pollState?.lastPollError) ||
     Boolean(pollState?.notice) ||
+    isRefusedItsAgent(automation) ||
     pendingReviewCount > 0
   );
 }
@@ -733,6 +734,16 @@ export function AutomationsView({
             <p role="note" className="mt-3 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-muted-foreground">
               {place.name} is not connected. {heard(place)}. The automation goes on there. {selected.prompt ? `What shows here is from the last connection; it can be changed once ${place.name} is back.` : `Its instructions show, and it can be changed, once ${place.name} is back.`}
             </p>
+          )}
+
+          {isRefusedItsAgent(selected) && (
+            <div role="note" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-foreground">
+              <CircleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
+              <span className="min-w-0 flex-1 basis-60 break-words">
+                {agentOf(selected.id)?.name} is not started on tickets, so every run ends at once. Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there.
+              </span>
+              <Button variant="secondary" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>Choose another agent</Button>
+            </div>
           )}
 
           <AutomationPendingReviewsPanel
@@ -1269,6 +1280,12 @@ export function AutomationsView({
                                     <div className="mt-1 flex items-center gap-1 truncate text-2xs text-destructive">
                                       <CircleAlert className="size-3 shrink-0" />
                                       <span className="truncate">{pollState.lastPollError}</span>
+                                    </div>
+                                  )}
+                                  {isRefusedItsAgent(automation) && (
+                                    <div className="mt-1 flex items-center gap-1 text-2xs text-foreground">
+                                      <CircleAlert aria-hidden className="size-3 shrink-0 text-warning" />
+                                      <span className="min-w-0 break-words">{agentOf(automation.id)?.name} is not started on tickets. Choose another agent.</span>
                                     </div>
                                   )}
                                   {!pollState?.lastPollError && pollState?.notice && (

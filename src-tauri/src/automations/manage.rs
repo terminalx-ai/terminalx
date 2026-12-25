@@ -124,6 +124,7 @@ pub(crate) fn list() -> Result<Vec<Automation>> {
 
 /// Create (`id` absent) or change one. `from` is the revision the change was made from.
 pub(crate) fn save(app: &impl AutomationHost, id: Option<&str>, input: AutomationInput, from: Option<&str>) -> Result<Automation> {
+    agent_stays_allowed(id, &input, Need::is_refused_its_agent, &readiness::report)?;
     save_with(app, id, input, from, &readiness::report)
 }
 
@@ -141,13 +142,18 @@ pub(super) fn save_with(app: &impl AutomationHost, id: Option<&str>, input: Auto
 
 /// [`save`], as another computer asks for it ([`readiness::report_from_elsewhere`]).
 pub(crate) fn save_from_elsewhere(app: &impl AutomationHost, id: Option<&str>, input: AutomationInput, from: Option<&str>) -> Result<Automation> {
-    // One that is on already is not asked anew for a change. Its agent, or what starts it, may be the change.
-    if let Some(existing) = id.map(find).transpose()?.filter(|existing| existing.enabled && input.enabled) {
-        if Need::of(&input).starts_other_agents_from_tickets() && !need_of(&existing).starts_other_agents_from_tickets() {
-            return Err(Refused::NotReady(readiness::report_from_elsewhere(&Need::of(&input))).into());
-        }
-    }
+    agent_stays_allowed(id, &input, Need::is_refused_from_elsewhere, &readiness::report_from_elsewhere)?;
     save_with(app, id, input, from, &readiness::report_from_elsewhere)
+}
+
+/// One that is on already is not asked anew for a change ([`save_with`]). Its
+/// agent, or what starts it, may be the change: refused then as at the switch.
+/// One that was wrong before can still be renamed.
+pub(super) fn agent_stays_allowed(id: Option<&str>, input: &AutomationInput, wrong: fn(&Need) -> bool, ready: &dyn Fn(&Need) -> Report) -> Result<()> {
+    let Some(existing) = id.map(find).transpose()?.filter(|existing| existing.enabled && input.enabled) else { return Ok(()) };
+    let need = Need::of(input);
+    if wrong(&need) && !wrong(&need_of(&existing)) { return Err(Refused::NotReady(ready(&need)).into()); }
+    Ok(())
 }
 
 /// [`set_enabled`], as another computer asks for it.
