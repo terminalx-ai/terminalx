@@ -44,7 +44,7 @@ try {
           issues_list: [issue], issue_details: issue,
           issue_comments: { comments: [{ id: "c1", author: { id: "kim", name: "kim", login: "kim" }, body: "Synthetic comment: keep Home and End working too.", createdAt: "2026-10-01T00:00:00Z", viewerCanEdit: false, viewerCanDelete: false }], nextCursor: null },
           preview_workspace_name: "demo-workspace",
-          work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
+          ticket_claim_take: null, work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
           load_tab_events: [],
           send_message: (args) => {
             window.__FIRST_PROMPT__ = args.text;
@@ -507,7 +507,7 @@ try {
       issues_list: issues, issue_details: ({ id }) => issues.find((issue) => issue.id === id),
       issue_comments: { comments: [], nextCursor: null }, load_tab_events: [],
       preview_workspace_name: "batch-workspace",
-      work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
+      ticket_claim_take: null, work_status: { isRepo: true, dirty: false, branch: "main", defaultBranch: "main", head: "abc" },
       create_session: ({ req }) => {
         const id = `${req.issue.id}-${window.__BATCH_CREATED__.length + 1}`;
         const session = {
