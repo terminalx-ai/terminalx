@@ -118,12 +118,38 @@ fn counts(pipeline: &Pipeline) -> bool {
     pipeline.state != State::Merged && pipeline.reason != Some(super::StopReason::PullRequestClosed) && pipeline.ci_fix.as_ref().is_some_and(|fix| fix.round > 0)
 }
 
+/// Runs on standby are one per chat a person wrote in. Those whose session is
+/// gone go, and past [`RETENTION`] the ones untouched for longest: the next
+/// message in such a chat starts another. It would start with everything on, so
+/// one with something switched off stays for as long as its session does.
+fn trim_standby(pipelines: &mut Vec<Pipeline>, there: Option<&HashSet<String>>) {
+    let newest = pipelines.last().map(|pipeline| pipeline.id.clone());
+    let new = |pipeline: &Pipeline| Some(&pipeline.id) == newest.as_ref();
+    if let Some(there) = there {
+        pipelines.retain(|pipeline| !pipeline.standby || new(pipeline) || there.contains(&pipeline.author.session_id));
+    }
+    let mut waiting: Vec<(String, String)> = pipelines.iter()
+        .filter(|pipeline| pipeline.standby && !new(pipeline) && !pipeline.stopped && pipeline.auto_merge && pipeline.resolve_conflicts)
+        .map(|pipeline| (pipeline.modified.clone(), pipeline.id.clone())).collect();
+    waiting.sort();
+    waiting.truncate(waiting.len().saturating_sub(RETENTION));
+    let old: HashSet<String> = waiting.into_iter().map(|(_, id)| id).collect();
+    pipelines.retain(|pipeline| !old.contains(&pipeline.id));
+}
+
 pub fn insert(pipeline: &Pipeline) -> Result<()> {
+    let there: Option<HashSet<String>> = crate::store::index::load().ok().map(|sessions| sessions.into_iter().map(|session| session.id).collect());
     update(|pipelines| {
         pipelines.push(pipeline.clone());
+        trim_standby(pipelines, there.as_ref());
+        // Stopped by a person in a session that is still there: without it the next message there would start another.
+        // Only a session's newest run says that ([`for_session`]); the ones before it are history.
+        let newest: std::collections::HashMap<String, String> = pipelines.iter().map(|pipeline| (pipeline.author.session_id.clone(), pipeline.id.clone())).collect();
+        let kept = |pipeline: &Pipeline| pipeline.stopped && newest.get(&pipeline.author.session_id) == Some(&pipeline.id)
+            && there.as_ref().is_some_and(|there| there.contains(&pipeline.author.session_id));
         let mut over = pipelines.iter().filter(|pipeline| finished(pipeline)).count().saturating_sub(RETENTION);
         pipelines.retain(|pipeline| {
-            let drop = over > 0 && finished(pipeline) && !counts(pipeline);
+            let drop = over > 0 && finished(pipeline) && !counts(pipeline) && !kept(pipeline);
             over -= usize::from(drop);
             !drop
         });
@@ -142,6 +168,8 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     working.resolve_conflicts = stored.resolve_conflicts;
     working.fix_checks = stored.fix_checks;
     working.stopped = stored.stopped;
+    // Asked for while this step ran: it does not go back to waiting.
+    if !stored.standby { working.stand_up(); }
     working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage
     // may still be working on an older copy. Keep that history too.
@@ -203,6 +231,12 @@ pub fn for_session(session_id: &str) -> Result<Option<Pipeline>> {
 /// every turn that ends anywhere, so it reads the store and nothing else.
 pub fn takes_part(session_id: &str, tab_id: &str) -> bool {
     for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.role_of(session_id, tab_id).is_some())
+}
+
+/// As [`takes_part`], for a run that waits for what the tab reports. One on
+/// standby waits for nothing, so the turn still counts for whoever else does.
+pub fn is_waited_on(session_id: &str, tab_id: &str) -> bool {
+    for_session(session_id).ok().flatten().is_some_and(|pipeline| !pipeline.standby && pipeline.role_of(session_id, tab_id).is_some())
 }
 
 /// Reviewers never own issue work, including after their pipeline stops.

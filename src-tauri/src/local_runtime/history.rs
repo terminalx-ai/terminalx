@@ -1,12 +1,15 @@
 //! Private, short-lived immutable history downloads. A conversation (or even
 //! one event) can exceed an IPC frame; only bounded byte chunks cross control.
-use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom}, sync::{Condvar, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom, Write}, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use crate::events::AgentEvent;
+use serde_json::Value;
+use crate::events::{AgentEvent, Payload};
 
-const CHUNK: usize = 256 * 1024;
+/// What one answer carries. Each is a connection and a request of its own, so
+/// a long chat should not take hundreds; well under the client's `MAX_RESPONSE`.
+const CHUNK: usize = 2 * 1024 * 1024;
 const SLOTS: usize = 12;
 const TTL: Duration = Duration::from_secs(30);
 const WAIT: Duration = Duration::from_secs(10);
@@ -88,9 +91,13 @@ impl Downloads {
         // Anonymous owner-only tempfile is removed even on error/owner crash.
         let _preparation = Preparation { downloads: self, token: &token };
         (|| {
+            // Written in one go: serde writes to a file it is given piece by
+            // piece, which is a system call for every brace and key, and took
+            // most of the ten seconds a long chat needed to open.
+            let bytes = serde_json::to_vec(&load()?)?;
             let mut file = tempfile::tempfile()?;
-            serde_json::to_writer(&mut file, &load()?)?;
-            let size = file.metadata()?.len();
+            file.write_all(&bytes)?;
+            let size = bytes.len() as u64;
             let mut all = self.entries.lock().unwrap();
             let entry = all.get_mut(&token).context("History download expired while preparing it.")?;
             entry.file = Some(file); entry.size = size; entry.expires = Instant::now() + TTL;
@@ -125,9 +132,54 @@ impl Downloads {
     }
 }
 
+/// A history as a window shows it: without the second copy Codex keeps of a
+/// command's output, which nothing on screen reads. It is a third of a long
+/// Codex chat. The log keeps it, and so does every reader that asks for the
+/// history as it is.
+pub(crate) fn without_copies(mut events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+    for event in &mut events {
+        let Payload::ToolCallCompleted { result, .. } = &mut event.payload else { continue };
+        let Some(Value::Object(structured)) = &mut result.structured else { continue };
+        if structured.get("aggregatedOutput").and_then(Value::as_str) == Some(result.text.as_str()) {
+            structured.remove("aggregatedOutput");
+        }
+    }
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completed(result: Value) -> AgentEvent {
+        serde_json::from_value(serde_json::json!({
+            "id": "e1", "seq": 1, "sessionId": "s", "tabId": "t", "harness": "codex", "ts": "2026-12-25T00:00:00Z",
+            "payload": { "type": "tool_call_completed", "callId": "c", "result": result },
+        })).unwrap()
+    }
+
+    #[test]
+    fn a_window_is_not_sent_the_same_output_twice() {
+        let structured = |event: &AgentEvent| match &event.payload { Payload::ToolCallCompleted { result, .. } => result.structured.clone().unwrap(), _ => unreachable!() };
+        let same = completed(serde_json::json!({ "text": "ok", "isError": false, "structured": { "aggregatedOutput": "ok", "taskId": "b1" } }));
+        let other = completed(serde_json::json!({ "text": "cut…", "isError": false, "structured": { "aggregatedOutput": "all of it" } }));
+        let shown = without_copies(vec![same, other.clone()]);
+        assert_eq!(structured(&shown[0]), serde_json::json!({ "taskId": "b1" }));
+        assert_eq!(shown[1], other, "output the text does not hold is kept");
+    }
+
+    #[test]
+    fn a_history_longer_than_a_chunk_comes_back_whole() {
+        let downloads = Downloads::default();
+        let events: Vec<_> = (0..3).map(|i| completed(serde_json::json!({ "text": format!("{i}é").repeat(CHUNK / 3), "isError": false }))).collect();
+        let opened = downloads.open("s", "t", || Ok(events.clone())).unwrap();
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < opened.size {
+            bytes.extend(base64::engine::general_purpose::STANDARD.decode(downloads.chunk("s", "t", &opened.token, bytes.len() as u64).unwrap().data).unwrap());
+        }
+        assert!(opened.size > CHUNK as u64);
+        assert_eq!(serde_json::from_slice::<Vec<AgentEvent>>(&bytes).unwrap(), events);
+    }
     #[test]
     fn preparing_downloads_keep_capacity_across_expiry_until_load_finishes() {
         use std::sync::{mpsc, Arc};

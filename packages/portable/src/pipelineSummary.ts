@@ -11,6 +11,8 @@
 /** The parts of a pipeline the rules read, by their wire names. A state this build does not know asks for nobody. */
 export interface PipelineFacts {
   state: string;
+  /** On by default and with nothing to carry yet: it works on nothing and waits for nobody. */
+  standby?: boolean;
   stage?: string | null;
   reason?: { kind: string } | null;
   note?: string | null;
@@ -50,6 +52,7 @@ export type PipelineGroup = "needs" | "working" | null;
 
 export function pipelineGroup(pipeline: PipelineFacts): PipelineGroup {
   if (needsPerson(pipeline)) return "needs";
+  if (pipeline.standby) return null;
   return pipeline.state === "working" || pipeline.state === "waiting" ? "working" : null;
 }
 
@@ -104,6 +107,7 @@ export function pipelineHeadline(pipeline: PipelineFacts): PipelineHeadline {
       // Checks running, or not listed yet; otherwise it is GitHub itself: mergeability, a merge queue.
       return { label: pipeline.note?.includes("checks") ? "Waiting for checks" : "Waiting for GitHub", tone: "info" };
     default:
+      if (pipeline.standby) return { label: "On", tone: "faint" };
       // Answered out of a stop, the author is at work on that, at whatever stage it stopped (#725).
       if (pipeline.answered) return { label: "Working", tone: "info" };
       return { label: pipeline.note === "Merging the pull request." ? "Merging" : WORKING[pipeline.stage ?? ""] ?? "Working", tone: "info" };
@@ -133,4 +137,11 @@ export interface PipelineSummary {
   stages: PipelineStagePart[];
   /** When a cloud workspace's runtime last said this, in ms; null for a pipeline on this computer. */
   readAt: number | null;
+}
+
+/** What Auto PR does with a session's work, said before there is any. It promises a merge only where it makes one. */
+export function autoPrPromise(merges: boolean, from: "nextMessage" | "firstCommit" | "button" = "nextMessage"): string {
+  if (from === "button") return merges ? "Creates, reviews, fixes and merges the pull request for you" : "Creates, reviews and fixes the pull request. You merge it.";
+  const start = from === "nextMessage" ? "From your next message, this session's work" : "The first finished commit";
+  return merges ? `${start} goes all the way to a merged pull request.` : `${start} goes to a reviewed pull request. You merge it.`;
 }

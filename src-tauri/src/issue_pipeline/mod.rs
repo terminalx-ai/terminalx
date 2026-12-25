@@ -30,6 +30,7 @@
 //! a person merges from the issue page with their own `gh`, pinned the same way.
 
 pub mod admission;
+pub mod auto_pr;
 pub mod carry;
 pub mod categories;
 pub mod ci_fix;
@@ -191,6 +192,25 @@ pub struct Pipeline {
     /// "Fix failed checks", for this run. Never on in a cloud workspace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fix_checks: bool,
+    /// Started because automation is on by default in the chat box, not for a
+    /// piece of work. A turn that ends is then a reply and nothing more, the
+    /// run stops for nobody and nothing looks at it. It ends when the author
+    /// reports work done that the branch did not have when the run started,
+    /// or when someone asks for the run itself; from there it is any other
+    /// run. Only ever cleared (`store::commit`), and never set past
+    /// [`Stage::Work`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standby: bool,
+    /// The commit the branch was at when a run on standby started: what was
+    /// there before is nobody's finished work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_from: Option<String>,
+    /// The tabs that have the instructions of a run on standby. One whose
+    /// reply shows that it does not (they were lost with a message, a
+    /// `/clear` or a restart) is taken out, and the next message a person
+    /// sends it carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
     /// The fixes this pull request's failed checks have had.
     #[serde(default, deserialize_with = "ci_fix::record", skip_serializing_if = "Option::is_none")]
     pub ci_fix: Option<ci_fix::CiFix>,
@@ -375,6 +395,9 @@ pub struct LaunchOptions {
     /// Fix failed checks. Left out, as `trial` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix_checks: Option<bool>,
+    /// On by default rather than asked for; see [`Pipeline::standby`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub standby: bool,
 }
 
 impl LaunchOptions {
@@ -392,6 +415,8 @@ pub struct Switches {
     pub resolve_conflicts: Option<bool>,
     pub trial: Option<bool>,
     pub fix_checks: Option<bool>,
+    /// See [`Pipeline::standby`].
+    pub standby: bool,
 }
 
 /// One verified push destination. Store a digest rather than a URL that may
@@ -452,6 +477,13 @@ pub fn needs_person(pipeline: &Pipeline) -> bool {
 }
 
 impl Pipeline {
+    /// No longer only on by default: a run like any other.
+    pub fn stand_up(&mut self) {
+        self.standby = false;
+        self.standby_from = None;
+        self.told.clear();
+    }
+
     pub fn label(&self) -> &str {
         self.issue.as_ref().map(|issue| issue.identifier.as_str()).unwrap_or(&self.branch)
     }

@@ -122,6 +122,15 @@ describe("the bots' store (PRO-466)", () => {
     expect(names()).toEqual(["Atlas"]);
   });
 
+  it("is still reading them while the app connects to its runtime, and reads them once it has", async () => {
+    mocks.api.list.mockRejectedValue("The background runtime is not attached.");
+    await bootBots();
+    expect(getBotStore()).toMatchObject({ loaded: false, error: null });
+    mocks.api.list.mockResolvedValue(listOf(1, [bot("1", "Atlas")]));
+    mocks.listeners.get("local_runtime_reattached")!({ payload: null });
+    await vi.waitFor(() => expect(getBotStore()).toMatchObject({ loaded: true, error: null, bots: [{ id: "1" }] }));
+  });
+
   it("forgets everything and stops listening when the switch goes off", async () => {
     mocks.api.list.mockResolvedValue(listOf(2, [bot("1", "Atlas")]));
     await bootBots();

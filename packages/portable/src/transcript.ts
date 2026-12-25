@@ -282,6 +282,27 @@ export interface Transcript {
 }
 
 const GROUPABLE = new Set(["Read", "Glob", "Grep", "LS", "Edit", "Write", "MultiEdit", "Bash", "shell", "apply_patch"]);
+/**
+ * What Autopilot adds to a message to tell the agent how its work is handed
+ * over (`author_brief` in src-tauri/src/issue_pipeline/prompts.rs, whose test
+ * holds these two lines to its text). It is for the agent: the reader's bubble
+ * shows what they wrote.
+ */
+const AUTHOR_BRIEF_START = "---\n\nTerminalX carries this work on from here.";
+const AUTHOR_BRIEF_END = "when the project has nothing to run.";
+
+export function withoutAuthorBrief(text: string): string {
+  let rest = text;
+  // More than one: a handed over chat quotes the one it had.
+  for (;;) {
+    const start = rest.indexOf(AUTHOR_BRIEF_START);
+    const end = start < 0 ? -1 : rest.indexOf(AUTHOR_BRIEF_END, start);
+    // Sent by itself, it is the whole message.
+    if (end < 0) return rest || text;
+    rest = [rest.slice(0, start).trimEnd(), rest.slice(end + AUTHOR_BRIEF_END.length).trim()].filter(Boolean).join("\n\n");
+  }
+}
+
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";
 
 function hasNonEmptyToolInput(input: unknown): boolean {
@@ -659,7 +680,7 @@ export class TranscriptReducer {
         }
         // A message TerminalX put in a bot's chat (PRO-539) keeps the whole text its agent was given: the card shows
         // it as written, behind a toggle, and draws everything else from `bot`.
-        const text = payload.bot ? payload.text : withoutHarnessBlocks(visibleUserText(payload.text));
+        const text = payload.bot ? payload.text : withoutAuthorBrief(withoutHarnessBlocks(visibleUserText(payload.text)));
         const bot = payload.bot ? { bot: payload.bot } : {};
         if (!text.trim() && !payload.images?.length && !payload.files?.length && text !== payload.text) break;
         // Queued behind the turn the agent is on, even one that has drawn
@@ -781,7 +802,7 @@ export class TranscriptReducer {
       }
       case "prompt_changed": {
         // One message, showing what the agent received; what was sent stays with it.
-        this.changeMessage(payload.promptSeq, (message) => ({ sent: message.sent ?? message.text, text: withoutHarnessBlocks(visibleUserText(payload.text)) }));
+        this.changeMessage(payload.promptSeq, (message) => ({ sent: message.sent ?? message.text, text: withoutAuthorBrief(withoutHarnessBlocks(visibleUserText(payload.text))) }));
         break;
       }
       case "assistant_text": {

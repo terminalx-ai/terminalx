@@ -438,6 +438,7 @@ fn a_reference_this_build_cannot_read_is_none() {
         archive: Default::default(),
         pinned: false,
         manual_status: None,
+        auto_pr: Default::default(),
         tabs: Vec::new(),
         active_tab: None,
         link: None,

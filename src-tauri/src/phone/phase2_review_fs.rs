@@ -527,7 +527,7 @@ pub(super) fn review_submit_to_agent(connection: &MobileConnection, params: Valu
     }
 
     let prompt = format_review_comments_prompt(&selected, p.preamble.as_deref());
-    let outcome = send_attributed(connection, &p.session_id, &p.tab_id, &prompt, Vec::new(), None)?.outcome;
+    let outcome = send_attributed(connection, &p.session_id, &p.tab_id, &prompt, Vec::new(), None, false)?.outcome;
 
     let revisions: Vec<Revision> = selected
         .iter()

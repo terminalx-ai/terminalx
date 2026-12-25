@@ -918,6 +918,7 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "issues.options",
         "issues.projects",
         "pipeline.status",
+        "session.autoPr",
         // SSH fleet & workspace transfer status reads (PRO-637).
         "sshFleet.list",
         "transfer.targets",

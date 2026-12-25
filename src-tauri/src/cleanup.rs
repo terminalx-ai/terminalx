@@ -838,6 +838,7 @@ mod tests {
 
         fn session(&self, cwd: &Path, tabs: Vec<TabEntry>) -> SessionEntry {
             SessionEntry {
+                auto_pr: Default::default(),
                 id: uuid::Uuid::now_v7().to_string(),
                 kind: crate::store::index::SessionKind::Project,
                 project_path: self.project.path.clone(),

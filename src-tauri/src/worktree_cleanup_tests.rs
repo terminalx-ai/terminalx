@@ -111,6 +111,7 @@ impl Fixture {
             unknown: BTreeMap::new(),
         };
         let session = SessionEntry {
+            auto_pr: Default::default(),
             id: uuid::Uuid::now_v7().to_string(),
             kind: crate::store::index::SessionKind::Project,
             link: None,

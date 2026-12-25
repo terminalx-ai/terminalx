@@ -406,7 +406,10 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             params["before"].as_u64(),
             params["limit"].as_u64().map(|n| n as usize),
         )?)?,
-        "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || manager.load_events(session, tab))?)?,
+        "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || {
+            let events = manager.load_events(session, tab)?;
+            Ok(if params["shown"].as_bool() == Some(true) { super::history::without_copies(events) } else { events })
+        })?)?,
         "eventsChunk" => serde_json::to_value(manager.history_downloads.chunk(session, tab, string(&params, "token")?, params["offset"].as_u64().context("offset is required")?)?)?,
         "eventsClose" => { manager.history_downloads.close(session, tab, string(&params, "token")?)?; Value::Null }
         "status" => serde_json::to_value(manager.status_of(session, tab))?,

@@ -637,6 +637,9 @@ pub struct SessionEntry {
     pub pinned: bool,
     #[serde(default, deserialize_with = "stored_manual_status", skip_serializing_if = "Option::is_none")]
     pub manual_status: Option<ManualStatus>,
+    /// What a person chose for Auto PR here; empty, the session follows its project.
+    #[serde(default, skip_serializing_if = "crate::issue_pipeline::auto_pr::Choice::is_empty")]
+    pub auto_pr: crate::issue_pipeline::auto_pr::Choice,
     #[serde(default)]
     pub tabs: Vec<TabEntry>,
     #[serde(default)]
@@ -1457,6 +1460,7 @@ mod tests {
 
     fn entry(id: &str) -> SessionEntry {
         SessionEntry {
+            auto_pr: Default::default(),
             id: id.into(),
             kind: SessionKind::Project,
             project_path: "/p".into(),

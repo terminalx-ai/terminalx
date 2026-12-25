@@ -930,7 +930,7 @@ pub fn features() -> Value {
         "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1,
         "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
         "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1,
-        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1,
+        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "autoPr": 1, "multiMachineTransfer": 1,
         "botsManage": 1, "swarmOrchestration": 1, "automations": 1,
         "artifacts": 1, "customizations": 1, "hostAdmin": 1, "voiceDuplex": 1, "statsResources": 1, "previewsSnapshots": 1
     })
@@ -1060,7 +1060,10 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             Some(_) => bail!("Invalid mobile message id."),
         };
         let images = serde_json::from_value(params.get("images").cloned().unwrap_or_else(|| serde_json::json!([])))?;
-        return phone_send(manager, &actor, &grant, (session, tab), permit, string("text")?.to_string(), string("prompt")?, images, message);
+        // Only a phone that shows the menu asks for it; the words on screen stay the person's own.
+        let prompt = string("prompt")?;
+        let automated = (params["autoPr"].as_bool() == Some(true)).then(|| crate::issue_pipeline::auto_pr::prompt(manager, session, tab, prompt.to_string()));
+        return phone_send(manager, &actor, &grant, (session, tab), permit, string("text")?.to_string(), automated.as_deref().unwrap_or(prompt), images, message);
     }
     if let Some(result) = controls(manager, &actor, &grant, method, &params) {
         return result;
@@ -1091,6 +1094,23 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             manager.respond_permission_from_phone(session, tab, string("requestId")?, string("optionId")?, &permit)?;
         }
         return Ok(serde_json::json!({"status":"answered"}));
+    }
+    // Auto PR in the chat box: how it stands for a session, or for one about to start in a project, and a change to it.
+    // The grant is checked, then let go: a run that goes on may push and send, and both take admission, which goes before a grant (#702).
+    if method == "autoPr" {
+        use crate::issue_pipeline::auto_pr;
+        let set = params.get("set").filter(|set| !set.is_null());
+        if set.is_some() { grant.driver()?; }
+        drop(grant.enter()?);
+        if let Some(project) = params["projectId"].as_str() {
+            let project = crate::store::projects::by_public_id(project)?;
+            return Ok(serde_json::to_value(auto_pr::view_for_new(&project, params["useWorktree"].as_bool() == Some(true)))?);
+        }
+        let session = string("sessionId")?;
+        return Ok(serde_json::to_value(match set {
+            Some(set) => auto_pr::choose(manager, session, serde_json::from_value(set.clone())?)?,
+            None => auto_pr::view(session)?,
+        })?);
     }
     let _admitted = grant.enter()?;
     match method {
@@ -2088,6 +2108,9 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         title: Option<String>,
         #[serde(default)]
         prompt: String,
+        /// What the phone chose for Auto PR before the session was there (`autoPr`).
+        #[serde(default)]
+        auto_pr: crate::issue_pipeline::auto_pr::Choice,
         /// The agent account the phone chose (#980); none starts on the agent's default, as before accounts.
         #[serde(default)]
         account: Option<String>,
@@ -2174,6 +2197,11 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         }
         _ => bail!("Choose a project or a quick chat for the new session."),
     };
+    if !p.auto_pr.is_empty() {
+        // Kept before the first message is sent, which starts what it says: without it that message could merge what the person said not to.
+        let patch = crate::session_ops::SessionPatch { auto_pr: Some(p.auto_pr), ..Default::default() };
+        crate::session_ops::update_session_meta(&entry.id, &patch).map_err(|error| anyhow::anyhow!("The session was created, but its Auto PR choice could not be saved, so nothing was sent to it: {error}"))?;
+    }
     let tab = entry.tabs.first().context("The new session has no tab.")?;
     Ok(serde_json::json!({"sessionId": entry.id, "tabId": tab.id, "title": entry.title,
         "native": tab.transport == crate::store::index::AgentTransport::ExperimentalCodexStdio}))

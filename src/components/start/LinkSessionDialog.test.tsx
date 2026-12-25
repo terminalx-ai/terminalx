@@ -122,7 +122,7 @@ describe("starting a session from a terminalx://new link (PRO-130)", () => {
     expect(app.upsert).toHaveBeenCalledWith(created);
     expect(app.select).toHaveBeenCalledWith("new-1");
     // Not from an issue: the project's launch switches for any other session.
-    expect(app.launch).toHaveBeenCalledWith("new-1", "tab-1", "Fix the flaky archive test in scripts.test.ts", { autoMerge: false, resolveConflicts: false });
+    expect(app.launch).toHaveBeenCalledWith("new-1", "tab-1", "Fix the flaky archive test in scripts.test.ts", { autoMerge: false, resolveConflicts: false, kept: { autoMerge: false } });
     expect(app.send).toHaveBeenCalledWith("new-1", "tab-1", "Fix the flaky archive test in scripts.test.ts\n\n[pipeline brief]");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -200,7 +200,7 @@ describe("starting a session from a terminalx://new link (PRO-130)", () => {
       issue: { provider: "linear", id: "uuid-142", identifier: "PRO-142", title: "Invite email shows the wrong org name", url: "https://linear.app/x/issue/PRO-142" },
     });
     // Never set to merge by itself from a link; conflicts are still resolved as the project says for issues.
-    expect(app.launch).toHaveBeenCalledWith("new-1", "tab-1", "Work on Linear issue PRO-142: Invite email shows the wrong org name", { autoMerge: false, resolveConflicts: true });
+    expect(app.launch).toHaveBeenCalledWith("new-1", "tab-1", "Work on Linear issue PRO-142: Invite email shows the wrong org name", { autoMerge: false, resolveConflicts: true, kept: { autoMerge: false } });
   });
 
   it("starts nothing from a Linear issue that can't be read, and says why", async () => {

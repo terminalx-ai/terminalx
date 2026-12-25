@@ -483,6 +483,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     };
 
     let mut entry = SessionEntry {
+        auto_pr: Default::default(),
         id: id.clone(),
         kind: SessionKind::Project,
         project_path: project.clone(),
@@ -683,6 +684,7 @@ fn create_quick_chat_entry_marked(req: NewQuickChat, account: Option<&str>, mark
         });
         let now = index::now();
         let entry = SessionEntry {
+            auto_pr: Default::default(),
             id: id.clone(),
             kind: SessionKind::Quick,
             link: None,
@@ -1673,11 +1675,14 @@ pub struct SessionPatch {
     pub archived: Option<bool>,
     #[serde(default)]
     pub manual_status: Option<index::ManualStatus>,
+    /// What it names is changed; the rest of the choice stays.
+    #[serde(default)]
+    pub auto_pr: Option<crate::issue_pipeline::auto_pr::Choice>,
 }
 
 impl SessionPatch {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none()
+        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none() && self.auto_pr.is_none()
     }
 }
 
@@ -1824,6 +1829,9 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
         }
         if let Some(status) = patch.manual_status {
             s.manual_status = Some(status);
+        }
+        if let Some(choice) = patch.auto_pr {
+            s.auto_pr = s.auto_pr.with(choice);
         }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {

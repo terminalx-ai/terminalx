@@ -75,6 +75,14 @@ beforeEach(() => {
 });
 
 describe("where a pipeline stands", () => {
+  it("counts a run that only waits for a first commit as nothing going on", async () => {
+    const { pipelineHeadline, sessionPipelines } = await load();
+    const waiting = pipeline({ standby: true });
+    expect(pipelineHeadline(waiting)).toEqual({ label: "On", tone: "faint" });
+    expect(sessionPipelines([waiting]).size).toBe(0);
+    expect(sessionPipelines([pipeline()]).size).toBe(1);
+  });
+
   it("names the two states the issue page promises, and what it is doing otherwise", async () => {
     const { pipelineHeadline } = await load();
     expect(pipelineHeadline(pipeline({ state: "readyToMerge", stage: "merge" }))).toEqual({ label: "Ready to merge", tone: "add" });
@@ -375,7 +383,7 @@ describe("what the window knows of the pipelines", () => {
     const { startPipeline, setPipelineAutoMerge, actOnPipeline, getIssuePipelines } = await load();
     start.mockResolvedValue({ pipeline: pipeline({ autoMerge: true }), authorBrief: "End every reply with a status block." });
     const started = await startPipeline("author", "t1", true);
-    expect(start).toHaveBeenCalledWith("author", "t1", true);
+    expect(start).toHaveBeenCalledWith("author", "t1", true, {});
     expect(started.authorBrief).toBe("End every reply with a status block.");
     expect(getIssuePipelines()[0].autoMerge).toBe(true);
 

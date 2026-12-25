@@ -1525,6 +1525,17 @@ pub(crate) fn dispatch(
         })),
         // Pins (`pin`, #1403): a session's, and a cloud project's, as the Mac's
         // sidebar sets them; the runtime checks this device may drive again.
+        // Auto PR (`autoPr`): how it stands, which any phone may read, and a change to it, which takes one that drives.
+        "session.autoPr" => parse_params(params).and_then(|params: AutoPrParams| {
+            if params.set.is_some() { require_driver(device)?; }
+            let mut view = connection.call("autoPr", json!({"sessionId": params.session_id, "projectId": params.project_id, "useWorktree": params.use_worktree, "set": params.set}))?;
+            if let Some(note) = view["note"].as_str() {
+                let session = params.session_id.as_deref().and_then(|id| index::get(id).ok());
+                let roots: Vec<&str> = session.iter().flat_map(|session| [session.cwd.as_str(), session.project_path.as_str()]).collect();
+                view["note"] = json!(super::phase2_issues_pipeline::phone_note(note, &roots));
+            }
+            Ok(view)
+        }),
         "sessions.pin" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PinParams| {
             connection.call("pin", json!({"sessionId": params.session_id, "pinned": params.pinned}))
         })),
@@ -1985,7 +1996,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
         ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1),
         ("bots", 1), ("pin", 1), ("messageQueue", 1),
         ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
-        ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("multiMachineTransfer", 1),
+        ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("autoPr", 1), ("multiMachineTransfer", 1),
         ("botsManage", 1), ("swarmOrchestration", 1), ("automations", 1),
         ("artifacts", 1), ("customizations", 1), ("hostAdmin", 1), ("voiceDuplex", 1), ("statsResources", 1), ("previewsSnapshots", 1),
     ] {
@@ -2196,6 +2207,20 @@ impl TabControlParams {
     fn into_call(self) -> Value { json!({"sessionId": self.session_id, "tabId": self.tab_id}) }
 }
 
+/// Auto PR in the chat box (`session.autoPr`): of a session, or of one about to start in a project.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AutoPrParams {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    use_worktree: bool,
+    #[serde(default)]
+    set: Option<crate::issue_pipeline::auto_pr::Choice>,
+}
+
 /// Pin or unpin a session on the Mac (`sessions.pin`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2383,7 +2408,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
         let closed_tabs = closed_by_session.remove(&session.id).unwrap_or_default();
-        let pipeline = pipelines.remove(&session.id).map(|pipeline| super::phase2_issues_pipeline::pipeline_summary(&pipeline, &session.cwd));
+        // One only on by default carries nothing yet, and a phone from before it knew that would show the session as at work.
+        let pipeline = pipelines.remove(&session.id).filter(|pipeline| !pipeline.standby).map(|pipeline| super::phase2_issues_pipeline::pipeline_summary(&pipeline, &session.cwd));
         let mut row = json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
@@ -2548,6 +2574,30 @@ fn synced_page_while((cache, reader): (&SyncCache, Reader), path: &Path, cursor:
     let page = sync_page_state(&log.events, cursor, session, tab, request_id, limits, wanted)?;
     cache.store(session, tab, reader, Verified::of_log(&page, &log));
     Ok(page.value)
+}
+
+/// How long the first page of a chat takes and how big it is, on real logs:
+/// `TERMINALX_BENCH_LOGS=name=path,... cargo test --release --lib bench_phone_first_page -- --ignored --nocapture`.
+/// With `TERMINALX_BENCH_PAGES`, each page is written there for the phone fixture. Nothing a chat says is printed.
+#[cfg(test)]
+#[test]
+#[ignore = "a benchmark on logs named in the environment"]
+fn bench_phone_first_page() {
+    let logs = std::env::var("TERMINALX_BENCH_LOGS").expect("TERMINALX_BENCH_LOGS");
+    for (name, path) in logs.split(',').filter_map(|log| log.split_once('=')) {
+        let mut times = Vec::new();
+        let mut page = Value::Null;
+        for _ in 0..7 {
+            let cache = SyncCache::default();
+            let at = std::time::Instant::now();
+            page = synced_page((&cache, Reader::Phone), Path::new(path), None, "s", "t", "bench", ReplyLimits { page: TAIL_RESPONSE_BYTES_LIMIT, single: TAIL_RESPONSE_BYTES_LIMIT }).unwrap();
+            times.push(at.elapsed().as_millis());
+        }
+        times.sort_unstable();
+        let bytes = serde_json::to_vec(&page).unwrap();
+        println!("{name}: {} ms ({}-{}), {} events, {} KB", times[3], times[0], times[6], page["events"].as_array().unwrap().len(), bytes.len() / 1024);
+        if let Ok(dir) = std::env::var("TERMINALX_BENCH_PAGES") { std::fs::write(Path::new(&dir).join(format!("{name}.json")), &bytes).unwrap(); }
+    }
 }
 
 #[cfg(test)]
@@ -3130,12 +3180,16 @@ struct SessionSendParams {
     /// The phone's id for this draft; sent only to a Mac with `sendIds` (#675).
     #[serde(default)]
     client_message_id: Option<String>,
+    /// The phone shows the Auto PR menu, so a message may start what it says; sent only to a Mac with `autoPr`.
+    #[serde(default)]
+    auto_pr: bool,
 }
 
 fn send_session(manager: &PhoneHost, connection: &MobileConnection, params: SessionSendParams) -> Result<Value> {
+    let auto_pr = params.auto_pr;
     send_once(&manager.mobile.send_ids, params, |tab_id, text, attachments, message| {
         let (session, _) = find_tab(tab_id)?;
-        send_attributed(connection, &session.id, tab_id, text, attachments, message)
+        send_attributed(connection, &session.id, tab_id, text, attachments, message, auto_pr)
     })
 }
 
@@ -3147,7 +3201,7 @@ fn send_once(
     params: SessionSendParams,
     owner_send: impl FnOnce(&str, &str, Vec<RemoteAttachmentInput>, Option<&str>) -> Result<OwnerSend>,
 ) -> Result<Value> {
-    let SessionSendParams { tab_id, text, attachments, client_message_id } = params;
+    let SessionSendParams { tab_id, text, attachments, client_message_id, auto_pr: _ } = params;
     let Some(id) = checked_message_id(client_message_id)? else {
         return Ok(settle(owner_send(&tab_id, &text, attachments, None)?)?.into_value());
     };
@@ -3411,6 +3465,9 @@ struct SessionCreateParams {
     title: Option<String>,
     /// The first message, sent to the new session as the phone sends any.
     text: String,
+    /// What the phone's Auto PR menu says for it; absent from one that has no menu, which starts nothing.
+    #[serde(default)]
+    auto_pr: Option<crate::issue_pipeline::auto_pr::Choice>,
     #[serde(default)]
     attachments: Vec<RemoteAttachmentInput>,
     /// Initial images attached on session creation (PRO-629); shares the exact
@@ -3496,11 +3553,14 @@ fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: Se
         }
         request["issue"] = serde_json::to_value(issue)?;
     }
+    if let Some(choice) = params.auto_pr {
+        request["autoPr"] = json!(choice);
+    }
     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments)]))?));
     let created = create_once(&manager.mobile.send_ids, message.as_deref(), digest, || connection.call("create", request.clone()))?;
     let session_id = created["sessionId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
     let tab_id = created["tabId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
-    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: all_attachments, client_message_id: message };
+    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: all_attachments, client_message_id: message, auto_pr: params.auto_pr.is_some() };
     let sent = match send_session(manager, connection, first) {
         Ok(reply) => json!({"sent": reply}),
         Err(error) => json!({"sendError": format!("{error:#}")}),
@@ -3711,7 +3771,7 @@ fn promote_notes(manager: &PhoneHost, connection: &MobileConnection, params: Cha
         text.push(note.body.clone());
     }
     drop(_guard);
-    let outcome = send_attributed(connection, &params.worktree_id, &params.tab_id, &text.join("\n\n"), params.attachments, None)?.outcome;
+    let outcome = send_attributed(connection, &params.worktree_id, &params.tab_id, &text.join("\n\n"), params.attachments, None, false)?.outcome;
     let message = outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. }));
     if let Some(message) = message {
         let promotion = NotePromotion { tab_id: params.tab_id.clone(), seq: message.seq };
@@ -3760,6 +3820,7 @@ pub(super) fn send_attributed(
     text: &str,
     attachments: Vec<RemoteAttachmentInput>,
     message: Option<&str>,
+    auto_pr: bool,
 ) -> Result<OwnerSend> {
     validate_session_tab(session_id, tab_id)?;
     connection.remember_active_session(session_id);
@@ -3782,6 +3843,9 @@ pub(super) fn send_attributed(
     let mut params = json!({"sessionId":session_id,"tabId":tab_id,"text":text,"prompt":prompt,"images":images});
     if let Some(message) = message {
         params["clientMessageId"] = json!(message);
+    }
+    if auto_pr {
+        params["autoPr"] = json!(true);
     }
     serde_json::from_value(connection.call("send", params)?).context("Invalid owner send result")
 }
@@ -6354,6 +6418,7 @@ mod tests {
         every["diffReview"] = json!(1);
         every["fsWrite"] = json!(1);
         every["issuesPipeline"] = json!(1);
+        every["autoPr"] = json!(1);
         every["multiMachineTransfer"] = json!(1);
         every["swarmOrchestration"] = json!(1);
         every["automations"] = json!(1);
@@ -7726,6 +7791,13 @@ mod tests {
             "state": "working", "fixChecks": true, "ciFix": { "round": 2, "maxRounds": 3, "phase": "fixing", "commit": "abc", "checks": ["secret check"], "fingerprint": "f" },
         }))] })).unwrap();
         assert_eq!(row("s-author")["pipeline"]["ciFix"], json!({ "round": 2, "maxRounds": 3, "phase": "fixing" }));
+
+        // On by default and waiting for work: no row says so, as a phone from before it would show the session as at work.
+        let standing = |standby: bool| crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "standby": standby }))] })).unwrap();
+        standing(true);
+        assert!(row("s-author").get("pipeline").is_none());
+        standing(false);
+        assert_eq!(row("s-author")["pipeline"]["state"], "working");
     }
 
     #[test]

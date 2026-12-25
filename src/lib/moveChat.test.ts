@@ -68,7 +68,7 @@ describe("moving a chat into a project", () => {
     expect(moved).toEqual({ stage: "delivered", launched: { sessionId: "work-1", tab: created.tabs[0] } });
     expect(onCreated).toHaveBeenCalledWith({ sessionId: "work-1", tab: created.tabs[0] });
     expect(mocks.invoke).toHaveBeenCalledWith("create_session", {
-      req: { projectPath: "/repos/web", title: "Plan the login page", useWorktree: true, onMain: false, tab: { harness: "codex", model: "gpt-6", effort: "high", permissionMode: "plan", pipeline: { autoMerge: true, resolveConflicts: false } } },
+      req: { projectPath: "/repos/web", title: "Plan the login page", useWorktree: true, onMain: false, tab: { harness: "codex", model: "gpt-6", effort: "high", permissionMode: "plan" } },
     });
     const send = calls("send_message")[0]!;
     expect(send[1]).toMatchObject({ sessionId: "work-1", tabId: "work-tab", text: prompt, confirmDelivery: true });

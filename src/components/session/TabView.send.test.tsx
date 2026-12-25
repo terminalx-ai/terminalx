@@ -15,7 +15,7 @@ vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
 vi.mock("@/lib/tabViews", () => ({
   useTabViews: () => mocks.views, isPtyFirst: () => false, startTabAgent: vi.fn(), terminalPaneId: (id: string) => id,
-  clearTabViewError: vi.fn(), forgetTabView: vi.fn(), leaveTerminalView: vi.fn(),
+  clearTabViewError: vi.fn(), forgetTabView: vi.fn(), forgetClosedTabViews: vi.fn(), leaveTerminalView: vi.fn(),
 }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ Raccoon: () => null, RaccoonRunner: () => null, RaccoonScene: () => null }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
@@ -133,6 +133,31 @@ describe("sending a message (#727)", () => {
     expect(shown[0]).toEqual({ sessionId: session.id, tabId: session.tabs[0].id, seq: 1, timings: {
       pressedAt: expect.any(Number), drawnAt: expect.any(Number), answeredAt: expect.any(Number), shownAt: expect.any(Number),
     } });
+  });
+
+  it("starts Auto PR's run with a message and gives the agent its instructions, which the reader does not see", async () => {
+    const { refreshEverything } = await import("@/lib/sessions");
+    session = { ...session, cwd: "/workspace/.raccoon/worktrees/fix", branch: "raccoon/fix" };
+    upsertSession(session);
+    runtime(false);
+    const answer = mocks.invoke.getMockImplementation()!;
+    const brief = "---\n\nTerminalX carries this work on from here. More.\n\n`checks` is \"none\" when the project has nothing to run.";
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_projects") return { projects: [{ path: "/workspace", name: "Workspace", kind: "git" }], lastSelected: null };
+      if (command === "list_sessions") return [session];
+      if (command === "issue_pipeline_stand_by") return { pipeline: { id: "run", projectPath: "/workspace", branch: "raccoon/fix", author: { sessionId: args!.sessionId, tabId: args!.tabId }, standby: true, told: [args!.tabId], autoMerge: true, resolveConflicts: true, stage: "work", state: "working", events: [], created: "1", modified: "1" }, authorBrief: brief };
+      return answer(command, args);
+    });
+    await act(async () => { await refreshEverything(); });
+    render(<Tab />);
+    fireEvent.change(field(), { target: { value: "Fix the date" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ text: `Fix the date\n\n${brief}` })));
+    expect(mocks.invoke).toHaveBeenCalledWith("issue_pipeline_stand_by", { sessionId: session.id, tabId: session.tabs[0].id });
+    await waitFor(() => expect(sendingText()).toBeNull());
+    const mine = screen.getAllByTestId("reader-message").filter((node) => node.textContent?.includes("Fix the date"));
+    expect(mine).toHaveLength(1);
+    expect(mine[0].textContent).not.toContain("TerminalX carries");
   });
 
   it("puts the message back in the composer, with the error, when the send fails", async () => {
