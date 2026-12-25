@@ -6458,6 +6458,31 @@ fn a_run_on_by_default_does_not_go_ahead_on_a_branch_another_run_carries_by_now(
     assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
 }
 
+/// One checkout under two projects: a repository added by its folder and by a
+/// worktree of it. Asked at the start, and again before it goes ahead.
+#[test]
+fn a_checkout_is_the_same_whatever_project_its_session_belongs_to() {
+    use super::{Switches, SwitchActor};
+    let other_project = |host: &FakeHost| host.world().sessions.get_mut("beside").unwrap().project_path = "/worktree-of-repo".into();
+    let host = FakeHost::new(&github_issue());
+    let home = crate::store::temp_home();
+    beside_the_author(&host);
+    other_project(&host);
+    engine::start_with_switches(&host, "author", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    let refused = by_default(&host, "beside", "t1").map(|run| run.branch);
+    assert!(refused.as_ref().is_err_and(|error| error.to_string().contains("Another Autopilot run")), "{refused:?}");
+    drop(home);
+
+    let run = standing_by();
+    beside_the_author(&run.host);
+    other_project(&run.host);
+    engine::start_with_switches(&run.host, "beside", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    let waits = run.author(&done("Pads the minutes."));
+    assert!(waits.standby && run.host.world().pushes.is_empty() && waits.note.as_ref().unwrap().contains("Another Autopilot run"), "{:?}", waits.note);
+}
+
 /// Two that nobody asked for wait side by side. The first with finished work goes ahead.
 #[test]
 fn of_two_runs_on_by_default_the_first_with_finished_work_takes_the_branch() {

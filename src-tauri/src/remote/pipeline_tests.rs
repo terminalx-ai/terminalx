@@ -314,6 +314,53 @@ async fn a_new_session_on_a_branch_a_run_carries_starts_none_by_default() {
     assert!(asked["pipeline"]["id"].is_string(), "{}", asked["pipelineNote"]);
 }
 
+/// A ticket's session belongs to the workspace and works in its repository; the
+/// one a person opens beside it belongs to the repository, which is a project
+/// of its own. A branch of the same name in another repository is another one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_in_a_tickets_checkout_leaves_the_branch_to_the_ticket() {
+    use crate::session_ops::{create_session_blocking, NewSession};
+    let f = fixture();
+    for name in ["widgets", "gadgets"] {
+        let child = f.root.join(name);
+        std::fs::create_dir(&child).unwrap();
+        git(&child, &["init", "-q", "-b", "main"]);
+        std::fs::write(child.join("index.html"), "<h1>Welcome</h1>\n").unwrap();
+        git(&child, &["add", "-A"]);
+        git(&child, &["commit", "-qm", "init"]);
+        git(&child, &["remote", "add", "origin", &format!("https://github.com/acme/{name}.git")]);
+        git(&child, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&child, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        git(&child, &["switch", "-qc", "terminalx/tickets-1"]);
+    }
+    // As the machine starts it (`cloud_agents::scheduled`).
+    let ticket = create_session_blocking(&BroadcastSink::new(16), NewSession {
+        parent: None, section_id: None, project_path: f.root.to_string_lossy().into_owned(), title: Some("#433".into()),
+        use_worktree: false, on_main: true, checkout_branch: None, checkout_pr: None, base_ref: None, worktree_name: None,
+        issue: Some(serde_json::from_value(issue()).unwrap()), automation: None, cwd: Some(f.root.join("widgets").to_string_lossy().into_owned()),
+        tab: Some(serde_json::from_value(json!({ "harness": "claude" })).unwrap()), orchestrate: false,
+    }).unwrap();
+    let host = f.rpc.pipeline_host().unwrap_or_else(|error| panic!("{}", error.message));
+    let run = crate::issue_pipeline::engine::start_ticket(&host, &ticket.id, &ticket.tabs[0].id, serde_json::from_value(json!({ "runId": "csr_1", "verified": true, "mergeMethod": "squash" })).unwrap(), 3, "Pad it.").unwrap();
+
+    let (manager, _events) = peer(&f.rpc, "desktop", Authority::Manage, &["session/1", "session-repository/1", "pipeline/1"]).await;
+    // As the desktop asks for it (`cloudNewSession.ts`).
+    let beside = |name: &str| json!({
+        "clientRequestId": format!("request-{name}-1"), "agent": "claude", "useWorktree": false, "pipeline": true,
+        "repository": { "identity": format!("github.com/acme/{name}"), "directory": name },
+        "pipelineOptions": { "autoMerge": false, "resolveConflicts": true, "standby": true },
+    });
+    let opened = call(&f.rpc, &manager, "session.create", beside("widgets")).await.unwrap();
+    let session = crate::store::index::get(opened["sessionId"].as_str().unwrap()).unwrap();
+    assert_eq!(session.cwd, ticket.cwd);
+    assert_ne!(session.project_path, ticket.project_path);
+    assert!(opened["pipeline"].is_null(), "{}", opened["pipeline"]);
+    assert!(opened["pipelineNote"].as_str().unwrap().contains("Another Autopilot run"), "{}", opened["pipelineNote"]);
+    let elsewhere = call(&f.rpc, &manager, "session.create", beside("gadgets")).await.unwrap();
+    assert_eq!((&elsewhere["pipeline"]["branch"], &elsewhere["pipeline"]["standby"]), (&json!(run.branch), &json!(true)), "{}", elsewhere["pipelineNote"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_is_held_to_what_a_tracker_gives_and_one_on_the_root_gets_no_pipeline() {
     let f = fixture();
