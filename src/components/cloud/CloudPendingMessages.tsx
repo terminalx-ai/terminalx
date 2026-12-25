@@ -39,6 +39,8 @@ const REJECTED_TEXT: Record<string, string> = {
   // The API takes no new commands for a workspace that needs attention or is not running (#1582).
   cloud_workspace_agent_command_not_runnable: "Not delivered: the workspace can't take commands while it needs attention or isn't running",
   cloud_workspace_not_found: "Not delivered: the workspace is gone",
+  // Cloud mailbox rejects messages over 48 KB as `payload-invalid` (S12).
+  "payload-invalid": "Not delivered: this message is too long for a cloud workspace (48 KB limit). Attach it as a file instead.",
 };
 const REJECTED_FALLBACK = "Not delivered: the workspace refused it";
 
@@ -119,9 +121,9 @@ export function usePendingCloudMessages(
   return messages;
 }
 
-/** A refusal sending again cannot change: what this person may send, or their access. */
+/** A refusal sending again cannot change: what this person may send, their access, or an oversized payload (S12). */
 function refusedForGood(entry: OutboxEntry): boolean {
-  return entry.state === "rejected" && (entry.category === "access-revoked" || inputRefusalText(entry.category, entry.receipt) !== null);
+  return entry.state === "rejected" && (entry.category === "access-revoked" || entry.category === "payload-invalid" || inputRefusalText(entry.category, entry.receipt) !== null);
 }
 
 /**

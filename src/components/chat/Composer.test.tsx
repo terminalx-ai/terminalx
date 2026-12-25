@@ -2445,5 +2445,39 @@ describe("composer textarea scrollbar gating", () => {
       else delete (HTMLTextAreaElement.prototype as unknown as Record<string, unknown>).scrollHeight;
     }
   });
+
+  it("blocks remote cloud messages over 48 KB and offers to attach the text as a file (S12)", async () => {
+    const onSend = vi.fn();
+    function RemoteHost() {
+      const [draft, setDraft] = useState("a".repeat(60 * 1024));
+      return (
+        <Composer
+          tab={tab}
+          remote
+          modelsAreLocal={false}
+          attachFiles
+          busy={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+        />
+      );
+    }
+    render(<RemoteHost />);
+    fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+    expect(onSend).not.toHaveBeenCalled();
+
+    const notice = await screen.findByTestId("composer-oversized-notice");
+    expect(notice.textContent).toMatch(/too long|48 KB/i);
+    fireEvent.click(within(notice).getByRole("button", { name: /Attach as file/i }));
+
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(""));
+    expect(screen.queryByTestId("composer-oversized-notice")).toBeNull();
+    expect(screen.getByText(/message\.txt/i)).toBeTruthy();
+  });
 });
 
