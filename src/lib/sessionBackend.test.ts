@@ -387,4 +387,32 @@ describe("held follow-ups on a cloud or machine session (#1328)", () => {
     expect(backend(connected(["session/1"])).sendQueuedNow).toBeUndefined();
     expect(backend(null).sendQueuedNow).toBeUndefined();
   });
+
+  it("exposes structured handoffOffReason for offline, old-runtime, need-admin, and ready (A13)", () => {
+    expect(backend(null).handoffOffReason).toBe("offline");
+    expect(backend(connected(["session/1"])).handoffOffReason).toBe("old-runtime");
+    expect(backend(connected(["session/1", "handoff/1"]), { authority: "participate" }).handoffOffReason).toBe("need-admin");
+    expect(backend(connected(["session/1", "handoff/1"])).handoffOffReason).toBeNull();
+  });
+
+  it("routes oversized history-carrying sends and retries through live session.send when connected, and bounds offline fallback (A7)", async () => {
+    const mutate = vi.fn(async () => ({ settingsIgnored: false }));
+    const made = connected(["session/1", "handoff/1"]);
+    (made.client as unknown as { mutate: typeof mutate }).mutate = mutate;
+    const hugePrompt = `<continuation_context mode="full">\n${"x".repeat(60 * 1024)}\n</continuation_context>\n\nPlease continue`;
+
+    await backend(made).send("t-cloud", hugePrompt, [], { handoff: true });
+    expect(mutate).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({ sessionId: "s-cloud", tabId: "t-cloud", text: hugePrompt }),
+      expect.any(String),
+    );
+    expect(cloudSends).toEqual([]);
+
+    // Offline fallback trims to fit under the 48 KB mailbox cap.
+    await backend(null).send("t-cloud", hugePrompt, [], { handoff: true });
+    expect(cloudSends).toHaveLength(1);
+    expect(new TextEncoder().encode(cloudSends[0]!.text).length).toBeLessThanOrEqual(48 * 1024);
+    expect(cloudSends[0]!.text).toContain("Please continue");
+  });
 });

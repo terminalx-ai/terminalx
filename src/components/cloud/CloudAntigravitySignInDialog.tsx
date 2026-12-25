@@ -11,6 +11,8 @@ export interface CloudAntigravitySignInTarget {
   orgId: string;
   workspaceId: string;
   name: string;
+  /** Invoked once when sign-in succeeds (e.g. so a failed turn can stop the stale agent and retry). */
+  onSignedIn?: () => void;
 }
 
 let currentTarget: CloudAntigravitySignInTarget | null = null;
@@ -223,6 +225,20 @@ export function CloudAntigravitySignInDialog({
   const phase = flow?.phase ?? "idle";
   const signedIn = Boolean(status?.signedIn) || phase === "signed_in";
   const cliAvailable = status?.cliAvailable ?? true;
+
+  const notifiedSignedInRef = useRef(false);
+  useEffect(() => {
+    notifiedSignedInRef.current = false;
+  }, [target]);
+  useEffect(() => {
+    if (!signedIn) {
+      notifiedSignedInRef.current = false;
+      return;
+    }
+    if (notifiedSignedInRef.current) return;
+    notifiedSignedInRef.current = true;
+    target.onSignedIn?.();
+  }, [signedIn, target]);
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>

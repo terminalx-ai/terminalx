@@ -279,6 +279,11 @@ export function Composer({
   threadLabels,
   onApplyModelLoadout,
   unifiedModels,
+  workspaceConnecting = false,
+  workspaceError = null,
+  onRetryWorkspaceModels,
+  antigravitySignInRequired = false,
+  onAntigravitySignIn,
   onAskSideQuestion,
   onCancelSideQuestion,
 }: {
@@ -323,6 +328,16 @@ export function Composer({
   onApplyModelLoadout?: (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => void;
   /** Optional cross-provider model choices shown inside the unified loadouts picker. */
   unifiedModels?: readonly UnifiedModelChoice[];
+  /** Remote workspace agent discovery is still connecting or retrying (A9). */
+  workspaceConnecting?: boolean;
+  /** Remote workspace agent discovery failed with an error (A9). */
+  workspaceError?: string | null;
+  /** Retry remote workspace agent discovery (A9). */
+  onRetryWorkspaceModels?: () => void;
+  /** Cloud workspace Antigravity requires sign-in (A4). */
+  antigravitySignInRequired?: boolean;
+  /** Open the cloud Antigravity sign-in dialog (A4). */
+  onAntigravitySignIn?: () => void;
   /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
   onAskSideQuestion?: SideQuestionResponder;
   /** Best-effort cancel hook for an in-flight side question when the drawer closes or cancels. */
@@ -1752,12 +1767,19 @@ export function Composer({
       const lower = id.trim().toLowerCase();
       if (!lower || seen.has(lower)) return;
       seen.add(lower);
-      out.push({ id: lower, name: agentName(lower), available: true });
+      out.push({
+        id: lower,
+        name: agentName(lower),
+        available: true,
+        ...(lower === "antigravity" && antigravitySignInRequired
+          ? { signInRequired: true, onSignIn: onAntigravitySignIn }
+          : {}),
+      });
     };
     add(tab.harness);
     for (const c of unifiedModelChoices) add(c.provider);
     return out;
-  }, [tab.harness, unifiedModelChoices]);
+  }, [tab.harness, unifiedModelChoices, antigravitySignInRequired, onAntigravitySignIn]);
   const listedModelIds = useMemo(
     () => (modelsAreLocal ? null : new Set(listed.map((choice) => choice.id))),
     [modelsAreLocal, listed],
@@ -2409,6 +2431,9 @@ export function Composer({
                 onToggleFast={onSetFastMode}
                 onSwitch={handleSwitchModel}
                 onClose={() => modelMenu.root.onOpenChange(false)}
+                workspaceConnecting={workspaceConnecting}
+                workspaceError={workspaceError}
+                onRetryWorkspace={onRetryWorkspaceModels ?? retryModels}
               />
               {!modelQuery.trim() && (
                 <>
