@@ -121,8 +121,8 @@ FRONTEND = EVERYTHING + (
     "schemas/", "skill-guides/",
     "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json",
     "src-tauri/src/agent_accounts", "src-tauri/src/cli.rs", "src-tauri/src/computer/permissions.rs",
-    "src-tauri/src/control.rs", "src-tauri/src/events.rs", "src-tauri/src/fixtures/", "src-tauri/src/lib.rs", "src-tauri/src/pairing/mod.rs",
-    "src-tauri/src/pairing/wire.rs", "src-tauri/src/phone/mod.rs", "src-tauri/src/remote/protocol.rs",
+    "src-tauri/src/control.rs", "src-tauri/src/events.rs", "src-tauri/src/fixtures/", "src-tauri/src/lib.rs", "src-tauri/src/outside_work.rs",
+    "src-tauri/src/pairing/mod.rs", "src-tauri/src/pairing/wire.rs", "src-tauri/src/phone/mod.rs", "src-tauri/src/remote/protocol.rs",
     "src-tauri/src/session.rs", "src-tauri/src/session_names.rs", "src-tauri/src/session_ops.rs", "src-tauri/src/store/settings/schema.rs",
     # What the desktop's own sources import from outside src/ and packages/. test_macos_rust.py fails when a
     # source file imports one that is not here.
