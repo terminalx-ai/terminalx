@@ -200,6 +200,10 @@ pub struct Launcher {
 }
 
 impl Launcher {
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
     pub fn resolve() -> anyhow::Result<Self> {
         let program = program()
             .ok_or_else(|| anyhow::anyhow!("Codex is not installed. Install it and log in, then try again."))?;

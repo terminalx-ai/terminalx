@@ -256,8 +256,14 @@ fn a_chat_opened_through_a_link_has_the_settings_of_both_paths_looked_at() {
         assert_eq!(w.word(&chat), Word::Trusted);
         std::fs::remove_dir_all(project.join(".codex")).unwrap();
     }
-    // Opened by the link or by its own path, the project itself is one and the same.
+    assert!(!climbs_only_its_own(&chat, Some(&w.home)));
+    assert!(climbs_only_its_own(&w.repo.join("src/deep"), Some(&w.home)), "the same folder by its real path");
+    // Opened by the link or by its own path, the project itself is one and the same, and so is a worktree in it.
     std::os::unix::fs::symlink(&w.repo, other.join("whole")).unwrap();
+    let tree = w.worktree("work");
+    for own in [w.repo.clone(), tree.clone(), tree.join("src/deep"), other.join("whole"), other.join("whole/src/deep"), other.join("whole/.raccoon/worktrees/work/src")] {
+        assert!(climbs_only_its_own(&own, Some(&w.home)), "{}", own.display());
+    }
     write(&w.repo.join(".codex/config.toml"), "model = 'b'");
     w.approve(&w.repo);
     assert_eq!(w.word(&other.join("whole")), Word::Trusted);

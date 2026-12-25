@@ -108,6 +108,19 @@ fn a_run_from_before_the_mark_is_known_by_what_started_it() {
     }
 }
 
+/// The owner's own pull request is such a run: its event is judged once.
+#[test]
+fn a_run_whose_start_asked_goes_by_its_mark() {
+    let _home = crate::store::temp_home();
+    let automation = run(AutomationTrigger::PullRequest);
+    crate::store::automations::replace_run("watch", "run-1", |run| { run.unknown.insert(RUN_ASKED.into(), true.into()); Ok(()) }).unwrap();
+    autopilot();
+    let mut entry = session(json!({"automation": automation}));
+    assert!(outside(&entry).is_empty());
+    mark(&mut entry.tabs[0], &Source::event("event"));
+    assert_eq!(outside(&entry), ["author"]);
+}
+
 #[test]
 fn a_run_that_is_no_longer_kept_is_known_by_its_issue() {
     let _home = crate::store::temp_home();
@@ -133,4 +146,69 @@ fn a_session_from_outside_has_the_mark_when_it_is_first_told_of() {
     let told = told.lock().unwrap();
     assert_eq!(told[0]["tabs"][0][STARTED_FROM], json!({"kind": "github", "identifier": "#12", "url": "https://github.com/acme/web/pull/12"}));
     assert!(told[1]["tabs"][0].get(STARTED_FROM).is_none());
+}
+
+/// Stands in for Codex: it notes what it is asked with, and answers with the
+/// servers of `config.toml` in its home, each on unless the arguments turn it off.
+#[cfg(unix)]
+fn codex(dir: &std::path::Path, ignores: bool) -> std::path::PathBuf {
+    let program = dir.join("codex");
+    let off = if ignores { "true" } else { "case \"$*\" in *\"\\\"$name\\\" = { command = \\\"false\\\", enabled = false }\"*) false;; *) true;; esac" };
+    std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.asked\"\nsep=\nprintf '['\nwhile IFS= read -r name; do\n  if {off}; then on=true; else on=false; fi\n  printf '%s{{\"name\":\"%s\",\"enabled\":%s,\"transport\":{{\"type\":\"stdio\"}}}}' \"$sep\" \"$name\" $on; sep=,\ndone < \"$CODEX_HOME/servers\"\nprintf ']'\n")).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_starts_with_every_server_it_names_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("servers"), "reader\nodd name.x\n").unwrap();
+    let program = codex(dir.path(), false);
+    let given = ["-c".to_string(), "model_provider=\"route\"".to_string()];
+    let args = codex_args(&program, dir.path(), Some(dir.path()), &given).unwrap();
+    let table = r#"mcp_servers={ "reader" = { command = "false", enabled = false }, "odd name.x" = { command = "false", enabled = false } }"#;
+    assert_eq!(args, ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.remote_plugin=false", "-c", table]);
+    let asked = std::fs::read_to_string(dir.path().join("codex.asked")).unwrap();
+    assert_eq!(asked.lines().count(), 2, "{asked}");
+    assert!(asked.lines().all(|line| line.starts_with("-c model_provider=") && line.ends_with("mcp list --json")), "{asked}");
+    std::fs::write(dir.path().join("servers"), "").unwrap();
+    assert_eq!(codex_args(&program, dir.path(), Some(dir.path()), &[]).unwrap().len(), 6, "none to turn off");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_does_not_start_where_a_server_stays_on_or_none_can_be_named() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("servers"), "reader\n").unwrap();
+    assert!(codex_args(&codex(dir.path(), true), dir.path(), Some(dir.path()), &[]).is_err());
+    std::fs::remove_file(dir.path().join("servers")).unwrap();
+    std::fs::write(dir.path().join("codex"), "#!/bin/sh\necho broken\n").unwrap();
+    assert!(codex_args(&dir.path().join("codex"), dir.path(), Some(dir.path()), &[]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_is_not_started_through_a_link_into_another_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonicalize(dir.path()).unwrap();
+    for project in ["a", "b"] { std::fs::create_dir_all(root.join(project).join(".git")).unwrap(); }
+    std::fs::create_dir_all(root.join("b/part/in")).unwrap();
+    std::os::unix::fs::symlink(root.join("b/part"), root.join("a/linked")).unwrap();
+    let start = |cwd: &str| super::codex_args(Path::new("/no/such/codex"), &root.join(cwd), Some(&root.join("home")), &[]).unwrap_err();
+    assert_eq!(start("a/linked/in").to_string(), super::THROUGH_A_LINK);
+    assert!(!format!("{:#}", start("b/part/in")).contains("through a link"), "by its own path Codex is asked");
+}
+
+#[test]
+fn geminis_list_holds_a_new_name_at_each_start() {
+    let (one, two) = (gemini_args(), gemini_args());
+    assert_eq!((one[0].as_str(), &one[2..]), ("--allowed-mcp-server-names", &["--extensions".to_string(), "none".to_string()][..]));
+    assert!(one[1].len() == 32 && one[1] != two[1]);
+}
+
+#[test]
+fn an_agent_that_cannot_be_held_to_its_own_tools_is_not_started() {
+    for agent in AGENTS { assert!(check_agent(agent).is_ok(), "{agent}"); }
+    for agent in ["opencode", "pi", "antigravity", "acp:custom"] { assert!(check_agent(agent).unwrap_err().to_string().contains("Choose one of them"), "{agent}"); }
 }

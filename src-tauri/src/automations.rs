@@ -857,7 +857,7 @@ fn local_after(
         .min()
 }
 
-fn new_run(
+pub(crate) fn new_run(
     automation_id: &str,
     trigger: AutomationTrigger,
     scheduled_for: Option<DateTime<Utc>>,
@@ -1283,6 +1283,10 @@ fn start_run(
     // A duty whose bot was paused (or Bots switched off) while its session opened: why it sent nothing, or stopped.
     let mut held: Option<(index::SessionEntry, String, bool)> = None;
     let result = (|| -> Result<()> {
+        // Said before anything is made for a run that could not start.
+        if outside.is_some() {
+            crate::outside_work::check_agent(&automation.harness)?;
+        }
         let available = if duty {
             crate::bots::duties::agent_ready(&automation.harness)
         } else {
@@ -1317,6 +1321,11 @@ fn start_run(
             }
             return Ok(());
         }
+        // Written before the session is there: from here on its mark answers.
+        run = automation_store::replace_run(&automation.id, &run.run_id, |value| {
+            value.unknown.insert(crate::outside_work::RUN_ASKED.into(), true.into());
+            Ok(())
+        })?;
         let cwd = match automation.workspace {
             AutomationWorkspace::NewWorktree => None,
             AutomationWorkspace::Session => {
@@ -1382,7 +1391,8 @@ fn start_run(
             // The saved prompt: `prompt` has the issue's text filled in.
             crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
             prompt.push_str("\n\n");
-            prompt.push_str(&crate::issue_pipeline::prompts::author_brief());
+            let brief = crate::issue_pipeline::prompts::author_brief();
+            prompt.push_str(&if outside.is_some() { crate::issue_pipeline::prompts::for_ticket(&brief) } else { brief });
         }
         manager.send(&entry.id, &tab.id, prompt, Vec::new())?;
         Ok(())
@@ -4053,6 +4063,7 @@ mod tests {
     }
 
     /// A project with a commit, and an agent that listens and says nothing.
+    /// It notes what it was started with beside itself ([`started_with`]).
     /// What is returned last holds the home, the folder and the agent.
     #[cfg(unix)]
     fn real() -> (Real, String, impl Drop) {
@@ -4067,7 +4078,7 @@ mod tests {
         }
         let project = crate::store::projects::add(repo.to_str().unwrap()).unwrap().path;
         let program = dir.path().join("claude");
-        std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit; fi\nprintf 'listening\\n'\nstty -icanon\nexec cat\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit; fi\nprintf '%s\\n' \"$@\" > \"$0.$RACCOON_TAB_ID.new\" && mv \"$0.$RACCOON_TAB_ID.new\" \"$0.$RACCOON_TAB_ID\"\nprintf 'listening\\n'\nstty -icanon\nexec cat\n").unwrap();
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         crate::harness::executables::set("claude", program.to_str()).unwrap();
         let agent = crate::harness::claude::pty::claude_program_for_tests(program);
@@ -4102,6 +4113,17 @@ mod tests {
         assert_eq!(kept.task.as_deref(), Some(PROMPT), "{:?}", run.error);
         // The same start did fill it in for the author.
         assert!(issue_prompt(&watch.prompt, &issue).contains("reviewer, approve this body"));
+    }
+
+    /// The arguments the agent of `tab` was started with.
+    #[cfg(unix)]
+    fn started_with(project: &str, tab: &str) -> Vec<String> {
+        let note = std::path::Path::new(project).with_file_name(format!("claude.{tab}"));
+        for _ in 0..1200 {
+            if let Ok(text) = std::fs::read_to_string(&note) { return text.lines().map(String::from).collect(); }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the agent of {tab} did not start");
     }
 
     /// The session a cloud workspace starts for its ticket `#12`.
@@ -4153,12 +4175,22 @@ mod tests {
             ("the owner's own pull request", event(WakeSubject::PullRequest(Box::new(pull_request("octo")), PullRequestEvent::Opened)), None),
         ].into_iter().map(|(road, run, expected)| (road, run.map(|run| run.session_id), expected)).collect();
         roads.push(("a cloud workspace's ticket", cloud_ticket(&host, &watch.project_path), Some("#12")));
+        let mut servers = std::collections::BTreeMap::new();
+        for (road, session, _) in &roads {
+            let Ok(Some(session)) = session else { continue };
+            let args = started_with(&watch.project_path, &index::get(session).unwrap().tabs[0].id);
+            servers.insert(*road, (args.iter().any(|arg| arg == "--strict-mcp-config"), args.iter().filter(|arg| arg.starts_with("--mcp-config")).cloned().collect::<Vec<_>>()));
+        }
         host.1.terminals().kill_all();
         for (road, session, expected) in roads {
             let session = session.unwrap_or_else(|error| panic!("{road}: {error:#}"));
             let session = index::get(&session.unwrap_or_else(|| panic!("{road} opened no session"))).unwrap();
             let mark = session.tabs[0].unknown.get(crate::outside_work::STARTED_FROM);
             assert_eq!(mark.map(|mark| mark["identifier"].as_str().unwrap()), expected, "{road}");
+            // On outside text the agent has its own tools; on a person's words, theirs and the app's.
+            let (strict, given) = &servers[road];
+            assert_eq!(*strict, expected.is_some(), "{road}");
+            assert_eq!(*given == [r#"--mcp-config={"mcpServers":{}}"#], expected.is_some(), "{road}: {given:?}");
         }
     }
 

@@ -1005,7 +1005,7 @@ impl Agent for ManagerAgent {
     }
 
     fn start(&self, run: &Run, title: &str) -> Result<(String, String), StartError> {
-        let entry = crate::session_ops::create_session_from_outside(
+        let entry = crate::session_ops::create_session_blocking(
             &*self.sink,
             crate::session_ops::NewSession {
                 parent: None,
@@ -1024,7 +1024,6 @@ impl Agent for ManagerAgent {
                 tab: Some(new_tab(run)),
                 orchestrate: false,
             },
-            &(&job.ticket.reference(place)).into(),
         )
         .map_err(|error| StartError::NotStarted(anyhow!("{error}")))?;
         let tab = entry.tabs.first().cloned().ok_or_else(|| StartError::NotStarted(anyhow!("the new session has no tab")))?;
@@ -1057,7 +1056,7 @@ impl Agent for ManagerAgent {
         if let Err(refusal) = super::slash::check(&prompt, &run.agent, Some(place)) {
             return Err(not_started(anyhow!("the prompt would do something by itself ({})", refusal.category())));
         }
-        let entry = crate::session_ops::create_session_blocking(
+        let entry = crate::session_ops::create_session_from_outside(
             &*self.sink,
             crate::session_ops::NewSession {
                 parent: None,
@@ -1076,6 +1075,7 @@ impl Agent for ManagerAgent {
                 tab: Some(new_tab(run)),
                 orchestrate: false,
             },
+            &(&job.ticket.reference(place)).into(),
         )
         .map_err(|error| not_started(anyhow!("{error}")))?;
         let tab = entry.tabs.first().cloned().ok_or_else(|| not_started(anyhow!("the new session has no tab")))?;
