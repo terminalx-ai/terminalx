@@ -30,6 +30,7 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   "src/components/cloud/CloudPorts.tsx": { count: 1, why: "resolveCloudWorkspaceTarget: extracts cloud org/workspace IDs for hosted preview links only; returns null for machine keys" },
   "src/components/layout/AppShell.tsx": { count: 2, why: "cloudKey and archive shortcut: only cloud sessions take the cloud branch; machine sessions have their own explicit branch" },
   "src/components/portfolio/portfolioData.ts": { count: 1, why: "openPortfolioThread: local sessions take isLocalKey first, machine sessions take machineKeyKind next, and only cloud sessions reach openCloudSession" },
+  "src/components/chat/TurnBlock.tsx": { count: 1, why: "isRemoteSession: a machine: key is named beside cloud:, so both are remote; it only picks the wording of a sign-in failure" },
   "src/lib/cloudSelection.ts": { count: 1, why: "accepts only a cloud session key" },
   "src/lib/cloudPresence.ts": { count: 1, why: "presence targets only a selected cloud session's workspace key; a machine session is never a target" },
   "src/lib/cloudControl.ts": { count: 2, why: "refuses anything but a cloud project key" },

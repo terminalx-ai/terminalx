@@ -6,6 +6,7 @@ import { mouseClick } from "@/test/press";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} },
+  closeRemoteTab: vi.fn(async (_scope: unknown, _tabId: string, _client: unknown) => undefined),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
@@ -13,6 +14,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
+vi.mock("@/lib/cloudAgents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cloudAgents")>()),
+  closeCloudAgentTab: mocks.closeRemoteTab,
+}));
 vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
 vi.mock("@/lib/tabViews", () => ({
   useTabViews: () => mocks.views,
@@ -726,6 +731,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
   describe("switching before the conversation has been read", () => {
     beforeEach(() => {
       resetPendingHandoffs();
+      mocks.closeRemoteTab.mockClear();
       setPrefs({ favourites: [], favouritesMigrated: true });
       addFavourite({ provider: "claude", model: "claude-opus-5-5", effort: "high", fast: false });
       addFavourite({ provider: "codex", model: "gpt-5.4", effort: "high", fast: false });
@@ -799,12 +805,13 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       setDraft(session.tabs[0].id, "One more thing");
       const { addSessionTab, open } = remoteTab(tab, error);
       await pickCodex();
-      await waitFor(() => expect(open).toHaveBeenCalledOnce());
-      expect(open.mock.calls[0][0]).toMatchObject({ agent: "codex" });
-      expect(open.mock.calls[0][0].prompt).toContain("/w/t.jsonl");
+      // The new agent's tab opens and waits: the history is held for the reader's next message, as in a local chat.
+      await waitFor(() => expect(pendingHandoff("remote-tab-2")).toContain("/w/t.jsonl"));
+      expect(addSessionTab).toHaveBeenCalledExactlyOnceWith(session.id, expect.objectContaining({ agent: "codex" }));
       await waitFor(() => expect(getDraft("remote-tab-2")).toBe("One more thing"));
       expect(getDraft(session.tabs[0].id)).toBe("");
-      expect(addSessionTab).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(mocks.closeRemoteTab).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -814,6 +821,8 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       const { addSessionTab, open } = remoteTab(tab);
       await pickCodex();
       await waitFor(() => expect(addSessionTab).toHaveBeenCalledOnce());
+      await waitFor(() => expect(mocks.closeRemoteTab).toHaveBeenCalledExactlyOnceWith(expect.anything(), session.tabs[0].id, expect.anything()));
+      expect(pendingHandoff("remote-tab-2")).toBeUndefined();
       expect(open).not.toHaveBeenCalled();
     });
   });

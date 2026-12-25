@@ -40,7 +40,10 @@ vi.mock("./RemoteHandoffDialog", () => ({ RemoteHandoffDialog: ({ agent, purpose
   <div role="dialog" aria-label="Hand off on the runtime">{`${agent} ${purpose.kind}`}</div> }));
 vi.mock("@/lib/cloudModels", async importOriginal => {
   const original = await importOriginal<typeof import("@/lib/cloudModels")>();
-  return { ...original, useRuntimeModels: (client: unknown) => client ? { agents: mocks.runtimeAgents, models: [] } : null,
+  return { ...original, useRuntimeModelsState: (client: unknown) => {
+      const reading = client ? { agents: mocks.runtimeAgents, models: [] } : null;
+      return { reading, remembered: reading, loading: false, error: null, retry: async () => undefined };
+    },
     usePickerModels: () => ({ models: [], refresh: async () => undefined, loaded: true, foreign: false }) };
 });
 vi.mock("@/lib/account", () => {
@@ -59,6 +62,9 @@ import { applyEvent } from "@/lib/agentEvents";
 import { getSessionStore, removeSessions, upsertSession, useSessionStore, selectSession } from "@/lib/sessions";
 import { localSessionBackend, type SessionBackend } from "@/lib/sessionBackend";
 
+/** A connected runtime that offers none of the optional features TabView asks a connection for. */
+const CONNECTED = { connection: { state: "connected" }, onState: () => () => {}, hasCapability: () => false } as unknown as NonNullable<SessionBackend["modelClient"]>;
+
 let seq = 0;
 let session: SessionEntry;
 const event = (payload: Payload): AgentEvent => ({ id: `e${++seq}`, seq, sessionId: session.id, tabId: session.tabs[0].id, harness: "codex", ts: new Date().toISOString(), payload });
@@ -71,7 +77,7 @@ const emit = (payload: Payload) => act(() => applyEvent(event(payload)));
 function cloudBackend(login: "organization" | "route" | null): SessionBackend {
   const local = localSessionBackend(session.id);
   return { ...local, key: "cloud:org-1:ws-1", caps: { ...local.caps, local: false, recovery: false }, agentLogin: () => login,
-    handoff: {} as NonNullable<SessionBackend["handoff"]>, modelClient: {} as NonNullable<SessionBackend["modelClient"]> };
+    handoff: {} as NonNullable<SessionBackend["handoff"]>, modelClient: CONNECTED };
 }
 function Harness({ backend }: { backend: SessionBackend }) {
   const store = useSessionStore();
