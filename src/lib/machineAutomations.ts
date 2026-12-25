@@ -33,6 +33,8 @@ export interface MachineAutomationsEntry {
   source: "live" | "cache";
   /** When it last answered, ms since the epoch. */
   syncedAt: number | null;
+  /** Its runs and pipelines have been read since this window opened: before that, their absence means nothing. */
+  runsRead: boolean;
   /** Why it could not be read, while connected. */
   error: string | null;
 }
@@ -49,7 +51,7 @@ const RECENT_RUNS = 20;
 /** The most notices one connect raises: a week away is not a hundred banners. */
 const NEWS_AT_ONCE = 5;
 
-const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], autopilot: {}, source: "cache", syncedAt: null, error: null };
+const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], autopilot: {}, source: "cache", syncedAt: null, runsRead: false, error: null };
 
 const PREFIX = "machine-automation:";
 
@@ -288,6 +290,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
       tellFailures(away);
       await readPipelines(mine, away);
       await readRuns(mine);
+      if (current(mine)) setEntry(machineId, () => ({ runsRead: true }));
     } catch (cause) {
       if (current(mine)) setEntry(machineId, () => ({ error: cause instanceof Error ? cause.message : String(cause) }));
     }

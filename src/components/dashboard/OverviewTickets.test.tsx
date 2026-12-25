@@ -152,13 +152,14 @@ describe("on the board", () => {
 describe("what it cannot know", () => {
   it("says since when a ticket is as it stands, which place is away, and that a hidden organization is in", () => {
     tickets([{ ...MERGED_CLOUD, asOf: time(15, 30).getTime() }], [
-      { place: { kind: "machine", id: "gone" }, why: "away", asOf: time(15, 10).getTime() }, { place: { kind: "cloud", id: "org" }, why: "asking", asOf: null },
+      { place: { kind: "machine", id: "gone" }, why: "away", asOf: time(15, 10).getTime(), blank: false }, { place: { kind: "cloud", id: "org" }, why: "asking", asOf: null, blank: true }, { place: { kind: "machine", id: "new" }, why: "away", asOf: null, blank: true },
     ]);
     show();
     const clock = (hour: number, minute: number) => time(hour, minute).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     expect(column("Done").getByRole("article").textContent).toContain(`Last read ${clock(15, 30)}. It may have moved on since.`);
     const day = screen.getByRole("group", { name: "Tickets today" }).textContent;
     expect(day).toContain(`A paired machine is not connected, last read ${clock(15, 10)}`);
+    expect(day).toContain("A paired machine is not connected: its tickets are not shown");
     expect(day).toContain("hidden in the sidebar");
     expect(day).not.toContain("could not be read");
   });

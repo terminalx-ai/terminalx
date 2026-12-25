@@ -12,7 +12,7 @@ const m = vi.hoisted(() => {
   return {
     account: store({ status: null as unknown }), privacy: store({ ready: true, enabled: false }),
     automations: store({ loaded: true, automations: [] as unknown[], runs: {} as Record<string, unknown[]> }),
-    pipelines: store([] as unknown[]), machines: store({ machines: {} as Record<string, unknown> }), connections: store({ machines: [] as unknown[], connections: {} as Record<string, unknown> }),
+    pipelines: store([] as unknown[]), machines: store({ machines: {} as Record<string, unknown> }), connections: store({ ready: true, error: null, states: {} as Record<string, unknown>, machines: [] as unknown[], connections: {} as Record<string, unknown> }),
     loadRuns: vi.fn(), list: vi.fn(), detail: vi.fn(), connected: vi.fn(() => null as unknown), events: new Map<string, () => void>(),
   };
 });
@@ -60,7 +60,8 @@ beforeEach(async () => {
   m.automations.value = { loaded: true, automations: [], runs: {} };
   m.pipelines.value = [];
   m.machines.value = { machines: {} };
-  m.connections.value = { machines: [], connections: {} };
+  localStorage.clear();
+  m.connections.value = { ready: true, error: null, states: {}, machines: [], connections: {} };
   m.loadRuns.mockReset().mockResolvedValue([]);
   m.list.mockReset().mockResolvedValue({ schedules: [automation("a")] });
   m.detail.mockReset().mockResolvedValue({ runs: [cloudRun(2)] });
@@ -75,8 +76,8 @@ afterEach(() => {
 describe("three places in one list", () => {
   it("has this computer's tickets, a machine's and the cloud's, each where its own run stands", async () => {
     m.automations.value = { loaded: true, automations: [{ id: "local", issueTrigger: {} }, { id: "nightly" }], runs: { local: [localRun(12)], nightly: [localRun(99)] } };
-    m.connections.value = { machines: [{ machineId: "srv" }], connections: {} };
-    m.machines.value = { machines: { srv: { source: "live", error: null, syncedAt: NOW, automations: [wireAutomation("A")], runs: { A: [localRun(6, { status: "completed", awaitsPipeline: "p6" })] }, pipelines: [{ ...wirePipeline("p6", "readyToMerge", "2026-11-12T18:35:00Z"), issue: issue(6) }] } } };
+    m.connections.value = { ...m.connections.value, machines: [{ machineId: "srv" }] };
+    m.machines.value = { machines: { srv: { source: "live", runsRead: true, error: null, syncedAt: NOW, automations: [wireAutomation("A")], runs: { A: [localRun(6, { status: "completed", awaitsPipeline: "p6" })] }, pipelines: [{ ...wirePipeline("p6", "readyToMerge", "2026-11-12T18:35:00Z"), issue: issue(6) }] } } };
     show();
     await settle();
     expect(cards()).toEqual(["here #12 working", "machine #6 needs", "cloud #2 working"]);
@@ -218,10 +219,12 @@ describe("a ticket that failed", () => {
 
   it("does not bring up what failed before tickets were first shown here, but does the next day what failed since", async () => {
     localStorage.clear();
-    m.detail.mockResolvedValue({ runs: [failed(3, NOW - 40 * 3_600_000), failed(5, NOW)] });
+    // One whose end is not told goes by its beginning, and one with neither is shown.
+    const untold = (number: number, startedAt: number | null) => ({ ...failed(number, 0), finishedAt: null, startedAt, scheduledFor: startedAt });
+    m.detail.mockResolvedValue({ runs: [failed(3, NOW - 40 * 3_600_000), failed(5, NOW), untold(7, NOW - 60_000), untold(8, NOW - 40 * 3_600_000), untold(9, null)] });
     show();
     await settle();
-    expect(cards().sort()).toEqual(["cloud #3 done", "cloud #5 needs"]);
+    expect(cards().sort()).toEqual(["cloud #3 done", "cloud #5 needs", "cloud #7 needs", "cloud #8 done", "cloud #9 needs"]);
     cleanup();
     vi.setSystemTime(NOW + 48 * 3_600_000);
     vi.resetModules();
@@ -240,7 +243,7 @@ describe("what cannot be asked", () => {
     await wait(30_000);
     expect(cards()).toEqual(["cloud #2 working"]);
     expect(store.getTickets().cards[0]!.asOf).toBe(NOW);
-    expect(store.getTickets().unread).toEqual([{ place: { kind: "cloud", id: "org" }, why: "failed", asOf: NOW }]);
+    expect(store.getTickets().unread).toEqual([{ place: { kind: "cloud", id: "org" }, why: "failed", asOf: NOW, blank: false }]);
     m.list.mockResolvedValue({ schedules: [automation("a")] });
     await wait(30_000);
     expect([store.getTickets().cards[0]!.asOf, unread()]).toEqual([null, []]);
@@ -272,13 +275,64 @@ describe("what cannot be asked", () => {
   it("says of a machine whether it is away, too old, failed or still asked, and since when its tickets are what they are", async () => {
     const client = (capability: boolean) => ({ client: { connection: { state: "connected" }, hasCapability: () => capability } });
     m.account.value = signedIn() as never;
-    m.connections.value = { machines: ["away", "plain", "old", "broken", "new"].map((machineId) => ({ machineId })), connections: { old: client(false), broken: client(true), new: client(true) } };
-    const entry = (change: object) => ({ source: "cache", error: null, syncedAt: NOW - 9_000, automations: [], runs: {}, pipelines: [], ...change });
+    m.connections.value = { ...m.connections.value, machines: ["away", "plain", "old", "broken", "new"].map((machineId) => ({ machineId })), connections: { old: client(false), broken: client(true), new: client(true) } };
+    const entry = (change: object) => ({ source: "cache", runsRead: true, error: null, syncedAt: NOW - 9_000, automations: [], runs: {}, pipelines: [], ...change });
     m.machines.value = { machines: { away: entry({ runs: { A: [localRun(6)] } }), plain: entry({}), broken: entry({ source: "live", error: "It did not answer." }) } };
     show();
     await settle();
     expect(unread()).toEqual(["machine away away", "machine old old", "machine broken failed", "machine new asking"]);
     expect(store.getTickets().cards.map((card) => card.asOf)).toEqual([NOW - 9_000]);
+  });
+
+  it("still shows after a relaunch what waits on a machine that is away, until it tells anew, is removed or refuses this computer", async () => {
+    m.account.value = signedIn() as never;
+    const client = { client: { connection: { state: "connected" }, hasCapability: () => true } };
+    const waits = { ...wirePipeline("p6", "readyToMerge", "2026-11-12T18:35:00Z"), issue: issue(6), prompt: "Secret words" };
+    const live = { source: "live", runsRead: true, error: null, syncedAt: NOW, automations: [wireAutomation("A")], runs: { A: [localRun(6, { status: "completed", awaitsPipeline: "p6", finalMessage: "Secret words" })] }, pipelines: [waits] };
+    const relaunch = async (machine: unknown, connections: object) => {
+      cleanup();
+      vi.resetModules();
+      store = await import("./tickets");
+      m.machines.value = { machines: machine ? { srv: machine } : {} };
+      m.connections.value = { ready: true, error: null, states: {}, machines: [{ machineId: "srv" }], connections: {}, ...connections };
+      show();
+      await settle();
+    };
+    await relaunch(live, { connections: { srv: client } });
+    expect(cards()).toEqual(["machine #6 needs"]);
+    // Only what a card shows is on disk.
+    expect(JSON.stringify({ ...localStorage })).not.toContain("Secret words");
+
+    const afterwards = { ...live, source: "cache", runsRead: false, runs: {}, pipelines: [{ id: "p6", state: "readyToMerge", modified: "2026-11-12T18:35:00Z" }] };
+    vi.setSystemTime(NOW + 600_000);
+    await relaunch(afterwards, {});
+    expect(cards()).toEqual(["machine #6 needs"]);
+    expect([store.getTickets().cards[0]!.asOf, store.getTickets().unread]).toEqual([NOW, [{ place: { kind: "machine", id: "srv" }, why: "away", asOf: NOW, blank: false }]]);
+
+    // Connected, its list has come and its runs have not: that is not "no tickets".
+    await relaunch({ ...afterwards, source: "live", pipelines: [] }, { connections: { srv: client } });
+    expect(cards()).toEqual(["machine #6 needs"]);
+    await relaunch({ ...live, runs: {}, pipelines: [] }, { connections: { srv: client } });
+    expect(cards()).toEqual([]);
+    await relaunch(afterwards, {});
+    expect(cards()).toEqual([]);
+
+    await relaunch(live, { connections: { srv: client } });
+    await relaunch(afterwards, { states: { srv: { state: "accessRemoved" } } });
+    expect(cards()).toEqual([]);
+    await relaunch(live, { connections: { srv: client } });
+    await relaunch(null, { machines: [] });
+    await relaunch(afterwards, {});
+    expect(cards()).toEqual([]);
+  });
+
+  it("says of a machine it knows nothing of that its tickets are not shown", async () => {
+    m.account.value = signedIn() as never;
+    m.connections.value = { ...m.connections.value, machines: [{ machineId: "srv" }] };
+    m.machines.value = { machines: { srv: { source: "cache", runsRead: false, error: null, syncedAt: NOW, automations: [{ ...wireAutomation("A") }], runs: {}, pipelines: [] } } };
+    show();
+    await settle();
+    expect(store.getTickets()).toMatchObject({ cards: [], inUse: true, unread: [{ why: "away", asOf: NOW, blank: true }] });
   });
 
   it("asks this computer again after a failure, and after its live connection was down", async () => {

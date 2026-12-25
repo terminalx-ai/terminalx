@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cloudTicket, computerTickets, oneCardEach, settle, type TicketCard, type TicketPlace } from "@terminalx/portable/tickets";
+import { cloudTicket, computerTickets, oneCardEach, settle, ticketsOfToday, type TicketCard, type TicketPlace } from "@terminalx/portable/tickets";
 import { TICKET_EVENT, liveTickets, ticketActive, ticketCounts, ticketRun, ticketSpend } from "@terminalx/portable/ticketRuns";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
@@ -46,6 +46,8 @@ export interface UnreadPlace {
   why: UnreadReason;
   /** When it last answered; null for never. */
   asOf: number | null;
+  /** Nothing of its tickets is shown: whether any waits is not known. */
+  blank: boolean;
 }
 
 export interface TicketsState {
@@ -56,6 +58,10 @@ export interface TicketsState {
   /** Some place works on tickets, or did: with none, nobody needs to hear of them. */
   inUse: boolean;
 }
+
+/** Tickets of one machine that are saved here at most, the ones that go on first. */
+const SAVED_PER_MACHINE = 100;
+const SAVED_KEY = "terminalx.machineTickets.v1";
 
 /** An organization none of whose tickets can change is still asked now and then: somebody may have made an automation. */
 export const QUIET_REFRESH_MS = 5 * 60_000;
@@ -138,8 +144,61 @@ export function dismissTicket(id: string) {
 
 const settled = (card: TicketCard) => {
   const { since, dismissed } = dealtWith();
-  return card.unfinished && (dismissed.includes(card.id) || (card.endedAt ?? 0) < since) ? settle(card) : card;
+  return card.unfinished && (dismissed.includes(card.id) || (card.endedAt ?? card.takenAt ?? Infinity) < since) ? settle(card) : card;
 };
+
+// ---- a machine's tickets as last seen ---------------------------------------------
+
+/**
+ * The cards of each paired machine as it last told of them, so that after a
+ * relaunch one that is away still shows what waits there. A card and nothing
+ * else: number, title, state, place, times and pull request. No prompt and no
+ * chat is in it. It goes when the machine is removed here or refuses this
+ * computer.
+ */
+interface SavedTickets {
+  at: number;
+  cards: TicketCard[];
+}
+
+let savedTickets: Record<string, SavedTickets> | null = null;
+
+function isCard(value: unknown): value is TicketCard {
+  const card = value as Partial<TicketCard> | null;
+  return !!card && typeof card.id === "string" && typeof card.key === "string" && ["needs", "working", "notStarted", "done"].includes(card.column ?? "")
+    && typeof card.headline?.label === "string" && card.place?.kind === "machine" && Array.isArray(card.sessions) && Array.isArray(card.others) && (card.issue === null || typeof card.issue?.title === "string");
+}
+
+function saved(): Record<string, SavedTickets> {
+  if (savedTickets) return savedTickets;
+  savedTickets = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_KEY) ?? "{}") as Record<string, Partial<SavedTickets> | null>;
+    for (const [machineId, value] of Object.entries(raw ?? {})) if (typeof value?.at === "number" && Array.isArray(value.cards)) savedTickets[machineId] = { at: value.at, cards: value.cards.filter(isCard) };
+  } catch {
+    // Unreadable: the machines tell it again.
+  }
+  return savedTickets;
+}
+
+function keep(machineId: string, next: SavedTickets | null) {
+  const before = saved();
+  if (!next && !before[machineId]) return;
+  // The time alone is no reason to write: it is taken along with the next change.
+  if (next && before[machineId] && JSON.stringify(before[machineId].cards) === JSON.stringify(next.cards) && next.at - before[machineId].at < TICKETS_REFRESH_MS) return;
+  const { [machineId]: _old, ...rest } = before;
+  savedTickets = next ? { ...rest, [machineId]: next } : rest;
+  try {
+    localStorage.setItem(SAVED_KEY, JSON.stringify(savedTickets));
+  } catch {
+    // Not kept beyond this window then.
+  }
+}
+
+/** What is worth keeping: what goes on or waits, and what ended today. */
+function worthKeeping(cards: readonly TicketCard[]): TicketCard[] {
+  return [...ticketsOfToday(cards, new Date()).today].sort((a, b) => Number(a.column === "done") - Number(b.column === "done")).slice(0, SAVED_PER_MACHINE);
+}
 
 // ---- one list ------------------------------------------------------------------
 
@@ -148,12 +207,13 @@ const since = (cards: TicketCard[], asOf: number | null) => (asOf === null ? car
 function computers(pipelines: readonly IssuePipeline[], unread: UnreadPlace[]): TicketCard[] {
   const { automations, runs, loaded } = getAutomationStore();
   const local = automations.filter(worksOnTickets);
-  if (!loaded || local.some(({ id }) => localRuns[id] === "asking" && !runs[id])) unread.push({ place: HERE, why: "asking", asOf: null });
-  else if (local.some(({ id }) => localRuns[id] === "failed")) unread.push({ place: HERE, why: "failed", asOf: null });
+  if (!loaded || local.some(({ id }) => localRuns[id] === "asking" && !runs[id])) unread.push({ place: HERE, why: "asking", asOf: null, blank: false });
+  else if (local.some(({ id }) => localRuns[id] === "failed")) unread.push({ place: HERE, why: "failed", asOf: null, blank: local.every(({ id }) => !runs[id]) });
   const cards = computerTickets(HERE, local.flatMap(({ id }) => runs[id] ?? []), pipelines.filter((pipeline) => !pipeline.cloud && !pipeline.place));
 
   const connections = getMachineConnections();
   const { machines } = getMachineAutomations();
+  if (connections.ready && !connections.error) for (const machineId of Object.keys(saved())) if (!connections.machines.some((machine) => machine.machineId === machineId)) keep(machineId, null);
   for (const { machineId } of connections.machines) {
     const place: TicketPlace = { kind: "machine", id: machineId };
     const entry = machines[machineId];
@@ -161,12 +221,19 @@ function computers(pipelines: readonly IssuePipeline[], unread: UnreadPlace[]): 
     const client = connections.connections[machineId]?.client;
     const connected = client?.connection.state === "connected";
     // Away, and it had nothing to do with tickets when it last answered: there is nothing to miss.
-    const nothing = !connected && !!entry?.syncedAt && !entry.automations.some(worksOnTickets) && !entry.pipelines.length && !Object.keys(entry.runs).length;
+    if (connections.states[machineId]?.state === "accessRemoved") keep(machineId, null);
+    // Until it has told of its runs in this window, what it told the last time stands in for them.
+    const last = entry?.runsRead ? null : saved()[machineId] ?? null;
+    const nothing = !connected && !last?.cards.length && !!entry?.syncedAt && !entry.automations.some(worksOnTickets) && !entry.pipelines.length && !Object.keys(entry.runs).length;
     if (!current && !nothing) {
-      unread.push({ place, why: !connected ? "away" : !client!.hasCapability(AUTOMATIONS_CAPABILITY) ? "old" : entry?.error ? "failed" : "asking", asOf: entry?.syncedAt ?? null });
+      unread.push({ place, why: !connected ? "away" : !client!.hasCapability(AUTOMATIONS_CAPABILITY) ? "old" : entry?.error ? "failed" : "asking", asOf: last?.at ?? entry?.syncedAt ?? null, blank: !last && !entry?.runsRead });
     }
-    // Its first answer has not come: what little was saved names no ticket.
-    if (entry) cards.push(...since(computerTickets(place, Object.values(entry.runs).flat(), entry.pipelines), current ? null : entry.syncedAt));
+    if (last) cards.push(...since(last.cards, last.at));
+    else if (entry) {
+      const told = computerTickets(place, Object.values(entry.runs).flat(), entry.pipelines);
+      if (current && entry.runsRead) keep(machineId, { at: entry.syncedAt ?? Date.now(), cards: worthKeeping(told) });
+      cards.push(...since(told, current ? null : entry.syncedAt));
+    }
   }
   return cards;
 }
@@ -177,8 +244,8 @@ function cloud(pipelines: readonly IssuePipeline[], unread: UnreadPlace[]): Tick
     const place: TicketPlace = { kind: "cloud", id: orgId };
     const org = orgs[orgId];
     const automations = Object.values(org?.automations ?? {});
-    if (!org || (org.readAt === null && !org.failed)) unread.push({ place, why: "asking", asOf: null });
-    else if (org.failed || automations.some((each) => each.failed)) unread.push({ place, why: "failed", asOf: Math.min(...[org.readAt, ...automations.filter((each) => each.failed).map((each) => each.readAt)].map((at) => at ?? 0)) || null });
+    if (!org || (org.readAt === null && !org.failed)) unread.push({ place, why: "asking", asOf: null, blank: true });
+    else if (org.failed || automations.some((each) => each.failed)) unread.push({ place, why: "failed", asOf: Math.min(...[org.readAt, ...automations.filter((each) => each.failed).map((each) => each.readAt)].map((at) => at ?? 0)) || null, blank: org.readAt === null });
     const known = new Set<string>();
     for (const { row, runs, readAt, failed } of automations) {
       const spend = ticketSpend(row.spend);
@@ -204,6 +271,7 @@ function publish() {
   const cards = oneCardEach([...computers(pipelines, unread), ...cloud(pipelines, unread)].map(settled));
   const inUse = cards.length > 0 || getAutomationStore().automations.some(worksOnTickets)
     || Object.values(getMachineAutomations().machines).some((entry) => entry.automations.some(worksOnTickets))
+    || unread.some(({ place }) => place.kind === "machine" && !!saved()[place.id]?.cards.length)
     || Object.values(orgs).some((org) => Object.keys(org.automations).length > 0);
   state = { cards, unread, inUse };
   for (const listener of [...listeners]) listener();
