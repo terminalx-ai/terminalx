@@ -78,7 +78,7 @@ import { COMMANDS_RESTRICTED_NOTE, remoteProjectFiles, type ComposerCommandList,
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
-import { createSwarm, type SwarmRpcClient } from "@/lib/swarmClient";
+import { createSwarm, type SwarmRpcClient, type SwarmSnapshot } from "@/lib/swarmClient";
 import { parseCloudWorkspaceKey } from "@/types/target";
 import {
   buildSwarmCoordinatorPrompt,
@@ -269,7 +269,7 @@ async function bootstrapNewSessionSwarm(
     remoteClient?: SwarmRpcClient | null;
     projectId?: string;
   },
-): Promise<{ prompt: string; title: string }> {
+): Promise<{ prompt: string; title: string; snapshot: SwarmSnapshot }> {
   const remoteClient = options?.remoteClient ?? null;
   const coordinatorAgent = parsedSwarm.coordinatorAgent ?? undefined;
   const coordinatorModel = parsedSwarm.coordinatorModel ?? (modelId.trim() || undefined);
@@ -289,7 +289,9 @@ async function bootstrapNewSessionSwarm(
     },
     remoteClient ?? undefined,
   );
-  notifySwarmLaunched(snapshot);
+  if (sessionId) {
+    notifySwarmLaunched(snapshot, sessionId);
+  }
   if (sessionId) {
     promoteSessionStickyToNewSession(fromScopeKey, sessionId, remoteClient ?? undefined);
   }
@@ -301,6 +303,7 @@ async function bootstrapNewSessionSwarm(
   }
   return {
     title: snapshot.title,
+    snapshot,
     prompt: buildSwarmCoordinatorPrompt(parsedSwarm, {
       swarmId: snapshot.swarmId,
       tabAgent: coordinatorAgent ?? null,
@@ -1224,6 +1227,7 @@ export function NewSessionView({
         setSwarmError(null);
         const parsedSwarm = swarmLaunch?.parsed ?? null;
         let req = cloudRequest(promptOverride);
+        let launchedCloudSwarm: SwarmSnapshot | null = null;
         if (parsedSwarm && remoteSwarmClient) {
           setStarting("Starting Swarm…");
           const bootstrapped = await bootstrapNewSessionSwarm(
@@ -1236,6 +1240,7 @@ export function NewSessionView({
             swarmLaunch?.explicitCommand ?? false,
             { remoteClient: remoteSwarmClient },
           );
+          launchedCloudSwarm = bootstrapped.snapshot;
           req = {
             ...req,
             ...(parsedSwarm.coordinatorAgent?.trim() ? { agent: parsedSwarm.coordinatorAgent.trim() } : {}),
@@ -1251,6 +1256,9 @@ export function NewSessionView({
         const createdKey = await (plan.kind === "wake"
           ? startInWorkspace(plan, req, { signal: stop.signal, select: () => mounted.current, onConnected: () => { setResuming(null); setStarting("Starting the session…"); } })
           : startInWorkspace(plan, req));
+        if (launchedCloudSwarm && createdKey) {
+          notifySwarmLaunched(launchedCloudSwarm, createdKey);
+        }
         const createdSessionId = parseCloudWorkspaceKey(createdKey)?.sessionId;
         if (createdSessionId && remoteSwarmClient) {
           promoteSessionStickyToNewSession(swarmScopeKey, createdSessionId, remoteSwarmClient);
@@ -1342,6 +1350,7 @@ export function NewSessionView({
         prompt = [draftText.trim(), about].filter(Boolean).join("\n\n");
       }
       let title = issue ? `${issue.identifier} ${issue.title}`.slice(0, 80) : initialSessionTitle(parsedSwarm?.goal ?? draftText, 80);
+      let launchedMachineSwarm: SwarmSnapshot | null = null;
       if (parsedSwarm && remoteSwarmClient) {
         const bootstrapped = await bootstrapNewSessionSwarm(
           parsedSwarm,
@@ -1353,6 +1362,7 @@ export function NewSessionView({
           swarmLaunch?.explicitCommand ?? false,
           { remoteClient: remoteSwarmClient, projectId },
         );
+        launchedMachineSwarm = bootstrapped.snapshot;
         prompt = bootstrapped.prompt;
         title = bootstrapped.title;
       }
@@ -1375,6 +1385,9 @@ export function NewSessionView({
         issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" } : null,
         nativeCodex,
       }, id);
+      if (launchedMachineSwarm && made.key) {
+        notifySwarmLaunched(launchedMachineSwarm, made.key);
+      }
       if (remoteSwarmClient) {
         promoteSessionStickyToNewSession(swarmScopeKey, made.sessionId, remoteSwarmClient);
         if (parsedSwarm && swarmLaunch?.explicitCommand) {

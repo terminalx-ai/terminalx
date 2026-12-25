@@ -9,6 +9,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { normalizeHandle, type SwarmMachineTarget } from "@/lib/swarmBoard";
+import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import {
   addSwarmWorker,
@@ -26,27 +27,50 @@ import {
 
 export const SWARM_LAUNCHED_EVENT = "terminalx:swarm-launched";
 
-let activeSwarmId: string | null = null;
-/** True when the person chose `activeSwarmId` themselves (a link or an explicit id). */
-let activeSwarmExplicit = false;
+export interface ActiveSwarmSelection {
+  swarmId: string | null;
+  explicit: boolean;
+  sessionId: string | null;
+}
+
+const EMPTY_ACTIVE_SWARM_SELECTION: ActiveSwarmSelection = {
+  swarmId: null,
+  explicit: false,
+  sessionId: null,
+};
+
+let activeSwarmSelection: ActiveSwarmSelection = EMPTY_ACTIVE_SWARM_SELECTION;
 let pendingSwarmOpen = false;
 const activeSwarmListeners = new Set<() => void>();
 
 export function getActiveSwarmId(): string | null {
-  return activeSwarmId;
+  return activeSwarmSelection.swarmId;
+}
+
+export function getActiveSwarmSelection(): ActiveSwarmSelection {
+  return activeSwarmSelection;
 }
 
 export function setActiveSwarmId(
   swarmId: string | null,
-  options: { explicit?: boolean } = {},
+  options: { explicit?: boolean; sessionId?: string } = {},
 ): void {
   if (swarmId === null) {
     resetSwarmSessionCache();
   }
   const explicit = swarmId !== null && options.explicit === true;
-  if (activeSwarmId === swarmId && activeSwarmExplicit === explicit) return;
-  activeSwarmId = swarmId;
-  activeSwarmExplicit = explicit;
+  const sessionId = swarmId !== null ? (options.sessionId?.trim() || null) : null;
+  if (
+    activeSwarmSelection.swarmId === swarmId &&
+    activeSwarmSelection.explicit === explicit &&
+    activeSwarmSelection.sessionId === sessionId
+  ) {
+    return;
+  }
+  activeSwarmSelection =
+    swarmId === null
+      ? EMPTY_ACTIVE_SWARM_SELECTION
+      : { swarmId, explicit, sessionId };
   for (const listener of activeSwarmListeners) {
     listener();
   }
@@ -59,8 +83,16 @@ export function subscribeActiveSwarmId(listener: () => void): () => void {
   };
 }
 
+export function useActiveSwarmSelection(): ActiveSwarmSelection {
+  return useSyncExternalStore(
+    subscribeActiveSwarmId,
+    getActiveSwarmSelection,
+    () => EMPTY_ACTIVE_SWARM_SELECTION,
+  );
+}
+
 export function useActiveSwarmId(): string | null {
-  return useSyncExternalStore(subscribeActiveSwarmId, getActiveSwarmId, () => null);
+  return useActiveSwarmSelection().swarmId;
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +423,64 @@ export function getSessionSwarmInfo(
   return EMPTY_SESSION_SWARM_INFO;
 }
 
+/** Extract all session IDs referenced by a swarm snapshot (summary or member rows). */
+export function swarmSnapshotSessionIds(snapshot: SwarmSnapshot | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!snapshot) return ids;
+  const extended = snapshot as SwarmSnapshot & { sessionId?: string; launchedSessionId?: string };
+  const launchedSid = extended.launchedSessionId?.trim();
+  if (launchedSid) ids.add(launchedSid);
+  const summarySid = extended.sessionId?.trim();
+  if (summarySid) ids.add(summarySid);
+  for (const member of membersOfSnapshot(snapshot)) {
+    const mSid = member.sessionId?.trim();
+    if (mSid) ids.add(mSid);
+  }
+  return ids;
+}
+
+/**
+ * Compare a swarm-recorded session ID against a UI session ID without allowing
+ * cross-host or local-vs-remote collisions.
+ * - Qualified remote keys (`cloud:...`, `machine:...`) must match identically when
+ *   both sides are qualified.
+ * - A raw runtime session ID matches a qualified remote key only when explicitly
+ *   allowed (e.g. a remote RPC snapshot whose workers carry raw host-local IDs).
+ */
+function swarmSessionIdMatches(
+  recordedSessionId: string,
+  targetSessionId: string,
+  allowRawAgainstQualified: boolean,
+): boolean {
+  if (recordedSessionId === targetSessionId) return true;
+  if (!allowRawAgainstQualified) return false;
+  if (!isLocalKey(recordedSessionId)) return false;
+  if (isLocalKey(targetSessionId)) return false;
+  return extractRuntimeSessionId(targetSessionId) === recordedSessionId;
+}
+
+/**
+ * Whether a `SWARM_LAUNCHED_EVENT` snapshot targets `sessionId`.
+ * Returns `true` when the event carries no session metadata (legacy/unscoped launches)
+ * or when one of its session IDs matches `sessionId`.
+ */
+export function swarmEventTargetsSession(
+  snapshot: SwarmSnapshot | null | undefined,
+  sessionId: string,
+): boolean {
+  const extended = snapshot as (SwarmSnapshot & { launchedSessionId?: string }) | null | undefined;
+  const launchedSid = extended?.launchedSessionId?.trim();
+  if (launchedSid) {
+    return swarmSessionIdMatches(launchedSid, sessionId, isLocalKey(launchedSid) && !isLocalKey(sessionId));
+  }
+  const ids = swarmSnapshotSessionIds(snapshot);
+  if (ids.size === 0) return true;
+  for (const id of ids) {
+    if (swarmSessionIdMatches(id, sessionId, true)) return true;
+  }
+  return false;
+}
+
 /**
  * Resolve the effective swarm ID to display for `sessionId`.
  * Uses `explicitOrActiveId` when it is not known to belong to a different session;
@@ -407,7 +497,15 @@ export function resolveEffectiveSwarmId(
   if (!explicitOrActiveId) return sessionResolvedId;
   if (!sessionId || explicitOrActiveId === sessionResolvedId) return explicitOrActiveId;
   const runtimeSid = extractRuntimeSessionId(sessionId);
-  const chosenExplicitly = activeSwarmExplicit && explicitOrActiveId === activeSwarmId;
+  const isCurrentActive = explicitOrActiveId === activeSwarmSelection.swarmId;
+  const chosenExplicitly = activeSwarmSelection.explicit && isCurrentActive;
+  if (isCurrentActive && activeSwarmSelection.sessionId) {
+    if (!swarmSessionIdMatches(activeSwarmSelection.sessionId, sessionId, false)) {
+      return sessionResolvedId;
+    }
+  } else if (isOptimisticSessionId(sessionId)) {
+    return sessionResolvedId;
+  }
   if (!chosenExplicitly) {
     let current = explicitOrActiveId;
     const seen = new Set<string>([current]);
@@ -592,11 +690,15 @@ export function useResolvedSwarmId(
   sessionId: string | undefined,
   remoteTarget?: SwarmTransportTarget,
 ): { swarmId: string | null; resolving: boolean } {
-  const activeSwarmId = useActiveSwarmId();
-  const lookupSessionId = explicitSwarmId ? undefined : sessionId;
+  const { swarmId: activeSwarmId } = useActiveSwarmSelection();
+  const eligible = Boolean(sessionId && !isOptimisticSessionId(sessionId));
+  const lookupSessionId = explicitSwarmId || !eligible ? undefined : sessionId;
   const sessionInfo = useSessionSwarmInfo(lookupSessionId, undefined, remoteTarget);
   if (explicitSwarmId) {
     return { swarmId: explicitSwarmId, resolving: false };
+  }
+  if (!eligible) {
+    return { swarmId: null, resolving: false };
   }
   const resolved = resolveEffectiveSwarmId(activeSwarmId, sessionId, sessionInfo.swarmId);
   return {
@@ -619,12 +721,22 @@ export function consumePendingSwarmOpen(): boolean {
  * Mark a newly bootstrapped swarm as active and dispatch a window event so
  * orchestration views (e.g. `RunView`) can open the live Swarm Board.
  */
-export function notifySwarmLaunched(snapshot: SwarmSnapshot): void {
+export function notifySwarmLaunched(snapshot: SwarmSnapshot, sessionId?: string): void {
   pendingSwarmOpen = true;
   registerSwarmSnapshot(snapshot);
-  setActiveSwarmId(snapshot.swarmId);
+  const members = membersOfSnapshot(snapshot);
+  const snapshotSessionId =
+    sessionId?.trim() ||
+    (snapshot as SwarmSnapshot & { sessionId?: string }).sessionId?.trim() ||
+    members.find((m) => normalizeHandle(m.name) === "coordinator")?.sessionId?.trim() ||
+    members.find((m) => Boolean(m.sessionId?.trim()))?.sessionId?.trim() ||
+    undefined;
+  setActiveSwarmId(snapshot.swarmId, snapshotSessionId ? { sessionId: snapshotSessionId } : {});
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-    window.dispatchEvent(new CustomEvent<SwarmSnapshot>(SWARM_LAUNCHED_EVENT, { detail: snapshot }));
+    const detail = snapshotSessionId
+      ? ({ ...snapshot, launchedSessionId: snapshotSessionId } as SwarmSnapshot)
+      : snapshot;
+    window.dispatchEvent(new CustomEvent<SwarmSnapshot>(SWARM_LAUNCHED_EVENT, { detail }));
   }
 }
 
