@@ -487,7 +487,7 @@ it("launches a non-issue branch with project automation defaults and the handoff
     if (command === "preview_workspace_name") return "quiet-fox";
     if (command === "work_status") return { isRepo: true, branch: "main", defaultBranch: "main" };
     if (command === "create_session") return created;
-    if (command === "issue_pipeline_start") return { pipeline: { id: "p1", resolveConflicts: true }, authorBrief: "HANDOFF BRIEF" };
+    if (command === "issue_pipeline_stand_by") return { pipeline: { id: "p1", resolveConflicts: true, standby: true }, authorBrief: "HANDOFF BRIEF" };
     if (command === "issue_pipeline_set_resolve_conflicts") return { id: "p1", resolveConflicts: true };
     throw new Error(`Unexpected command ${command}`);
   });
@@ -500,7 +500,7 @@ it("launches a non-issue branch with project automation defaults and the handoff
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Improve the parser" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true, resolveConflicts: true, standby: true }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_stand_by", { sessionId: "session-1", tabId: "tab-1" }));
   expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", "Improve the parser\n\nHANDOFF BRIEF", []);
 });
 

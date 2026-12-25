@@ -67,10 +67,11 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
   );
   if (!step.onChange) {
     return (
-      <div className="flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-xs" data-testid={`auto-pr-${id}`} data-on={on}>
+      // An item, so that the arrow keys come by and it is read out; there is nothing to press.
+      <DropdownMenuItem aria-disabled onSelect={(event) => event.preventDefault()} className="cursor-default items-center gap-3" data-testid={`auto-pr-${id}`} data-on={on}>
         {body}
         <span className="shrink-0 text-2xs text-faint">{on ? "Always" : "Off"}</span>
-      </div>
+      </DropdownMenuItem>
     );
   }
   const change = step.onChange;
@@ -79,10 +80,11 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
     <DropdownMenuItem
       role="menuitemcheckbox"
       aria-checked={on}
-      disabled={disabled}
+      // Not `disabled`, which the arrow keys skip: the row says why it cannot be changed.
+      aria-disabled={disabled}
       // The menu stays open: more than one switch may be meant.
-      onSelect={(event) => { event.preventDefault(); change(!step.on); }}
-      className="items-center gap-3"
+      onSelect={(event) => { event.preventDefault(); if (!disabled) change(!step.on); }}
+      className={cn("items-center gap-3", disabled && "cursor-default")}
       data-testid={`auto-pr-${id}`}
       data-on={on}
     >
@@ -218,13 +220,13 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
         on={!pipeline.stopped}
         onToggle={(on) => {
           run(async () => {
+            // The runtime keeps what is switched on a run with its session.
             await actOnPipeline(pipeline.id, on ? "resume" : "stop");
-            await chooseAutoPr(session.id, { on });
           });
         }}
         unavailable={over ? "This branch's pull request was merged. Start new work in a new session." : null}
-        resolve={{ on: !!pipeline.resolveConflicts, onChange: (on) => run(() => setPipelineResolveConflicts(pipeline.id, on)) }}
-        merge={{ on: pipeline.autoMerge, onChange: (on) => run(() => setPipelineAutoMerge(pipeline.id, on)), locked: mergeLocked }}
+        resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(() => setPipelineResolveConflicts(pipeline.id, resolveConflicts)) }}
+        merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(() => setPipelineAutoMerge(pipeline.id, autoMerge)), locked: mergeLocked }}
         note={pipeline.note}
         status={statusOf(pipeline)}
         busy={busy}
@@ -256,15 +258,18 @@ export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch
   const [error, setError] = useState<string | null>(null);
   const { value, settings } = launch;
   const on = automates(value);
+  // Its own switch says whether it is on, as in an open chat: with both of these off it still opens a pull request and has it reviewed.
+  const mode = { on };
   const unavailable = launch.unavailable ?? (!settings.enabled ? "Autopilot is off for this project." : null);
   const mergeLocked = launch.mergeUnavailable ?? (settings.requirePerson ? PERSON_MERGES : launch.trial ? IN_TRIAL : null);
   return (
     <AutoPrMenu
       on={on}
-      onToggle={(next) => launch.change({ autoMerge: next, resolveConflicts: next, ...(launch.trial ? { trial: next } : {}) })}
+      // It remembers what it turned off. A cloud session, where nothing merges by itself, has no run without resolving conflicts.
+      onToggle={(next) => launch.change({ on: next, ...(next && launch.mergeUnavailable ? { resolveConflicts: true } : {}), ...(next && launch.trial && !value.trial ? { trial: true } : {}) })}
       unavailable={unavailable}
-      resolve={{ on: value.resolveConflicts, onChange: (resolveConflicts) => launch.change({ resolveConflicts }) }}
-      merge={{ on: value.autoMerge, onChange: (autoMerge) => launch.change({ autoMerge }), locked: mergeLocked }}
+      resolve={{ on: value.resolveConflicts, onChange: (resolveConflicts) => launch.change({ resolveConflicts, ...mode }) }}
+      merge={{ on: value.autoMerge, onChange: (autoMerge) => launch.change({ autoMerge, ...mode }), locked: mergeLocked }}
       note={on ? autoPrPromise(value.autoMerge && !mergeLocked, "firstCommit") : null}
       error={error}
       disabled={disabled}

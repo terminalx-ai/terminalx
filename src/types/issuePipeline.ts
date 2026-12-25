@@ -128,8 +128,10 @@ export interface IssuePipeline {
   /** The record of a run that is in Trial, or was until a person left it at `leftAt`. Only `inTrial` says which. */
   trial?: { decisions?: PipelineTrialDecision[]; leftAt?: string | null } | null;
   resolveConflicts?: boolean;
-  /** Started because the chat box has automation on by default; the branch has no commit of its own yet, so there is nothing to carry. */
+  /** Started because the chat box has automation on by default: it does nothing until the author reports work done that is new since then. */
   standby?: boolean;
+  /** The tabs that have the instructions of a run on standby. One whose reply shows otherwise is taken out, and its next message carries them. */
+  told?: string[];
   /** "Fix failed checks", for this run. Never on in a cloud workspace. */
   fixChecks?: boolean;
   ciFix?: CiFix | null;
@@ -223,8 +225,8 @@ export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" 
 
 export interface StartedIssuePipeline {
   pipeline: IssuePipeline;
-  /** Added to the author's first prompt: how the work is handed over. */
-  authorBrief: string;
+  /** Added to the author's prompt: how the work is handed over. Null where the tab has it, or has no part in the run. */
+  authorBrief: string | null;
 }
 
 /** A project's issue pipeline; stored with the project by the Rust side. */

@@ -50,6 +50,8 @@ try {
             window.__FIRST_PROMPT__ = args.text;
             return { events: [] };
           },
+          // What was switched in the form is kept with the session before anything starts.
+          set_session_auto_pr: (args) => { window.__KEPT_CHOICE__ = args; return null; },
           // The pipeline starts with the session and answers with what the author must be told.
           issue_pipeline_start: (args) => {
             window.__PIPELINE_START__ = args;

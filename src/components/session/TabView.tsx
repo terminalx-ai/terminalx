@@ -723,11 +723,6 @@ export function TabView({
       const carried = carryHandoff(text, images.length > 0 || !!files?.length);
       const carriesHandoff = carried.carried;
       text = carried.text;
-      // A message into a running turn, or held for its end, starts no run: the next one of its own does.
-      if (local && !optimistic && tab.status !== "in_progress") {
-        const automated = withAutoPr({ session, tabId: tab.id, project: autoPrProject, place: autoPrPlace, text });
-        text = typeof automated === "string" ? automated : await automated;
-      }
       // Each local send is timed, by this window's clock: Send pressed, the
       // message first on screen as sending, the runtime's answer here, and the
       // message on screen as sent. The runtime notes when it received the
@@ -735,6 +730,11 @@ export function TabView({
       const pressedAt = Date.now();
       let drawnAt: number | undefined;
       afterPaint(() => { drawnAt = Date.now(); });
+      // A message into a running turn, or held for its end, starts no run: the next one of its own does.
+      if (local && !optimistic && tab.status !== "in_progress") {
+        const automated = withAutoPr({ session, tabId: tab.id, project: autoPrProject, place: autoPrPlace, text });
+        text = typeof automated === "string" ? automated : await automated;
+      }
       // A held follow-up's files (PRO-290) are stored now and held by reference, like a sent message's.
       const currentFollowUps = getPrefs().followUps ?? followUps;
       const route = files?.length && !backend.storeFiles ? "now" : followUpRoute(currentFollowUps, alternate);

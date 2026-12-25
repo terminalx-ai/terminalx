@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { autoPrRefusals, subscribeAutoPrRefusals } from "@/lib/autoPrChoices";
 import { isGitlab } from "@/lib/forgeWords";
 import { getIssuePipelines, pipelineForSession, pipelineLaunchDefaults, pipelineSettings } from "@/lib/issuePipeline";
-import { automates, preparePipelineLaunch, withLateBrief, type PipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, COMMAND, preparePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
 import { isQuickChat } from "@/lib/quickChats";
 import type { Project, SessionEntry } from "@/types/session";
 
@@ -43,8 +43,12 @@ export function autoPrUnavailable(session: Asked, project: Project | undefined, 
   return null;
 }
 
-/** What the next run of this session starts with: the person's choice here, then the project's. */
-export function autoPrLaunch(session: Pick<SessionEntry, "autoPr">, project: Project | undefined): PipelineLaunch & { on: boolean } {
+/**
+ * What the next run of this session starts with: the person's choice here,
+ * then the project's. The project's own folder is shared with whatever else is
+ * done there, so for a session in it only a person turns this on.
+ */
+export function autoPrLaunch(session: Pick<SessionEntry, "autoPr"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean } {
   const settings = pipelineSettings(project);
   const defaults = pipelineLaunchDefaults(settings, true);
   const chosen = session.autoPr ?? {};
@@ -52,31 +56,35 @@ export function autoPrLaunch(session: Pick<SessionEntry, "autoPr">, project: Pro
   const resolveConflicts = chosen.resolveConflicts ?? defaults.resolveConflicts;
   const trial = settings.trial ? { trial: true } : {};
   // A project that turned both off, and nobody turned one on here.
-  const on = chosen.on ?? (automates({ autoMerge, resolveConflicts, ...trial }) || settings.requirePerson);
+  const shared = !!session.cwd && session.cwd === session.projectPath;
+  const on = chosen.on ?? (!shared && (automates({ autoMerge, resolveConflicts, ...trial }) || settings.requirePerson));
   return { on, autoMerge, resolveConflicts, ...trial, ...(defaults.fixChecks ? { fixChecks: true } : {}), standby: true };
 }
 
-export function useAutoPr(session: Pick<SessionEntry, "id" | "autoPr">, project: Project | undefined): PipelineLaunch & { on: boolean; refused: string | null } {
+export function useAutoPr(session: Pick<SessionEntry, "id" | "autoPr"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean; refused: string | null } {
   const refused = useSyncExternalStore(subscribeAutoPrRefusals, autoPrRefusals, autoPrRefusals);
   return { ...autoPrLaunch(session, project), refused: refused[session.id] ?? null };
 }
 
-/** A command for the agent's own CLI goes as it is. */
-const COMMAND = /^\s*[/!]/;
-
 /**
  * The message as it is sent, with a run started for its session where Auto PR
- * is on and there is none. Never in the way of the message: where a run cannot
+ * is on and there is none, and with its instructions where the agent in this
+ * tab does not have them. Never in the way of the message: where a run cannot
  * start, the message goes as it was written and the menu says why. Answers at
  * once, not in a promise, when there is nothing to start: most messages.
  */
 export function withAutoPr(input: { session: SessionEntry; tabId: string; project: Project | undefined; place: AutoPrPlace; text: string }): string | Promise<string> {
   const { session, tabId, project, text } = input;
   if (!text.trim() || COMMAND.test(text)) return text;
-  if (pipelineForSession(getIssuePipelines(), session.id)) return withLateBrief(session.id, text);
+  const run = pipelineForSession(getIssuePipelines(), session.id)?.pipeline;
+  if (run) {
+    // At work already, or known to this tab.
+    if (!run.standby || run.stopped || (run.author.tabId === tabId && run.told?.includes(tabId))) return text;
+    return preparePipelineLaunch(session.id, tabId, text, { on: true, autoMerge: run.autoMerge, resolveConflicts: !!run.resolveConflicts, standby: true });
+  }
   if (autoPrUnavailable(session, project, input.place)) return text;
-  const { on, ...launch } = autoPrLaunch(session, project);
-  if (!on || autoPrRefusals()[session.id]) return text;
-  // With both switches off it still opens the pull request and has it reviewed.
-  return preparePipelineLaunch(session.id, tabId, text, launch, true);
+  const launch = autoPrLaunch(session, project);
+  if (!launch.on || autoPrRefusals()[session.id]) return text;
+  // The runtime starts it with what the session has kept; this says only that there is something to ask it.
+  return preparePipelineLaunch(session.id, tabId, text, launch);
 }

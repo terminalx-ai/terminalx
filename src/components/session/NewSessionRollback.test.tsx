@@ -297,7 +297,7 @@ describe("a failure after the session exists", () => {
     const real = realSession({ id: "real-auto", projectPath: automated.path, activeTab: "real-auto-tab", tabs: [{ ...realSession().tabs[0], id: "real-auto-tab" }] });
     invoke.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "create_session") return real;
-      if (cmd === "issue_pipeline_start") throw new Error("pipelines are switched off for this repository");
+      if (cmd === "issue_pipeline_stand_by") throw new Error("pipelines are switched off for this repository");
       return baseAnswer(cmd, args);
     });
     const onCreated = vi.fn();

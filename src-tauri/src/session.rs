@@ -5908,14 +5908,36 @@ impl SessionManager {
         let host = LocalHost::new(self.sink.clone(),self.clone());
         let string = |key: &str| params[key].as_str().with_context(|| format!("{key} is required"));
         let started = |pipeline| serde_json::json!({"pipeline":pipeline,"authorBrief":crate::issue_pipeline::prompts::author_brief()});
+        // What a person switches on a run is their choice for its session, here as in the chat box.
+        let kept = |pipeline: crate::issue_pipeline::Pipeline, choice: crate::issue_pipeline::auto_pr::Choice| {
+            crate::issue_pipeline::auto_pr::remember(self, &pipeline, choice);
+            serde_json::to_value(pipeline)
+        };
+        use crate::issue_pipeline::auto_pr::Choice;
         Ok(match method {
             "attach" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?),
             "startAgent" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false), crate::issue_pipeline::SwitchActor::SelfUi { session_id: params["caller"]["session"].as_str().map(str::to_owned), tab_id: params["caller"]["tab"].as_str().map(str::to_owned) })?),
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: params["standby"].as_bool() == Some(true) },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            // A name of its own: a runtime from before it refuses, where it would start a run that asks for a report at every turn.
+            "standBy" => {
+                let new = crate::issue_pipeline::Switches { trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), ..Default::default() };
+                let (pipeline, brief) = crate::issue_pipeline::auto_pr::stand_by(self, string("sessionId")?, string("tabId")?, new)?;
+                serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
+            }
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
-            "autoMerge" => serde_json::to_value(engine::set_auto_merge(&host,string("id")?,params["value"].as_bool().context("value is required")?)?)?,
-            "resolveConflicts" => serde_json::to_value(engine::set_resolve_conflicts_by(&host,string("id")?,params["value"].as_bool().context("value is required")?,crate::issue_pipeline::SwitchActor::Person)?)?,
-            "act" => serde_json::to_value(engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?)?,
+            "autoMerge" => {
+                let value = params["value"].as_bool().context("value is required")?;
+                kept(engine::set_auto_merge(&host,string("id")?,value)?, Choice { auto_merge: Some(value), ..Default::default() })?
+            }
+            "resolveConflicts" => {
+                let value = params["value"].as_bool().context("value is required")?;
+                kept(engine::set_resolve_conflicts_by(&host,string("id")?,value,crate::issue_pipeline::SwitchActor::Person)?, Choice { resolve_conflicts: Some(value), ..Default::default() })?
+            }
+            "act" => {
+                let acted = engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?;
+                let on = match params["action"].as_str() { Some("stop") => Some(false), Some("resume") => Some(true), _ => None };
+                kept(acted, Choice { on, ..Default::default() })?
+            }
             "fixChecks" => serde_json::to_value(engine::set_fix_checks_by(&host,string("id")?,params["value"].as_bool().context("value is required")?,crate::issue_pipeline::SwitchActor::Person)?)?,
             _ => anyhow::bail!("unsupported desktop pipeline operation"),
         })

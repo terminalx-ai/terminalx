@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 /** The phone's own module, by Node's: AES-256-GCM and SHA-256, as iOS and Android have them. */
-const native = vi.hoisted(() => ({ there: true, bytesOnly: false, calls: [] as string[] }));
+const native = vi.hoisted(() => ({ there: true, bytesOnly: false, roomForTag: false, calls: [] as string[] }));
 vi.mock("expo-crypto", () => {
   const known = () => { if (!native.there) throw new Error("not in this build"); };
   class AESEncryptionKey { constructor(readonly raw: Uint8Array) {} static async import(raw: Uint8Array) { known(); return new AESEncryptionKey(raw); } }
@@ -23,7 +23,9 @@ vi.mock("expo-crypto", () => {
     async aesDecryptAsync(sealed: AESSealedData, key: AESEncryptionKey, options: { additionalData: Uint8Array }) {
       native.calls.push("open");
       const open = createDecipheriv("aes-256-gcm", key.raw, sealed.iv); open.setAAD(options.additionalData); open.setAuthTag(sealed.body.subarray(-16));
-      return new Uint8Array(Buffer.concat([open.update(sealed.body.subarray(0, -16)), open.final()]));
+      const text = Buffer.concat([open.update(sealed.body.subarray(0, -16)), open.final()]);
+      // `Cipher.getOutputSize` counts the tag in on Android 7 to 9, and the module answers with the whole buffer.
+      return new Uint8Array(native.roomForTag ? Buffer.concat([text, Buffer.alloc(16)]) : text);
     },
     CryptoDigestAlgorithm: { SHA256: "SHA-256" }, CryptoEncoding: { HEX: "hex" },
     async digestStringAsync(_: string, value: string) { known(); return createHash("sha256").update(value, "utf8").digest("hex").toUpperCase(); },
@@ -35,7 +37,7 @@ import { nativeSha256 } from "./native-seal";
 
 const key = new Uint8Array(32).map((_, i) => i * 7 % 256);
 const long = JSON.stringify(Array.from({ length: 400 }, (_, i) => ({ i, text: `Zeile ${i}: größer ✓ 日本` })));
-beforeEach(() => { native.there = true; native.bytesOnly = false; native.calls = []; });
+beforeEach(() => { native.there = true; native.bytesOnly = false; native.roomForTag = false; native.calls = []; });
 afterEach(() => vi.restoreAllMocks());
 
 it("reads what JavaScript sealed and JavaScript reads what it sealed, so chats saved before stay readable", async () => {
@@ -66,6 +68,16 @@ it("works in JavaScript in a build without the module, and for a short value", a
   expect(await nativeSha256(long)).toBeNull();
   native.there = true;
   expect(await nativeSha256(long)).toBe(createHash("sha256").update(long, "utf8").digest("hex"));
+});
+
+it("reads a saved chat where the system's answer has room for the tag behind the text", async () => {
+  native.roomForTag = true;
+  for (const text of [long, long + "a", long + "ab"]) expect(await openLongStringWithKey(key, await sealLongStringWithKey(key, text, "chunk"), "chunk")).toBe(text);
+  expect(native.calls).toEqual(["seal", "open", "seal", "open", "seal", "open"]);
+});
+
+it("saves as the build before it does, which reads only base64 as in a URL and without padding", async () => {
+  for (const text of [long, long + "a", long + "ab"]) expect(JSON.parse(await sealLongStringWithKey(key, text, "chunk")).ct).toMatch(/^[A-Za-z0-9_-]+$/);
 });
 
 it("never saves what cannot be read back, whatever the module answers with", async () => {

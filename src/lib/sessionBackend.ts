@@ -7,6 +7,7 @@ import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { showError } from "@/lib/errorToasts";
 import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
+import { withoutAuthorBrief } from "@terminalx/portable/transcript";
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
@@ -650,7 +651,8 @@ export async function sendHeldFirstMessage(sessionId: string, tabId: string, tex
   const requestId = crypto.randomUUID();
   const finish = showFirstMessage(sessionId, tabId, {
     requestId,
-    text,
+    // As the message itself is shown once it arrives.
+    text: withoutAuthorBrief(text),
     images: (images ?? []).map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
     files: (files ?? []).map(({ name }) => ({ name })),
     startedAt: Date.now(),

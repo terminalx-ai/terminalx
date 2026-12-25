@@ -5920,11 +5920,172 @@ fn a_run_on_by_default_lets_a_question_be_a_question() {
     assert!(!engine::waits_on_pull_request(&run.pipeline()), "nothing holds its session from being archived");
 }
 
+/// The same on a branch that had commits when the run started: an old session, or one with work half done.
+fn standing_by_with_commits() -> Run {
+    let run = standing_by();
+    run.host.world().workspace.ahead_of_base = 2;
+    run
+}
+
+#[test]
+fn a_question_on_a_branch_with_earlier_commits_opens_nothing() {
+    let run = standing_by_with_commits();
+    let pipeline = run.author(&done("Explained the parser."));
+    assert_eq!((pipeline.stage, pipeline.state, pipeline.standby), (Stage::Work, State::Working, true));
+    assert!(pipeline.note.unwrap().contains("commits from before") && run.host.world().pushes.is_empty());
+    // Asked for by the person, those commits go.
+    let asked = "Here it comes.\n\n```terminalx-status\n{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"Pads.\", \"pullRequest\": true}\n```";
+    assert_eq!(run.author(asked).stage, Stage::Review);
+}
+
+#[test]
+fn nothing_acts_on_a_run_that_is_only_on_by_default() {
+    let run = standing_by_with_commits();
+    let asked = run.host.world().sent.len();
+    let still = |what: &str| {
+        let pipeline = run.pipeline();
+        assert_eq!((pipeline.stage, pipeline.state, pipeline.standby, pipeline.reason), (Stage::Work, State::Working, true, None), "{what}");
+        let world = run.host.world();
+        assert!(world.sent.len() == asked && world.pushes.is_empty() && world.resolvers == 0, "{what}");
+    };
+    // The poller, over a conflict and over files the person has open.
+    run.host.world().conflict = true;
+    run.poll();
+    still("a conflict with the base");
+    run.host.world().workspace.dirty = vec!["src/time.rs".into()];
+    run.poll();
+    still("uncommitted files");
+    turn_failed(&run.host, "author", "t1", super::engine::turn_failure(true));
+    still("a turn the person stopped");
+    run.host.world().holding.insert(key(&run.pipeline().author));
+    engine::message_held(&run.host, "author", "t1", "Its terminal asks something");
+    still("a held message");
+    recover(&run.host);
+    still("a restart");
+    engine::resume(&run.host, &[("author".into(), "t1".into())]);
+    still("a restart of a cloud workspace");
+}
+
+#[test]
+fn a_reply_that_shows_the_instructions_were_lost_has_the_next_message_carry_them() {
+    use super::{Switches, SwitchActor};
+    let run = standing_by();
+    let again = |tab: &str| engine::start_with_switches(&run.host, "author", tab, Switches { auto_merge: Some(false), standby: true, ..Default::default() }, None, &SwitchActor::Person).unwrap();
+    let told = |pipeline: &Pipeline| pipeline.told.clone();
+    assert_eq!(told(&run.author(&done("Told."))), ["t1"]);
+    assert!(run.author("It parses the time.").told.is_empty());
+    let once_more = again("t1");
+    assert!(told(&once_more) == ["t1"] && once_more.auto_merge, "its switches are left alone");
+    // Another tab of the session: the work is where the person writes, unless the first is still at it.
+    let mut second = run.host.world().sessions["author"].tabs[0].clone();
+    second.id = "t2".into();
+    run.host.world().sessions.get_mut("author").unwrap().tabs.push(second);
+    run.host.agent(&once_more.author, true);
+    assert_eq!(again("t2").author.tab_id, "t1");
+    run.host.agent(&once_more.author, false);
+    assert_eq!(again("t2").author.tab_id, "t2");
+    // Back and forth, each has been told.
+    let back = again("t1");
+    assert_eq!((back.author.tab_id.as_str(), told(&back)), ("t1", vec!["t1".to_string(), "t2".into()]));
+    again("t2");
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    turn_completed(&run.host, "author", "t2", Some(&done("Pads the minutes.")));
+    assert_eq!(run.pipeline().stage, Stage::Review);
+    // A run at work is nobody's to stand by with.
+    assert_eq!(again("t1").author.tab_id, "t2");
+}
+
+#[test]
+fn new_work_whose_author_was_never_told_is_asked_about_once() {
+    let run = standing_by();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    // The first message left before the run had started: nobody may write here again.
+    assert!(run.author("Fixed and committed.").standby);
+    assert_eq!(run.host.prompts_to("author"), [super::prompts::standby_brief()]);
+    assert!(run.author("It is fixed.").standby);
+    assert_eq!(run.host.prompts_to("author").len(), 1, "once");
+    assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+}
+
+#[test]
+fn an_answer_is_not_finished_work_even_where_there_is_some() {
+    let run = standing_by();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    let answered = "It pads.\n\n```terminalx-status\n{\"status\": \"answered\"}\n```";
+    assert_eq!((run.author(answered).standby, run.host.prompts_to("author").len()), (true, 0));
+    // Nor does it stop a run at work, or have it remind the author.
+    let started = engine::start_with_switches(&run.host, "author", "t1", super::Switches::default(), None, &super::SwitchActor::Person).unwrap();
+    assert!(!started.standby);
+    let still = run.author(answered);
+    assert_eq!((still.stage, still.state, still.reminded), (Stage::Work, State::Working, false));
+}
+
+#[test]
+fn a_run_someone_asks_for_is_no_longer_on_standby() {
+    use super::{Switches, SwitchActor};
+    // From the Branch tab, by an agent, and by "Open pull request now".
+    let run = standing_by_with_commits();
+    let started = engine::start_with_switches(&run.host, "author", "t1", Switches { auto_merge: Some(false), ..Default::default() }, None, &SwitchActor::Person).unwrap();
+    assert!(!started.standby && !started.auto_merge && engine::waits_on_pull_request(&started));
+    assert_eq!(run.author("No block.").state, State::Working);
+    assert_eq!(run.host.prompts_to("author").len(), 1, "it is reminded, as any run is");
+    drop(run);
+
+    let run = standing_by_with_commits();
+    let agent = SwitchActor::Cli { session_id: Some("author".into()), tab_id: Some("t1".into()) };
+    assert!(!engine::start_existing(&run.host, "author", "t1", None, None, false, agent).unwrap().standby);
+    drop(run);
+
+    let run = standing_by_with_commits();
+    let pipeline = engine::act(&run.host, &run.id, engine::Action::Advance).unwrap();
+    assert_eq!((pipeline.stage, pipeline.standby), (Stage::Review, false));
+}
+
+#[test]
+fn a_run_on_standby_goes_with_its_session() {
+    use crate::store::index;
+    let run = standing_by();
+    index::save(&[session("kept", None)]).unwrap();
+    let first = run.pipeline();
+    let other = |id: &str, author: &str, standby: bool| {
+        let mut pipeline = first.clone();
+        pipeline.id = id.into();
+        pipeline.author.session_id = author.into();
+        pipeline.standby = standby;
+        pipeline
+    };
+    store::insert(&other("at-work", "gone", false)).unwrap();
+    store::insert(&other("waiting", "kept", true)).unwrap();
+    let ids: Vec<String> = store::list().unwrap().into_iter().map(|pipeline| pipeline.id).collect();
+    assert_eq!(ids, ["at-work", "waiting"], "the first one's session is gone, and one at work is never dropped");
+
+    // Past the limit the oldest go, but for those where a person turned something off.
+    let mut quiet = other("no-merge", "kept", true);
+    quiet.auto_merge = false;
+    quiet.modified = "2026-01-01".into();
+    store::insert(&quiet).unwrap();
+    let mut stopped = other("stopped", "kept", true);
+    stopped.stopped = true;
+    store::insert(&stopped).unwrap();
+    for n in 0..202 {
+        let mut one = other(&format!("w{n:03}"), "kept", true);
+        one.modified = format!("2027-01-01T00:00:00.{n:03}Z");
+        store::insert(&one).unwrap();
+    }
+    let ids: Vec<String> = store::list().unwrap().into_iter().map(|pipeline| pipeline.id).collect();
+    let there = |id: &str| ids.iter().any(|kept| kept == id);
+    assert!(there("no-merge") && there("stopped") && there("w201") && !there("waiting") && !there("w000"), "{}", ids.len());
+}
+
 #[test]
 fn a_run_on_by_default_goes_ahead_with_the_first_finished_commit() {
     let run = standing_by();
     run.author("Reading the code first.");
     run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
     // Committed, and not said to be done: the work goes on.
     assert!(run.author("Half of it is committed.").standby);
     let pipeline = run.author(&done("Pads the minutes."));
@@ -5933,10 +6094,53 @@ fn a_run_on_by_default_goes_ahead_with_the_first_finished_commit() {
 }
 
 #[test]
-fn a_session_started_from_an_issue_never_stands_by() {
+fn what_the_project_or_the_session_says_now_goes_before_what_the_run_started_with() {
+    let finished = |change: &dyn Fn(&Run)| {
+        let run = standing_by();
+        change(&run);
+        run.host.world().workspace.ahead_of_base = 1;
+        run.host.world().workspace.head = C2.into();
+        let pipeline = run.author(&done("Pads the minutes."));
+        let pushed = !run.host.world().pushes.is_empty();
+        (pipeline, pushed)
+    };
+    let (off, pushed) = finished(&|run| run.host.world().settings.enabled = false);
+    assert!(off.standby && !pushed && off.note.unwrap().contains("off for this project"));
+    let choose = |run: &Run, choice| run.host.world().sessions.get_mut("author").unwrap().auto_pr = choice;
+    let (off, pushed) = finished(&|run| choose(run, super::auto_pr::Choice { on: Some(false), ..Default::default() }));
+    assert!(off.standby && !pushed);
+    // Merging turned off for the project, or for the session: reviewed, and left to a person.
+    for change in [&(|run: &Run| run.host.world().settings.auto_merge = Some(false)) as &dyn Fn(&Run), &|run| choose(run, super::auto_pr::Choice { auto_merge: Some(false), ..Default::default() })] {
+        let (pipeline, _) = finished(change);
+        assert_eq!((pipeline.stage, pipeline.auto_merge, pipeline.resolve_conflicts), (Stage::Review, false, true));
+    }
+    let (trial, _) = finished(&|run| run.host.world().settings.trial = Some(true));
+    assert!(super::in_trial(&trial) && !trial.auto_merge && trial.stage == Stage::Review);
+    // Turned on since: the run was started without it, and a person switches that on the run.
+    let run = standing_by();
+    store::set_switches(&run.id, |pipeline| pipeline.auto_merge = false).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    assert!(!run.author(&done("Pads the minutes.")).auto_merge);
+}
+
+#[test]
+fn an_author_sent_findings_is_asked_again_when_it_only_answers() {
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    let pipeline = run.reviewer(&reviewed(C1, "changes", HIGH));
+    assert_eq!(pipeline.stage, Stage::Address);
+    let before = run.host.prompts_to("author").len();
+    let answered = "The finding is wrong.\n\n```terminalx-status\n{\"status\": \"answered\"}\n```";
+    assert!(run.author(answered).reminded && run.host.prompts_to("author").len() == before + 1);
+    assert_eq!(run.author(answered).state, State::NeedsYou);
+}
+
+/// Started with everything off, forked, or written to from a phone: what is on by default is so for it too.
+#[test]
+fn a_message_in_an_issues_session_starts_a_run_on_standby_as_in_any_other() {
     use super::{Switches, SwitchActor};
     let host = FakeHost::new(&github_issue());
     let _home = crate::store::temp_home();
-    let switches = Switches { standby: true, ..Default::default() };
-    assert!(!engine::start_with_switches(&host, "author", "t1", switches, None, &SwitchActor::Person).unwrap().standby);
+    assert!(engine::start_with_switches(&host, "author", "t1", Switches { standby: true, ..Default::default() }, None, &SwitchActor::Person).unwrap().standby);
 }

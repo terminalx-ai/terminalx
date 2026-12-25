@@ -145,6 +145,36 @@ describe("incremental transcript sync", () => {
     expect(h.updates.at(-1)!.state.events.at(-1)?.seq).toBe(621);
   });
 
+  it("reads the first news at once and what follows it closely together, wherever the clock is moved to", async () => {
+    const h = host(); h.start(); await settle(); h.ready(); await vi.advanceTimersByTimeAsync(100); await settle();
+    const reads = () => h.request.mock.calls.filter(([method]) => method === "session.sync").length;
+    const news = async () => { h.append(1); h.live(event(99)); await vi.advanceTimersByTimeAsync(0); await settle(); };
+    await vi.advanceTimersByTimeAsync(1_000); await settle();
+    let before = reads();
+    await news();
+    expect(reads() - before).toBe(1);
+    for (let i = 0; i < 5; i++) await news();
+    expect(reads() - before).toBe(1);
+    await vi.advanceTimersByTimeAsync(100); await settle();
+    expect(reads() - before).toBe(2);
+    expect(h.updates.at(-1)!.state.events).toHaveLength(26);
+
+    vi.setSystemTime(Date.now() - 3_600_000);
+    before = reads();
+    await news(); await vi.advanceTimersByTimeAsync(100); await settle();
+    expect(reads() - before).toBe(1);
+  });
+
+  it("does not read again and again while an answer is written", async () => {
+    const h = host(); h.start(); await settle(); h.ready(); await vi.advanceTimersByTimeAsync(1_000); await settle();
+    const before = h.request.mock.calls.length;
+    // Each read finds that more has come meanwhile.
+    const more = () => { h.append(1); h.live(event(99)); h.race(more); };
+    h.race(more); h.live(event(99));
+    for (let i = 0; i < 20; i++) { await vi.advanceTimersByTimeAsync(50); await settle(); }
+    expect(h.request.mock.calls.length - before).toBeLessThanOrEqual(11);
+  });
+
   it("retries failed capability negotiation and ignores late results after navigation", async () => {
     const h = host();
     h.request.mockRejectedValueOnce(new Error("offline"));

@@ -24,16 +24,17 @@ fn off_thread(app: &AppHandle, work: impl FnOnce(&LocalHost) + Send + 'static) {
 /// A turn ended. Called from the hook thread, which must get back to the
 /// agent at once: everything a pipeline does about it happens elsewhere.
 pub fn turn_completed(app: &AppHandle, session_id: &str, tab_id: &str, final_message: Option<String>) {
-    if !store::takes_part(session_id, tab_id) {
-        // Not a pipeline's tab: a worker that owes its lead a report is held to that instead.
+    if !store::is_waited_on(session_id, tab_id) {
+        // No pipeline waits for it: a worker that owes its lead a report is held to that instead.
         if crate::worker_report::expected(session_id, tab_id) {
-            let (session_id, tab_id) = (session_id.to_string(), tab_id.to_string());
-            off_thread(app, move |host| host.worker_turn_completed(&session_id, &tab_id, final_message.as_deref()));
+            let (session_id, tab_id, message) = (session_id.to_string(), tab_id.to_string(), final_message.clone());
+            off_thread(app, move |host| host.worker_turn_completed(&session_id, &tab_id, message.as_deref()));
         } else if let Ok(host) = host(app) {
             host.turn_ended_unowed(session_id, final_message.as_deref());
         }
-        return;
     }
+    // One on standby hears of it as well.
+    if !store::takes_part(session_id, tab_id) { return; }
     let (session_id, tab_id) = (session_id.to_string(), tab_id.to_string());
     off_thread(app, move |host| engine::turn_completed(host, &session_id, &tab_id, final_message.as_deref()));
 }

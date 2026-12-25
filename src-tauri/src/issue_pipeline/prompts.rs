@@ -37,6 +37,14 @@ pub fn author_brief() -> String {
     )
 }
 
+/// [`author_brief`] for a run on standby: the person asked for no pull request
+/// and may only have a question. It starts and ends as the other does, which
+/// is what the chat hides it by.
+pub fn standby_brief() -> String {
+    const BEFORE: &str = "- End every reply with a status block";
+    author_brief().replacen(BEFORE, &format!("- This is on by default here; the person may only be asking something. Answer a question as a question, and do not look for work to do. For a reply that finishes no work (an answer, an explanation, a plan, or a rebase, squash or pull of what was there) use the status \"answered\". The pull request opens once you report \"done\" with something new committed. Only if the person asks for a pull request of commits that are already on this branch, report \"done\" with `\"pullRequest\": true`.\n{BEFORE}"), 1)
+}
+
 /// The conflict resolver's prompt. The merge is committed before any check
 /// runs, so a turn cut short leaves one local merge commit and a clean
 /// checkout, never a half-made merge whose files all look uncommitted.
@@ -353,6 +361,10 @@ mod tests {
         assert!(brief.starts_with(&word("AUTHOR_BRIEF_START")));
         assert!(brief.ends_with(&word("AUTHOR_BRIEF_END")));
         assert_eq!(brief.matches(&word("AUTHOR_BRIEF_END")).count(), 1);
+        let standing = standby_brief();
+        assert!(standing.starts_with(&word("AUTHOR_BRIEF_START")) && standing.ends_with(&word("AUTHOR_BRIEF_END")));
+        assert!(standing.contains("\"pullRequest\": true") && !brief.contains("pullRequest"));
+        assert!(!crate::issue_pipeline::verdict::asks_for_pull_request(&standing), "its example asks for none");
     }
 
     use crate::issue_pipeline::verdict::{author_report, review as read_review, AuthorReport, Decision, LocalChecks, ReviewChecks, Severity};

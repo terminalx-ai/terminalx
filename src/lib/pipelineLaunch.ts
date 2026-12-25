@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { errorMessage } from "@/lib/api";
-import { canFixChecks, pipelineSettings, pipelineLaunchDefaults, continuePipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
+import { canFixChecks, pipelineSettings, pipelineLaunchDefaults, continuePipeline, standByPipeline, startPipeline, setPipelineFixChecks, setPipelineResolveConflicts } from "@/lib/issuePipeline";
 // After the pipelines, which load the account before the session store does.
 import { chooseAutoPr, noteAutoPrRefused } from "@/lib/autoPrChoices";
 import type { IssuePipelineSettings } from "@/types/issuePipeline";
+import type { AutoPrChoice } from "@/types/session";
 
 export interface PipelineLaunch {
   autoMerge: boolean;
@@ -12,13 +13,17 @@ export interface PipelineLaunch {
   trial?: boolean;
   /** Send failed checks to the author. It starts no run by itself, so `automates` does not ask for it. */
   fixChecks?: boolean;
-  /** On by default rather than asked for: the run waits for a commit before it does or says anything. */
+  /** On by default rather than asked for: the run waits for new work before it does or says anything. */
   standby?: boolean;
+  /** The whole mode, where it has a switch of its own (Auto PR): on with both switches off, it opens a pull request and has it reviewed. */
+  on?: boolean;
+  /** What a person changed here, kept for the session: its later messages follow it too. */
+  kept?: AutoPrChoice;
 }
 
 /** Whether anything is switched on: a launch with everything off starts no run. */
 export function automates(launch: PipelineLaunch | null | undefined): launch is PipelineLaunch {
-  return !!launch && (launch.autoMerge || launch.resolveConflicts || !!launch.trial);
+  return !!launch && (launch.on ?? (launch.autoMerge || launch.resolveConflicts || !!launch.trial));
 }
 
 /**
@@ -30,92 +35,124 @@ export function automates(launch: PipelineLaunch | null | undefined): launch is 
  */
 export type PipelineLaunchStart = "issue" | "session" | "unattended" | PipelineLaunch;
 
-export function usePipelineLaunch(projectPath: string | null, settings: IssuePipelineSettings, unavailable?: string, mergeUnavailable?: string, start: PipelineLaunchStart = "session") {
-  const [choice, setChoice] = useState<{ projectPath: string | null; value: PipelineLaunch } | null>(null);
-  const value = choice?.projectPath === projectPath ? choice.value : typeof start === "string" ? pipelineLaunchDefaults(settings, start !== "unattended") : start;
+/** The launch as a request carries it: without what only this window needs. */
+export function launchOptions({ autoMerge, resolveConflicts, trial, fixChecks }: PipelineLaunch) {
+  return { autoMerge, resolveConflicts, ...(trial === undefined ? {} : { trial }), ...(fixChecks === undefined ? {} : { fixChecks }) };
+}
+
+/** `own`: what a person chose before for the session this is about, which goes before the project's. A run carried on has its own switches. */
+export function usePipelineLaunch(projectPath: string | null, settings: IssuePipelineSettings, unavailable?: string, mergeUnavailable?: string, start: PipelineLaunchStart = "session", own?: AutoPrChoice) {
+  const [choice, setChoice] = useState<{ projectPath: string | null; patch: Partial<PipelineLaunch>; kept: AutoPrChoice } | null>(null);
+  const made = choice?.projectPath === projectPath ? choice : null;
+  const defaults = typeof start === "string" ? pipelineLaunchDefaults(settings, start !== "unattended") : start;
+  const before = typeof start === "string" ? own : undefined;
+  const value: PipelineLaunch = { ...defaults, autoMerge: before?.autoMerge ?? defaults.autoMerge, resolveConflicts: before?.resolveConflicts ?? defaults.resolveConflicts, ...(before?.on === undefined ? {} : { on: before.on }), ...made?.patch };
   // Offered to a new session of a project in Trial; held by a run already in it, which only a person's Leave Trial ends.
   const trial: "choice" | "held" | null = typeof start !== "string" ? (start.trial ? "held" : null) : settings.trial ? "choice" : null;
+  const usable = settings.enabled && !unavailable;
+  const switches = {
+    autoMerge: usable && !mergeUnavailable && !settings.requirePerson && !trial && value.autoMerge,
+    resolveConflicts: usable && value.resolveConflicts,
+    ...(trial ? { trial: trial === "held" || (usable && !!value.trial) } : {}),
+  };
+  const standby = start === "session" && usable;
+  // Untouched, a project where a person merges still has its pull requests opened and reviewed.
+  const on = value.on ?? (automates(switches) || (!made && settings.requirePerson));
+  // For whatever session this ends in, which may be another than the one it was read from.
+  const kept = { ...before, ...made?.kept };
   return {
     projectPath, settings, unavailable, mergeUnavailable, trial,
     /** Whether someone set a switch here, rather than leaving them where they start. */
-    chosen: choice?.projectPath === projectPath && choice !== null,
+    chosen: made !== null,
     reset: () => setChoice(null),
     value: {
-      autoMerge: settings.enabled && !unavailable && !mergeUnavailable && !settings.requirePerson && !trial && value.autoMerge,
-      resolveConflicts: settings.enabled && !unavailable && value.resolveConflicts,
-      ...(trial ? { trial: trial === "held" || (settings.enabled && !unavailable && !!value.trial) } : {}),
-      ...(start === "session" && settings.enabled && !unavailable ? { standby: true } : {}),
+      ...switches,
+      ...(standby ? { standby: true, on } : usable && value.on !== undefined ? { on } : {}),
+      ...(Object.keys(kept).length > 0 ? { kept } : {}),
       // A cloud workspace, where nothing merges by itself, does not fix checks either.
-      ...(canFixChecks(settings) && value.fixChecks !== undefined ? { fixChecks: settings.enabled && !unavailable && !mergeUnavailable && value.fixChecks } : {}),
+      ...(canFixChecks(settings) && value.fixChecks !== undefined ? { fixChecks: usable && !mergeUnavailable && value.fixChecks } : {}),
     } satisfies PipelineLaunch as PipelineLaunch,
-    change: (patch: Partial<PipelineLaunch>) => setChoice({ projectPath, value: { ...value, ...patch } }),
+    /** Without `on`, the mode follows the switches: with all of them off nothing starts. */
+    change: ({ kept: _kept, standby: _standby, on: mode, ...patch }: Partial<PipelineLaunch>) => {
+      const touched = { ...made?.patch, ...patch, on: mode };
+      const { autoMerge, resolveConflicts } = patch;
+      const said: AutoPrChoice = {
+        ...(autoMerge === undefined ? {} : { autoMerge }),
+        ...(resolveConflicts === undefined ? {} : { resolveConflicts }),
+        ...(mode !== undefined ? { on: mode } : autoMerge === undefined && resolveConflicts === undefined ? {} : { on: automates({ ...value, ...touched }) }),
+      };
+      setChoice({ projectPath, patch: touched, kept: { ...made?.kept, ...said } });
+    },
+    /** As it was before the form was sent and came back. What nobody touched stays nobody's choice. */
+    restore: ({ kept: said, standby: _standby, on: mode, ...patch }: PipelineLaunch) => setChoice(said || patch.fixChecks !== undefined ? { projectPath, patch: { ...patch, on: mode }, kept: said ?? {} } : null),
   };
 }
 
+/** A command for the agent's own CLI goes as it is: with anything behind it, it is not one. */
+export const COMMAND = /^\s*[/!]/;
+
 /**
- * The prompt a session's run starts with. A run that is only on by default
- * (`standby`) is never in the way of the message: where it cannot start, or
- * not soon, the message goes as it was written, and the chat box says why or
- * the next message carries the instructions. One switched off here stays off
- * for the session. `always` starts one with both switches
- * off too, which opens a pull request and has it reviewed.
+ * Keeps what a person switched in a launch with the session it starts, before
+ * anything else: a later message, here or in a copy of the session, must not
+ * go back on it. Where it cannot be saved no later message starts a run.
  */
-export async function preparePipelineLaunch(sessionId: string, tabId: string, prompt: string, choice?: PipelineLaunch, always = false): Promise<string> {
-  if (!choice) return prompt;
-  const { standby } = choice;
-  if (!always && !automates(choice)) {
-    // Kept for the session; a choice that could not be kept is no reason to hold its message.
-    if (standby) void chooseAutoPr(sessionId, { on: false }).catch(() => undefined);
-    return prompt;
+export async function keepChoice(sessionId: string, { kept }: PipelineLaunch): Promise<boolean> {
+  if (!kept) return true;
+  try {
+    await chooseAutoPr(sessionId, kept);
+    return true;
+  } catch (cause) {
+    noteAutoPrRefused(sessionId, `Your choice could not be saved: ${errorMessage(cause)}`);
+    return false;
   }
-  const start = async () => {
+}
+
+/**
+ * The prompt a session's run starts with. What a person switched here is kept
+ * for the session first, so that no later message goes back on it. A run that
+ * is only on by default (`standby`) starts with what the session has kept, and
+ * is never in the way of the message: where it cannot start, or not soon, the
+ * message goes as it was written, and the chat box says why. An agent that did
+ * not get the instructions shows it in its reply, and its next message carries
+ * them (`IssuePipeline.told`).
+ */
+export async function preparePipelineLaunch(sessionId: string, tabId: string, prompt: string, choice?: PipelineLaunch): Promise<string> {
+  if (!choice) return prompt;
+  const { standby, trial, fixChecks } = choice;
+  // A run asked for by name goes on without it: it is told all of the choice.
+  if (!await keepChoice(sessionId, choice) && standby) return prompt;
+  if (!automates(choice)) return prompt;
+  const told = (brief: string | null) => (brief === null ? prompt : `${prompt}\n\n${brief}`);
+  if (!standby) {
     // One request for all of it: the message waits for this.
-    const started = await startPipeline(sessionId, tabId, choice.autoMerge, {
-      ...(choice.trial === undefined ? {} : { trial: choice.trial }),
-      resolveConflicts: choice.resolveConflicts,
-      ...(choice.fixChecks === undefined ? {} : { fixChecks: choice.fixChecks }),
-      ...(standby ? { standby: true } : {}),
-    });
+    const { autoMerge, ...options } = launchOptions(choice);
+    const { pipeline, authorBrief } = await startPipeline(sessionId, tabId, autoMerge, options);
     // A runtime from before it took them all at once keeps the project's own.
-    if (!!started.pipeline.resolveConflicts !== choice.resolveConflicts) await setPipelineResolveConflicts(started.pipeline.id, choice.resolveConflicts);
-    if (choice.fixChecks !== undefined && choice.fixChecks !== (started.pipeline.fixChecks ?? false)) await setPipelineFixChecks(started.pipeline.id, choice.fixChecks);
-    return started.authorBrief;
-  };
-  if (!standby) return `${prompt}\n\n${await start()}`;
-  const refused = (cause: unknown): null => {
+    if (!!pipeline.resolveConflicts !== choice.resolveConflicts) await setPipelineResolveConflicts(pipeline.id, choice.resolveConflicts);
+    if (fixChecks !== undefined && fixChecks !== (pipeline.fixChecks ?? false)) await setPipelineFixChecks(pipeline.id, fixChecks);
+    return told(authorBrief);
+  }
+  if (COMMAND.test(prompt)) return prompt;
+  const starting = standByPipeline(sessionId, tabId, { ...(trial === undefined ? {} : { trial }), ...(fixChecks === undefined ? {} : { fixChecks }) }).then((started) => started.authorBrief, (cause: unknown) => {
     noteAutoPrRefused(sessionId, errorMessage(cause));
     return null;
-  };
-  const starting = start().catch(refused);
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const brief = await Promise.race([starting, new Promise<"late">((resolve) => { timer = setTimeout(resolve, STANDBY_WAIT_MS, "late"); })]);
+  const brief = await Promise.race([starting, new Promise<null>((resolve) => { timer = setTimeout(resolve, STANDBY_WAIT_MS, null); })]);
   clearTimeout(timer);
-  if (brief !== "late") return brief === null ? prompt : `${prompt}\n\n${brief}`;
-  void starting.then((text) => { if (text !== null) lateBriefs.set(sessionId, text); });
-  return prompt;
+  return told(brief);
 }
 
 /** How long a message waits for a run nobody asked for. Git on a large or busy checkout can take longer than a person should. */
 export const STANDBY_WAIT_MS = 1_500;
 
-/** What an agent still has to be told of a run that started after its message had gone. */
-const lateBriefs = new Map<string, string>();
-
-/** The message with the instructions of a run that came too late for the one before it, once. */
-export function withLateBrief(sessionId: string, prompt: string): string {
-  const brief = lateBriefs.get(sessionId);
-  if (brief === undefined) return prompt;
-  lateBriefs.delete(sessionId);
-  return `${prompt}\n\n${brief}`;
-}
-
 /** Unlike a new launch, explicit off choices may revoke an existing pipeline. */
 export async function preparePipelineContinuation(sessionId: string, tabId: string, prompt: string, choice?: PipelineLaunch): Promise<string> {
   if (!choice) return prompt;
-  // Only a new run stands by; this one is there already.
-  const { standby: _standby, ...options } = choice;
-  const started = await continuePipeline(sessionId, tabId, options);
-  return started ? `${prompt}\n\n${started.authorBrief}` : prompt;
+  if (choice.kept) await chooseAutoPr(sessionId, choice.kept);
+  // This one is there already: only a new run stands by.
+  const started = await continuePipeline(sessionId, tabId, launchOptions(choice));
+  return started?.authorBrief ? `${prompt}\n\n${started.authorBrief}` : prompt;
 }
 
 export { pipelineSettings };

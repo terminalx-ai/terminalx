@@ -1528,7 +1528,13 @@ pub(crate) fn dispatch(
         // Auto PR (`autoPr`): how it stands, which any phone may read, and a change to it, which takes one that drives.
         "session.autoPr" => parse_params(params).and_then(|params: AutoPrParams| {
             if params.set.is_some() { require_driver(device)?; }
-            connection.call("autoPr", json!({"sessionId": params.session_id, "projectId": params.project_id, "useWorktree": params.use_worktree, "set": params.set}))
+            let mut view = connection.call("autoPr", json!({"sessionId": params.session_id, "projectId": params.project_id, "useWorktree": params.use_worktree, "set": params.set}))?;
+            if let Some(note) = view["note"].as_str() {
+                let session = params.session_id.as_deref().and_then(|id| index::get(id).ok());
+                let roots: Vec<&str> = session.iter().flat_map(|session| [session.cwd.as_str(), session.project_path.as_str()]).collect();
+                view["note"] = json!(super::phase2_issues_pipeline::phone_note(note, &roots));
+            }
+            Ok(view)
         }),
         "sessions.pin" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PinParams| {
             connection.call("pin", json!({"sessionId": params.session_id, "pinned": params.pinned}))

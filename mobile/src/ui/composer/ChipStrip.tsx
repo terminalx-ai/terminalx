@@ -13,7 +13,8 @@ const AFTER = 24;
  * is then the same either way, and the name does not come and go.
  */
 export function namesFit({ room, chips, last, named }: { room: number; chips: number; last: number; named: boolean }): boolean {
-  return chips - AFTER + (named ? 0 : GAP + last) <= room - OVER;
+  // Both ways of drawing are rounded to whole pixels of their own: the name comes back only with room to spare.
+  return chips - AFTER + (named ? 0 : GAP + last + 2) <= room - OVER;
 }
 
 /**

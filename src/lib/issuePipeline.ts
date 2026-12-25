@@ -104,6 +104,13 @@ export function getIssuePipelines(): IssuePipeline[] {
   return allPipelines();
 }
 
+/** The run of a session whose tab is about to get a message, and what the tab still has to be told of it. */
+export async function standByPipeline(sessionId: string, tabId: string, options: Parameters<typeof pipelinesApi.standBy>[2] = {}): Promise<StartedIssuePipeline> {
+  const started = await pipelinesApi.standBy(sessionId, tabId, options);
+  upsertPipeline(started.pipeline);
+  return started;
+}
+
 /** Start the pipeline for a session that was just created from an issue. */
 export async function startPipeline(sessionId: string, tabId: string, autoMerge: boolean | null, options: Parameters<typeof pipelinesApi.start>[3] = {}): Promise<StartedIssuePipeline> {
   const started = await pipelinesApi.start(sessionId, tabId, autoMerge, options);

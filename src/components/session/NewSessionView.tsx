@@ -8,7 +8,7 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
-import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
@@ -794,7 +794,8 @@ export function NewSessionView({
     projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the workspace starts." : undefined,
     cloud ? "Cloud workspaces require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
-    issue ? "issue" : "session");
+    // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
+    issue ? "issue" : cloud ? "unattended" : "session");
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.
@@ -1126,7 +1127,7 @@ export function NewSessionView({
       setCheckoutBranch(rolled.checkoutBranch);
       setUseWorktree(true);
     }
-    if (rolled.pipeline) pipelineLaunch.change(rolled.pipeline);
+    if (rolled.pipeline) pipelineLaunch.restore(rolled.pipeline);
     setOrchestrateAgain(!!rolled.orchestrate);
   };
   useEffect(() => subscribeOptimisticRollback(() => restoreRollback.current()), []);
@@ -1162,7 +1163,7 @@ export function NewSessionView({
     // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
     prompt: promptOverride ?? text,
     useWorktree,
-    ...(pipelineLaunch.value.resolveConflicts ? { pipeline: pipelineLaunch.value, pipelineSettings: pipelineLaunch.settings } : {}),
+    ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
     ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
   });
 
@@ -1395,7 +1396,7 @@ export function NewSessionView({
         useWorktree,
         worktreeName: issue ? issueWorktreeName(issue.identifier, issue.title) : null,
         baseRef,
-        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" } : null,
+        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" && pipelineLaunch.value.on !== false } : null,
         nativeCodex,
       }, id);
       if (launchedMachineSwarm && made.key) {

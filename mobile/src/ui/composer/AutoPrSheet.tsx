@@ -1,4 +1,4 @@
-import { Modal, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Eye, GitBranch, GitMerge, GitPullRequestCreate, X, type LucideIcon } from "lucide-react-native";
 import type { AutoPrChoice, AutoPrView } from "@mobile/data/host-api";
@@ -16,11 +16,11 @@ export function autoPrLabel(view: AutoPrView): string {
 const CHIP_SLOP = { named: { top: 7, bottom: 7, left: 0, right: 12 }, mark: { top: 7, bottom: 7, left: 10, right: 9 } };
 
 /** The chat box's button for the sheet: in the accent while the mode is on, and a mark alone where the line is full. */
-export function AutoPrChip({ view, named, onPress }: { view: AutoPrView; named: boolean; onPress(): void }) {
+export function AutoPrChip({ view, named, dimmed = false, onPress }: { view: AutoPrView; named: boolean; dimmed?: boolean; onPress(): void }) {
   const { palette } = useTheme();
   const on = autoPrActive(view);
   return (
-    <Pressable testID="composer-auto-pr" accessibilityRole="button" accessibilityLabel={autoPrLabel(view)} hitSlop={CHIP_SLOP[named ? "named" : "mark"]} onPress={onPress} style={styles.chip}>
+    <Pressable testID="composer-auto-pr" accessibilityRole="button" accessibilityLabel={autoPrLabel(view)} hitSlop={CHIP_SLOP[named ? "named" : "mark"]} onPress={onPress} style={[styles.chip, dimmed && styles.dimmed]}>
       <GitPullRequestCreate size={17} color={on ? palette.accent : palette.muted} />
       {named ? <Text style={[styles.chipName, { color: on ? palette.ink : palette.muted }]}>Auto PR</Text> : null}
     </Pressable>
@@ -70,23 +70,27 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
           <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={10} onPress={onClose}><X size={20} color={palette.muted} /></Pressable>
         </View>
         {error ? <Text accessibilityRole="alert" style={[styles.about, { color: palette.danger }]}>{error}</Text> : null}
-        {unavailable ? null : <>
+        {unavailable ? null : <ScrollView style={styles.steps} contentContainerStyle={styles.stepsContent}>
           <View style={[styles.line, { backgroundColor: palette.border }]} />
           <Step icon={GitPullRequestCreate} label="Create pull request" about="Opens it when the work is committed" on={on} always disabled={fixed} />
           <Step icon={Eye} label="Review pull request" about="A separate agent reviews, and findings get fixed" on={on} always disabled={fixed} />
           <Step icon={GitBranch} label="Resolve conflicts" about="Merges the base branch in when it conflicts" on={on && view.resolveConflicts} disabled={fixed || !on} onChange={(resolveConflicts) => onChange({ resolveConflicts })} />
           <Step icon={GitMerge} label="Merge pull request" about="Once it is reviewed and its checks pass" on={on && view.autoMerge} locked={view.mergeLocked} disabled={fixed || !on} onChange={(autoMerge) => onChange({ autoMerge })} />
-        </>}
+        </ScrollView>}
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
+  dimmed: { opacity: 0.45 },
   chip: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 4 },
   chipName: { fontSize: 14 },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.35)" },
-  sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
+  sheet: { maxHeight: "88%", borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderBottomWidth: 0, paddingHorizontal: 20, paddingTop: 18, gap: 14 },
+  // At the largest text sizes the steps are taller than the screen.
+  steps: { flexGrow: 0, flexShrink: 1 },
+  stepsContent: { gap: 14 },
   row: { flexDirection: "row", alignItems: "center", gap: 14 },
   head: { alignItems: "flex-start" },
   icon: { alignSelf: "flex-start", marginTop: 1 },
