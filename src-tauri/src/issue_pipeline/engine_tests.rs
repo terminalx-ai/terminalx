@@ -6125,6 +6125,64 @@ fn what_the_project_or_the_session_says_now_goes_before_what_the_run_started_wit
 }
 
 #[test]
+fn a_waiting_run_is_held_to_what_holds_now_whoever_has_it_go_ahead() {
+    use super::{Switches, SwitchActor};
+    let agent = || SwitchActor::Cli { session_id: Some("author".into()), tab_id: Some("t1".into()) };
+    let by_hand = |run: &Run| engine::act(&run.host, &run.id, engine::Action::Advance).unwrap();
+    let by_name = |run: &Run| engine::start_existing(&run.host, "author", "t1", None, None, false, agent()).unwrap();
+    let from_the_branch_tab = |run: &Run| engine::start_with_switches(&run.host, "author", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    for go in [&by_hand as &dyn Fn(&Run) -> Pipeline, &by_name, &from_the_branch_tab] {
+        let run = standing_by_with_commits();
+        run.host.world().settings.auto_merge = Some(false);
+        let pipeline = go(&run);
+        assert_eq!((pipeline.standby, pipeline.auto_merge, pipeline.resolve_conflicts), (false, false, true));
+        drop(run);
+        let run = standing_by_with_commits();
+        run.host.world().settings.trial = Some(true);
+        let pipeline = go(&run);
+        assert!(super::in_trial(&pipeline) && !pipeline.auto_merge);
+        assert!(pipeline.events.iter().any(|event| event.message.contains("Put in Trial by TerminalX")), "nobody did that");
+    }
+    // What they name goes before the project's default.
+    let run = standing_by_with_commits();
+    run.host.world().settings.auto_merge = Some(false);
+    let named = Switches { auto_merge: Some(true), ..Default::default() };
+    assert!(engine::start_with_switches(&run.host, "author", "t1", named, None, &SwitchActor::Person).unwrap().auto_merge);
+    drop(run);
+    let run = standing_by_with_commits();
+    run.host.world().settings.enabled = false;
+    assert!(engine::start_existing(&run.host, "author", "t1", None, None, false, agent()).unwrap_err().to_string().contains("turned off for this project"));
+    assert!(run.pipeline().standby);
+}
+
+#[test]
+fn adopting_a_pull_request_where_a_run_waits_takes_the_switches_that_were_named() {
+    let run = standing_by_with_commits();
+    let there = existing_pr_host();
+    run.host.world().pr = there.world().pr.clone();
+    let agent = super::SwitchActor::Cli { session_id: Some("author".into()), tab_id: Some("t1".into()) };
+    let pipeline = engine::start_existing(&run.host, "author", "t1", Some(false), Some(false), true, agent).unwrap();
+    assert!(pipeline.pr.is_some() && !pipeline.standby);
+    assert_eq!((pipeline.auto_merge, pipeline.resolve_conflicts), (false, false));
+}
+
+#[test]
+fn a_waiting_run_a_person_took_out_of_trial_stays_out_of_it() {
+    let host = FakeHost::new(&github_issue());
+    host.world().sessions.values_mut().for_each(|session| session.issue = None);
+    host.world().settings.trial = Some(true);
+    let home = crate::store::temp_home();
+    let switches = super::Switches { trial: Some(true), resolve_conflicts: Some(true), standby: true, ..Default::default() };
+    let id = engine::start_with_switches(&host, "author", "t1", switches, None, &super::SwitchActor::Person).unwrap().id;
+    let run = Run { _home: home, host, id };
+    engine::act(&run.host, &run.id, engine::Action::LeaveTrial).unwrap();
+    engine::set_auto_merge(&run.host, &run.id, true).unwrap();
+    run.host.world().workspace.head = C2.into();
+    let pipeline = run.author(&done("Pads the minutes."));
+    assert_eq!((pipeline.stage, pipeline.auto_merge, super::in_trial(&pipeline)), (Stage::Review, true, false));
+}
+
+#[test]
 fn an_author_sent_findings_is_asked_again_when_it_only_answers() {
     let run = Run::start(&github_issue(), true);
     run.to_review();
