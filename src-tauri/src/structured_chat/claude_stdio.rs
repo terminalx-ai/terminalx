@@ -418,17 +418,31 @@ impl ClaudeStreamParser {
         }
     }
 
-    /// Prepare for a prompt the host is about to send. A Stop still waiting for
-    /// its `result` survives a follow-up sent right after it.
-    pub fn begin_prompt(&mut self) {
+    /// Prepare for a prompt the host is about to send. Returns `true` when this
+    /// prompt opened a new in-flight turn slot (so a failed stdin write must
+    /// call [`Self::abandon_prompt`]), or `false` when it is steering an
+    /// already-active healthy turn that will still settle with one `result`.
+    ///
+    /// A Stop or already-reported failure waiting for its trailing `result`
+    /// survives a follow-up sent right after it, and that follow-up opens its
+    /// own slot. When steering an active healthy turn, keep its in-flight
+    /// streaming tool state and `begun_current_turn` intact without leaking
+    /// `prompts_in_flight`.
+    pub fn begin_prompt(&mut self) -> bool {
         let interrupt_pending = self.interrupt_requested;
         // A turn that already failed, whose error `result` has not landed yet:
         // that result still belongs to it, not to the prompt sent now.
         let failure_pending = self.failure_reported && self.prompts_in_flight > 0;
+        let steering_active_turn =
+            self.prompts_in_flight > 0 && !interrupt_pending && !failure_pending;
+        if steering_active_turn {
+            return false;
+        }
         self.reset_for_new_turn();
         self.interrupt_requested = interrupt_pending;
         self.failure_reported = failure_pending;
         self.prompts_in_flight = self.prompts_in_flight.saturating_add(1);
+        true
     }
 
     /// Undo [`Self::begin_prompt`] for a prompt that never reached the provider
@@ -1399,16 +1413,19 @@ impl StructuredProvider for ClaudeStdioDriver {
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
-        self.parser
+        let opened_turn = self
+            .parser
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .begin_prompt();
         let frame = build_user_message_frame_with_images(prompt, images);
         if let Err(err) = self.child.stdin.write_json_cancellable(&frame) {
-            self.parser
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .abandon_prompt();
+            if opened_turn {
+                self.parser
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .abandon_prompt();
+            }
             return Err(err.into());
         }
         Ok(())
@@ -1421,7 +1438,8 @@ impl StructuredProvider for ClaudeStdioDriver {
         prompt: &str,
         images: &[crate::structured_chat::provider::PromptImage],
     ) -> anyhow::Result<()> {
-        self.parser
+        let opened_turn = self
+            .parser
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .begin_prompt();
@@ -1431,10 +1449,12 @@ impl StructuredProvider for ClaudeStdioDriver {
             .stdin
             .write_json_guarded(&frame, Some((session_id, tab_id)))
         {
-            self.parser
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .abandon_prompt();
+            if opened_turn {
+                self.parser
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .abandon_prompt();
+            }
             return Err(err.into());
         }
         Ok(())
@@ -2337,5 +2357,104 @@ mod tests {
             out.events.as_slice(),
             [StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }]
         ));
+    }
+
+    #[test]
+    fn claude_parser_mid_turn_steer_preserves_in_flight_streaming_tool_and_text_state() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let _ = parser.parse_line(
+            r#"{"type":"system","subtype":"init","session_id":"sid-1","model":"claude-sonnet"}"#,
+            9,
+        );
+        assert!(parser.begin_prompt(), "first prompt opens a turn slot");
+        assert!(parser.has_confirmed_turn());
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            10,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Working on it."}}}"#,
+            11,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-1","name":"Bash","input":{}}}}"#,
+            12,
+        );
+        // Mid-turn steer arrives while tool input is still streaming: does not
+        // open a second slot (so a failed steer write won't call abandon_prompt,
+        // and the single closing result returns prompts_in_flight to 0).
+        assert!(
+            !parser.begin_prompt(),
+            "mid-turn steer into active healthy turn must not open a second turn slot"
+        );
+        let delta = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"cargo test\"}"}}}"#,
+            13,
+        );
+        assert!(
+            delta.events.iter().any(|ev| matches!(
+                ev,
+                StructuredEvent::ToolUse { call_id, name, input, .. }
+                    if call_id == "call-1" && name == "Bash" && input["command"] == "cargo test"
+            )),
+            "mid-turn steer must not clear in-flight streaming_tools: {:?}",
+            delta.events
+        );
+        // Because `begun_current_turn` survived, the final `result` frame must not re-emit text,
+        // and `prompts_in_flight` must drop cleanly back to 0 so the session becomes idle.
+        let done = parser.parse_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Working on it."}"#,
+            14,
+        );
+        assert!(
+            !done.events.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { .. })),
+            "mid-turn steer must not cause duplicate TokenDelta on result: {:?}",
+            done.events
+        );
+        assert!(
+            !parser.has_confirmed_turn(),
+            "single closing result must return prompts_in_flight to 0 and clear has_confirmed_turn"
+        );
+        // Stop pressed while idle after a steered turn must stay ignored.
+        parser.mark_interrupt_requested();
+        assert!(!parser.interrupt_requested());
+        // Next turn opens a fresh slot again.
+        assert!(parser.begin_prompt());
+    }
+
+    #[test]
+    fn claude_parser_follow_up_after_failed_turn_resets_and_opens_new_slot() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        assert!(parser.begin_prompt());
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}}"#,
+            10,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"assistant","error":"server_error","message":{"content":[]}}"#,
+            11,
+        );
+        // Follow-up sent before the failed turn's trailing error result lands is
+        // NOT steering a healthy turn: it resets stale state and opens its own slot.
+        assert!(
+            parser.begin_prompt(),
+            "follow-up after failure_reported must open a new turn slot"
+        );
+        let stale = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"server_error"}"#,
+            12,
+        );
+        assert!(stale.events.is_empty(), "trailing error result of failed turn stays deduplicated");
+        // Follow-up's own non-streamed result text is emitted because `begun_current_turn` was reset.
+        let next = parser.parse_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Recovered reply."}"#,
+            13,
+        );
+        assert!(
+            next.events.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { text, .. } if text == "Recovered reply.")),
+            "follow-up turn must emit result text after reset: {:?}",
+            next.events
+        );
+        assert_eq!(parser.snapshot().prompts_in_flight, 0);
     }
 }

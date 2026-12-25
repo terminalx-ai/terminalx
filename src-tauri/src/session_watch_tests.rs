@@ -7467,6 +7467,10 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         .expect("Antigravity structured launch must populate system_prompt_append");
     assert!(agy_append.contains(STEP_GUIDANCE), "expected STEP_GUIDANCE in Antigravity system_prompt_append, got: {agy_append}");
     assert!(agy_append.contains("briefly confirm what you understood"), "STEP_GUIDANCE should ask for a brief opening update: {agy_append}");
+    assert!(
+        agy_append.contains("asks a direct question, status check, or ETA"),
+        "STEP_GUIDANCE should instruct agents to answer direct/status/ETA questions immediately: {agy_append}"
+    );
 
     let claude_entry: index::SessionEntry = serde_json::from_value(json!({
         "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Progress Guidance",
@@ -7498,6 +7502,264 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         "Claude structured launch must include SWARM_TOOL_GUIDANCE when agent_tools_mcp is on: {:?}",
         claude_cfg.extra_args
     );
+}
+
+#[cfg_attr(windows, ignore = "runs a POSIX shell mock provider")]
+#[test]
+fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION,
+        "projectPath": rig._dir.path(),
+        "cwd": rig._dir.path(),
+        "title": "Structured Mid-Turn Steer",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "claude",
+            "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    }))
+    .unwrap();
+    let tab = entry.tab(TAB).unwrap().clone();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let script = r#"
+        echo '{"type":"system","subtype":"init","session_id":"claude-steer-1","model":"claude-sonnet"}'
+        while IFS= read -r line; do
+            case "$line" in
+                *"How is it going?"*)
+                    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Almost done."}]}}'
+                    echo '{"type":"result","subtype":"success","is_error":false,"result":"Almost done."}'
+                    ;;
+            esac
+        done
+        sleep 30
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION,
+        "tabId": TAB,
+        "provider": "claude",
+        "cwd": rig._dir.path(),
+        "binary": "/bin/sh",
+        "extraArgs": ["-c", script]
+    }))
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let manager_cb = rig.manager.clone();
+    let rt_cb = Arc::clone(&rig.rt);
+    let streamed = Arc::new(Mutex::new(String::new()));
+    let streamed_cb = Arc::clone(&streamed);
+    let engine = rig.manager.structured_chat();
+    let info = engine
+        .start_session(
+            config,
+            Some(Arc::new(move |ev| {
+                if !matches!(ev.event, StructuredEvent::TurnStarted { turn_id: None, .. }) {
+                    manager_cb.handle_structured_stdio_event(&rt_cb, SESSION, TAB, &ev.event, &streamed_cb);
+                }
+                let _ = tx.send(ev.event.clone());
+            })),
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        StructuredEvent::TurnStarted { .. }
+    ));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Claude,
+            provider_session_id: Some("claude-steer-1".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "How is it going?".into(),
+        display: "How is it going?".into(),
+        files: Vec::new(),
+    };
+    let outcome = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager
+            .send_structured_stdio(
+                rt,
+                &rig.rt,
+                &entry,
+                &tab,
+                prompt,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                false,
+            )
+            .expect("mid-turn steer on live StructuredStdio Claude must succeed")
+    };
+    assert!(!outcome.queued, "delivered mid-turn steer is not held in the backend queue");
+    assert_eq!(outcome.events.len(), 2, "mid-turn steer emits queued user_message + prompt_absorbed");
+    let seq = match &outcome.events[0].payload {
+        Payload::UserMessage { text, queued, .. } => {
+            assert_eq!(text, "How is it going?");
+            assert!(*queued, "mid-turn steer must set queued: true so it stays inside the open turn");
+            outcome.events[0].seq
+        }
+        other => panic!("expected UserMessage, got {other:?}"),
+    };
+    let absorbed_seq = match &outcome.events[1].payload {
+        Payload::PromptAbsorbed { prompt_seq } if *prompt_seq == seq => outcome.events[1].seq,
+        other => panic!("mid-turn steer must emit PromptAbsorbed for the steered message, got {other:?}"),
+    };
+    // Wait for the fast provider reply + TurnCompleted and confirm PromptAbsorbed
+    // landed strictly ahead of both (never inverting reply order or reopening the
+    // completed turn in `recovery::from_history`).
+    loop {
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("fast steered reply completes");
+        if matches!(ev, StructuredEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    let after_reply = rig.events();
+    let reply_seq = after_reply
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::AssistantText { text, .. } if text.contains("Almost done.") => Some(ev.seq),
+            _ => None,
+        })
+        .expect("steered turn emitted assistant reply");
+    let completed_seq = after_reply
+        .iter()
+        .find_map(|ev| matches!(ev.payload, Payload::TurnCompleted { .. }).then_some(ev.seq))
+        .expect("steered turn emitted TurnCompleted");
+    assert!(
+        absorbed_seq < reply_seq && reply_seq < completed_seq,
+        "PromptAbsorbed ({absorbed_seq}) must precede AssistantText ({reply_seq}) and TurnCompleted ({completed_seq})"
+    );
+    assert_eq!(
+        recovery::from_history(&after_reply),
+        None,
+        "PromptAbsorbed before TurnCompleted must not trigger a false Disconnected recovery on reload"
+    );
+
+    // Reopen the turn to test mid-turn delivery failures: both ordinary and
+    // Portfolio Manager refused mid-turn steers must emit PromptWithdrawn.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.lent_grant_id = Some("mismatched-grant-id".into());
+    }
+    let failed_prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "Any update?".into(),
+        display: "Any update?".into(),
+        files: Vec::new(),
+    };
+    let err = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager.send_structured_stdio(
+            rt,
+            &rig.rt,
+            &entry,
+            &tab,
+            failed_prompt,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            false,
+        )
+    };
+    assert!(err.is_err(), "credential binding mismatch must reject the steered write");
+    let events = rig.events();
+    let failed_seq = events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::UserMessage { text, queued: true, .. } if text == "Any update?" => Some(ev.seq),
+            _ => None,
+        })
+        .expect("failed steer published a provisional queued user_message");
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev.payload,
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == failed_seq
+        )),
+        "failed mid-turn steer must withdraw its provisional queued user_message"
+    );
+
+    let mut settings = store::settings::load();
+    settings.experimental.portfolio = true;
+    store::settings::save(&settings).unwrap();
+    crate::store::workstreams::set_portfolio_manager(Some(SESSION.into())).unwrap();
+    let pm_failed_prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "PM steer update?".into(),
+        display: "PM steer update?".into(),
+        files: Vec::new(),
+    };
+    let pm_err = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager.send_structured_stdio(
+            rt,
+            &rig.rt,
+            &entry,
+            &tab,
+            pm_failed_prompt,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            true,
+        )
+    };
+    assert!(
+        pm_err.as_ref().is_err_and(|e| e.is::<PortfolioRefusal>()),
+        "refused Portfolio Manager steer must return PortfolioRefusal, got {pm_err:?}"
+    );
+    let pm_events = rig.events();
+    let pm_failed_seq = pm_events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::UserMessage { text, queued: true, .. } if text == "PM steer update?" => Some(ev.seq),
+            _ => None,
+        })
+        .expect("refused Portfolio Manager steer published a provisional queued user_message");
+    assert!(
+        pm_events.iter().any(|ev| matches!(
+            ev.payload,
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == pm_failed_seq
+        )),
+        "refused Portfolio Manager mid-turn steer must also publish PromptWithdrawn"
+    );
+
+    engine.shutdown_all();
 }
 
 #[test]

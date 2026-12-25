@@ -602,7 +602,7 @@ struct StructuredLaunchInputs {
 
 // Apply only to agent conversations. Title generation and other one-shot
 // helpers must not start planning or call a tool to announce their work.
-const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm what you understood and how you plan to execute it in one or two concise sentences before diving into long tool runs, and share brief progress updates at key milestones so the user knows you are not stuck (skip for trivial one-step requests). For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
+const STEP_GUIDANCE: &str = "When starting a non-trivial task, briefly confirm what you understood and how you plan to execute it in one or two concise sentences before diving into long tool runs, and share brief progress updates at key milestones so the user knows you are not stuck (skip for trivial one-step requests). When the user asks a direct question, status check, or ETA—especially mid-turn or while tasks are running—reply briefly in one or two sentences right away with what you know now before running further tool calls or continuing ongoing work. For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
 
 const SWARM_TOOL_GUIDANCE: &str = "When the user asks to use a swarm (even without typing /swarm), always use TerminalX's MCP swarm tools (`manage_swarm`, `post_message`, `read_board`, and `swarm_wait`) rather than any provider-native built-in `swarm` tool, raw agent CLIs, or ad-hoc subprocesses, so the swarm appears in TerminalX's live Swarm board and stays tracked by the session. Call `manage_swarm(action=\"status\")` or `manage_swarm(action=\"add\", ...)` to start and spawn workers, and park with `swarm_wait` while waiting for workers. Never tell the user to run `/swarm board` or press `alt+s`.";
 
@@ -5105,13 +5105,20 @@ impl SessionManager {
         let steering_mid_turn = !needs_start
             && rt.turn_open
             && self.can_steer_structured_tab(&session_id, &tab_id, &rt);
+        let answering_synthetic_tool_ask = Self::only_synthetic_tool_ask_pending(&rt);
+        // Mid-turn steering (outside synthetic `tool-ask:` resolution, which
+        // cancels and restarts the paused ACP turn) stays inside the running
+        // turn as `UserMessage { queued: true }` followed by `PromptAbsorbed`
+        // once delivered, so the transcript keeps running tools intact and
+        // surfaces mid-turn waiting state instead of tearing the turn in two.
+        let steered_in_turn = steering_mid_turn && !answering_synthetic_tool_ask;
 
         // If the driver restarted while a synthetic `tool-ask:` card was open
         // and the user replies directly in chat, clear the stale card now.
         // When steering an already-live driver, drop the synthetic entry from
         // `rt.pending` immediately so row status moves from Needs attention to
         // Running at once while the driver emits `RuntimeRequestResolved`.
-        if Self::only_synthetic_tool_ask_pending(&rt) {
+        if answering_synthetic_tool_ask {
             if needs_start {
                 let stale_ids: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
                 for request_id in stale_ids {
@@ -5206,11 +5213,26 @@ impl SessionManager {
                 images: refs,
                 files: prompt.files.clone(),
                 baseline: None,
-                queued: false,
+                queued: steered_in_turn,
                 cwd: Some(tab.effective_cwd(&entry.cwd).to_string()),
             },
             prompt.request_id,
         );
+        let mut events = vec![user_ev];
+        // Publish `PromptAbsorbed` atomically under `rt` before releasing the
+        // lock to write to provider stdin, so a fast `AssistantText` or
+        // `TurnCompleted` from the stdout reader can never land ahead of it,
+        // invert message order, or reopen a completed turn in `recovery::from_history`.
+        if steered_in_turn {
+            let absorbed = self.publish(
+                &mut rt,
+                Payload::PromptAbsorbed {
+                    prompt_seq: events[0].seq,
+                },
+                None,
+            );
+            events.push(absorbed);
+        }
         rt.suppress_unarchive = false;
         if !steering_mid_turn {
             rt.open_turn();
@@ -5253,8 +5275,20 @@ impl SessionManager {
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
             }
+            if steered_in_turn {
+                rt.suppress_unarchive = require_live_portfolio_manager;
+                self.publish(
+                    &mut rt,
+                    Payload::PromptWithdrawn {
+                        prompt_seq: events[0].seq,
+                        unconfirmed: false,
+                    },
+                    None,
+                );
+                rt.suppress_unarchive = false;
+            }
             if require_live_portfolio_manager {
-                self.cancel_shared_prompt(&mut rt, user_ev.seq);
+                self.cancel_shared_prompt(&mut rt, events[0].seq);
                 return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
             }
             return Err(err);
@@ -5265,7 +5299,7 @@ impl SessionManager {
         }
         Ok(SendOutcome {
             queued: false,
-            events: vec![user_ev],
+            events,
             in_input: false,
         })
     }

@@ -36,6 +36,39 @@ describe("transcript virtualization units", () => {
     expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
   });
 
+  it("annotates a live mid-turn steered message while waiting for a running tool and clears the note once replied", () => {
+    const runningTool: WorkItem = { kind: "tool", key: "c1", call: { callId: "c1", name: "Bash", toolType: "shell", input: { command: "cargo test" }, seq: 2 } };
+    const steered: WorkItem = { kind: "message", key: "m3", seq: 3, text: "How is it going?" };
+    const waiting = richTurnRows({ ...turn, live: true, toolCount: 1, work: [runningTool, steered] });
+    const steeredRow = waiting.find((row) => row.kind === "prompt" && row.text === "How is it going?");
+    expect(steeredRow).toMatchObject({ kind: "prompt", steered: "Sent mid-turn · waiting for the current tool to finish" });
+
+    const between = richTurnRows({
+      ...turn,
+      live: true,
+      toolCount: 1,
+      work: [
+        { ...runningTool, call: { ...runningTool.call, result: { text: "ok", isError: false } } },
+        steered,
+      ],
+    });
+    const betweenRow = between.find((row) => row.kind === "prompt" && row.text === "How is it going?");
+    expect(betweenRow).toMatchObject({ kind: "prompt", steered: "Sent mid-turn · waiting for the next step" });
+
+    const replied = richTurnRows({
+      ...turn,
+      live: true,
+      toolCount: 1,
+      work: [
+        { ...runningTool, call: { ...runningTool.call, result: { text: "ok", isError: false } } },
+        steered,
+        { kind: "text", key: "a4", seq: 4, text: "Almost done." },
+      ],
+    });
+    const repliedRow = replied.find((row) => row.kind === "prompt" && row.text === "How is it going?");
+    expect(repliedRow && repliedRow.kind === "prompt" ? repliedRow.steered : "missing").toBeUndefined();
+  });
+
   it("keeps existing keys when output streams and earlier context arrives", () => {
     const work = { kind: "text" as const, key: "a2", seq: 2, text: "First paragraph.\n\nSecond" };
     const before = turnRows({ ...turn, work: [work] });
