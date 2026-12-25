@@ -2842,10 +2842,13 @@ export const botsApi = {
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
 };
 
+/** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
+  if (e !== null && e !== undefined && typeof e !== "object") return String(e);
+  const { message, code } = (e ?? {}) as { message?: unknown; code?: unknown };
+  if (typeof message === "string" && message) return message;
+  return typeof code === "string" && code ? `Something went wrong (${code}).` : "Something went wrong, and nothing says what.";
 }
 
 // ---- status bar
