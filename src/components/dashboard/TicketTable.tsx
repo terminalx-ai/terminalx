@@ -4,7 +4,7 @@ import type { PairedMachine } from "@/types/machines";
 import { PipelineChip } from "./AutopilotCard";
 import type { SessionTableHandle } from "./SessionTable";
 import { TicketPlaceIcon } from "./TicketCard";
-import { spanText, ticketEnd, ticketTitle, whenText, type TicketView } from "./overviewTickets";
+import { spanText, ticketEnd, ticketOver, ticketTitle, whenText, type TicketView } from "./overviewTickets";
 
 const HEADS = ["Ticket", "Where", "State", "Pull request", "Start to end", "At", "Machine"] as const;
 const WIDTHS = [undefined, 150, 190, 96, 104, 76, 170];
@@ -34,7 +34,7 @@ export function TicketTable({ rows, navigationRef, selectedId, onFocus, onOpen, 
         <tbody ref={body}>
           {rows.map((view) => {
             const { ticket } = view;
-            const over = ticket.column === "done";
+            const over = ticketOver(ticket);
             const state = over ? { ...view.headline, label: ticketEnd(ticket) } : view.headline;
             const cells = [
               <span key="ticket" className="block truncate" title={ticketTitle(ticket)}><span className="text-muted-foreground">{ticket.issue?.identifier}</span> <span className="font-medium">{ticket.issue?.title || "A ticket without a name"}</span></span>,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import cases from "./ticketColumnCases.json";
-import { cloudTicket, computerTickets, foldedSessions, oneCardEach, ticketKey, ticketsOfToday, type CloudRun, type ComputerPipeline, type ComputerRun, type TicketCard, type TicketPlace } from "./tickets";
+import { cloudTicket, computerTickets, foldedSessions, oneCardEach, settle, ticketKey, ticketsOfToday, type CloudRun, type ComputerPipeline, type ComputerRun, type TicketCard, type TicketPlace } from "./tickets";
 
 const HERE: TicketPlace = { kind: "here", id: "" };
 const SERVER: TicketPlace = { kind: "machine", id: "m-server" };
@@ -24,7 +24,7 @@ it.each(cases as Case[])("$name: $column, $label", (each) => {
     : only(computerTickets(SERVER, each.run ? [run(each.run)] : [], each.pipeline ? [pipeline(each.pipeline)] : []));
   expect([card.column, card.headline.label]).toEqual([each.column, each.label]);
   // An end is said only of what is over.
-  if (card.column !== "done") expect(card.endedAt).toBeNull();
+  if (card.column !== "done" && !card.unfinished) expect(card.endedAt).toBeNull();
 });
 
 describe("a computer's ticket", () => {
@@ -87,8 +87,8 @@ describe("a cloud ticket", () => {
 
 describe("one ticket, several runs", () => {
   it("shows the newest, with the others below it, whatever place they ran in", () => {
-    const old = computerTickets(HERE, [run({ status: "failed", startedAt: "2026-11-11T09:00:00Z" })], []);
-    const again = computerTickets(SERVER, [run({ status: "failed", runId: "r42" })], []);
+    const old = computerTickets(HERE, [run({ status: "cancelled", startedAt: "2026-11-11T09:00:00Z" })], []);
+    const again = computerTickets(SERVER, [run({ status: "cancelled", runId: "r42" })], []);
     const card = only(oneCardEach([...old, ...again]));
     expect(card.place).toEqual(SERVER);
     expect(card.others.map((other) => other.place)).toEqual([HERE]);
@@ -98,6 +98,29 @@ describe("one ticket, several runs", () => {
     const waits = computerTickets(HERE, [run({ startedAt: "2026-11-11T09:00:00Z" })], [pipeline({ state: "readyToMerge" })]);
     const failed = computerTickets(SERVER, [run({ status: "failed" })], []);
     expect(only(oneCardEach([...failed, ...waits])).column).toBe("needs");
+  });
+
+  it("lets the one that wants somebody speak, whether it is the newer or the older", () => {
+    const at = (when: string, state: string, place: TicketPlace) => computerTickets(place, [run({ runId: when, startedAt: `2026-11-12T${when}:00Z`, sessionId: when })], [pipeline({ state, stage: "review", author: { sessionId: when } })]);
+    for (const [ready, works] of [["08:00", "09:00"], ["09:00", "08:00"]] as const) {
+      const card = only(oneCardEach([...at(ready, "readyToMerge", HERE), ...at(works, "working", SERVER)]));
+      expect([card.headline.label, card.place, card.others.map((other) => other.column)]).toEqual(["Ready to merge", HERE, ["working"]]);
+    }
+  });
+
+  it("asks for somebody after a run that failed, until a later run has the ticket, it was merged, or it is settled", () => {
+    const failed = computerTickets(HERE, [run({ status: "failed", error: "The agent could not start.", startedAt: "2026-11-12T08:00:00Z", endedAt: "2026-11-12T08:01:00Z" })], [])[0]!;
+    expect(failed).toMatchObject({ column: "needs", unfinished: true, note: "The agent could not start." });
+    expect(settle(failed)).toMatchObject({ column: "done", unfinished: false, headline: { label: "Failed" } });
+    const later = computerTickets(SERVER, [run({ status: "running", runId: "later", startedAt: "2026-11-12T09:00:00Z" })], []);
+    expect(only(oneCardEach([failed, ...later]))).toMatchObject({ column: "working", others: [{ column: "done", unfinished: false }] });
+    const before = computerTickets(SERVER, [run({ status: "running", runId: "before", startedAt: "2026-11-12T07:00:00Z" })], []);
+    expect(only(oneCardEach([failed, ...before])).unfinished).toBe(true);
+    const merged = computerTickets(SERVER, [run({ runId: "merged", startedAt: "2026-11-12T07:00:00Z" })], [pipeline({ state: "merged", merged: { at: "2026-11-12T09:00:00Z", by: "person" } })]);
+    expect(only(oneCardEach([failed, ...merged]))).toMatchObject({ column: "done", mergedBy: "person" });
+    // Another day it still asks: nobody has dealt with it.
+    expect(ticketsOfToday([failed], new Date(2026, 10, 15)).today).toHaveLength(1);
+    expect(ticketsOfToday([settle(failed)], new Date(2026, 10, 15)).earlier).toHaveLength(1);
   });
 
   it("keeps the same number in two repositories apart", () => {
@@ -115,7 +138,7 @@ describe("one ticket, several runs", () => {
 });
 
 describe("today", () => {
-  const ended = (at: Date | null) => computerTickets(HERE, [run({ status: "failed", endedAt: at?.toISOString() ?? "soon" })], []);
+  const ended = (at: Date | null) => computerTickets(HERE, [run({ status: "cancelled", endedAt: at?.toISOString() ?? "soon" })], []);
   const day = (cards: TicketCard[], now: Date) => (ticketsOfToday(cards, now).today.length ? "today" : "earlier");
 
   it("lasts until this device's midnight", () => {

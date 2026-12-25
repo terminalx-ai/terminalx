@@ -17,8 +17,8 @@
   { "name": "computer, a pipeline state of a newer build", "run": { "status": "completed", "awaitsPipeline": "p" }, "pipeline": { "state": "rehearsingMerge" }, "column": "working", "label": "Rehearsing merge" },
   { "name": "computer, its pipeline not heard from", "run": { "status": "completed", "awaitsPipeline": "gone" }, "column": "working", "label": "On Autopilot" },
   { "name": "computer, without Autopilot", "run": { "status": "completed" }, "column": "done", "label": "Finished" },
-  { "name": "computer, failed", "run": { "status": "failed", "error": "The agent could not start." }, "column": "done", "label": "Failed" },
-  { "name": "computer, timed out", "run": { "status": "timedOut" }, "column": "done", "label": "Timed out" },
+  { "name": "computer, failed", "run": { "status": "failed", "error": "The agent could not start." }, "column": "needs", "label": "Failed" },
+  { "name": "computer, timed out", "run": { "status": "timedOut" }, "column": "needs", "label": "Timed out" },
   { "name": "computer, cancelled", "run": { "status": "cancelled" }, "column": "done", "label": "Stopped" },
   { "name": "computer, a run state of a newer build", "run": { "status": "constructor" }, "column": "working", "label": "Constructor" },
   { "name": "started by hand, no run", "pipeline": { "state": "readyToMerge", "stage": "merge" }, "column": "needs", "label": "Ready to merge" },
@@ -31,7 +31,9 @@
   { "name": "cloud, asleep until a person answers", "cloud": { "state": "working", "phase": "asleep", "needs": "person", "note": "Which port?" }, "column": "needs", "label": "Needs you" },
   { "name": "cloud, needs you", "cloud": { "state": "working", "phase": "needs-you", "needs": "person" }, "column": "needs", "label": "Needs you" },
   { "name": "cloud, merging", "cloud": { "state": "working", "phase": "merging" }, "column": "working", "label": "Merging" },
-  { "name": "cloud, ended", "cloud": { "state": "failed", "phase": "ended", "category": "stopped-by-user" }, "column": "done", "label": "Ended" },
+  { "name": "cloud, failed by itself", "cloud": { "state": "failed", "phase": "ended", "category": "github-cli-missing" }, "column": "needs", "label": "Failed" },
+  { "name": "cloud, its pull request closed by a person", "cloud": { "state": "failed", "phase": "ended", "category": "pull-request-closed" }, "column": "done", "label": "Ended" },
+  { "name": "cloud, stopped by a person", "cloud": { "state": "failed", "phase": "ended", "category": "stopped-by-user" }, "column": "done", "label": "Ended" },
   { "name": "cloud, ended while its phase still says ready", "cloud": { "state": "canceled", "phase": "ready", "needs": "person" }, "column": "done", "label": "Ended" },
   { "name": "cloud, a phase of a newer server", "cloud": { "state": "working", "phase": "rehearsing-merge" }, "column": "working", "label": "Rehearsing merge" }
 ]

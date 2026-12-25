@@ -8,7 +8,7 @@ import { relativeTime } from "@/lib/time";
 import type { TicketPlace } from "@terminalx/portable/tickets";
 import { ColumnStripe } from "./AgentCard";
 import { IssuePill, PipelineChecks, PipelineChip, PipelineLines } from "./AutopilotCard";
-import { ticketEnd, ticketRepository, ticketSummary, ticketTitle, whenText, type TicketView } from "./overviewTickets";
+import { ticketEnd, ticketOver, ticketRepository, ticketSummary, ticketTitle, whenText, type TicketView } from "./overviewTickets";
 
 export function TicketPlaceIcon({ place, machine, className }: { place: TicketPlace; machine: PairedMachine | null; className?: string }) {
   if (place.kind === "machine") return <MachineIcon machine={machine} className={className} />;
@@ -23,16 +23,20 @@ export function ticketOpens(view: TicketView): { what: string; url: string | nul
 }
 
 /** One ticket as a card, in place of the sessions that work on it. It looks as an Autopilot session's card does. */
-export function TicketCard({ view, placeName, machine, now, focused, tabbable = focused, focusSignal = 0, onFocus, onOpen }: {
+export function TicketCard({ view, placeName, machine, now, otherPlaces, focused, tabbable = focused, focusSignal = 0, onFocus, onOpen, onDismiss }: {
   view: TicketView;
   placeName: string;
   machine: PairedMachine | null;
   now: Date;
+  /** Where the other runs on it are, by name. */
+  otherPlaces: readonly string[];
   focused: boolean;
   tabbable?: boolean;
   focusSignal?: number;
   onFocus: () => void;
   onOpen: () => void;
+  /** Offered for one that failed: nobody else says that it has been dealt with. */
+  onDismiss: () => void;
 }) {
   const cardRef = useRef<HTMLElement>(null);
   const ref = useRef<HTMLButtonElement>(null);
@@ -42,7 +46,7 @@ export function TicketCard({ view, placeName, machine, now, focused, tabbable = 
     if (focusSignal > 0) ref.current?.focus({ preventScroll: true });
   }, [focused, focusSignal]);
   const { ticket, column, headline } = view;
-  const over = ticket.column === "done";
+  const over = ticketOver(ticket);
   const repository = ticketRepository(ticket);
   const summary = ticketSummary(view);
   // Its session knows the stages of the run; the server's list of cloud runs does not name them.
@@ -103,9 +107,13 @@ export function TicketCard({ view, placeName, machine, now, focused, tabbable = 
         </>
       )}
       {ticket.asOf !== null && <p className="text-2xs text-warning">Last read {whenText(ticket.asOf, now)}. It may have moved on since.</p>}
+      {ticket.unfinished && (
+        <button type="button" aria-label={`Dismiss ${ticketTitle(ticket)}`} title="It leaves Needs you. Nothing changes on GitHub or on the machine." onClick={(event) => { event.stopPropagation(); onDismiss(); }}
+          className="relative z-10 self-start rounded-md border border-hairline px-2 py-0.5 text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">Dismiss</button>
+      )}
       <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-2xs text-faint">
         {repository && <><FolderGit2 aria-hidden className="size-3 shrink-0" /><span className="min-w-0 truncate" title={repository}>{repository.split("/").at(-1)}</span></>}
-        {older > 0 && <span className="shrink-0">{repository && "· "}{older === 1 ? "1 other run" : `${older} other runs`}</span>}
+        {older > 0 && <span className="min-w-0 truncate">{repository && "· "}{older === 1 ? "1 other run" : `${older} other runs`}{otherPlaces.length > 0 && `: ${otherPlaces.join(", ")}`}</span>}
         {staged ? <PipelineChecks checks={staged.checks} /> : ticket.use && <span className="ml-auto shrink-0 tabular-nums" title="Computer time only. Storage and model usage are not included.">{ticket.use}</span>}
       </div>
     </article>

@@ -197,6 +197,41 @@ describe("when the cloud is asked", () => {
   });
 });
 
+describe("a ticket that failed", () => {
+  const failed = (number: number, endedAt: number) => cloudRun(number, { state: "failed", phase: "ended", category: "github-cli-missing", finishedAt: endedAt });
+
+  it("asks for somebody until it is dismissed on this computer, also after a relaunch", async () => {
+    localStorage.clear();
+    m.detail.mockResolvedValue({ runs: [failed(3, NOW - 60_000)] });
+    show();
+    await settle();
+    expect(cards()).toEqual(["cloud #3 needs"]);
+    act(() => store.dismissTicket(store.getTickets().cards[0]!.id));
+    expect(cards()).toEqual(["cloud #3 done"]);
+    cleanup();
+    vi.resetModules();
+    store = await import("./tickets");
+    show();
+    await settle();
+    expect(cards()).toEqual(["cloud #3 done"]);
+  });
+
+  it("does not bring up what failed before tickets were first shown here, but does the next day what failed since", async () => {
+    localStorage.clear();
+    m.detail.mockResolvedValue({ runs: [failed(3, NOW - 40 * 3_600_000), failed(5, NOW)] });
+    show();
+    await settle();
+    expect(cards().sort()).toEqual(["cloud #3 done", "cloud #5 needs"]);
+    cleanup();
+    vi.setSystemTime(NOW + 48 * 3_600_000);
+    vi.resetModules();
+    store = await import("./tickets");
+    show();
+    await settle();
+    expect(cards()).toContain("cloud #5 needs");
+  });
+});
+
 describe("what cannot be asked", () => {
   it("keeps the tickets it had, with their time, and names the place", async () => {
     show();

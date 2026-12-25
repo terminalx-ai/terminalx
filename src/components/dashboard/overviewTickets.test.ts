@@ -22,17 +22,24 @@ it("is under Needs you while an agent of it asks, whatever its run says", () => 
 });
 
 it("does not hide a chat that goes on after its ticket is over, nor an earlier run's that still wants something", () => {
-  const done = card([run(46, { status: "failed", endedAt: at(15, 30) })]);
+  const done = card([run(46, { status: "cancelled", endedAt: at(15, 30) })]);
   expect([...show(done, [session("s46", "in_progress")]).folded]).toEqual([]);
   expect(show(done, [session("s46", "waiting")]).views[0]!.column).toBe("done");
   expect([...show(done, [session("s46", "idle")]).folded]).toEqual(["s46"]);
-  const twice = card([run(46), run(46, { runId: "old", sessionId: "old", status: "failed", startedAt: at(9, 0) })]);
+  const twice = card([run(46), run(46, { runId: "old", sessionId: "old", status: "cancelled", startedAt: at(9, 0) })]);
   expect([...show(twice, [session("s46", "in_progress"), session("old", "waiting")]).folded]).toEqual(["s46"]);
   expect([...show(twice, [session("s46", "in_progress"), session("old", "idle")]).folded]).toEqual(["s46", "old"]);
 });
 
+it("never folds away the session of another run that wants somebody", () => {
+  const at8 = { runId: "a", sessionId: "a", status: "completed", startedAt: at(8, 0) }, at9 = { runId: "b", sessionId: "b", status: "completed", startedAt: at(9, 0) };
+  const ready = (id: string): ComputerPipeline => ({ id: `p${id}`, state: "readyToMerge", issue: run(46).issue, author: { sessionId: id } });
+  const { views, folded } = show(card([run(46, at8), run(46, at9)], [ready("a"), ready("b")]), [session("a", "idle"), session("b", "idle")]);
+  expect([views.map((view) => view.column), [...folded]]).toEqual([["needs"], ["b"]]);
+});
+
 it("marks as new only what ended after the last look, and has earlier days when asked for", () => {
-  const cards = card([run(46, { status: "failed", endedAt: at(15, 30) }), run(44, { status: "failed", endedAt: at(13, 0) }), run(42, { status: "failed", endedAt: at(16, 0, 11) }), run(48)]);
+  const cards = card([run(46, { status: "cancelled", endedAt: at(15, 30) }), run(44, { status: "cancelled", endedAt: at(13, 0) }), run(42, { status: "cancelled", endedAt: at(16, 0, 11) }), run(48)]);
   const look = (change = {}) => show(cards, [], { lookedAt: new Date(at(14, 0)).getTime(), ...change });
   expect(look().views.map((view) => [view.ticket.issue!.identifier, view.fresh])).toEqual([["#46", true], ["#44", false], ["#48", false]]);
   expect([look().earlier, look({ earlier: true }).views.length]).toEqual([1, 4]);
@@ -42,7 +49,7 @@ it("marks as new only what ended after the last look, and has earlier days when 
 it("says how it ended, where it is from and how long it took, and is found by any of it", () => {
   const [merged] = card([run(48)], [{ id: "p", state: "merged", issue: run(48).issue, author: { sessionId: "s48" }, pr: { number: 50, url: "https://github.com/acme/shop/pull/50" }, merged: { at: at(15, 32), by: "pipeline" } }]);
   expect([ticketEnd(merged!), ticketRepository(merged!)]).toEqual(["Merged by TerminalX", "acme/shop"]);
-  for (const query of ["", "#48", "shop", "dev-server merged", "#50"]) expect(ticketMatches(merged!, "dev-server", query), query).toBe(true);
-  expect(ticketMatches(merged!, "dev-server", "#48 cloud")).toBe(false);
+  for (const query of ["", "#48", "shop", "dev-server merged", "#50"]) expect(ticketMatches(merged!, () => "dev-server", query), query).toBe(true);
+  expect(ticketMatches(merged!, () => "dev-server", "#48 cloud")).toBe(false);
   expect([4_000, 60_000, 126_000, 3_600_000, 3_840_000].map(spanText)).toEqual(["4 s", "1 min", "2 min 6 s", "1 h", "1 h 4 min"]);
 });

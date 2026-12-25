@@ -46,6 +46,12 @@ export interface TicketCard {
   pr: { number: number; url: string | null } | null;
   /** Null while it is not merged, and where nobody said who did it: a cloud run does not. */
   mergedBy: "terminalx" | "person" | null;
+  /**
+   * It ended without a merge and nobody goes on with it: no person stopped it
+   * or closed its pull request. It asks for somebody until it is settled
+   * (`settle`), though its run is over.
+   */
+  unfinished: boolean;
   /** Epoch milliseconds, all three. `takenAt` orders the runs of one ticket. */
   takenAt: number | null;
   startedAt: number | null;
@@ -144,9 +150,11 @@ function pipelineColumn(pipeline: PipelineFacts): Pick<TicketCard, "column" | "h
 
 const RUN_ENDS: Record<string, PipelineHeadline> = {
   completed: { label: "Finished", tone: "faint" },
-  failed: { label: "Failed", tone: "failed" },
-  timedOut: { label: "Timed out", tone: "failed" },
   cancelled: { label: "Stopped", tone: "faint" },
+};
+const RUN_FAILS: Record<string, { headline: PipelineHeadline; note: string }> = {
+  failed: { headline: { label: "Failed", tone: "failed" }, note: "Its run failed and left no reason." },
+  timedOut: { headline: { label: "Timed out", tone: "failed" }, note: "Its run took longer than it may." },
 };
 /** The runs that never took their ticket: nothing was worked on, so there is nothing to show. */
 const NEVER_TAKEN = ["skippedPrecheck", "skippedMissed", "skippedUnavailable"];
@@ -157,6 +165,7 @@ function runColumn(run: ComputerRun): Pick<TicketCard, "column" | "headline"> {
   if (run.status === "running") return { column: "working", headline: { label: "Working", tone: "info" } };
   // Its first turn is over and the rest is Autopilot's, which this device has not heard from.
   if (run.status === "completed" && run.awaitsPipeline) return { column: "working", headline: { label: "On Autopilot", tone: "faint" } };
+  if (Object.hasOwn(RUN_FAILS, run.status)) return { column: "needs", headline: RUN_FAILS[run.status]!.headline };
   const end = Object.hasOwn(RUN_ENDS, run.status) ? RUN_ENDS[run.status]! : null;
   return end ? { column: "done", headline: end } : { column: "working", headline: { label: plainWords(run.status), tone: "faint" } };
 }
@@ -171,6 +180,7 @@ function computerCard(place: TicketPlace, run: ComputerRun | null, pipeline: Com
   if (!carried && !run) return null;
   const at = carried ? pipelineColumn(carried) : runColumn(run!);
   const merged = carried?.state === "merged" ? carried.merged : null;
+  const fails = !carried && Object.hasOwn(RUN_FAILS, run!.status) ? RUN_FAILS[run!.status]! : null;
   const id = `${placeKey(place)}:${run?.runId ?? pipeline!.id}`;
   return {
     key: ticketKey(issue.url) ?? `${placeKey(place)}:${issue.identifier}`,
@@ -178,12 +188,13 @@ function computerCard(place: TicketPlace, run: ComputerRun | null, pipeline: Com
     place,
     issue: { identifier: issue.identifier, title: issue.title, url: issue.url || null },
     ...at,
-    note: (carried ? carried.note : run!.error ?? run!.ticketNote) || null,
+    note: (carried ? carried.note : run!.error || run!.ticketNote || fails?.note) || null,
     pr: pipeline?.pr ? { number: pipeline.pr.number, url: pipeline.pr.url } : null,
+    unfinished: fails !== null,
     mergedBy: merged && Object.hasOwn(MERGED_BY, merged.by) ? MERGED_BY[merged.by]! : null,
     takenAt: timeOf(run?.startedAt) ?? timeOf(run?.scheduledFor) ?? timeOf(pipeline?.created),
     startedAt: timeOf(run?.startedAt) ?? timeOf(carried?.created),
-    endedAt: at.column !== "done" ? null : carried ? timeOf(merged?.at) ?? timeOf(carried.modified) : timeOf(run!.endedAt),
+    endedAt: at.column !== "done" && !fails ? null : carried ? timeOf(merged?.at) ?? timeOf(carried.modified) : timeOf(run!.endedAt),
     asOf: null,
     use: null,
     sessions: [...new Set([run?.sessionId, pipeline?.author?.sessionId, pipeline?.reviewer?.sessionId].filter((each): each is string => !!each))],
@@ -215,6 +226,10 @@ export function computerTickets(place: TicketPlace, runs: readonly ComputerRun[]
   return cards.filter((card): card is TicketCard => card !== null);
 }
 
+/** A cloud run that broke off by itself; the other ends are a person's, or a merge. */
+const CLOUD_FAILED = ["failed", "expired"];
+const ENDED_BY_PERSON = ["stopped-by-user", "pull-request-closed"];
+
 const CLOUD_TONES = { working: "info", waiting: "warning", success: "merged", neutral: "faint" } as const;
 
 /**
@@ -226,8 +241,9 @@ export function cloudTicket(place: TicketPlace, run: CloudRun, options: { sessio
   if (!ticket) return null;
   const phase = ticketPhase(ticket.phase);
   const asks = phase.tone === "waiting" || ticket.needs === "person";
-  const column: TicketColumn = ticket.over ? "done" : asks ? "needs" : ticket.phase === "queued" ? "notStarted" : "working";
-  const headline: PipelineHeadline = ticket.over
+  const unfinished = ticket.over && ticket.phase !== "merged" && CLOUD_FAILED.includes(run.state) && !ENDED_BY_PERSON.includes(run.category ?? "");
+  const column: TicketColumn = unfinished ? "needs" : ticket.over ? "done" : asks ? "needs" : ticket.phase === "queued" ? "notStarted" : "working";
+  const headline: PipelineHeadline = unfinished ? { label: "Failed", tone: "failed" } : ticket.over
     // The stored state ended it: a phase from before that, as "Ready to merge", is no longer true.
     ? ticket.phase === "merged" ? { label: phase.label, tone: "merged" } : { label: "Ended", tone: "faint" }
     : ticket.phase === "ready" ? { label: phase.label, tone: "add" }
@@ -242,8 +258,9 @@ export function cloudTicket(place: TicketPlace, run: CloudRun, options: { sessio
     issue: ticket.ticket && { identifier: `#${ticket.ticket.number}`, title: ticket.ticket.title, url: ticket.ticket.url },
     column,
     headline,
-    note: ticketWhy(ticket) ?? (ticket.over && ticket.phase !== "merged" && run.category ? ticketEndText(run.category) : null),
+    note: ticketWhy(ticket) ?? (ticket.over && ticket.phase !== "merged" && run.category ? ticketEndText(run.category) : unfinished ? "Its run failed and left no reason." : null),
     pr: ticket.pr,
+    unfinished,
     mergedBy: null,
     takenAt: millis(run.scheduledFor) ?? startedAt,
     startedAt,
@@ -255,21 +272,34 @@ export function cloudTicket(place: TicketPlace, run: CloudRun, options: { sessio
   };
 }
 
-/** One that goes on before one that is over, then the newer one. */
+/** An unfinished ticket somebody has dealt with: it is over, and asks for nobody any more. */
+export function settle(card: TicketCard): TicketCard {
+  return card.unfinished ? { ...card, unfinished: false, column: "done" } : card;
+}
+
+/** A later run took the ticket up again, or it was merged after all. */
+function overtaken(card: TicketCard, runs: readonly TicketCard[]): boolean {
+  return runs.some((other) => other !== card && ((other.takenAt ?? 0) > (card.takenAt ?? 0) || (other.headline.tone === "merged" && (other.endedAt ?? 0) >= (card.endedAt ?? 0))));
+}
+
+const RANK: Record<TicketColumn, number> = { needs: 0, working: 1, notStarted: 2, done: 3 };
+
+/** One that wants somebody first, then one at work, one that waits its turn, and one that is over; of two alike the newer, and of two that are over the one that ended last. */
 function ahead(a: TicketCard, b: TicketCard): number {
-  return Number(a.column === "done") - Number(b.column === "done") || (b.takenAt ?? 0) - (a.takenAt ?? 0);
+  return RANK[a.column] - RANK[b.column] || (a.column === "done" ? (b.endedAt ?? 0) - (a.endedAt ?? 0) : 0) || (b.takenAt ?? 0) - (a.takenAt ?? 0);
 }
 
 /**
- * One card for each ticket. Of several runs on it the newest speaks for it
- * and the others hang below; but one that goes on is never hidden behind one
- * that is over. The same number in two repositories is two tickets.
+ * One card for each ticket. Of several runs on it the one that wants somebody
+ * speaks for it, else the newest that goes on; the others hang below. One that
+ * failed asks for nobody once a later run has the ticket. The same number in
+ * two repositories is two tickets.
  */
 export function oneCardEach(cards: readonly TicketCard[]): TicketCard[] {
   const byKey = new Map<string, TicketCard[]>();
   for (const card of cards) byKey.set(card.key, [...(byKey.get(card.key) ?? []), card]);
   return [...byKey.values()].map((runs) => {
-    const [first, ...others] = [...runs].sort(ahead);
+    const [first, ...others] = runs.map((card) => (card.unfinished && overtaken(card, runs) ? settle(card) : card)).sort(ahead);
     return others.length ? { ...first!, others } : first!;
   });
 }

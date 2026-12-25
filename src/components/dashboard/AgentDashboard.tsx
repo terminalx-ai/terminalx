@@ -46,11 +46,11 @@ import { ActiveNow, PeopleChip, type OverviewPerson, DisplayMenu, FilterChip, In
 import { TicketCard, ticketOpens } from "./TicketCard";
 import { TicketDay } from "./TicketDay";
 import { TicketTable } from "./TicketTable";
-import { overviewTickets, ticketMatches, ticketRepository, ticketSummary, ticketTitle, type TicketView } from "./overviewTickets";
+import { overviewTickets, ticketMatches, ticketRepository, ticketSessions, ticketSummary, ticketTitle, type TicketView } from "./overviewTickets";
 import { useLastLooked } from "./useLastLooked";
 import { Segmented } from "@/components/ui/controls";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { useTickets } from "@/lib/tickets";
+import { dismissTicket, useTickets } from "@/lib/tickets";
 import type { TicketPlace } from "@terminalx/portable/tickets";
 import { cn } from "@/lib/cn";
 import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
@@ -272,17 +272,17 @@ export function AgentDashboard() {
   const ticketMachine = useCallback((at: TicketPlace) => (at.kind === "machine" ? machineById.get(at.id) ?? null : null), [machineById]);
   const shownTickets = useMemo(() => {
     if (filters.archived === "only") return [];
-    // A project, an agent or a person is a session's to have. A ticket passes by one of its sessions; without any, only while nobody asks for one.
+    // A ticket passes by any run on it. A project, an agent or a person is a session's to have, so there it passes by one of its sessions; without any, only while nobody asks for one.
     const narrowed = team.scoped || pathFilters.projects.length > 0 || pathFilters.harnesses.length > 0 || (showLegacyPeople && preferences.owners.length > 0);
     const passing = new Set(filterSessions(everywhere, { query: "", filters: { ...pathFilters, columns: [], automations: "show", archived: "show" }, projectName })
       .filter((session) => !usesLegacyPeople(session) || !preferences.owners.length || preferences.owners.includes(cloudOwners.get(session.id)?.userId ?? session.ownerId ?? "")).map((session) => session.id));
     const inView = team.scoped ? new Set(team.rows.map((session) => session.id)) : passing;
     // A branch or a title is the session's: a search that finds it finds the ticket that stands for it.
     const found = new Set(query.trim() ? filterSessions(everywhere, { query, filters: { ...NO_FILTERS, automations: "show", archived: "show" }, projectName }).map((session) => session.id) : []);
-    return allTickets.views.filter(({ ticket, column }) => (place === "all" || ticketPlaceOf(ticket.place) === place)
+    return allTickets.views.filter(({ ticket, column }) => (place === "all" || [ticket, ...ticket.others].some((run) => ticketPlaceOf(run.place) === place))
       && (!filters.columns.length || filters.columns.includes(column))
-      && (!narrowed || ticket.sessions.some((id) => passing.has(id) && inView.has(id)))
-      && (ticketMatches(ticket, ticketPlaceName(ticket.place), query) || ticket.sessions.some((id) => found.has(id))));
+      && (!narrowed || ticketSessions(ticket).some((id) => passing.has(id) && inView.has(id)))
+      && (ticketMatches(ticket, ticketPlaceName, query) || ticketSessions(ticket).some((id) => found.has(id))));
   }, [allTickets, everywhere, filters, pathFilters, showLegacyPeople, preferences.owners, projectName, usesLegacyPeople, cloudOwners, place, ticketPlaceName, query, team.scoped, team.rows]);
   const hiddenOrganizations = useMemo(() => [...new Set(allTickets.views.flatMap(({ ticket: { place: at } }) => (at.kind === "cloud" && !visibleIds.has(at.id) ? [ticketPlaceName(at).replace(/^Cloud · /, "")] : [])))], [allTickets, visibleIds, ticketPlaceName]);
   const filtered = useMemo(() => (ticketsOnly ? [] : filters.archived === "only" ? team.rows : team.rows.filter((session) => !allTickets.folded.has(session.id))), [ticketsOnly, filters.archived, team.rows, allTickets]);
@@ -592,6 +592,8 @@ export function AgentDashboard() {
                     placeName={ticketPlaceName(ticket.ticket.place)}
                     machine={ticketMachine(ticket.ticket.place)}
                     now={now}
+                    otherPlaces={[...new Set(ticket.ticket.others.filter((run) => ticketPlaceName(run.place) !== ticketPlaceName(ticket.ticket.place)).map((run) => ticketPlaceName(run.place)))]}
+                    onDismiss={() => dismissTicket(ticket.ticket.id)}
                     focused={cursor === ticket.id}
                     tabbable={tabbableCardId === ticket.id}
                     focusSignal={boardFocusSignal}

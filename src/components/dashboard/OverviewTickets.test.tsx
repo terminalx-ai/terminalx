@@ -9,8 +9,8 @@ import { setPrefs } from "@/lib/prefs";
 import { AgentDashboard } from "./AgentDashboard";
 
 // Tickets on the Overview: the store that reads them is replaced, the rule that files them and the cards are the real ones.
-const state = vi.hoisted(() => ({ sessions: [] as unknown[], tickets: { cards: [], unread: [], inUse: false } as unknown, select: vi.fn(), openUrl: vi.fn(), visible: new Set<string>() }));
-vi.mock("@/lib/tickets", () => ({ useTickets: () => state.tickets }));
+const state = vi.hoisted(() => ({ sessions: [] as unknown[], tickets: { cards: [], unread: [], inUse: false } as unknown, dismiss: vi.fn(), select: vi.fn(), openUrl: vi.fn(), visible: new Set<string>() }));
+vi.mock("@/lib/tickets", () => ({ useTickets: () => state.tickets, dismissTicket: state.dismiss }));
 vi.mock("@/lib/externalUrl", () => ({ openExternalWebUrl: state.openUrl }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: state.sessions, loaded: true, projects: [], harnesses: [] }), selectSession: state.select, openNewSession: vi.fn(), archiveSession: vi.fn() }));
 vi.mock("@/lib/summaries", () => ({ useSessionSummaries: () => ({ get: () => undefined, loading: false }) }));
@@ -115,6 +115,27 @@ describe("on the board", () => {
     expect([titles("Working"), titles("Done")]).toEqual([[], ["Sort the orders by date"]]);
     search("8-send-receipt");
     expect([titles("Working"), titles("Done")]).toEqual([[RECEIPT.title], []]);
+  });
+
+  it("keeps a ticket that failed under Needs you with why, and lets a person dismiss it", () => {
+    tickets(computerTickets(HERE, [run(RECEIPT, { status: "failed", error: "The agent could not start.", endedAt: new Date(2026, 10, 10, 9, 0).toISOString() })], []));
+    show();
+    const card = column("Needs you").getByRole("article");
+    for (const words of ["Failed", "The agent could not start."]) expect(card.textContent).toContain(words);
+    fireEvent.click(within(card).getByRole("button", { name: `Dismiss #48 ${RECEIPT.title}` }));
+    expect(state.dismiss).toHaveBeenCalledWith("here::#48");
+    expect(state.openUrl).not.toHaveBeenCalled();
+  });
+
+  it("is found by any run on it, and names where the others are", () => {
+    const ready = computerTickets(HERE, [run(TOTAL)], [pipeline(TOTAL, { state: "readyToMerge" })]);
+    const second = computerTickets({ kind: "machine", id: "srv" }, [run(TOTAL, { runId: "two", status: "running", sessionId: "two", startedAt: time(15, 30).toISOString() })], []);
+    tickets([...ready, ...second]);
+    show();
+    expect([titles("Needs you"), titles("Working")]).toEqual([[TOTAL.title], []]);
+    expect(column("Needs you").getByRole("article").textContent).toContain("1 other run: A paired machine");
+    fireEvent.change(screen.getByRole("textbox", { name: "Search sessions" }), { target: { value: "paired" } });
+    expect(titles("Needs you")).toEqual([TOTAL.title]);
   });
 
   it("keeps an archived session in the archive's list, where no ticket stands for it", () => {

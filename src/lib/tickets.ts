@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cloudTicket, computerTickets, oneCardEach, type TicketCard, type TicketPlace } from "@terminalx/portable/tickets";
+import { cloudTicket, computerTickets, oneCardEach, settle, type TicketCard, type TicketPlace } from "@terminalx/portable/tickets";
 import { TICKET_EVENT, liveTickets, ticketActive, ticketCounts, ticketRun, ticketSpend } from "@terminalx/portable/ticketRuns";
 import { getAccount, subscribeAccount } from "@/lib/account";
 import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
@@ -88,6 +88,59 @@ let stop: (() => void) | null = null;
 
 const worksOnTickets = (automation: Automation) => !!automation.issueTrigger || !!automation.eventTrigger;
 
+// ---- what somebody has dealt with ------------------------------------------------
+
+const DEALT_KEY = "terminalx.tickets.v1";
+/** Enough for years of failures; the oldest go first. */
+const DISMISSED_KEPT = 500;
+
+interface Dealt {
+  /** What failed before the day tickets were first shown here is history, and asks for nobody. */
+  since: number;
+  /** The runs dismissed on this computer, by card id. Nothing of it goes to GitHub or the server. */
+  dismissed: string[];
+}
+
+let dealt: Dealt | null = null;
+
+function dealtWith(): Dealt {
+  if (dealt) return dealt;
+  let saved: Partial<Dealt> | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(DEALT_KEY) ?? "null") as Partial<Dealt> | null;
+  } catch {
+    // Unreadable: begin anew.
+  }
+  const now = new Date();
+  dealt = {
+    since: typeof saved?.since === "number" ? saved.since : new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+    dismissed: Array.isArray(saved?.dismissed) ? saved.dismissed.filter((id) => typeof id === "string") : [],
+  };
+  if (typeof saved?.since !== "number") keepDealt();
+  return dealt;
+}
+
+function keepDealt() {
+  try {
+    localStorage.setItem(DEALT_KEY, JSON.stringify(dealt));
+  } catch {
+    // Kept for this window.
+  }
+}
+
+/** A person has seen that this run failed: its ticket asks for nobody any more. */
+export function dismissTicket(id: string) {
+  const before = dealtWith();
+  dealt = { ...before, dismissed: [...before.dismissed.filter((each) => each !== id), id].slice(-DISMISSED_KEPT) };
+  keepDealt();
+  publish();
+}
+
+const settled = (card: TicketCard) => {
+  const { since, dismissed } = dealtWith();
+  return card.unfinished && (dismissed.includes(card.id) || (card.endedAt ?? 0) < since) ? settle(card) : card;
+};
+
 // ---- one list ------------------------------------------------------------------
 
 const since = (cards: TicketCard[], asOf: number | null) => (asOf === null ? cards : cards.map((card) => ({ ...card, asOf })));
@@ -148,7 +201,7 @@ function publish() {
   if (!stop) return;
   const unread: UnreadPlace[] = [];
   const pipelines = getIssuePipelines();
-  const cards = oneCardEach([...computers(pipelines, unread), ...cloud(pipelines, unread)]);
+  const cards = oneCardEach([...computers(pipelines, unread), ...cloud(pipelines, unread)].map(settled));
   const inUse = cards.length > 0 || getAutomationStore().automations.some(worksOnTickets)
     || Object.values(getMachineAutomations().machines).some((entry) => entry.automations.some(worksOnTickets))
     || Object.values(orgs).some((org) => Object.keys(org.automations).length > 0);

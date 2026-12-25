@@ -38,11 +38,11 @@ export function overviewTickets<S extends TicketSession>(cards: readonly TicketC
   const folded = new Set<string>();
   const views = (withEarlier ? [...today, ...earlier] : today).map((ticket): TicketView<S> => {
     const own = ticket.sessions.flatMap((id) => byId.get(id) ?? []);
-    const over = ticket.column === "done";
+    const over = ticketOver(ticket);
     const asking = over ? null : own.map(askingFor).find((words) => words !== null) ?? null;
     const quiet = (session: S) => !session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
     for (const session of own) if (!over || quiet(session)) folded.add(session.id);
-    for (const other of ticket.others) for (const id of other.sessions) if (byId.has(id) && quiet(byId.get(id)!)) folded.add(id);
+    for (const other of ticket.others) for (const id of other.sessions) if (other.column !== "needs" && byId.has(id) && quiet(byId.get(id)!)) folded.add(id);
     return {
       id: `ticket:${ticket.id}`, ticket, column: asking ? "needs" : COLUMN[ticket.column], headline: asking ? { label: asking, tone: "warning" } : ticket.headline, asking,
       session: own[0] ?? null, at: ticket.endedAt ?? ticket.startedAt ?? ticket.takenAt ?? 0,
@@ -50,6 +50,16 @@ export function overviewTickets<S extends TicketSession>(cards: readonly TicketC
     };
   });
   return { views, folded, earlier: earlier.length };
+}
+
+/** Its run has ended, however; one that failed is over and still asks for somebody. */
+export function ticketOver(ticket: TicketCard): boolean {
+  return ticket.column === "done" || ticket.unfinished;
+}
+
+/** Every session of every run on it. */
+export function ticketSessions(ticket: TicketCard): string[] {
+  return [ticket, ...ticket.others].flatMap((run) => run.sessions);
 }
 
 /** "owner/name" of the ticket's repository, for the trackers that keep tickets in one. */
@@ -67,9 +77,9 @@ export function ticketEnd(ticket: TicketCard): string {
   return ticket.headline.label;
 }
 
-/** Whether a search finds it: each word somewhere in what its card says. */
-export function ticketMatches(ticket: TicketCard, placeName: string, query: string): boolean {
-  const text = [ticketTitle(ticket), ticketRepository(ticket), placeName, ticket.pr && `#${ticket.pr.number}`, ticketEnd(ticket)].filter(Boolean).join(" ").toLowerCase();
+/** Whether a search finds it: each word somewhere in what is known of any run on it. */
+export function ticketMatches(ticket: TicketCard, placeName: (place: TicketCard["place"]) => string, query: string): boolean {
+  const text = [ticket, ...ticket.others].flatMap((run) => [ticketTitle(run), ticketRepository(run), placeName(run.place), run.pr && `#${run.pr.number}`, ticketEnd(run)]).filter(Boolean).join(" ").toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }
 
@@ -92,7 +102,7 @@ export function whenText(at: number, now: Date): string {
 
 /** The table's Status and pull request cells, for a ticket. */
 export function ticketSummary({ ticket, headline, column }: TicketView): PipelineSummary {
-  const state = ticket.column !== "done" ? "open" as const : ticket.headline.tone === "merged" ? "merged" as const : "closed" as const;
+  const state = !ticketOver(ticket) || ticket.unfinished ? "open" as const : ticket.headline.tone === "merged" ? "merged" as const : "closed" as const;
   return {
     group: column === "needs" ? "needs" : column === "working" ? "working" : null, headline, note: ticket.note, issue: null,
     pr: ticket.pr ? { number: ticket.pr.number, url: ticket.pr.url ?? "", state } : null, checks: null, stages: [], readAt: ticket.asOf,
