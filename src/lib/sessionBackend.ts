@@ -19,16 +19,20 @@ import {
   isDeciding,
   isDevScope,
   markCloudAgentRead,
+  markCloudAgentUnread,
   readCloudAgentTab,
   refreshFromCheckpoint,
   cancelCloudAgentCommand,
   sendAgain,
   sendToCloudAgent,
+  setCloudAgentFastMode,
+  dismissCloudAgentFastModeNotice,
   setCloudTabHistoryError,
   setViewing,
   steerCloudAgent,
   stopCloudAgent,
   applyLiveTab,
+  changesFollowUpsV2,
   changeCloudFollowUp,
   changesFollowUps,
 } from "@/lib/cloudAgents";
@@ -155,11 +159,18 @@ export const HANDOFF_NEED_ADMIN: Readonly<HandoffOff> = Object.freeze({
 const remoteOff = new Map<string, Readonly<SessionUnavailable>>();
 const TURNS_REASONS = [TURNS_OFFLINE, TURNS_OLD_RUNTIME, TURNS_NEED_ADMIN];
 const HANDOFF_REASONS = [HANDOFF_OFFLINE, HANDOFF_OLD_RUNTIME, HANDOFF_NEED_ADMIN];
-function remoteUnavailable(turns: object | null, handoff: object | null): Readonly<SessionUnavailable> {
-  if (!turns && !handoff) return REMOTE_UNAVAILABLE;
-  const key = `${turns ? TURNS_REASONS.indexOf(turns) : -1}:${handoff ? HANDOFF_REASONS.indexOf(handoff) : -1}`;
+function remoteUnavailable(turns: object | null, handoff: object | null, heldV2 = false): Readonly<SessionUnavailable> {
+  if (!turns && !handoff && !heldV2) return REMOTE_UNAVAILABLE;
+  const key = `${turns ? TURNS_REASONS.indexOf(turns) : -1}:${handoff ? HANDOFF_REASONS.indexOf(handoff) : -1}:${heldV2 ? 1 : 0}`;
   let off = remoteOff.get(key);
-  if (!off) remoteOff.set(key, off = Object.freeze({ ...REMOTE_UNAVAILABLE, ...turns, ...handoff }));
+  if (!off) {
+    const merged: SessionUnavailable = { ...REMOTE_UNAVAILABLE, ...turns, ...handoff };
+    if (heldV2) {
+      delete merged.moveHeld;
+      delete merged.pauseHeld;
+    }
+    remoteOff.set(key, off = Object.freeze(merged));
+  }
   return off;
 }
 
@@ -394,6 +405,8 @@ export interface SessionBackend {
   /** Local Claude PTY (PRO-216): dismiss the CLI's Fast mode credit warning. */
   dismissFastModeNotice?(tabId: string): Promise<void>;
   markRead(tabId: string): Promise<void>;
+  /** Mark a tab unread on runtimes that support `session/6` (C6). */
+  markUnread?(tabId: string): Promise<void>;
   /** The UI's copy of a tab. A cloud tab's store updates itself, so this is local only. */
   patchTab(tabId: string, patch: Partial<TabEntry>): void;
   setTabStatus(tabId: string, status: TabStatus): void;
@@ -703,6 +716,7 @@ export function resetCloudWakes() {
   waking.clear();
   agentPtySeen.clear();
   followUpsSeen.clear();
+  followUpsV2Seen.clear();
 }
 
 /**
@@ -725,6 +739,7 @@ export function agentPtyServed(workspaceKey: string, served: boolean | null): bo
  * them; one never connected to here is not offered them until it says so.
  */
 const followUpsSeen = new Map<string, boolean>();
+const followUpsV2Seen = new Map<string, boolean>();
 
 /** The mailbox kind that changes a held follow-up. */
 const FOLLOW_UP_KIND = "follow-up";
@@ -930,10 +945,16 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
   // Held follow-ups (#1328): a machine's change is a live call; a cloud workspace's goes through the mailbox
   // whether or not it is connected now, to a runtime that last said it takes it, through an API that lists
   // the `follow-up` kind (one that does not refuses every such change for good).
-  if (client && !isDevScope(scope)) followUpsSeen.set(ctx.workspaceKey, changesFollowUps(scope, client));
+  if (client && !isDevScope(scope)) {
+    followUpsSeen.set(ctx.workspaceKey, changesFollowUps(scope, client));
+    followUpsV2Seen.set(ctx.workspaceKey, changesFollowUpsV2(scope, client));
+  }
   const heldChanges = write && (isDevScope(scope)
     ? changesFollowUps(scope, client)
     : (followUpsSeen.get(ctx.workspaceKey) ?? false) && !!ctx.mailboxKinds?.includes(FOLLOW_UP_KIND));
+  const heldChangesV2 = heldChanges && (isDevScope(scope)
+    ? changesFollowUpsV2(scope, client)
+    : (followUpsV2Seen.get(ctx.workspaceKey) ?? false));
   const changeHeld = async (tabId: string, change: HeldQueueChange): Promise<SendResult> => {
     guard();
     switch (change.type) {
@@ -957,9 +978,13 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
         await interactive(() => changeCloudFollowUp(scope, tabId, { op: "release", followUpId: change.id }, client));
         break;
       case "move":
-        throw new Error(REMOTE_UNAVAILABLE.moveHeld);
+        if (!heldChangesV2) throw new Error(REMOTE_UNAVAILABLE.moveHeld);
+        await interactive(() => changeCloudFollowUp(scope, tabId, { op: "move", followUpId: change.id, beforeId: change.beforeId }, client));
+        break;
       case "pause":
-        throw new Error(REMOTE_UNAVAILABLE.pauseHeld);
+        if (!heldChangesV2) throw new Error(REMOTE_UNAVAILABLE.pauseHeld);
+        await interactive(() => changeCloudFollowUp(scope, tabId, { op: "pause", paused: change.paused }, client));
+        break;
     }
     return { events: [], queued: true };
   };
@@ -1004,7 +1029,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     caps: { local: false, write, steer: !asleep && connected, images: !!client?.hasCapability("composer/3"), files: isDevScope(scope) ? !client || client.hasCapability("composer/4") : !!client?.hasCapability("composer/4"), recovery: false, interrupt: interrupts },
     readOnlyReason,
     approveBlockedReason,
-    unavailable: remoteUnavailable(turnsOff, handoffOff),
+    unavailable: remoteUnavailable(turnsOff, handoffOff, heldChangesV2),
     turns,
     handoff,
     handoffOffReason,
@@ -1114,9 +1139,14 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
           await client!.interruptAgentTab({ sessionId: ctx.sessionId, tabId });
         }
       : undefined,
-    // Retry and Send again (#1289): route history-carrying / oversized retries via live session.send when connected (A7).
+    // Retry and Send again (#1289, A7, C1): use live `session.resendMessage` on `session/5` (preserves attachments),
+    // falling back to live `session.send` for oversized/handoff prompts or text-only mailbox send on older runtimes.
     resendMessage: async (tabId, seq) => {
       guard();
+      if (client && client.connection.state === "connected" && client.hasCapability("session/5") && typeof client.resendAgentMessage === "function") {
+        await client.resendAgentMessage(ctx.sessionId, tabId, seq);
+        return { events: [], queued: true };
+      }
       const event = getTabLog(ctx.sessionId, tabId).events.find((candidate) => candidate.seq === seq && candidate.payload.type === "user_message");
       if (!event || event.payload.type !== "user_message") throw new Error(RESEND_MISSING);
       const { text, images, files } = event.payload;
@@ -1158,6 +1188,12 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       if (approveBlockedReason) return Promise.reject(new Error(approveBlockedReason));
       return interactive(() => decideCloudAgent(scope, tabId, { requestId, answers }, client));
     },
+    answerTerminalPrompt: write && client?.hasCapability("session/6")
+      ? async (tabId, promptId, choice) => {
+          guard();
+          await client.answerTerminalPrompt(ctx.sessionId, tabId, promptId, choice);
+        }
+      : undefined,
     setModel: async (tabId, model) => {
       guard();
       await configureCloudAgentTab(scope, tabId, { model }, client);
@@ -1170,6 +1206,18 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       guard();
       await configureCloudAgentTab(scope, tabId, { mode }, client);
     },
+    setFastMode: write && client?.hasCapability("session/5")
+      ? async (tabId, enabled) => {
+          guard();
+          await setCloudAgentFastMode(scope, tabId, enabled, client, ctx.sessionId);
+        }
+      : undefined,
+    dismissFastModeNotice: write && client?.hasCapability("session/5")
+      ? async (tabId) => {
+          guard();
+          await dismissCloudAgentFastModeNotice(scope, tabId, client, ctx.sessionId);
+        }
+      : undefined,
     settingsNotice: (tabId) => {
       const notice = ctx.settingsNotice?.(tabId) ?? null;
       // Someone who may no longer configure is not told their change "applies with the next message".
@@ -1181,6 +1229,9 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     },
     agentLogin: (tabId) => ctx.agentLogin?.(tabId) ?? null,
     markRead: (tabId) => markCloudAgentRead(scope, tabId, client),
+    markUnread: client?.hasCapability("session/6")
+      ? (tabId) => markCloudAgentUnread(scope, tabId, client)
+      : undefined,
     patchTab: () => undefined,
     setTabStatus: () => undefined,
     terminalView: (tab) => {

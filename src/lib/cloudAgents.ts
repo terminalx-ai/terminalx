@@ -1413,7 +1413,7 @@ export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, 
   }
 }
 
-export function markCloudAgentUnread(scope: CloudAgentScope, tabId: string) {
+export async function markCloudAgentUnread(scope: CloudAgentScope, tabId: string, client?: WorkspaceRpcClient | null) {
   const s = store(scope);
   const tab = s.tabs.get(tabId);
   if (!tab) return;
@@ -1421,6 +1421,9 @@ export function markCloudAgentUnread(scope: CloudAgentScope, tabId: string) {
   if (tab.info.status === "idle") tab.info = { ...tab.info, status: "completed" };
   publish(s);
   scheduleSave(s, tabId);
+  if (client && client.connection.state === "connected" && client.hasCapability("session/6") && tab.info.sessionId) {
+    await client.setAgentTabUnread(tab.info.sessionId, tabId, true).catch(() => undefined);
+  }
 }
 
 export async function createCloudAgentTab(scope: CloudAgentScope, client: WorkspaceRpcClient, params: NewCloudAgentTab): Promise<string> {
@@ -1862,6 +1865,41 @@ export function changesFollowUps(scope: CloudAgentScope, client: WorkspaceRpcCli
   if (!client?.hasCapability("follow-ups/1")) return false;
   // A machine takes them live, with the receipts of `agent-commands/1`.
   return !isDevScope(scope) || takesLiveCommands(scope, client);
+}
+
+/** Whether `client`'s runtime supports moving and pausing held follow-ups (`follow-ups/2`). */
+export function changesFollowUpsV2(scope: CloudAgentScope, client: WorkspaceRpcClient | null): boolean {
+  if (!client?.hasCapability("follow-ups/2")) return false;
+  return !isDevScope(scope) || takesLiveCommands(scope, client);
+}
+
+/** Toggle Claude Fast mode live on a cloud or machine tab (`session/5`). */
+export async function setCloudAgentFastMode(
+  scope: CloudAgentScope,
+  tabId: string,
+  enabled: boolean,
+  client: WorkspaceRpcClient | null,
+  sessionId?: string,
+): Promise<void> {
+  if (!client || client.connection.state !== "connected") throw new Error(LIVE_NOT_CONNECTED);
+  const sid = sessionId ?? store(scope).tabs.get(tabId)?.info.sessionId;
+  if (!sid) throw new Error("This tab is not known to the machine yet.");
+  const tab = await client.setAgentFastMode(sid, tabId, enabled);
+  if (tab) applyLiveTab(scope, tab);
+}
+
+/** Dismiss a Claude Fast mode credit warning notice on a cloud or machine tab (`session/5`). */
+export async function dismissCloudAgentFastModeNotice(
+  scope: CloudAgentScope,
+  tabId: string,
+  client: WorkspaceRpcClient | null,
+  sessionId?: string,
+): Promise<void> {
+  if (!client || client.connection.state !== "connected") throw new Error(LIVE_NOT_CONNECTED);
+  const sid = sessionId ?? store(scope).tabs.get(tabId)?.info.sessionId;
+  if (!sid) throw new Error("This tab is not known to the machine yet.");
+  const tab = await client.dismissAgentFastModeNotice(sid, tabId);
+  if (tab) applyLiveTab(scope, tab);
 }
 
 /**

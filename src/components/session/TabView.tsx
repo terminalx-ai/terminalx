@@ -8,8 +8,8 @@ import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
-import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
-import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
+import { draftAiEditor, localAiEditor, remoteAiEditor } from "@/lib/aiEdit";
+import { cancelRemoteSideQuestion, cancelSideQuestion, createRemoteSideQuestionResponder, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
@@ -2407,15 +2407,19 @@ export function TabView({
     () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
     [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
+  const remoteClient = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
+  const remoteAiAssist = !!remoteClient?.hasCapability("ai-assist/1");
+  const remoteMcpStatus = !!remoteClient?.hasCapability("mcp-status/1");
   const activeSideQuestionRef = useRef<string | null>(null);
   const cancelActiveSideQuestion = useCallback(() => {
     const id = activeSideQuestionRef.current;
     if (id) {
       activeSideQuestionRef.current = null;
-      cancelSideQuestion(id);
+      if (local) cancelSideQuestion(id);
+      else if (remoteClient && remoteAiAssist) void cancelRemoteSideQuestion(remoteClient, id);
     }
     cancelSideQuestionThread(tab.id);
-  }, [tab.id]);
+  }, [local, remoteClient, remoteAiAssist, tab.id]);
   useEffect(() => {
     if (!active) {
       cancelActiveSideQuestion();
@@ -2426,29 +2430,38 @@ export function TabView({
       cancelActiveSideQuestion();
     };
   }, [session.id, tab.id, cancelActiveSideQuestion]);
-  // Only wire local desktop side questions for local Claude Code / Codex tabs (matching AI Editor):
-  // remote/cloud session transcripts must never be sent to the user's local personal CLIs.
-  const canAskSideQuestion = local && (tab.harness === "claude" || tab.harness === "codex");
-  const askSideQuestionResponder = useMemo(
-    () =>
-      canAskSideQuestion
-        ? createSideQuestionResponder({
-            sessionId: session.id,
-            tabId: tab.id,
-            cwd: session.cwd,
-            harness: tab.harness,
-            model: tab.model,
-            onActiveRequestChange: (requestId, settledRequestId) => {
-              if (requestId !== null) {
-                activeSideQuestionRef.current = requestId;
-              } else if (!settledRequestId || activeSideQuestionRef.current === settledRequestId) {
-                activeSideQuestionRef.current = null;
-              }
-            },
-          })
-        : undefined,
-    [canAskSideQuestion, session.id, session.cwd, tab.id, tab.harness, tab.model],
-  );
+  // Local tabs run side questions locally; cloud/machine tabs run strictly on the remote runtime via `ai-assist/1`
+  // and NEVER route cloud chat text to the user's local personal CLIs (C7).
+  const canAskSideQuestion = (local || remoteAiAssist) && (tab.harness === "claude" || tab.harness === "codex");
+  const askSideQuestionResponder = useMemo(() => {
+    if (!canAskSideQuestion) return undefined;
+    const onActiveRequestChange = (requestId: string | null, settledRequestId?: string) => {
+      if (requestId !== null) {
+        activeSideQuestionRef.current = requestId;
+      } else if (!settledRequestId || activeSideQuestionRef.current === settledRequestId) {
+        activeSideQuestionRef.current = null;
+      }
+    };
+    if (local) {
+      return createSideQuestionResponder({
+        sessionId: session.id,
+        tabId: tab.id,
+        cwd: session.cwd,
+        harness: tab.harness,
+        model: tab.model,
+        onActiveRequestChange,
+      });
+    }
+    if (remoteClient && remoteAiAssist) {
+      return createRemoteSideQuestionResponder(remoteClient, {
+        sessionId: backend.logSessionId,
+        tabId: tab.id,
+        model: tab.model,
+        onActiveRequestChange,
+      });
+    }
+    return undefined;
+  }, [canAskSideQuestion, local, remoteClient, remoteAiAssist, backend.logSessionId, session.id, session.cwd, tab.id, tab.harness, tab.model]);
 
   const harnessCanSteer = harnesses.find((h) => h.id === tab.harness)?.caps?.steer ?? true;
   const composerCanSteer = !!(backend.caps.steer && harnessCanSteer && backend.caps.write && !gate?.blocked);
@@ -2703,14 +2716,30 @@ export function TabView({
                 harness={tab.harness}
                 onSignIn={ptyFirst ? openMcpInTerminal : undefined}
               />
+            ) : !local && remoteClient && remoteMcpStatus && (tab.harness === "claude" || tab.harness === "codex") ? (
+              <McpStatusControl
+                cwd={backend.checkoutPath ?? backend.logSessionId}
+                harness={tab.harness}
+                fetchStatus={(_cwd, harness, refresh) =>
+                  remoteClient.mcpStatus({ sessionId: backend.logSessionId, tabId: tab.id, harness, refresh }) as unknown as Promise<import("@/lib/api").McpStatusSnapshot>
+                }
+              />
             ) : undefined,
             planOpen: transcript.pendingAsks.some((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode"),
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
-            aiEditor: local ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd)) : null,
-            aiEditorUnavailable: local ? "Sign in to Claude Code to use the AI Editor" : "The AI Editor works in local tabs for now",
+            aiEditor: local
+              ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd))
+              : remoteClient && remoteAiAssist && backend.caps.write
+                ? remoteAiEditor(remoteClient, backend.logSessionId, tab.id, tab.harness)
+                : null,
+            aiEditorUnavailable: local
+              ? "Sign in to Claude Code to use the AI Editor"
+              : remoteAiAssist
+                ? (backend.readOnlyReason ?? "Connect to this workspace to use the AI Editor")
+                : "Update this workspace's runtime to use the AI Editor",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,

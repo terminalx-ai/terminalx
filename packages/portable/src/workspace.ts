@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -165,6 +165,17 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.setModel": "session/4",
   "session.setEffort": "session/4",
   "session.setMode": "session/4",
+  "session.resendMessage": "session/5",
+  "session.setFastMode": "session/5",
+  "session.dismissFastModeNotice": "session/5",
+  "session.answerTerminalPrompt": "session/6",
+  "session.setUnread": "session/6",
+  "session.askSideQuestion": "ai-assist/1",
+  "session.cancelSideQuestion": "ai-assist/1",
+  "session.aiEdit": "ai-assist/1",
+  "session.aiEditDraft": "ai-assist/1",
+  "session.aiEditCancel": "ai-assist/1",
+  "session.mcpStatus": "mcp-status/1",
   "session.turnCheckpoint": "checkpoints/1",
   "session.keepTurn": "checkpoints/1",
   "session.undoTurn": "checkpoints/1",
@@ -269,6 +280,9 @@ export const MUTATING_METHODS = new Set([
   "session.stop",
   "session.decide",
   "session.configure",
+  "session.resendMessage",
+  "session.setFastMode",
+  "session.dismissFastModeNotice",
   "session.update",
   "session.addTab",
   "session.delete",
@@ -543,6 +557,12 @@ export interface AgentTabInfo {
    * `follow-ups/1`; absent when nothing.
    */
   followUps: HeldFollowUpInfo[];
+  /** Whether this tab's held follow-up queue is paused (`follow-ups/2`). */
+  followUpsPaused?: boolean;
+  /** Whether Claude Fast mode is enabled on this tab (`session/5`). */
+  fastMode?: boolean;
+  /** Pending Claude Fast mode toggle requested for this tab (`session/5`). */
+  requestedFastMode?: boolean | null;
   /** Who holds the tab's input lease, on a runtime with `collab/1`. */
   lease?: { tabId: string; holderId: string; acquiredAt: number; expiresAt: number } | null;
   /**
@@ -2145,8 +2165,95 @@ export class WorkspaceRpcClient {
     return result.tab;
   }
 
+  /** Replay a prior user message by `seq` on the runtime, preserving stored attachments (`session/5`). */
+  async resendAgentMessage(sessionId: string, tabId: string, seq: number): Promise<void> {
+    await this.mutate("session.resendMessage", { sessionId, tabId, seq });
+  }
+
+  /** Toggle Claude Fast mode live on an agent tab (`session/5`). */
+  async setAgentFastMode(sessionId: string, tabId: string, enabled: boolean): Promise<AgentTabInfo | null> {
+    const result = await this.mutate<{ tab?: AgentTabInfo | null }>("session.setFastMode", { sessionId, tabId, enabled });
+    return result.tab ?? null;
+  }
+
+  /** Dismiss a Claude Fast mode credit warning notice on an agent tab (`session/5`). */
+  async dismissAgentFastModeNotice(sessionId: string, tabId: string): Promise<AgentTabInfo | null> {
+    const result = await this.mutate<{ tab?: AgentTabInfo | null }>("session.dismissFastModeNotice", { sessionId, tabId });
+    return result.tab ?? null;
+  }
+
   async markAgentTabRead(sessionId: string, tabId: string): Promise<void> {
     await this.call("session.markRead", { sessionId, tabId });
+  }
+
+  /** Toggle unread state on a remote agent tab (`session/6`). */
+  setAgentTabUnread(sessionId: string, tabId: string, unread: boolean): Promise<{ ok: boolean; unread: boolean }> {
+    return this.call("session.setUnread", { sessionId, tabId, unread });
+  }
+
+  /** Answer a terminal prompt drawn by a CLI agent from chat (`session/6`). */
+  answerTerminalPrompt(sessionId: string, tabId: string, promptId: string, choice: number | null): Promise<{ ok: boolean }> {
+    return this.call("session.answerTerminalPrompt", { sessionId, tabId, promptId, choice });
+  }
+
+  /** Run an ephemeral read-only side question strictly on the remote runtime (`ai-assist/1`). */
+  askSideQuestion(params: {
+    sessionId: string;
+    tabId: string;
+    question: string;
+    contextSummary?: string;
+    model?: string;
+    requestId?: string;
+  }): Promise<{ answer: string; harness: string; model: string; durationMs: number }> {
+    const payload: Record<string, unknown> = {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      question: params.question,
+    };
+    if (params.contextSummary) payload.contextSummary = params.contextSummary;
+    if (params.model) payload.model = params.model;
+    if (params.requestId) payload.requestId = params.requestId;
+    return this.call("session.askSideQuestion", payload);
+  }
+
+  /** Cancel an in-flight VM side question (`ai-assist/1`). */
+  cancelSideQuestion(requestId: string): Promise<{ ok: boolean }> {
+    return this.call("session.cancelSideQuestion", { requestId });
+  }
+
+  /** Run the composer AI Editor strictly on the remote runtime (`ai-assist/1`). */
+  aiEdit(params: {
+    sessionId: string;
+    tabId: string;
+    requestId: string;
+    edit: Record<string, unknown>;
+    text: string;
+    model?: string;
+    englishVariant?: string;
+  }): Promise<{ text: string }> {
+    return this.call("session.aiEdit", params);
+  }
+
+  /** Run a draft-only composer AI Editor strictly on the remote runtime (`ai-assist/1`). */
+  aiEditDraft(params: {
+    sessionId?: string;
+    requestId: string;
+    edit: Record<string, unknown>;
+    text: string;
+    model?: string;
+    englishVariant?: string;
+  }): Promise<{ text: string }> {
+    return this.call("session.aiEditDraft", params);
+  }
+
+  /** Cancel an in-flight VM AI Editor run (`ai-assist/1`). */
+  aiEditCancel(requestId: string): Promise<{ ok: boolean }> {
+    return this.call("session.aiEditCancel", { requestId });
+  }
+
+  /** Read MCP server status from the remote runtime's own session checkout (`mcp-status/1`). */
+  mcpStatus(params: { sessionId: string; tabId?: string; harness?: string; refresh?: boolean }): Promise<Record<string, unknown>> {
+    return this.call("session.mcpStatus", params);
   }
 
   /**
@@ -2308,9 +2415,11 @@ export class WorkspaceRpcClient {
     return this.mutate("session.addTab", { sessionId, ...defined }, clientRequestId);
   }
 
-  /** `session.usage` (`machine/8`): the session's usage, read again on the machine. */
-  sessionUsage(sessionId: string): Promise<RuntimeSessionUsage> {
-    this.assertCapability("machine/8", "session.usage");
+  /** `session.usage` (`session-usage/1` or `machine/8`): the session's usage, read again on the runtime. */
+  async sessionUsage(sessionId: string): Promise<RuntimeSessionUsage> {
+    if (this.state.state === "connected" && !this.hasCapability("session-usage/1") && !this.hasCapability("machine/8")) {
+      throw new WorkspaceRpcError("capability_not_granted", "session-usage/1 is not available from this runtime", "session.usage");
+    }
     return this.call("session.usage", { sessionId });
   }
 
@@ -3314,6 +3423,9 @@ export class WorkspaceRpcClient {
 
   private assertGranted(method: string): void {
     if (this.state.state !== "connected") return;
+    if (method === "session.usage" && (this.state.capabilities.includes("session-usage/1") || this.state.capabilities.includes("machine/8"))) {
+      return;
+    }
     const required = METHOD_CAPABILITIES[method];
     if (required) return this.assertCapability(required, method);
     const namespace = method.split(".")[0];

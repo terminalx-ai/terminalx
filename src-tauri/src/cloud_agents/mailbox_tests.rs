@@ -53,10 +53,12 @@ impl AgentOps for FakeOps {
             model: String::new(),
             effort: None, requested_model: None, requested_effort: None, requested_permission_mode: None,
             permission_mode: "default".into(),
+            fast_mode: None, requested_fast_mode: None, fast_mode_notice: None,
             status: if *self.busy.lock().unwrap() { TabStatus::InProgress } else { TabStatus::Idle },
             process: "running",
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
+            follow_ups_paused: false,
             lease: None,
             sign_in: None,
             login: None,
@@ -1496,7 +1498,8 @@ fn a_follow_up_command_that_is_malformed_or_empty_changes_nothing() {
     *h.ops.busy.lock().unwrap() = true;
     handle(&h.agents, &lease(&h.agents, "c1", "send", json!({ "v": 1, "text": "held" })));
     for (id, body) in [
-        ("f1", json!({ "v": 1, "op": "move", "followUpId": "c1" })),
+        ("f1", json!({ "v": 1, "op": "unknown", "followUpId": "c1" })),
+        ("f1b", json!({ "v": 1, "op": "pause" })),
         ("f2", json!({ "v": 1, "op": "edit" })),
         ("f3", json!({ "v": 1, "op": "edit", "followUpId": "c1", "text": "   " })),
         ("f4", json!({ "v": 1, "op": "edit", "followUpId": "c1" })),
@@ -1633,4 +1636,44 @@ fn mailbox_batch_5() {
     a_follow_up_command_that_is_malformed_or_empty_changes_nothing();
     only_the_sender_or_a_manager_changes_a_held_follow_up();
     another_drivers_held_follow_up_is_refused_as_not_theirs();
+    follow_up_move_and_pause_control_order_and_dispatch();
+}
+
+fn follow_up_move_and_pause_control_order_and_dispatch() {
+    let h = harness();
+    *h.ops.busy.lock().unwrap() = true;
+    {
+        let mut queue = h.api.queue.lock().unwrap();
+        queue.push(lease(&h.agents, "c1", "send", json!({ "v": 1, "text": "first" })));
+        queue.push(lease(&h.agents, "c2", "send", json!({ "v": 1, "text": "second" })));
+        queue.push(lease(&h.agents, "c3", "send", json!({ "v": 1, "text": "third" })));
+    }
+    assert!(poll_once(&h.agents, &mut Vec::new()).unwrap());
+
+    // Reorder `c3` before `c2`, then pause the queue.
+    {
+        let mut queue = h.api.queue.lock().unwrap();
+        queue.push(lease(&h.agents, "m1", "follow-up", json!({ "v": 1, "op": "move", "followUpId": "c3", "beforeId": "c2" })));
+        queue.push(lease(&h.agents, "p1", "follow-up", json!({ "v": 1, "op": "pause", "paused": true })));
+    }
+    assert!(poll_once(&h.agents, &mut Vec::new()).unwrap());
+    let tab = h.agents.tab("tab-1").unwrap();
+    assert_eq!(tab.follow_ups.iter().map(|f| f.client_command_id.as_str()).collect::<Vec<_>>(), vec!["c1", "c3", "c2"]);
+    assert!(tab.follow_ups_paused);
+
+    // While paused, finishing the turn dispatches nothing.
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 0);
+    assert!(h.ops.sent.lock().unwrap().is_empty());
+
+    // Resuming dispatches the head (`c1`), then `c3` (reordered ahead of `c2`).
+    h.api.queue.lock().unwrap().push(lease(&h.agents, "p2", "follow-up", json!({ "v": 1, "op": "pause", "paused": false })));
+    assert!(poll_once(&h.agents, &mut Vec::new()).unwrap());
+    assert!(!h.agents.tab("tab-1").unwrap().follow_ups_paused);
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["first", "third"]);
 }

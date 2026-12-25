@@ -2013,7 +2013,10 @@ impl WorkspaceRpc {
         };
         match &*peer.granted.lock().unwrap() {
             None => return Err(RpcError::new("hello_required", "call rpc.hello first")),
-            Some(granted) if !granted.contains(spec.capability) => {
+            Some(granted)
+                if !granted.contains(spec.capability)
+                    && !(spec.name == "session.usage" && granted.contains(protocol::SESSION_USAGE)) =>
+            {
                 return Err(RpcError::new("capability_not_granted", format!("{} was not granted", spec.capability)))
             }
             Some(_) => {}
@@ -2085,8 +2088,17 @@ impl WorkspaceRpc {
             "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "lease.acquire" | "lease.release" => Role::Driver,
             // Escape for a running turn is driving it, as a mailbox stop is.
             "session.interrupt" => Role::Driver,
-            // PRO-632: live model/effort/mode switching and prompt attachments need driver access.
-            "session.setModel" | "session.setEffort" | "session.setMode" | "session.attach" => Role::Driver,
+            // PRO-632: live model/effort/mode switching, Fast mode, resend, terminal prompt answers, AI editor, and prompt attachments need driver access.
+            "session.setModel"
+            | "session.setEffort"
+            | "session.setMode"
+            | "session.setFastMode"
+            | "session.dismissFastModeNotice"
+            | "session.resendMessage"
+            | "session.answerTerminalPrompt"
+            | "session.aiEdit"
+            | "session.aiEditDraft"
+            | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
             // Posting to a swarm board can wake idle agent workers.
@@ -2100,7 +2112,7 @@ impl WorkspaceRpc {
         let access = self.access(peer);
         if (matches!(
             method,
-            "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode" | "swarm.postMessage"
+            "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "session.setModel" | "session.setEffort" | "session.setMode" | "session.setFastMode" | "session.dismissFastModeNotice" | "session.answerTerminalPrompt" | "swarm.postMessage"
         ) || protocol::MANAGER_START.contains(&method)
             || super::parity_rpc::requires_explicit_share(method))
             && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or(""))
@@ -2115,7 +2127,7 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden(format!("{method} needs the right to approve permissions: a terminal runs anything as the workspace's user"))
                 .with_data(json!({ "role": access.role, "needs": "canApprove", "reason": "approval-required" })));
         }
-        if matches!(method, "session.setModel" | "session.setEffort" | "session.setMode") && access.can_drive() && !access.can_configure() {
+        if matches!(method, "session.setModel" | "session.setEffort" | "session.setMode" | "session.setFastMode" | "session.dismissFastModeNotice" | "session.answerTerminalPrompt") && access.can_drive() && !access.can_configure() {
             return Err(RpcError::forbidden(format!("{method} needs the right to approve permissions: changing agent settings decides what the agent may do"))
                 .with_data(json!({ "role": access.role, "needs": "canApprove", "reason": "approval-required" })));
         }
@@ -2401,8 +2413,8 @@ impl WorkspaceRpc {
                 let hook = BEFORE_REMOTE_WORK.lock().unwrap().take();
                 if let Some(hook) = hook { hook(); }
             }
-            let action = if matches!(method.as_str(), "session.decide") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
+            let action = if matches!(method.as_str(), "session.decide" | "session.answerTerminalPrompt") { collab::v2::Action::Approve }
+                else if matches!(method.as_str(), "session.send" | "session.resendMessage" | "session.aiEdit" | "session.aiEditDraft" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2419,6 +2431,9 @@ impl WorkspaceRpc {
                 | "session.setModel"
                 | "session.setEffort"
                 | "session.setMode"
+                | "session.setFastMode"
+                | "session.dismissFastModeNotice"
+                | "session.answerTerminalPrompt"
                 | "session.create"
                 | "session.create.repository"
                 | "session.addTab"
@@ -2506,7 +2521,8 @@ impl WorkspaceRpc {
                 Scope::Machine { .. } => self.machine_session_run_call(peer, method, &params),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),
             },
-            "session.usage" | "session.prepareContinuation" | "session.checkFailures" => match &self.scope {
+            "session.usage" => self.session_usage_call(peer, &params),
+            "session.prepareContinuation" | "session.checkFailures" => match &self.scope {
                 Scope::Machine { .. } => self.machine_session_call(peer, method, &params),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),
             },
@@ -2606,6 +2622,17 @@ impl WorkspaceRpc {
             "session.setModel" => self.session_set_model(peer, params),
             "session.setEffort" => self.session_set_effort(peer, params),
             "session.setMode" => self.session_set_mode(peer, params),
+            "session.resendMessage" => self.session_resend_message(peer, params),
+            "session.setFastMode" => self.session_set_fast_mode(peer, params),
+            "session.dismissFastModeNotice" => self.session_dismiss_fast_mode_notice(peer, params),
+            "session.answerTerminalPrompt" => self.session_answer_terminal_prompt(peer, params),
+            "session.setUnread" => self.session_set_unread(peer, params),
+            "session.askSideQuestion" => self.session_ask_side_question(peer, params),
+            "session.cancelSideQuestion" => self.session_cancel_side_question(peer, params),
+            "session.aiEdit" => self.session_ai_edit(peer, params),
+            "session.aiEditDraft" => self.session_ai_edit_draft(peer, params),
+            "session.aiEditCancel" => self.session_ai_edit_cancel(peer, params),
+            "session.mcpStatus" => self.session_mcp_status(peer, params),
             "session.markRead" => self.session_mark_read(peer, params),
             "session.update" => self.session_update(peer, params),
             "session.addTab" => self.session_add_tab(peer, self.start_params(peer, method, params)?),
@@ -5927,6 +5954,18 @@ impl WorkspaceRpc {
         }
     }
 
+    /// `session-usage/1` (and `machine/8` for paired machines): read a visible
+    /// session's tokens, estimated cost, login methods, and usage windows.
+    fn session_usage_call(&self, peer: &Peer, params: &Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(params, "sessionId")?)?;
+        let (latest, changed) = crate::session_usage::refresh_session(&session.id).map_err(RpcError::internal)?;
+        if changed {
+            self.sink.emit("session_updated", &latest);
+        }
+        let windows = self.manager().map(|manager| manager.usage_snapshot().windows).unwrap_or_default();
+        Ok(super::machine_session::usage_answer(&latest, windows))
+    }
+
     /// `machine/8` (PRO-408): a machine session's usage, a tab's
     /// continuation context and a pull request's failed check logs, each for
     /// a session the caller may see. Usage read again that moved is told to
@@ -5943,14 +5982,7 @@ impl WorkspaceRpc {
             }
         };
         match method {
-            "session.usage" => {
-                let (latest, changed) = crate::session_usage::refresh_session(&session.id).map_err(RpcError::internal)?;
-                if changed {
-                    self.sink.emit("session_updated", &latest);
-                }
-                let windows = self.manager().map(|manager| manager.usage_snapshot().windows).unwrap_or_default();
-                Ok(parity::usage_answer(&latest, windows))
-            }
+            "session.usage" => self.session_usage_call(peer, params),
             "session.prepareContinuation" => {
                 let tab_id = tab(&session)?;
                 let tracked = self.manager().ok().and_then(|manager| manager.tracked_transcript(&session.id, &tab_id));
@@ -6717,7 +6749,10 @@ impl WorkspaceRpc {
         if kind == "permission-decision" && params.get("requestId").and_then(Value::as_str).is_none_or(str::is_empty) {
             return Err(RpcError::invalid("requestId names the request this decision answers"));
         }
-        if kind == "follow-up" && params.get("followUpId").and_then(Value::as_str).is_none_or(str::is_empty) {
+        if kind == "follow-up"
+            && params.get("op").and_then(Value::as_str) != Some("pause")
+            && params.get("followUpId").and_then(Value::as_str).is_none_or(str::is_empty)
+        {
             return Err(RpcError::invalid("followUpId names the held follow-up this changes"));
         }
         let actor = attachment_owner(peer);
@@ -7238,6 +7273,87 @@ impl WorkspaceRpc {
         Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
     }
 
+    /// `session/5`: replay an earlier user message by `seq` on this runtime,
+    /// preserving its stored images and files without re-uploading them.
+    fn session_resend_message(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let _policy = self.collab.enter_admission();
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let tab_id = required_str(&params, "tabId")?;
+        let tab = session.tabs.iter().find(|tab| tab.id == tab_id).ok_or_else(|| RpcError::not_found("no such tab"))?;
+        let seq = required_seq(&params, "seq")?;
+        if self.collab.runtime_policy.is_v2() {
+            let permit = collab::v2::current().ok_or_else(|| RpcError::forbidden("Collaboration provenance missing"))?;
+            permit.check(self.manager()?.collaboration_v2_witness(&session.id, &tab.id).as_ref()).map_err(collaboration_drive_refusal)?;
+        }
+        if self.authority(peer) == Authority::Participate && !self.access(peer).can_drive() {
+            return Err(RpcError::forbidden("resending a message needs driver access to the workspace"));
+        }
+        let busy = agents_busy(&self.agents, &session.id, &tab.id);
+        let now = crate::cloud_agents::now_ms();
+        match peer.user_id.as_deref() {
+            Some(user) => {
+                if let Some(held) = self.collab.held_by_other(&tab.id, user, now, busy) {
+                    return Err(lease_refusal(LeaseRefusal::Held(held)));
+                }
+            }
+            None if self.authority(peer) == Authority::Participate => {
+                return Err(RpcError::forbidden("resending a message needs a signed-in person"));
+            }
+            None => {}
+        }
+        let manager = self.manager()?;
+        if !self.access(peer).can_configure() {
+            if let Ok(events) = manager.load_events(&session.id, &tab.id) {
+                if let Some(crate::events::Payload::UserMessage { text, .. }) = events.into_iter().find(|e| e.seq == seq).map(|e| e.payload) {
+                    if let Err(refusal) = slash::check(&text, &tab.harness, Some(Path::new(&session.cwd))) {
+                        return Err(RpcError::forbidden(refusal.message()).with_data(json!({ "reason": refusal.category(), "command": refusal.command })));
+                    }
+                }
+            }
+        }
+        let outcome = manager.resend_message(&session.id, &tab.id, seq, true).map_err(|error| {
+            let text = format!("{error:#}");
+            if text.contains("no longer in this conversation's record") {
+                RpcError::not_found(text)
+            } else {
+                RpcError::new("conflict", text)
+            }
+        })?;
+        if let Some(user) = peer.user_id.as_deref() {
+            let _ = self.collab.claim(&tab.id, user, now, busy, false);
+        }
+        let tab_info = self.agents.get().and_then(|agents| {
+            agents.changed(Some(&tab.id), true);
+            agents.tab(&tab.id)
+        });
+        Ok(json!({ "sessionId": session.id, "tabId": tab.id, "outcome": outcome, "tab": tab_info }))
+    }
+
+    /// `session/5`: toggle Claude Fast mode live on an agent tab (PRO-216).
+    fn session_set_fast_mode(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let enabled = params.get("enabled").and_then(Value::as_bool).ok_or_else(|| RpcError::invalid("enabled must be a boolean"))?;
+        self.manager()?.set_fast_mode(&tab.session_id, &tab.tab_id, enabled).map_err(|error| RpcError::invalid(format!("{error:#}")))?;
+        let tab_info = self.agents.get().and_then(|agents| {
+            agents.changed(Some(&tab.tab_id), true);
+            agents.tab(&tab.tab_id)
+        });
+        Ok(json!({ "tab": tab_info }))
+    }
+
+    /// `session/5`: dismiss a Claude Fast mode warning notice on an agent tab (PRO-216).
+    fn session_dismiss_fast_mode_notice(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        self.manager()?.dismiss_fast_mode_notice(&tab.session_id, &tab.tab_id).map_err(RpcError::internal)?;
+        let tab_info = self.agents.get().and_then(|agents| {
+            agents.changed(Some(&tab.tab_id), true);
+            agents.tab(&tab.tab_id)
+        });
+        Ok(json!({ "tab": tab_info }))
+    }
+
     /// What a finished turn changed, from the checkpoint this runtime kept of
     /// it (`checkpoints/1`, #1326), as a local tab's turn card reads it: null
     /// for a turn with no checkpoint (not a Git checkout, or still running).
@@ -7436,6 +7552,141 @@ impl WorkspaceRpc {
         let tab = self.visible_tab(peer, &params)?;
         self.manager()?.mark_read(&tab.session_id, &tab.tab_id).map_err(RpcError::internal)?;
         Ok(json!({}))
+    }
+
+    /// `session/6`: answer a terminal prompt drawn by the agent's CLI from chat (PRO-460).
+    fn session_answer_terminal_prompt(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        self.check_tab_lease_for_setting(peer, &tab.session_id, &tab.tab_id)?;
+        let prompt_id = required_str(&params, "promptId")?;
+        let choice = match params.get("choice") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| RpcError::invalid("choice must be a non-negative integer or null"))?,
+            ),
+        };
+        self.manager()?
+            .answer_terminal_prompt(&tab.session_id, &tab.tab_id, prompt_id, choice)
+            .map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
+        Ok(json!({ "ok": true }))
+    }
+
+    /// `session/6`: set or clear unread state on a remote agent tab.
+    fn session_set_unread(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        let unread = params
+            .get("unread")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| RpcError::invalid("unread must be a boolean"))?;
+        self.manager()?.set_tab_unread(&tab.session_id, &tab.tab_id, unread).map_err(RpcError::internal)?;
+        if let Some(agents) = self.agents.get() {
+            agents.changed(Some(&tab.tab_id), false);
+        }
+        Ok(json!({ "ok": true, "unread": unread }))
+    }
+
+    /// `ai-assist/1`: ask an ephemeral read-only side question strictly on this
+    /// workspace runtime (never routing cloud chat text to a local personal agent).
+    fn session_ask_side_question(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let tab_id = required_str(&params, "tabId")?;
+        let tab = session.tabs.iter().find(|t| t.id == tab_id).ok_or_else(|| RpcError::not_found("no such tab"))?;
+        let question = required_str(&params, "question")?.to_string();
+        let context_summary = params.get("contextSummary").and_then(Value::as_str).map(String::from);
+        let model = params.get("model").and_then(Value::as_str).map(String::from);
+        let raw_id = params
+            .get("requestId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let scoped_id = format!("rpc:{}:{raw_id}", peer.device_id);
+        let request = crate::side_question::SideQuestionRequest {
+            question,
+            context_summary,
+            cwd: Some(session.cwd.clone()),
+            harness: Some(tab.harness.clone()),
+            model,
+            session_id: Some(session.id.clone()),
+            tab_id: Some(tab.id.clone()),
+            request_id: Some(scoped_id),
+        };
+        let response = crate::side_question::ask_side_question_blocking(&request).map_err(RpcError::invalid)?;
+        Ok(json!(response))
+    }
+
+    /// `ai-assist/1`: cancel an in-flight side question started by this attachment.
+    fn session_cancel_side_question(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let request_id = required_str(&params, "requestId")?;
+        crate::side_question::cancel_side_question(format!("rpc:{}:{request_id}", peer.device_id));
+        Ok(json!({ "ok": true }))
+    }
+
+    /// `ai-assist/1`: edit a composer draft for a remote tab strictly on this runtime.
+    fn session_ai_edit(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        let request_id = required_str(&params, "requestId")?;
+        let text = required_str(&params, "text")?;
+        let edit: crate::ai_edit::Edit = serde_json::from_value(params.get("edit").cloned().unwrap_or(Value::Null))
+            .map_err(|_| RpcError::invalid("edit must specify a valid AI Editor action"))?;
+        let model = params.get("model").and_then(Value::as_str);
+        let english_variant = params.get("englishVariant").and_then(Value::as_str);
+        let scoped_id = format!("rpc:{}:{request_id}", peer.device_id);
+        let edited = crate::ai_edit::edit_for_tab(&tab.session_id, &tab.tab_id, &scoped_id, &edit, text, model, english_variant)
+            .map_err(RpcError::invalid)?;
+        Ok(json!({ "text": edited }))
+    }
+
+    /// `ai-assist/1`: edit a draft without a tab strictly on this runtime, using the
+    /// visible session's checkout or workspace root (never an arbitrary client path).
+    fn session_ai_edit_draft(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let cwd = if let Some(session_id) = params.get("sessionId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            Some(self.visible_session(peer, session_id)?.cwd)
+        } else {
+            match &self.scope {
+                Scope::Workspace { project, .. } => Some(project.root.to_string_lossy().into_owned()),
+                Scope::Machine { .. } => None,
+            }
+        };
+        let request_id = required_str(&params, "requestId")?;
+        let text = required_str(&params, "text")?;
+        let edit: crate::ai_edit::Edit = serde_json::from_value(params.get("edit").cloned().unwrap_or(Value::Null))
+            .map_err(|_| RpcError::invalid("edit must specify a valid AI Editor action"))?;
+        let model = params.get("model").and_then(Value::as_str);
+        let english_variant = params.get("englishVariant").and_then(Value::as_str);
+        let scoped_id = format!("rpc:{}:{request_id}", peer.device_id);
+        let edited = crate::ai_edit::edit_draft(cwd.as_deref(), &scoped_id, &edit, text, model, english_variant)
+            .map_err(RpcError::invalid)?;
+        Ok(json!({ "text": edited }))
+    }
+
+    /// `ai-assist/1`: cancel an in-flight AI Editor call started by this attachment.
+    fn session_ai_edit_cancel(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let request_id = required_str(&params, "requestId")?;
+        crate::ai_edit::ai_edit_cancel(format!("rpc:{}:{request_id}", peer.device_id));
+        Ok(json!({ "ok": true }))
+    }
+
+    /// `mcp-status/1`: read MCP server status from this runtime's own session checkout.
+    fn session_mcp_status(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let harness = if let Some(tab_id) = params.get("tabId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            session
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .ok_or_else(|| RpcError::not_found("no such tab"))?
+                .harness
+                .clone()
+        } else {
+            required_str(&params, "harness")?.to_string()
+        };
+        let refresh = params.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+        let snapshot = crate::mcp::status(Path::new(&session.cwd), &harness, refresh);
+        Ok(json!(snapshot))
     }
 
     /// Runs on the emitting thread under the tab's lock: only notify.

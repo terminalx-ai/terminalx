@@ -257,4 +257,43 @@ describe("usage arithmetic", () => {
     expect([formatTokens(412_000), formatTokens(999), formatTokens(1_250_000), formatTokens(12_400_000)]).toEqual(["412k", "999", "1.3M", "12M"]);
     expect([formatCost(0.84), formatCost(0.004), formatCost(0), formatCost(null), formatCost(123.4)]).toEqual(["$0.84", "< $0.01", "$0.00", "—", "$123"]);
   });
+
+  it("refreshes remote session usage automatically when a turn completes without opening the popover, and keeps the last cost across brief disconnects (C5)", async () => {
+    const turn1Models = [row("claude-sonnet-5-5", 9_000, 6_000, 88_000, 0.13)];
+    const turn2Models = [row("claude-sonnet-5-5", 18_000, 12_000, 120_000, 0.29)];
+    let call = 0;
+    const read = vi.fn(async () => {
+      call++;
+      const models = call === 1 ? turn1Models : turn2Models;
+      return {
+        usage: {
+          sessionId: "rt-1",
+          title: "Work",
+          tabs: [{ tabId: "t1", agent: "claude", models, updated: `2026-11-11T10:0${call}:00Z` }],
+          models,
+          estimate: true as const,
+        },
+        loginMethods: {},
+        windows: [],
+      };
+    });
+
+    const baseTab = { ...tab("t1", "Work", "claude", null), providerSessionId: undefined, hasMessages: true, status: "idle" as const };
+    const { rerender } = render(<SessionCost session={session([baseTab])} machine={{ ...machineSession, read }} />);
+    expect((await screen.findByTestId("session-cost")).textContent).toBe("≈ $0.13");
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Brief disconnect (`read: null`) keeps the last cost pill visible without flashing away.
+    rerender(<SessionCost session={session([baseTab])} machine={{ ...machineSession, generation: "offline", read: null }} />);
+    expect(chip().textContent).toBe("≈ $0.13");
+
+    // Reconnect and run turn 2 (`in_progress` -> `idle`): pill updates automatically without opening the popover.
+    rerender(<SessionCost session={session([{ ...baseTab, status: "in_progress" }])} machine={{ ...machineSession, kind: "cloud", generation: "2", read }} />);
+    rerender(<SessionCost session={session([{ ...baseTab, status: "idle" }])} machine={{ ...machineSession, kind: "cloud", generation: "2", read }} />);
+    await waitFor(() => expect(chip().textContent).toBe("≈ $0.29"));
+    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(chip());
+    const popover = await screen.findByRole("dialog", { name: "Session usage" });
+    expect(within(popover).getByTestId("session-usage-where").textContent).toBe("in Mac mini");
+  });
 });

@@ -437,7 +437,7 @@ fn run_with_cancel(
     result
 }
 
-fn edit_for_tab(
+pub(crate) fn edit_for_tab(
     session_id: &str,
     tab_id: &str,
     request_id: &str,
@@ -470,7 +470,7 @@ fn edit_for_tab(
     run_with_cancel(request_id, &program, grant.env, writing_model, variant, edit, text)
 }
 
-fn edit_draft(
+pub(crate) fn edit_draft(
     cwd: Option<&str>,
     request_id: &str,
     edit: &Edit,
