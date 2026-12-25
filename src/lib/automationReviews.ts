@@ -13,6 +13,13 @@ export type AutomationReviewsRemoteOptions = UnifiedWorkspaceRoutingInput;
 /** Tauri event emitted when an untrusted automation event is held by `ReviewBeforeSend`. */
 export const AUTOMATION_REVIEW_PENDING_EVENT = "automation_review_pending" as const;
 
+/**
+ * The agents TerminalX can hold to their own tools while they work on text
+ * from outside. The program decides by its own list (`AGENTS` in
+ * `src-tauri/src/outside_work.rs`); a test compares the two.
+ */
+export const AGENTS_HELD_TO_OWN_TOOLS: readonly string[] = ["claude", "codex", "gemini"];
+
 /** Trust classification of the actor/source that triggered an automation run. */
 export type TriggerTrust = "owner" | "untrusted";
 

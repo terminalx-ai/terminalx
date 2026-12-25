@@ -68,7 +68,7 @@ fn a_run_of_a_persons_own_prompt_is_ordinary() {
 fn the_mark_decides_whatever_became_of_the_session() {
     let _home = crate::store::temp_home();
     let mut entry = session(json!({}));
-    mark(&mut entry.tabs[0], &Source { kind: "github".into(), identifier: Some("#7".into()), url: Some(ISSUE.into()) });
+    mark(&mut entry.tabs[0], &Source { kind: "github".into(), identifier: Some("#7".into()), url: Some(ISSUE.into()), approved: false });
     assert_eq!(outside(&entry), ["author"]);
     let saved: SessionEntry = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
     assert_eq!(outside(&saved), ["author"], "after a restart");
@@ -211,4 +211,26 @@ fn geminis_list_holds_a_new_name_at_each_start() {
 fn an_agent_that_cannot_be_held_to_its_own_tools_is_not_started() {
     for agent in AGENTS { assert!(check_agent(agent).is_ok(), "{agent}"); }
     for agent in ["opencode", "pi", "antigravity", "acp:custom"] { assert!(check_agent(agent).unwrap_err().to_string().contains("Choose one of them"), "{agent}"); }
+}
+
+/// Claude Code, Codex and Gemini have their own tools whoever approved the
+/// work. Another agent has what it has once a person let it start, and so has
+/// its reviewer; the conversation is marked all the same.
+#[test]
+fn a_persons_approval_lets_an_agent_start_that_cannot_be_held() {
+    let _home = crate::store::temp_home();
+    for agent in ["claude", "codex", "gemini", "antigravity", "opencode"] {
+        for approved in [false, true] {
+            let mut entry = session(json!({}));
+            entry.tabs[0].harness = agent.into();
+            mark(&mut entry.tabs[0], &Source { approved, ..Source::pull_request(12, "https://github.com/acme/web/pull/12") });
+            let mut reviewer = entry.tabs[1].clone();
+            reviewer.harness = agent.into();
+            carry(&entry.tabs[0], &mut reviewer);
+            for tab in [&entry.tabs[0], &reviewer] {
+                assert!(began_outside(&entry, tab), "{agent}");
+                assert_eq!(own_tools_only(&entry, tab), AGENTS.contains(&agent) || !approved, "{agent}, approved {approved}");
+            }
+        }
+    }
 }

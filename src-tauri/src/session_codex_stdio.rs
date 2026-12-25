@@ -710,7 +710,7 @@ impl SessionManager {
         }
         let (grant, config) = cloud_launch(&key, cwd, crate::agent_keys::Choice { account: asked.as_deref(), project: project.as_deref() })?;
         // A conversation on outside text gets no server (`outside_work`).
-        let outside = crate::outside_work::starts_outside(session, tab);
+        let outside = crate::outside_work::starts_with_own_tools(session, tab);
         let config = if outside { crate::cloud_config::LaunchConfig { args: String::new(), ..config } } else { config };
         let sparse = crate::sparse_checkout::agent_note(Path::new(cwd));
         // Its desktop tools, as a terminal Codex tab's (`computer_targets.rs`),

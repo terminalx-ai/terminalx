@@ -1284,7 +1284,7 @@ fn start_run(
     let mut held: Option<(index::SessionEntry, String, bool)> = None;
     let result = (|| -> Result<()> {
         // Said before anything is made for a run that could not start.
-        if outside.is_some() {
+        if outside.as_ref().is_some_and(|source| !source.approved) {
             crate::outside_work::check_agent(&automation.harness)?;
         }
         let available = if duty {
@@ -4138,7 +4138,9 @@ mod tests {
         let run: Run = serde_json::from_value(serde_json::json!({"runId": "run_1", "agent": "claude", "prompt": "Work on it.", "maxRunMinutes": 60}))?;
         let pipelines = crate::issue_pipeline::host::LocalHost::cloud_workspace(host.0.clone(), host.1.clone(), Arc::new(|_| {}));
         let agent = ManagerAgent::new(host.1.clone(), host.0.clone(), project.to_string(), std::sync::Weak::new()).with_pipelines(Arc::new(pipelines));
-        let job = ticket::Job { ticket: &ticket, autopilot: &autopilot, work_branch: "main", repository: &repository };
+        // A workspace is on its ticket's branch before the session starts.
+        assert!(std::process::Command::new("git").args(["switch", "-qc", "ticket-12"]).current_dir(project).status()?.success());
+        let job = ticket::Job { ticket: &ticket, autopilot: &autopilot, work_branch: "ticket-12", repository: &repository };
         match agent.start_ticket(&run, &job, std::path::Path::new(project)) {
             Ok(started) => Ok(Some(started.session_id)),
             Err(error) => bail!("{error:?}"),
@@ -4166,7 +4168,8 @@ mod tests {
             let run = automation_store::insert_run(new_run(&watch.id, AutomationTrigger::Event, None, AutomationRunStatus::Pending)).unwrap();
             sources::start(&host, &watch, &Wake { subject: "one".into(), record: Vec::new(), what }, run)
         };
-        let mut roads: Vec<(&str, Result<Option<String>>, Option<&str>)> = [
+        type Road<'a> = (&'a str, Result<Option<String>>, Option<&'a str>);
+        let mut roads: Vec<Road> = [
             ("the clock", dispatch(&host, &watch.id, AutomationTrigger::Scheduled, None), None),
             ("a person", dispatch(&host, &watch.id, AutomationTrigger::Manual, None), None),
             ("the issue trigger", dispatch_issue(&host, &watch, &issue, &mut Default::default(), Default::default()), Some(issue.identifier.as_str())),
@@ -4179,7 +4182,7 @@ mod tests {
         for (road, session, _) in &roads {
             let Ok(Some(session)) = session else { continue };
             let args = started_with(&watch.project_path, &index::get(session).unwrap().tabs[0].id);
-            servers.insert(*road, (args.iter().any(|arg| arg == "--strict-mcp-config"), args.iter().filter(|arg| arg.starts_with("--mcp-config")).cloned().collect::<Vec<_>>()));
+            servers.insert(*road, (args.iter().any(|arg| arg == "--strict-mcp-config"), args.iter().any(|arg| arg.starts_with("--disallowedTools=mcp__*,")), args.iter().filter(|arg| arg.starts_with("--mcp-config")).cloned().collect::<Vec<_>>()));
         }
         host.1.terminals().kill_all();
         for (road, session, expected) in roads {
@@ -4188,9 +4191,45 @@ mod tests {
             let mark = session.tabs[0].unknown.get(crate::outside_work::STARTED_FROM);
             assert_eq!(mark.map(|mark| mark["identifier"].as_str().unwrap()), expected, "{road}");
             // On outside text the agent has its own tools; on a person's words, theirs and the app's.
-            let (strict, given) = &servers[road];
-            assert_eq!(*strict, expected.is_some(), "{road}");
+            let (strict, denied, given) = &servers[road];
+            assert_eq!((*strict, *denied), (expected.is_some(), expected.is_some()), "{road}");
             assert_eq!(*given == [r#"--mcp-config={"mcpServers":{}}"#], expected.is_some(), "{road}: {given:?}");
+        }
+    }
+
+    /// An agent that cannot be held to its own tools works on what a person
+    /// approved and for the people the automation trusts, and on nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn another_agent_starts_where_a_person_let_it_and_nowhere_else() {
+        use sources::{PullRequestEvent, Wake, WakeSubject};
+        let (host, project, _held) = real();
+        let mut watch = automation();
+        (watch.project_path, watch.harness, watch.prompt) = (project, "opencode".into(), "Look at it.".into());
+        watch.unknown.insert("taintPolicy".into(), serde_json::json!({"trustedOwners": ["octo"], "untrustedGate": "autoExecute"}));
+        automation_store::insert(watch.clone()).unwrap();
+        // Nothing of the agent is needed to see how far the start came.
+        let start = |watch: &Automation, author: &str| {
+            let pull_request = serde_json::from_value(serde_json::json!({
+                "number": 12, "title": "Dates", "url": "https://github.com/acme/widgets/pull/12", "head": "dates", "headSha": "abc1234", "base": "main",
+                "author": author, "labels": [], "draft": false, "reviewRequests": [], "checkFailed": false, "updatedAt": "2026-12-24T09:00:00Z",
+            })).unwrap();
+            let run = automation_store::insert_run(new_run(&watch.id, AutomationTrigger::PullRequest, None, AutomationRunStatus::Pending)).unwrap();
+            sources::start(&host, watch, &Wake { subject: "one".into(), record: Vec::new(), what: WakeSubject::PullRequest(Box::new(pull_request), PullRequestEvent::Opened) }, run).unwrap()
+        };
+        let (stranger, trusted) = (start(&watch, "someone"), start(&watch, "octo"));
+        // As an automation is made in the window: each event waits for a person.
+        let mut asks = watch.clone();
+        asks.unknown.remove("taintPolicy");
+        let held = start(&asks, "someone");
+        assert!(held.session_id.is_none() && held.error.is_none(), "{:?}", held.error);
+        let waiting = sources::list_pending_reviews(&asks.id).unwrap();
+        sources::approve_pending_review(&asks.id, &waiting[0].review_id).unwrap();
+        let approved = start(&asks, "someone");
+        host.1.terminals().kill_all();
+        assert!(stranger.session_id.is_none() && stranger.error.as_deref().is_some_and(|why| why.contains("Claude Code, Codex or Gemini")), "{:?}", stranger.error);
+        for run in [trusted, approved] {
+            assert!(run.error.as_deref().is_none_or(|why| !why.contains("Claude Code, Codex or Gemini")), "{:?}", run.error);
         }
     }
 

@@ -20,6 +20,9 @@ use crate::store::index::{IssueRef, SessionEntry, TabEntry};
 /// build that knows nothing of it carries it along unchanged.
 pub(crate) const STARTED_FROM: &str = "startedFromOutside";
 
+/// The tab entry key which says that a person approved what it started from.
+pub(crate) const APPROVED: &str = "outsideApproved";
+
 /// The key on an automation's run which says that its start asked whether it
 /// works on outside text. Its tab's mark, or the lack of one, is the answer.
 pub(crate) const RUN_ASKED: &str = "askedWhetherOutside";
@@ -34,32 +37,41 @@ pub(crate) struct Source {
     pub identifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// A person looked at just this version of it and let the work start.
+    /// Kept beside the mark ([`APPROVED`]), not in it.
+    #[serde(skip)]
+    pub approved: bool,
 }
 
 impl Source {
     pub fn event(kind: &str) -> Self {
-        Self { kind: kind.into(), identifier: None, url: None }
+        Self { kind: kind.into(), identifier: None, url: None, approved: false }
     }
 
     pub fn pull_request(number: impl std::fmt::Display, url: &str) -> Self {
-        Self { kind: "github".into(), identifier: Some(format!("#{number}")), url: Some(url.into()) }
+        Self { kind: "github".into(), identifier: Some(format!("#{number}")), url: Some(url.into()), approved: false }
     }
 }
 
 impl From<&IssueRef> for Source {
     fn from(issue: &IssueRef) -> Self {
-        Self { kind: issue.provider.clone(), identifier: Some(issue.identifier.clone()), url: Some(issue.url.clone()) }
+        Self { kind: issue.provider.clone(), identifier: Some(issue.identifier.clone()), url: Some(issue.url.clone()), approved: false }
     }
 }
 
 pub(crate) fn mark(tab: &mut TabEntry, source: &Source) {
     tab.unknown.insert(STARTED_FROM.into(), serde_json::json!(source));
+    if source.approved {
+        tab.unknown.insert(APPROVED.into(), true.into());
+    }
 }
 
 /// `to` goes on with `from`'s work, or looks at it.
 pub(crate) fn carry(from: &TabEntry, to: &mut TabEntry) {
-    if let Some(mark) = from.unknown.get(STARTED_FROM) {
-        to.unknown.insert(STARTED_FROM.into(), mark.clone());
+    for key in [STARTED_FROM, APPROVED] {
+        if let Some(value) = from.unknown.get(key) {
+            to.unknown.insert(key.into(), value.clone());
+        }
     }
 }
 
@@ -91,9 +103,17 @@ pub(crate) fn began_outside(entry: &SessionEntry, tab: &TabEntry) -> bool {
     from_outside && (own.as_deref() == Some(tab.id.as_str()) || crate::issue_pipeline::store::takes_part(&entry.id, &tab.id))
 }
 
-/// [`began_outside`] for the tab a start is for, by its ids.
-pub(crate) fn starts_outside(session_id: &str, tab_id: &str) -> bool {
-    crate::store::index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| began_outside(&entry, tab))).unwrap_or(true)
+/// Whether the tab's agent is started with its own tools and no others. Every
+/// agent on outside text is, but one that has no way to be started so and
+/// whose start a person approved: it keeps what it has, and they were told.
+/// So does such an agent in a conversation from before the mark.
+pub(crate) fn own_tools_only(entry: &SessionEntry, tab: &TabEntry) -> bool {
+    began_outside(entry, tab) && (AGENTS.contains(&tab.harness.as_str()) || marked(tab) && !tab.unknown.contains_key(APPROVED))
+}
+
+/// [`own_tools_only`] for the tab a start is for, by its ids.
+pub(crate) fn starts_with_own_tools(session_id: &str, tab_id: &str) -> bool {
+    crate::store::index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| own_tools_only(&entry, tab))).unwrap_or(true)
 }
 
 /// The tab entry key which says that [`NOTICE`] stands in its conversation.

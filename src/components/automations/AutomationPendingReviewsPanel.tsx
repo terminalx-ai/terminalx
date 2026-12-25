@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -17,6 +17,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import {
+  AGENTS_HELD_TO_OWN_TOOLS,
   approvePendingReview,
   filterAndSortPendingReviews,
   formatPendingReviewLoadErrors,
@@ -403,6 +404,8 @@ export interface AutomationPendingReviewsPanelProps {
   onRefresh?: () => void;
   onDismissError?: () => void;
   onSelectAutomation?: (automationId: string) => void;
+  /** The agent an automation starts, as it is set now: a card says before the approval when that agent keeps all its tools. */
+  agentOf?: (automationId: string) => { id: string; name: string } | null;
   /** When set, omits redundant per-card automation switcher links because the view is already scoped. */
   scopedAutomationId?: string | null;
   defaultExpanded?: boolean;
@@ -427,6 +430,7 @@ export function AutomationPendingReviewsPanel({
   onRefresh,
   onDismissError,
   onSelectAutomation,
+  agentOf,
   scopedAutomationId = null,
   defaultExpanded = true,
   className,
@@ -604,6 +608,7 @@ export function AutomationPendingReviewsPanel({
                 versionUpdated={versionUpdated}
                 showAutomationLink={scopedAutomationId !== item.automationId}
                 onSelectAutomation={onSelectAutomation}
+                agent={agentOf?.(item.automationId) ?? null}
                 onApprove={onApprove}
                 onReject={onReject}
               />
@@ -622,6 +627,7 @@ function PendingReviewCard({
   versionUpdated,
   showAutomationLink,
   onSelectAutomation,
+  agent,
   onApprove,
   onReject,
 }: {
@@ -631,6 +637,7 @@ function PendingReviewCard({
   versionUpdated: boolean;
   showAutomationLink: boolean;
   onSelectAutomation?: (automationId: string) => void;
+  agent: { id: string; name: string } | null;
   onApprove: (item: AutomationPendingReview) => void;
   onReject: (item: AutomationPendingReview) => void;
 }) {
@@ -644,6 +651,8 @@ function PendingReviewCard({
   const isBusy = busyAction !== null || automationBusy;
   const isApproving = busyAction === "approving";
   const isRejecting = busyAction === "rejecting";
+  const keepsTools = agent !== null && !AGENTS_HELD_TO_OWN_TOOLS.includes(agent.id);
+  const keepsToolsId = useId();
 
   return (
     <article
@@ -737,6 +746,13 @@ function PendingReviewCard({
             {provenance.reason}
           </p>
 
+          {keepsTools && (
+            <p id={keepsToolsId} data-testid="pending-review-keeps-tools" className="flex items-start gap-1.5 text-xs leading-relaxed text-foreground">
+              <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
+              <span className="min-w-0 break-words">{agent.name} keeps all its tools and connections in this run.</span>
+            </p>
+          )}
+
           {provenance.tags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5" aria-label="Taint tags">
               {provenance.tags.map((tag) => (
@@ -782,6 +798,7 @@ function PendingReviewCard({
             className="rounded-full px-3.5"
             disabled={isBusy}
             aria-label={`Approve and run ${safeSubject}`}
+            aria-describedby={keepsTools ? keepsToolsId : undefined}
             onClick={() => onApprove(item)}
           >
             {isApproving ? (

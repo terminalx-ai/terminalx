@@ -3322,7 +3322,7 @@ impl SessionManager {
         }
 
         // As in the terminal: a conversation on outside text gets no server.
-        let outside = tab_identity.is_some_and(|(session, tab)| crate::outside_work::starts_outside(session, tab));
+        let outside = tab_identity.is_some_and(|(session, tab)| crate::outside_work::starts_with_own_tools(session, tab));
         let mut extra_args = Vec::new();
         if outside && *provider == ProviderKind::Claude {
             extra_args.extend(crate::outside_work::CLAUDE_ARGS.map(String::from));
@@ -3910,7 +3910,7 @@ impl SessionManager {
                 })
                 .unwrap_or_else(|| "local".to_string())
         };
-        let outside = crate::outside_work::began_outside(entry, tab);
+        let outside = crate::outside_work::own_tools_only(entry, tab);
         let mut mcp_servers = resolve_structured_acp_mcp_servers(
             &provider,
             loaded_settings.experimental.agent_tools_mcp && !outside,
@@ -9722,7 +9722,7 @@ impl SessionManager {
         let (tab, _privacy) = self.launching(rt, tab)?;
         // Cursor's agent from the PATH, or a custom agent as it was approved
         // (`harness::custom::approved`); either refuses here when it cannot start.
-        let outside = crate::outside_work::began_outside(entry, &tab);
+        let outside = crate::outside_work::own_tools_only(entry, &tab);
         if outside { crate::outside_work::check_agent(&tab.harness)?; }
         let mut plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
         if outside {
@@ -9763,7 +9763,7 @@ impl SessionManager {
         let _launch_policy = launch_permits.iter().map(|permit| permit.collaboration.try_enter_admission()
             .context("OpenCode launch Configure policy is changing")).collect::<Result<Vec<_>>>()?;
         let (tab, _privacy) = self.launching(rt, tab)?;
-        if crate::outside_work::began_outside(entry, &tab) { crate::outside_work::check_agent(&tab.harness)?; }
+        if crate::outside_work::own_tools_only(entry, &tab) { crate::outside_work::check_agent(&tab.harness)?; }
         let plan = opencode::spawn_plan().ok_or_else(|| anyhow!("OpenCode is not installed. Install it and log in, then try again."))?;
         rt.engine = Engine::OpenCode(opencode::OpenCode::new(plan.port, cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
         self.spawn_child(rt, rt_arc, &plan.program, &plan.args, None, cwd).context("start OpenCode")?;
@@ -13710,7 +13710,7 @@ impl SessionManager {
         // the reader has it on (`container_vm.rs`).
         // A conversation on outside text gets none of what follows here
         // (`outside_work`): each is a server of its own.
-        let outside = crate::outside_work::began_outside(entry, tab);
+        let outside = crate::outside_work::own_tools_only(entry, tab);
         let (guest_env, computer) = if outside { Default::default() } else { computer_launch(guest, || crate::computer_targets::launch_args(&rt.session_id, tab))? };
         let config_args = if outside { "" } else { config.args.as_str() };
         if outside {
@@ -14042,7 +14042,7 @@ impl SessionManager {
             settings["skipAutoPermissionPrompt"] = true.into();
         }
         // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
-        let outside = crate::outside_work::began_outside(entry, tab);
+        let outside = crate::outside_work::own_tools_only(entry, tab);
         if outside {
             crate::outside_work::claude_settings(&mut settings);
         }
@@ -14270,7 +14270,7 @@ impl SessionManager {
         // The route's model provider, as user-level overrides.
         let route_args = route.map(|route| route.codex_args.as_str()).unwrap_or_default();
         let mut command = format!("{command}{route_args}");
-        if crate::outside_work::began_outside(entry, tab) {
+        if crate::outside_work::own_tools_only(entry, tab) {
             use codex::project;
             // Our home for terminals does not have what the reader told Codex of their projects: theirs is asked too.
             let word = || match project::word(Path::new(tab_cwd), codex::home::user_root().as_deref()) {

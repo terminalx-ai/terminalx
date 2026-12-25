@@ -3018,7 +3018,9 @@ pub(super) fn start(app: &impl AutomationHost, automation: &Automation, wake: &W
     }
 
     // The event is someone else's words wherever the assessment says so.
-    let outside = |source: crate::outside_work::Source| (assessment.trust == super::precheck::taint::TriggerTrust::Untrusted).then_some(source);
+    // One that waits for a person comes here only once they approved this version of it.
+    let approved = assessment.gate == super::precheck::taint::ExecutionGate::ReviewBeforeSend;
+    let outside = |source: crate::outside_work::Source| (assessment.trust == super::precheck::taint::TriggerTrust::Untrusted).then_some(crate::outside_work::Source { approved, ..source });
     let taint_decorate = |prompt: String| -> String {
         super::precheck::taint::annotate_prompt_with_taint(&prompt, &assessment)
     };
