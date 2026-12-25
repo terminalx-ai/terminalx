@@ -95,7 +95,7 @@ pub(crate) fn turn_failed(app: &impl AutomationHost, session_id: &str, tab_id: &
     // One step up to the note: a handover comes before it or after it.
     let _step = engine::step_under_way();
     if step() && broke_asleep(session_id, tab_id).is_some_and(|work| { work.note(Some(work.how.clone())); ask(work) }) { return; }
-    let goes_on = pipelines::for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.state == State::Working && pipeline.role_of(session_id, tab_id).is_some());
+    let goes_on = pipelines::for_session(session_id).ok().flatten().is_some_and(|pipeline| !pipeline.standby && pipeline.state == State::Working && pipeline.role_of(session_id, tab_id).is_some());
     if !goes_on { super::fail_from_hook(app, session_id, tab_id, message); }
 }
 

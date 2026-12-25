@@ -393,6 +393,17 @@ fn an_answer_is_no_report_from_an_author_nobody_watches() {
     }
 }
 
+/// Auto PR was turned on in the session of an automation without Autopilot.
+#[test]
+fn a_run_on_standby_keeps_no_automation_run_open_whose_turn_failed() {
+    let ticket = Restarted::new();
+    ticket.left(&[("author", "in_progress")], json!({}));
+    store::set_switches(&ticket.run.id, |pipeline| pipeline.standby = true).unwrap();
+    let p = ticket.breaks(false);
+    assert!(p.standby && p.state == State::Working, "{:?}", p.note);
+    assert_eq!(ticket.row().status, AutomationRunStatus::Failed);
+}
+
 /// The lid closed on Friday and opened on Monday: the claim has run out.
 #[test]
 fn after_a_sleep_nothing_is_sent_before_the_ticket_is_known_to_be_ours() {
