@@ -55,6 +55,8 @@ export function thisMacUpdateText(state: UpdateState): string | null {
       return "Checking for an update…";
     case "none":
       return `${ThisComputer} runs the newest TerminalX it can get.`;
+    case "noFeed":
+      return "There is no update information for this computer's system yet.";
     case "installing":
       return `Installing TerminalX ${state.version}${state.pct ? ` · ${state.pct}%` : ""}`;
     case "choosing":

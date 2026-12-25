@@ -285,6 +285,7 @@ export async function answerAppUpdateRequest(): Promise<void> {
     await reportAppUpdate({ phase: "checking" });
     const found = await checkForUpdate();
     if (found.kind === "none") return void (await reportAppUpdate({ phase: "upToDate" }));
+    if (found.kind === "noFeed") return void (await reportAppUpdate({ phase: "failed", message: `There is no update information for ${thisComputer}'s system yet.` }));
     if (found.kind === "error") return void (await reportAppUpdate({ phase: "failed", message: found.message }));
     if (found.kind === "installing") return void (await reportAppUpdate({ phase: "installing", step: found.version, available: found.version }));
     if (found.kind === "choosing") return void (await reportAppUpdate({ phase: "installing", step: found.update.version, available: found.update.version, message: `Waiting for someone at ${thisComputer}: updating now would stop work that is running.` }));

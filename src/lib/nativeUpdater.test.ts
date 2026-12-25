@@ -18,3 +18,16 @@ it("downloads, runs the step before installing, then installs", async () => {
   await update!.downloadAndInstall(() => undefined, async () => { calls.push("before install"); });
   expect(calls).toEqual(["app_update_check", "app_update_download", "before install", "app_update_apply"]);
 });
+
+it("tells a system with no update information from one with no newer version", async () => {
+  const { check } = await import("./nativeUpdater");
+  const { NoUpdateFeed } = await import("./updateErrors");
+  const { invoke } = await import("@tauri-apps/api/core");
+  const headers = { "X-Raccoon-Channel": "stable" };
+  vi.mocked(invoke).mockRejectedValueOnce("no_update_feed");
+  await expect(check({ headers })).rejects.toBeInstanceOf(NoUpdateFeed);
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  await expect(check({ headers })).resolves.toBeNull();
+  vi.mocked(invoke).mockRejectedValueOnce("network refused");
+  await expect(check({ headers })).rejects.toBe("network refused");
+});

@@ -8,6 +8,7 @@ import { fileManager, isMac, isWindows } from "@/lib/platform";
 import { isAppIdleForUpdate, subscribeIdleActivity } from "@/lib/idleUpdate";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
 import {
+  NoUpdateFeed,
   classifyUpdateFailure,
   formatDownloadStopped,
   openManualDownload,
@@ -44,6 +45,8 @@ export type UpdateState =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "none" }
+  /** No update information for this system: it cannot be said that this is the latest. */
+  | { kind: "noFeed" }
   | { kind: "available"; update: Update }
   /** Moving to the update's runtime would stop `work` in runtime `epoch`: Update now, or when they're done. `unkept`: the same, as the runtime names it, when it is handed over (#765). */
   | { kind: "choosing"; update: Update; epoch: string; work: string[]; unkept: LocalRuntimeWorkItem[] }
@@ -446,6 +449,13 @@ export async function checkForUpdate({
   } catch (error) {
     if (!admitted(generation)) return state;
     dismissErrorKey(CHECKING_TOAST_KEY);
+    if (error instanceof NoUpdateFeed) {
+      deferredRolloutReason = null;
+      lastAvailable = null;
+      lastFailure = null;
+      emit({ kind: "noFeed" });
+      return state;
+    }
     const message = errorMessage(error);
     if (!quiet) {
       lastFailure = { stage: "check", message, summary: "Couldn't check for updates", targetVersion: null };

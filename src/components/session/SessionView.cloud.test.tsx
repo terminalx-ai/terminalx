@@ -447,7 +447,7 @@ function withFollowUpKind(item: CloudWorkspaceListItem): CloudWorkspaceListItem 
 }
 
 function setCatalog(item: CloudWorkspaceListItem) {
-  mocks.catalog.orgs = { [ORG]: { orgId: ORG, workspaces: [item], repositories: null, repositoriesAt: null, quota: null, fetchedAt: 1, source: "live", error: null } };
+  mocks.catalog.orgs = { [ORG]: { orgId: ORG, workspaces: [item], repositories: null, repositoriesAt: null, quota: null, fetchedAt: 1, requestedAt: Date.now(), source: "live", error: null } };
 }
 
 /** SessionView itself, fed the cloud model, exactly as AppShell's host does. */
@@ -1317,6 +1317,8 @@ describe("the session header's location and connection chips", () => {
     view.rerender(wrap(<CloudHarness />));
     expect(view.container.textContent).not.toContain("Starting workspace…");
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    // The header with it: it said Resuming for as long as the page stayed open.
+    await waitFor(() => expect(screen.getByTestId("session-connection").textContent).toBe("Stopped"));
   });
 
   it("goes Resuming, then Connecting, then Live while it wakes, never back", async () => {

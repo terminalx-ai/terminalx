@@ -5,6 +5,16 @@ import { isMac } from "@/lib/platform";
 
 export const MANUAL_DOWNLOAD_URL = "https://terminalx.ai/download";
 
+/** What `app_update_check` answers when no feed, or none with a build for this system, was found (`updater.rs`). */
+export const NO_UPDATE_FEED = "no_update_feed";
+
+/** There is no update information for this system: whether a newer version is out is not known. */
+export class NoUpdateFeed extends Error {
+  constructor() {
+    super(NO_UPDATE_FEED);
+  }
+}
+
 export type UpdateStage = "check" | "download" | "install";
 
 export class UpdateStageError extends Error {

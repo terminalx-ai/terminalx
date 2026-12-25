@@ -93,6 +93,8 @@ export interface CloudWorkspaceListed {
    * may still read so for a moment.
    */
   starting?: boolean;
+  /** Which resume failed (`failedStart`), when the last one did and nothing has started since. */
+  failedStart?: string | null;
   /**
    * In a state that can be opened at all: not needing attention, not
    * deleted. A connection parked as unavailable opens again on such a list,
@@ -132,11 +134,19 @@ interface Entry {
   /** No fresh attach before this, and how long the next one waits after it. */
   retryAt: number;
   retryDelay: number;
+  /** The failed start the list already had when this wake began. */
+  failedBefore: string | null;
+  /** When this wake began. */
+  wokeAt: number;
+  /** The start this wake asked for failed, until the machine starts or runs again. */
+  startFailed: CloudStartFailed | null;
 }
 
 type ConnectedListener = (target: CloudTarget, client: WorkspaceRpcClient) => void | (() => void);
 
 const entries = new Map<string, Entry>();
+/** The failed start last listed for each workspace, held or not: a wake fails only by a later one. */
+const failedStarts = new Map<string, string | null>();
 const listeners = new Set<() => void>();
 const connectedListeners = new Set<ConnectedListener>();
 /** Per workspace, what each connected-listener returned to undo when it disconnects. */
@@ -179,6 +189,9 @@ function entryFor(target: CloudTarget): Entry {
       retry: null,
       retryAt: 0,
       retryDelay: 0,
+      failedBefore: null,
+      wokeAt: 0,
+      startFailed: null,
     };
     entries.set(key, entry);
   }
@@ -188,6 +201,20 @@ function entryFor(target: CloudTarget): Entry {
 function setInfo(entry: Entry, patch: Partial<CloudConnectionInfo>) {
   entry.info = { ...entry.info, ...patch };
   notify();
+}
+
+function beginWake(entry: Entry) {
+  entry.failedBefore = failedStarts.get(entry.key) ?? null;
+  entry.wokeAt = clock();
+  entry.startFailed = null;
+  setInfo(entry, { woke: true });
+}
+
+/** The start this window asked for came to nothing: the wake is over, for the header and for everything that waits on it. */
+function endWake(entry: Entry, refused: string | null) {
+  entry.startFailed = new CloudStartFailed(refused);
+  entry.activation = "connect";
+  setInfo(entry, { woke: false });
 }
 
 function runDisconnected(key: string) {
@@ -210,6 +237,7 @@ function watch(entry: Entry, connection: CloudWorkspaceConnection) {
     if (state.state === "connected") {
       entry.parkedAt = null;
       entry.connectedAt = clock();
+      entry.startFailed = null;
       entry.retryAt = 0;
       entry.retryDelay = 0;
       setInfo(entry, { state: state.state, capabilities: state.capabilities, authority: state.authority, reattaching: false, connects: entry.info.connects + 1 });
@@ -227,6 +255,11 @@ function watch(entry: Entry, connection: CloudWorkspaceConnection) {
       connectedCleanups.set(entry.key, cleanups);
       wasConnected = true;
     } else {
+      // The server refused the start: asking again cannot help until someone acts, and must not start it later unasked.
+      if (state.state === "reconnecting" && entry.info.woke && REFUSED_STARTS.has(state.reason)) {
+        void connection.activate("connect").catch(() => undefined);
+        endWake(entry, state.reason);
+      }
       // Stopped again after running (idle suspend, or stopped elsewhere): the next action wakes it anew.
       setInfo(entry, state.state === "suspended" && wasConnected ? { state: state.state, woke: false } : { state: state.state });
       if (state.state === "suspended" && wasConnected) entry.activation = "connect";
@@ -418,12 +451,22 @@ function reattach(entry: Entry) {
  * back attaches with `connect`.
  */
 export function noteCloudWorkspaceListed(target: CloudTarget, listed: CloudWorkspaceListed) {
-  const entry = entries.get(cloudWorkspaceKey(target.orgId, target.workspaceId));
-  if (!entry) return;
-  const before = entry.listed;
+  const key = cloudWorkspaceKey(target.orgId, target.workspaceId);
+  const entry = entries.get(key);
+  const before = entry?.listed;
   // An older list than the one already taken says nothing new.
   if (before && listed.at < before.at) return;
+  failedStarts.set(key, listed.failedStart ?? null);
+  if (!entry) return;
   entry.listed = listed;
+  if (listed.running || listed.starting) {
+    entry.startFailed = null;
+    entry.failedBefore = null;
+  } else if (entry.info.woke && listed.failedStart) {
+    // A list asked for before the wake, or that says what was known then, is about an earlier start.
+    if (listed.at < entry.wokeAt) entry.failedBefore = listed.failedStart;
+    else if (listed.failedStart !== entry.failedBefore) endWake(entry, null);
+  }
   if (!listed.running) {
     // Only a machine stopped or on its way down makes a connection suspect; one coming up is still booting (#1288).
     if (!listed.starting) entry.downAt = Math.max(entry.downAt ?? 0, listed.at);
@@ -498,7 +541,7 @@ async function open(entry: Entry, activation: LeaseActivation): Promise<CloudWor
   if (!entry.pending) {
     const target = { kind: "cloud" as const, organizationId: entry.target.orgId, workspaceId: entry.target.workspaceId };
     entry.activation = activation;
-    if (activation === "wake") setInfo(entry, { woke: true });
+    if (activation === "wake") beginWake(entry);
     const pending = workspaceConnection(target, activation).then((connection) => {
       if (!connection) throw new Error("cloud_workspace_not_connected");
       return connection;
@@ -528,7 +571,7 @@ async function open(entry: Entry, activation: LeaseActivation): Promise<CloudWor
   const connection = await entry.pending;
   if (stronger(entry.activation, activation)) {
     entry.activation = activation;
-    setInfo(entry, { woke: true });
+    beginWake(entry);
     await connection.activate(activation);
   }
   return connection;
@@ -613,6 +656,20 @@ export async function wakeCloudConnection(target: CloudTarget): Promise<CloudLea
   return retainCloudConnection(target, "connect");
 }
 
+/** The start a wait was for failed. `refused` is the server's code when it would not start it; else the workspace list has why. */
+export class CloudStartFailed extends Error {
+  constructor(readonly refused: string | null = null) {
+    super("The cloud workspace did not start. Try again.");
+  }
+}
+
+/**
+ * Answers to a start that stay the same until someone acts on them; anything
+ * else is tried again. A code of 32 characters or more is not among them: it
+ * reaches this window redacted.
+ */
+const REFUSED_STARTS = new Set(["COMPUTE_QUOTA_EXCEEDED", "compute_suspended", "cloud_workspace_policy_denied"]);
+
 /** The longest a wait goes on for a machine that is still starting. */
 const STARTING_WITHIN_MS = 15 * 60 * 1000;
 /** How long a machine that finished starting has to connect. */
@@ -633,7 +690,8 @@ const LOOK_EVERY_MS = 5 * 1000;
  *
  * `whileStarting` is for a wait that follows a wake: a slow machine can take
  * longer than `withinMs`, so the wait goes on while the workspace list says it
- * is starting, and for a minute after, up to `STARTING_WITHIN_MS` in all.
+ * is starting, and for a minute after, up to `STARTING_WITHIN_MS` in all. It
+ * ends with `CloudStartFailed` as soon as the list says that start failed.
  * `signal` ends the wait when the person stops waiting; the machine goes on.
  */
 export function waitCloudConnected(
@@ -672,7 +730,9 @@ export function waitCloudConnected(
       if (lease.ended()) return finish(new Error("cloud_connection_closed"));
       const connection = lease.current();
       const state = lease.state();
+      const startFailed = options.whileStarting ? entries.get(lease.key)?.startFailed : null;
       if (state.state === "connected" && connection) finish(null, connection.client);
+      else if (startFailed) finish(startFailed);
       else if (state.state === "updateRequired") finish(new Error("cloud_runtime_update_required"));
       else if (state.state === "unavailable") finish(new Error(WORKSPACE_NOT_REACHABLE));
       else if (state.state === "stopped") finish(new Error("cloud_connection_closed"));
@@ -747,6 +807,7 @@ export function closeCloudConnectionsIn(orgId: string) {
 export function resetCloudConnections() {
   for (const entry of [...entries.values()]) drop(entry);
   entries.clear();
+  failedStarts.clear();
   selectedKey = null;
   notify();
 }

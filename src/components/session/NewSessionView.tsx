@@ -117,7 +117,9 @@ import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
 import { initialIdleSuspend } from "@/lib/idleSuspend";
-import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
+import { findCloudWorkspace, getCloudCatalog, useCloudCatalog } from "@/lib/cloudCatalog";
+import { CloudStartFailed } from "@/lib/cloudConnections";
+import { operationFailureText, resumeFailed } from "@/lib/cloudLifecycle";
 import { PHASES, failureMessage, isClientError, phaseOf } from "@/lib/cloudCreate";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RunningLimitNotice } from "@/components/cloud/RunningLimitNotice";
@@ -1282,7 +1284,13 @@ export function NewSessionView({
     } catch (e) {
       // The person stopped waiting: their message is still here, and there is nothing to report.
       const code = e instanceof Error ? e.message : null;
-      if (code === "cloud_workspace_still_starting" && plan.kind !== "create") {
+      if (e instanceof CloudStartFailed && e.refused) showCloudError(e, project.orgId);
+      else if (e instanceof CloudStartFailed && plan.kind !== "create") {
+        const { id, name } = plan.node.item.workspace;
+        const item = findCloudWorkspace(getCloudCatalog(), project.orgId, id);
+        const why = item && resumeFailed(item) && item.latestOperation?.errorCode ? ` ${operationFailureText(item.latestOperation)}` : "";
+        showCloudError(new Error(`${name} did not start.${why} Your message is kept here.`), project.orgId);
+      } else if (code === "cloud_workspace_still_starting" && plan.kind !== "create") {
         showCloudError(new Error(`${plan.node.item.workspace.name} is still starting. Your message is kept here: send it again when the workspace is ready.`), project.orgId);
       } else if (code !== "cloud_wait_stopped") showCloudError(e, project.orgId);
     } finally {

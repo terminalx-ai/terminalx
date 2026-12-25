@@ -114,7 +114,7 @@ vi.mock("@/lib/sessions", () => ({
   startCloudSessionIn: mocks.startCloudSessionIn,
 }));
 
-vi.mock("@/lib/terminal", () => ({ selectSessionTab: mocks.selectSessionTab }));
+vi.mock("@/lib/terminal", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/terminal")>()), selectSessionTab: mocks.selectSessionTab }));
 
 vi.mock("@/lib/panelTab", () => ({
   showPanelTab: mocks.showPanelTab,
@@ -418,6 +418,72 @@ describe("CloudVmsView", () => {
     const pill = screen.getAllByTestId("cloud-vm-status-pill")[0];
     expect(pill.textContent).toMatch(/^Resuming · 4m 1[23]s$/);
     expect(pill.title).toBe("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
+  });
+
+  it("names the VM and the organization that is out of compute, and offers what can be done", async () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [
+        { id: "org-1", name: "Acme", role: "owner", cloud: { enabled: true, flags: {} } },
+        { id: "org-2", name: "Labs", role: "owner", cloud: { enabled: true, flags: {} } },
+      ],
+    } as unknown as AccountStatus;
+    const org = (orgId: string, workspaces: CloudWorkspaceListItem[]) => ({ orgId, workspaces, repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live" as const, error: null, sessions: {} });
+    mocks.catalog.orgs = {
+      "org-1": org("org-1", [makeWorkspace({ id: "ws-up" })]),
+      "org-2": org("org-2", [makeWorkspace({ id: "ws-off", orgId: "org-2", name: "beta-dev", number: undefined, state: "suspended", launch: null as never })]),
+    };
+    mocks.resumeCloudWorkspace.mockRejectedValueOnce({ code: "COMPUTE_QUOTA_EXCEEDED" });
+    renderView();
+    fireEvent.click(screen.getByRole("button", { name: "Wake" }));
+    const banner = await screen.findByTestId("compute-quota-exceeded-banner");
+    expect(banner.textContent).toContain("beta-dev can't start: Labs has used the TerminalX compute included in this billing period.");
+    expect(within(banner).getByRole("button", { name: "View billing" })).toBeTruthy();
+    expect(within(banner).getByRole("button", { name: "Connect your own provider" })).toBeTruthy();
+    expect(screen.queryByTestId("cloud-vms-error")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("compute-quota-exceeded-banner")).toBeNull();
+  });
+
+  describe("a VM that needs attention", () => {
+    const failed = (overrides: Partial<CloudWorkspaceListItem["workspace"]> = {}) => makeWorkspace({
+      id: "ws-failed", name: "beta-dev", state: "suspended",
+      launch: { state: "failed", phase: "failed", category: "agent-unavailable", workBranch: "feat/beta" } as never, ...overrides,
+    });
+    const show = (...workspaces: CloudWorkspaceListItem[]) => {
+      mocks.accountStatus = {
+        state: "signed-in",
+        identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+        organizations: [{ id: "org-1", name: "Acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+      } as unknown as AccountStatus;
+      mocks.catalog.orgs = {
+        "org-1": { orgId: "org-1", workspaces, repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
+      };
+      mocks.dashboardSessions = [];
+      renderView();
+      return (id: string) => screen.getAllByTestId("cloud-vm-card").find((card) => card.dataset.workspace === id)!;
+    };
+
+    it("says why on its card, with what to do about it, and nothing on the others", () => {
+      const card = show(failed(), makeWorkspace({ id: "ws-up" }));
+      const reason = within(card("ws-failed")).getByTestId("cloud-row-attention");
+      expect(reason.textContent).toContain("The agent is not installed in the workspace image.");
+      expect(within(reason).getByRole("button", { name: "Open session" }).title).toContain("choose an agent available in the workspace image");
+      expect(within(card("ws-up")).queryByTestId("cloud-row-attention")).toBeNull();
+    });
+
+    it("opens the VM itself when it has no chat, never the form that would create another one", () => {
+      const card = show(failed());
+      fireEvent.click(within(card("ws-failed")).getByTestId("cloud-vm-open-chat"));
+      expect(mocks.selectCloudWorkspace).toHaveBeenCalledWith("cloud:org-1:ws-failed");
+      expect(mocks.startCloudSessionIn).not.toHaveBeenCalled();
+    });
+
+    it("keeps its reason from someone it is not shared with", () => {
+      const card = show(failed({ you: { role: "none", canApprove: false, canManageShares: false } as never }));
+      expect(within(card("ws-failed")).queryByTestId("cloud-row-attention")).toBeNull();
+    });
   });
 
   it("tells organizations with the same name apart in the scope list and on a shared card", () => {

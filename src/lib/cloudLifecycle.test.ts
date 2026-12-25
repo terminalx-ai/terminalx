@@ -329,3 +329,13 @@ describe("recovered provisioning revision", () => {
     }
   });
 });
+
+it("tells one failed resume from the next, also when the server keeps the operation's id", async () => {
+  const { failedStart } = await import("./cloudLifecycle");
+  const item = (state: string, updatedAt: number, action = "resume") => ({ latestOperation: { id: "op", action, state, updatedAt } }) as never;
+  expect(failedStart(item("failed", 1))).not.toBeNull();
+  expect(failedStart(item("failed", 1))).toBe(failedStart(item("failed", 1)));
+  expect(failedStart(item("failed", 1))).not.toBe(failedStart(item("failed", 2)));
+  expect(failedStart(item("running", 1))).toBeNull();
+  expect(failedStart(item("failed", 1, "suspend"))).toBeNull();
+});
