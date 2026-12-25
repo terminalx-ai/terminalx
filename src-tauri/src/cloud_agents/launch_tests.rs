@@ -1017,6 +1017,7 @@ fn a_create_canceled_while_git_runs_kills_it_and_starts_nothing() {
 
 /// The first requests of a machine that boots may find our server or GitHub
 /// away for a moment, and a launch that failed is not begun again.
+#[cfg(unix)]
 #[test]
 fn a_clone_that_was_stopped_by_something_that_passes_is_tried_again() {
     const AWAY: &str = "terminalx: no GitHub access for acme/app: GitHub did not answer the TerminalX server; try again shortly (github_app_unavailable)\nfatal: could not read Password: terminal prompts disabled";
