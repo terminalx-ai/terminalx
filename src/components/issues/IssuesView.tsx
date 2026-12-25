@@ -1,4 +1,4 @@
-import { usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { keepChoice, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import { EmptyView } from "@/components/start/EmptyView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -596,7 +596,8 @@ export function IssuesView({
       // its work over. A session it cannot serve still starts, as it always did.
       if (pipelineOffered) {
         try {
-          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, ...(launch.trial === undefined ? [] : [launch.trial]));
+          if (!pipeline) await keepChoice(s.id, pipelineLaunch.value);
+          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, launch.trial === undefined ? {} : { trial: launch.trial });
           if ((started.pipeline.resolveConflicts ?? false) !== launch.resolveConflicts) await setPipelineResolveConflicts(started.pipeline.id, launch.resolveConflicts);
           prompt = `${prompt}\n\n${started.authorBrief}`;
         } catch (e) {

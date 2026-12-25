@@ -474,7 +474,7 @@ export function AutomationEditor({
     defaults,
     !isGit ? "Automation needs a Git branch." : ticketSource === "jiraIssue" ? "Autopilot does not carry Jira issues." : undefined,
     undefined,
-    ticket ? "issue" : "session",
+    ticket ? "issue" : "unattended",
   );
   const pipelineLaunch = {
     ...pipelineChoice,

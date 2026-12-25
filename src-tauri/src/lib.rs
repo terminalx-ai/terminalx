@@ -13,9 +13,7 @@ unsafe extern "C" {}
 
 #[cfg(feature = "desktop")]
 mod account;
-#[cfg(feature = "desktop")]
 mod ai_edit;
-#[cfg(feature = "desktop")]
 mod side_question;
 #[cfg(feature = "desktop")]
 mod composer_drafts;
@@ -1315,6 +1313,7 @@ pub fn run() {
             commands::set_shown_session,
             commands::archive_idle_sessions,
             commands::set_session_pinned,
+            commands::set_session_auto_pr,
             commands::set_session_status,
             commands::set_active_tab,
             commands::delete_session,
@@ -1694,6 +1693,7 @@ pub fn run() {
             commands::issues_list,
             commands::issue_pipelines_list,
             commands::issue_pipeline_start,
+            commands::issue_pipeline_stand_by,
             commands::issue_pipeline_attach,
             commands::issue_pipeline_continue,
             commands::issue_pipeline_set_auto_merge,

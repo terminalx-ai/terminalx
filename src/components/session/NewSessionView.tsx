@@ -7,7 +7,8 @@ import { ProvidersPaused } from "@/lib/hiddenProviders";
 import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
-import { automates, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
+import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
+import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
@@ -30,6 +31,7 @@ import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDi
 import { ComposerAiEditor } from "@/components/chat/ComposerAiEditor";
 import { insertNewLine } from "@/components/chat/Composer";
 import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
+import { LaunchAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { draftAiEditor } from "@/lib/aiEdit";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
@@ -792,11 +794,23 @@ export function NewSessionView({
     projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the workspace starts." : undefined,
     cloud ? "Cloud workspaces require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
-    issue ? "issue" : "session");
+    // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
+    issue ? "issue" : cloud ? "unattended" : "session");
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.
   const available = remote ? !!harness : (harness?.available ?? false);
+  // Claude Code takes seconds to come up. Where the session will run in a folder that is there already, one gets ready
+  // while the first message is typed; a new worktree's folder is not there yet, so its agent starts with it.
+  const standby = useClaudeStandbyPrewarm({
+    enabled: !remote && !projectless && !busy && harness?.id === "claude" && available && (!!preset?.cwd || !useWorktree),
+    draft: text,
+    cwd: preset?.cwd ?? project?.path ?? null,
+    model: modelId,
+    permissionMode: mode,
+    effort,
+    accountKey: accountId ?? null,
+  });
   // The chosen agent's login on the machine, when it says (PRO-350); a definite "signed out" holds Create back.
   const machineSignIn = machine ? agentSignIn(machine.agents, harness?.id) : null;
   const workspace = preset?.cwd ? (store.workspaces[preset.projectPath] ?? []).find((w) => w.path === preset.cwd) ?? null : null;
@@ -1113,7 +1127,7 @@ export function NewSessionView({
       setCheckoutBranch(rolled.checkoutBranch);
       setUseWorktree(true);
     }
-    if (rolled.pipeline) pipelineLaunch.change(rolled.pipeline);
+    if (rolled.pipeline) pipelineLaunch.restore(rolled.pipeline);
     setOrchestrateAgain(!!rolled.orchestrate);
   };
   useEffect(() => subscribeOptimisticRollback(() => restoreRollback.current()), []);
@@ -1149,7 +1163,7 @@ export function NewSessionView({
     // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
     prompt: promptOverride ?? text,
     useWorktree,
-    ...(pipelineLaunch.value.resolveConflicts ? { pipeline: pipelineLaunch.value, pipelineSettings: pipelineLaunch.settings } : {}),
+    ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
     ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
   });
 
@@ -1382,7 +1396,7 @@ export function NewSessionView({
         useWorktree,
         worktreeName: issue ? issueWorktreeName(issue.identifier, issue.title) : null,
         baseRef,
-        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" } : null,
+        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" && pipelineLaunch.value.on !== false } : null,
         nativeCodex,
       }, id);
       if (launchedMachineSwarm && made.key) {
@@ -1635,6 +1649,7 @@ export function NewSessionView({
     }
     const parsedSwarm = swarmLaunch?.parsed ?? null;
     setSwarmError(null);
+    standby.release();
     const orchestrate = (orchestrateAsked || orchestrateAgain) && orchestrateShown;
     if (dictation.dictating) await stopDictation();
     const promptText = draftText;
@@ -1964,7 +1979,6 @@ export function NewSessionView({
     </span>
   );
   const displayError = error ?? externalError ?? null;
-  const automated = automates(pipelineLaunch.value);
   const { query: modelQuery, setQuery: setModelQuery, searchInputRef: modelSearchRef, resetQuery: resetModelQuery } = useAgentModelMenu();
   const modelMenu = useRowMenu({
     onOpenChange: (open) => {
@@ -2380,7 +2394,6 @@ export function NewSessionView({
                         disabled={busy}
                       >
                         <Plus className="size-4" />
-                        {automated && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" aria-label="Automation on" />}
                       </Button>
                     </Popover.Trigger>
                   </WithTooltip>
@@ -2708,6 +2721,8 @@ export function NewSessionView({
                     {harness.name} isn't installed
                   </span>
                 )}
+
+                {!machine && !projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={cloud ? undefined : project ?? undefined} disabled={busy} />}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
                   <ComposerPermissionMenu

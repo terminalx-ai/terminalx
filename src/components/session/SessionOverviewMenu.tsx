@@ -39,6 +39,7 @@ import { isDrawableImage } from "@/components/chat/AttachmentPreview";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { gh } from "@/lib/api";
 import { useTabLogEvents } from "@/lib/agentEvents";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { cn } from "@/lib/cn";
 import { openArtifactTab, openAttachment, openDiff, setLastFocused } from "@/lib/editors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -158,6 +159,8 @@ export interface SessionOverviewMenuProps {
   hasArtifacts?: boolean;
   hasComputer?: boolean;
   hasPorts?: boolean;
+  /** Cloud RPC client for reading remote swarm snapshots (`swarm.getSnapshot`, B3). */
+  cloudClient?: WorkspaceRpcClient | null;
   cloudTerminals?: readonly OverviewCloudTerminal[];
   className?: string;
   open?: boolean;
@@ -562,6 +565,7 @@ export function SessionOverviewMenu({
   hasArtifacts = true,
   hasComputer = false,
   hasPorts = false,
+  cloudClient = null,
   cloudTerminals = [],
   className,
   open: controlledOpen,
@@ -882,17 +886,38 @@ export function SessionOverviewMenu({
     };
   }, [open, pullRequestsProp, isGit, effectiveGitSource, local, cloud, optimistic, session.id, session.branch, refreshTick]);
 
-  // Lazy-fetch live swarm snapshot strictly scoped to this session when open.
+  // Lazy-fetch live swarm snapshot strictly scoped to this session when open
+  // (local via Tauri, cloud via `swarm.getSnapshot`).
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
   const swarmWorkerCount = sessionSwarm.workerTabIds.size;
   useEffect(() => {
     if (subagentsProp !== undefined && goalsProp !== undefined) return;
     setSwarmSnapshot(null);
-    if (!open || !swarmEligible || !resolvedSessionSwarmId) return;
+    if (!open) return;
+    if (!cloud && (!swarmEligible || !resolvedSessionSwarmId)) return;
     let cancelled = false;
     const loadSwarm = async () => {
       try {
-        const snap = await getSwarmSnapshot(resolvedSessionSwarmId);
+        if (cloud) {
+          if (!cloudClient || cloudClient.connection.state !== "connected" || !cloudClient.hasCapability("swarm/1")) {
+            if (!cancelled) setSwarmSnapshot(null);
+            return;
+          }
+          const remoteSessionId = logSessionId ?? session.id;
+          let swarms = await cloudClient.listSwarms({ sessionId: remoteSessionId }).catch(() => []);
+          if (!swarms.length) {
+            swarms = await cloudClient.listSwarms().catch(() => []);
+          }
+          const matched = swarms[0];
+          if (!matched || cancelled) {
+            if (!cancelled) setSwarmSnapshot(null);
+            return;
+          }
+          const remoteSnap = await cloudClient.getSwarmSnapshot(matched.swarmId);
+          if (!cancelled) setSwarmSnapshot(remoteSnap as unknown as SwarmSnapshot);
+          return;
+        }
+        const snap = await getSwarmSnapshot(resolvedSessionSwarmId!);
         if (!cancelled) setSwarmSnapshot(snap);
       } catch {
         if (!cancelled) setSwarmSnapshot(null);
@@ -902,7 +927,7 @@ export function SessionOverviewMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, subagentsProp, goalsProp, swarmEligible, resolvedSessionSwarmId, swarmWorkerCount, session.id, refreshTick]);
+  }, [open, subagentsProp, goalsProp, swarmEligible, resolvedSessionSwarmId, swarmWorkerCount, cloud, cloudClient, logSessionId, session.id, refreshTick]);
 
   const pullRequests = pullRequestsProp ?? livePrs;
 

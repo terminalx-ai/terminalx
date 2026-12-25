@@ -190,6 +190,12 @@ interface TurnProps {
   signIn?: FailureSignIn;
   /** Active usage-limit auto-resume countdown and controls for this turn. */
   autoResume?: AutoResumeControls | null;
+  /** Suppress the `ProviderSwitchMarker` on a consecutive Retry turn carrying the same handoff (A6). */
+  suppressSwitchMarker?: boolean;
+  /** After a failed cross-agent switch, offer returning to the original agent's tab (A11). */
+  backToOriginalAgent?: { label: string; onBack: () => void };
+  /** True when this turn belongs to a remote/cloud or paired-machine session. */
+  remote?: boolean;
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
@@ -244,6 +250,9 @@ function TurnBody({
   retryInNewChatUnavailable,
   signIn,
   autoResume,
+  suppressSwitchMarker = false,
+  backToOriginalAgent,
+  remote = false,
   webLinksOnly = false,
   highlighted = false,
   compactBottom = false,
@@ -683,6 +692,7 @@ function TurnBody({
           onUndo={promptUndo}
           onUndoHoverChange={handleUndoHoverChange}
           switchTo={{ agent: turn.agent ?? agent?.id ?? null, model: turn.model ?? null }}
+          suppressSwitchMarker={suppressSwitchMarker}
         />
       ))}
 
@@ -855,6 +865,8 @@ function TurnBody({
           retryInNewChatUnavailable={retryInNewChatUnavailable}
           signIn={signIn}
           autoResume={autoResume}
+          backToOriginalAgent={backToOriginalAgent}
+          remote={remote}
         />
       )}
 
@@ -976,6 +988,31 @@ export function countConsecutiveInvalidRequestFailures(
 }
 
 /**
+ * True when `turns[index]` carries the same handoff header (`originalProvider`,
+ * `sessionId`, `tabId`) as the immediately preceding turn — e.g. after Retry
+ * re-sent a handoff prompt — so the duplicate `ProviderSwitchMarker` can be suppressed (A6).
+ */
+export function isDuplicateSwitchTurn(turns: readonly Turn[], index: number): boolean {
+  if (index <= 0 || index >= turns.length) return false;
+  const currText = turns[index]?.prompt?.text;
+  const prevText = turns[index - 1]?.prompt?.text;
+  if (!currText || !prevText) return false;
+  const curr = parseContinuationPrompt(currText);
+  const prev = parseContinuationPrompt(prevText);
+  if (!curr || !prev) return false;
+  return (
+    curr.originalProvider === prev.originalProvider &&
+    curr.sessionId === prev.sessionId &&
+    curr.tabId === prev.tabId
+  );
+}
+
+function isHeadlessAntigravityAuthError(text: string, detail?: string): boolean {
+  const combined = `${text}\n${detail ?? ""}`;
+  return /agy\s+acp\s+--login/i.test(combined) || /no browser is available/i.test(combined);
+}
+
+/**
  * The way to sign an agent in again, from a signed-out turn's card: a button that does it (the app's own sign-in, or
  * the organization's agent logins), or, for someone who may not, a note saying who can.
  */
@@ -1015,6 +1052,8 @@ function FailureCard({
   retryInNewChatUnavailable,
   signIn,
   autoResume,
+  backToOriginalAgent,
+  remote = false,
 }: {
   turn: Turn;
   failure: Failure;
@@ -1030,6 +1069,8 @@ function FailureCard({
   retryInNewChatUnavailable?: string;
   signIn?: FailureSignIn;
   autoResume?: AutoResumeControls | null;
+  backToOriginalAgent?: { label: string; onBack: () => void };
+  remote?: boolean;
 }) {
   const section = useSearchSection("failure");
   const reporter = useRecoveryReporter();
@@ -1038,7 +1079,11 @@ function FailureCard({
   const contextLimit = isContextLimitError(failure.text, failure.detail);
   const invalidRequest = !contextLimit && isInvalidRequestError(failure.text, failure.detail);
   const repeatedInvalidRequest = invalidRequest && (consecutiveInvalidRequestCount ?? 0) >= 2;
-  const authReason = !contextLimit && !invalidRequest ? midTurnAuthReason(failure.text, failure.detail) : null;
+  const detectedAuthReason = !contextLimit && !invalidRequest ? midTurnAuthReason(failure.text, failure.detail) : null;
+  const authReason = detectedAuthReason ?? (!contextLimit && !invalidRequest && isHeadlessAntigravityAuthError(failure.text, failure.detail) ? "signed_out" : null);
+  const isRemoteSession = Boolean(remote || signIn?.remote || sessionId.startsWith("cloud:") || sessionId.startsWith("machine:"));
+  const isAntigravityAgent = (signIn?.harness ?? agent?.id) === "antigravity";
+  const remoteAntigravityAuth = Boolean(authReason && isRemoteSession && isAntigravityAgent);
   const exposureReason = contextLimit
     ? "context_limit"
     : invalidRequest
@@ -1230,9 +1275,12 @@ function FailureCard({
       ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
       : null;
   const hasActions = contextLimit || invalidRequest
-    ? !!(onCompact || continueFresh || continueFreshOff || retry)
-    : !!(canInvokeSignIn || retry || fresh || freshOff);
+    ? !!(onCompact || continueFresh || continueFreshOff || retry || backToOriginalAgent)
+    : !!(canInvokeSignIn || retry || fresh || freshOff || backToOriginalAgent);
   const invalidRequestRawDetail = failure.detail || (failure.text.trim() !== INVALID_REQUEST_MESSAGE ? failure.text : undefined);
+  const remoteAntigravityRawDetail = remoteAntigravityAuth
+    ? (failure.detail && failure.detail.trim() !== failure.text.trim() ? `${failure.text}\n${failure.detail}` : failure.text)
+    : null;
   return (
     <div
       ref={ref}
@@ -1252,8 +1300,20 @@ function FailureCard({
               ? CONTEXT_LIMIT_MESSAGE
               : invalidRequest
                 ? "The provider rejected this request payload (HTTP 400)."
-                : <LinkedText text={failure.text} context={linkContext} citations />}
+                : remoteAntigravityAuth
+                  ? "Antigravity isn't signed in on this workspace"
+                  : <LinkedText text={failure.text} context={linkContext} citations />}
           </div>
+          {remoteAntigravityRawDetail && (
+            <details className="mt-1.5 text-xs text-muted-foreground" data-testid="turn-failure-details">
+              <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                Details
+              </summary>
+              <div className="mt-1">
+                <AgentSaid text={remoteAntigravityRawDetail} searchPart="failure-detail" />
+              </div>
+            </details>
+          )}
           {invalidRequest && (
             <p className="mt-1 leading-relaxed text-foreground/85" data-testid="invalid-request-explanation">
               This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error.
@@ -1272,7 +1332,7 @@ function FailureCard({
           )}
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
           {invalidRequest && invalidRequestRawDetail && <AgentSaid text={invalidRequestRawDetail} searchPart="failure-detail" />}
-          {!contextLimit && !invalidRequest && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
+          {!contextLimit && !invalidRequest && !remoteAntigravityAuth && failure.detail && <AgentSaid text={failure.detail} searchPart="failure-detail" />}
           {signedOut?.note && !canInvokeSignIn && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.note}</p>}
           {canInvokeSignIn && signedOut?.disabledReason && <p className="mt-1 text-xs text-muted-foreground" data-testid="turn-failure-sign-in-note">{signedOut.disabledReason}</p>}
           {signedOut?.inlineSignIn && <InlineSignInAction state={signedOut.inlineSignIn} />}
@@ -1466,6 +1526,11 @@ function FailureCard({
                 </span>
               )}
             </>
+          )}
+          {backToOriginalAgent && (
+            <Button size="xs" variant="outline" onClick={backToOriginalAgent.onBack} data-testid="turn-failure-back-to-agent">
+              Back to {backToOriginalAgent.label}
+            </Button>
           )}
         </div>
       )}
@@ -2146,16 +2211,18 @@ function ReaderMessage(props: Parameters<typeof ReaderMessageBody>[0]) {
   if (!waited) return <ReaderMessageBody {...props} />;
   return (
     <>
-      <ReaderMessageBody
-        {...props}
-        message={{ ...props.message, seq: undefined, images: undefined, files: undefined }}
-        onSendAgain={undefined}
-        onEditPrompt={undefined}
-        onEditMessage={undefined}
-        onSaveSnippet={undefined}
-        onUndo={undefined}
-        onUndoHoverChange={undefined}
-      />
+      {!props.suppressSwitchMarker && (
+        <ReaderMessageBody
+          {...props}
+          message={{ ...props.message, seq: undefined, images: undefined, files: undefined }}
+          onSendAgain={undefined}
+          onEditPrompt={undefined}
+          onEditMessage={undefined}
+          onSaveSnippet={undefined}
+          onUndo={undefined}
+          onUndoHoverChange={undefined}
+        />
+      )}
       <ReaderMessageBody {...props} message={{ ...props.message, text: waited === ATTACHMENT_ONLY_MESSAGE ? "" : waited }} switchTo={undefined} />
     </>
   );
@@ -2177,9 +2244,12 @@ function ReaderMessageBody({
   onUndo,
   onUndoHoverChange,
   switchTo,
+  suppressSwitchMarker = false,
 }: {
   /** The agent (and model) a handoff prompt switched to: drawn as a switch marker, not a bubble. */
   switchTo?: { agent?: string | null; model?: string | null };
+  /** Suppress rendering the ProviderSwitchMarker for a duplicate consecutive Retry turn (A6). */
+  suppressSwitchMarker?: boolean;
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
   message: { seq?: number; messageTs?: string; author?: { userId: string; displayName: string }; text: string; images?: { url: string; name?: string }[]; files?: readonly EditablePromptFile[] } & Delivery;
@@ -2406,15 +2476,17 @@ function ReaderMessageBody({
           steered={Boolean(steered)}
         />
       ) : handoff ? (
-        <ProviderSwitchMarker
-          from={handoff.originalProvider}
-          conversation={handoff.conversation}
-          source={{ sessionId: handoff.sessionId, tabId: handoff.tabId }}
-          to={switchTo?.agent}
-          model={switchTo?.model}
-          ts={message.messageTs}
-          section={message.seq == null ? undefined : section}
-        />
+        suppressSwitchMarker ? null : (
+          <ProviderSwitchMarker
+            from={handoff.originalProvider}
+            conversation={handoff.conversation}
+            source={{ sessionId: handoff.sessionId, tabId: handoff.tabId }}
+            to={switchTo?.agent}
+            model={switchTo?.model}
+            ts={message.messageTs}
+            section={message.seq == null ? undefined : section}
+          />
+        )
       ) : swarmMessage ? (
         <div
           className={cn(

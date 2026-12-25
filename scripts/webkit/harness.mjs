@@ -124,10 +124,11 @@ export async function launch(options) {
  * A page of the app with `fixture` behind its Tauri bridge. `extra` is a
  * script run after the stub (to add answers or saved prefs), and
  * `colorScheme` the system appearance the page sees, and `reducedMotion`
- * ("reduce") the system's Reduce motion.
+ * ("reduce") the system's Reduce motion. `recordVideo` is Playwright's own:
+ * the page is filmed, and the film is there once the page is closed.
  */
-export async function open(browser, url, fixture, viewport, { extra = "", colorScheme, locale, reducedMotion, waitUntil = "load", navigationTimeout, now } = {}) {
-  const page = await browser.newPage({ viewport, ...(colorScheme ? { colorScheme } : {}), ...(locale ? { locale } : {}), ...(reducedMotion ? { reducedMotion } : {}) });
+export async function open(browser, url, fixture, viewport, { extra = "", colorScheme, locale, reducedMotion, waitUntil = "load", navigationTimeout, now, recordVideo } = {}) {
+  const page = await browser.newPage({ viewport, ...(colorScheme ? { colorScheme } : {}), ...(locale ? { locale } : {}), ...(reducedMotion ? { reducedMotion } : {}), ...(recordVideo ? { recordVideo } : {}) });
   if (process.env.WEBKIT_TIMEOUT_MS) page.setDefaultTimeout(Number(process.env.WEBKIT_TIMEOUT_MS));
   // `now`: the page's Date reads this one instant (timers still run), before the fixture's script asks it the time.
   if (now) await page.clock.setFixedTime(now);

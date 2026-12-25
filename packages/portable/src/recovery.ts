@@ -67,8 +67,16 @@ export const CONTEXT_LIMIT_MESSAGE = "This chat reached the model's context limi
 export const INVALID_REQUEST_MESSAGE =
   "The provider rejected this request payload (HTTP 400). This is commonly caused by long conversation history or oversized parallel tool calls — retrying in the same thread may repeat the error. Compact the conversation or continue in a new chat.";
 
+const HEADLESS_ANTIGRAVITY_LOGIN_PATTERN =
+  /agy\s+acp\s+--login|no browser is available.{0,120}(?:login|sign\s*in)/i;
+
+/** True when raw agent output instructs the user to run headless Antigravity CLI login on a remote host. */
+export function isHeadlessAntigravityLoginText(text: string): boolean {
+  return HEADLESS_ANTIGRAVITY_LOGIN_PATTERN.test(text);
+}
+
 const SIGNED_OUT_PATTERN =
-  /run \/login|authentication_failed|token_expired|oauth token has expired|run codex login|agent is signed out|\bsigned_out\b/i;
+  /run \/login|authentication_failed|token_expired|oauth token has expired|run codex login|agent is signed out|\bsigned_out\b|agy\s+acp\s+--login|no browser is available.{0,120}(?:login|sign\s*in)/i;
 
 const MID_TURN_AUTH_401_PATTERN =
   /\(401\)|\b(?:status|http|code|error|returned|response)(?:\s+code)?[\s:=]*401\b|\b401\s+unauthorized\b|^401\b/i;

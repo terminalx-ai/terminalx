@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { b64, IV_LEN, KEY_LEN, open, seal, unb64 } from "../cloud/crypto";
 import { secureRandom } from "../transport/random";
+import { nativeOpen, nativeSeal } from "./native-seal";
 
 /**
  * Device-bound AES-256-GCM encryption for local-host data cached in `AsyncStorage`
@@ -90,12 +91,40 @@ export function sealLocalStringWithKey(key: Uint8Array, plaintext: string, purpo
   return JSON.stringify(envelope);
 }
 
+/** Shorter than this, going to the phone's own module and back takes longer than doing it here. */
+const NATIVE_FROM = 4_096;
+
+/** As `sealLocalStringWithKey`, off the JavaScript thread where the value is long, and written the same: an older build reads it. */
+export async function sealLongStringWithKey(key: Uint8Array, plaintext: string, purpose: string): Promise<string> {
+  if (plaintext.length < NATIVE_FROM) return sealLocalStringWithKey(key, plaintext, purpose);
+  const iv = secureRandom.bytes(IV_LEN);
+  const ct = await nativeSeal(key, iv, encoder.encode(plaintext), aadFor(purpose));
+  if (ct === null) return sealLocalStringWithKey(key, plaintext, purpose);
+  const envelope: SealedEnvelope = { v: 1, enc: "aes-256-gcm", iv: b64(iv), ct: ct.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
+  return JSON.stringify(envelope);
+}
+
+/** As `openLocalStringWithKey`, off the JavaScript thread where the value is long. */
+export async function openLongStringWithKey(key: Uint8Array, raw: string, purpose: string): Promise<string | null> {
+  if (raw.length < NATIVE_FROM) return openLocalStringWithKey(key, raw, purpose);
+  const envelope = sealedEnvelope(raw);
+  if (!envelope) return null;
+  const opened = await nativeOpen(key, unb64(envelope.iv), standardBase64(envelope.ct), aadFor(purpose));
+  return opened ? decoder.decode(opened) : openLocalStringWithKey(key, raw, purpose);
+}
+
+/** The module takes base64 as it is commonly written; what this app saves is the URL's kind, without its padding. */
+function standardBase64(text: string): string {
+  const standard = /[-_]/.test(text) ? text.replace(/-/g, "+").replace(/_/g, "/") : text;
+  return standard.length % 4 ? standard + "=".repeat(4 - (standard.length % 4)) : standard;
+}
+
 export async function sealLocalString(plaintext: string, purpose: string): Promise<string> {
   const key = await getLocalStorageKey();
   return sealLocalStringWithKey(key, plaintext, purpose);
 }
 
-export function openLocalStringWithKey(key: Uint8Array, raw: string, purpose: string): string | null {
+function sealedEnvelope(raw: string): SealedEnvelope | null {
   if (!raw.startsWith("{")) return null;
   let envelope: Partial<SealedEnvelope> | null;
   try {
@@ -106,6 +135,12 @@ export function openLocalStringWithKey(key: Uint8Array, raw: string, purpose: st
   if (!envelope || envelope.v !== 1 || envelope.enc !== "aes-256-gcm" || typeof envelope.iv !== "string" || typeof envelope.ct !== "string") {
     return null;
   }
+  return envelope as SealedEnvelope;
+}
+
+export function openLocalStringWithKey(key: Uint8Array, raw: string, purpose: string): string | null {
+  const envelope = sealedEnvelope(raw);
+  if (!envelope) return null;
   try {
     const decrypted = open(key, envelope.iv, envelope.ct, aadFor(purpose));
     return decoder.decode(decrypted);

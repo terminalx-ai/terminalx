@@ -267,6 +267,7 @@ mod tests {
         let ws = tmp.path().join("ws");
         std::fs::create_dir_all(ws.join("src/deep")).unwrap();
         let entry = crate::store::index::SessionEntry {
+            auto_pr: Default::default(),
             id: "s1".into(),
             kind: crate::store::index::SessionKind::Project,
             project_path: tmp.path().to_string_lossy().into_owned(),

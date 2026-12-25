@@ -50,6 +50,8 @@ try {
             window.__FIRST_PROMPT__ = args.text;
             return { events: [] };
           },
+          // What was switched in the form is kept with the session before anything starts.
+          set_session_auto_pr: (args) => { window.__KEPT_CHOICE__ = args; return null; },
           // The pipeline starts with the session and answers with what the author must be told.
           issue_pipeline_start: (args) => {
             window.__PIPELINE_START__ = args;
@@ -362,7 +364,7 @@ try {
         "the project's pipeline settings open from its menu, fit the window and save each change": dialogLayout.inWindow && dialogLayout.inside && !dialogLayout.scrollsSideways && dialogLayout.controls === 15,
         // Saved, and shown as saved: the switch that was turned on is on, and the mode it overrides cannot be changed.
         "the switch that was turned on reads on, and the mode it overrides is held": dialogLayout.switches["A person does the merge"] === "true" && dialogLayout.defaults["When a run is ready to merge"] === "Auto disabled",
-        "conflicts are still resolved for sessions from issues": dialogLayout.defaults["Resolve conflicts automatically"] === "From issues",
+        "conflicts are still resolved for sessions from issues": dialogLayout.defaults["Resolve conflicts automatically"] === "My sessions",
         "closing the settings leaves the page usable": released,
       }, { ...dialogLayout, released });
 

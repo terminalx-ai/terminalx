@@ -10,7 +10,7 @@ import {
   extractOverviewUploads,
   humanizeLabel,
 } from "./rightPanelOverview";
-import { buildTranscript } from "./transcript";
+import { buildTranscript, type Turn } from "./transcript";
 
 describe("rightPanelOverview extractors", () => {
   it("ignores background task messages quoted in shell output", () => {
@@ -855,4 +855,21 @@ it("replays Claude task events into the same checklist as the live turn", () => 
     id: String(seq), sessionId: "s", tabId: "t", harness: "claude", ts: "2026-12-08T10:00:00Z", seq, payload,
   }));
   expect(extractOverviewGoals(events)).toEqual([{ title: "Inspect", status: "done", id: "step:0:Inspect" }]);
+});
+
+describe("a long chat", () => {
+  it("is read once: a new step looks at its own turn and not at the ones before it", () => {
+    let reads = 0;
+    const turn = (key: string, name: string, input: object, text: string, structured?: object) => ({
+      key, seq: 1, ts: "", live: false, toolCount: 1, editedFiles: 0,
+      work: [{ kind: "tool", key: `${key}-c`, call: { callId: `${key}-c`, name, toolType: "shell", input, seq: 1, result: { isError: false, structured, get text() { reads++; return text; } } } }],
+    }) as unknown as Turn;
+    const old = Array.from({ length: 200 }, (_, i) => turn(`t${i}`, "Bash", { command: "ls" }, "a.ts"));
+    const server = turn("server", "Bash", { command: "npm run dev", run_in_background: true }, "Command running in background with ID: b1", { backgroundTaskId: "b1" });
+    expect(extractBackgroundTasksFromTranscript({ turns: [...old, server] }, []).map((task) => [task.id, task.status])).toEqual([["b1", "running"]]);
+    reads = 0;
+    const stopped = turn("stop", "TaskStop", { task_id: "b1" }, "stopped");
+    expect(extractBackgroundTasksFromTranscript({ turns: [...old, server, stopped] }, []).map((task) => task.status)).toEqual(["done"]);
+    expect(reads).toBeLessThan(10);
+  });
 });

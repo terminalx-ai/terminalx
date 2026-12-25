@@ -448,16 +448,27 @@ impl Sessions {
     }
 
     pub fn load_events(&self, session: &str, tab: &str) -> Result<Vec<AgentEvent>> {
+        Ok(serde_json::from_slice(&self.history(session, tab, json!({}))?)?)
+    }
+
+    /// A tab's history for a window to show, as the JSON the runtime wrote: it
+    /// goes on to the window as it is, not read into events and written out
+    /// again on the way. A runtime from before `shown` sends all of it.
+    pub fn shown_history(&self, session: &str, tab: &str) -> Result<String> {
+        String::from_utf8(self.history(session, tab, json!({"shown": true}))?).context("the history is not text")
+    }
+
+    fn history(&self, session: &str, tab: &str, how: Value) -> Result<Vec<u8>> {
         use base64::Engine as _;
-        let opened: super::history::Opened = match self.tab("eventsOpen", session, tab, json!({})) {
+        let opened: super::history::Opened = match self.tab("eventsOpen", session, tab, how) {
             Ok(opened) => opened,
             // A previously running helper is never killed merely to update the
             // window. Retain its legacy read until that owner naturally exits.
-            Err(error) if error.to_string().contains("unsupported local session operation") => return self.tab("events", session, tab, json!({})),
+            Err(error) if error.to_string().contains("unsupported local session operation") => return Ok(serde_json::to_vec(&self.tab::<Value>("events", session, tab, json!({}))?)?),
             Err(error) => return Err(error),
         };
         let result = (|| {
-            let mut bytes = Vec::new();
+            let mut bytes = Vec::with_capacity(opened.size.min(256 * 1024 * 1024) as usize);
             while (bytes.len() as u64) < opened.size {
                 let offset = bytes.len() as u64;
                 let chunk: super::history::Chunk = self.tab("eventsChunk", session, tab, json!({"token":opened.token,"offset":offset}))?;
@@ -466,7 +477,7 @@ impl Sessions {
                 anyhow::ensure!(!data.is_empty() && offset.checked_add(data.len() as u64).is_some_and(|end| end <= opened.size), "History chunk exceeds its snapshot.");
                 bytes.extend(data);
             }
-            Ok(serde_json::from_slice(&bytes)?)
+            Ok(bytes)
         })();
         let _: Result<()> = self.tab("eventsClose", session, tab, json!({"token":opened.token}));
         result

@@ -75,6 +75,7 @@ vi.mock("react-native", () => {
     PanResponder: { create: () => ({ panHandlers: {} }) },
     ActivityIndicator: () => null,
     Alert: { alert: (...args: unknown[]) => mocks.alert(...args) },
+    Switch: ({ value, onValueChange, disabled, accessibilityLabel }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={() => onValueChange?.(!value)} />,
     Modal: ({ visible, children }: any) => visible ? <div role="dialog">{children}</div> : null, Image: () => null, RefreshControl: () => null,
     Platform: { get OS() { return mocks.os; }, select: ({ default: fallback }: any) => fallback },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -141,6 +142,7 @@ beforeEach(() => {
     retryConnection: vi.fn(),
     api: {
       features: async () => ({}),
+      onSessionsChanged: () => () => {},
       onFeaturesChanged: (listener: () => void) => { mocks.featureListeners.add(listener); return () => { mocks.featureListeners.delete(listener); }; },
       // An older Mac: no session controls; `session-controls.test.tsx` covers them.
       sessionControls: async () => false,
@@ -1560,6 +1562,37 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(slop("Opus").right + effort.left).toBeLessThanOrEqual(5);
     expect(effort.right + mode.left).toBeLessThanOrEqual(12);
     expect(mode.right).toBeLessThanOrEqual(strip.content.paddingRight);
+  });
+
+  it("has Auto PR in the chat box of a Mac that offers it, on, sends with it, and shares no place to tap with the mark before it", async () => {
+    takesControls();
+    const view = { on: true, resolveConflicts: true, autoMerge: true, running: false };
+    mocks.app.api.autoPr = vi.fn(async () => view);
+    mocks.app.api.setAutoPr = vi.fn(async (_session: string, set: object) => Object.assign(view, set));
+    const slop = (label: RegExp) => JSON.parse([...container.querySelectorAll("button")].find((item) => label.test(item.getAttribute("aria-label") ?? ""))!.getAttribute("data-hitslop")!) as { left: number; right: number };
+    // A Mac from before it: no button, and a message goes as it always did.
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[aria-label^="Auto PR"]')).toBeNull();
+    expect(mocks.app.api.autoPr).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
+    const offered = await mocks.app.api.features();
+    mocks.app = { ...mocks.app, api: { ...mocks.app.api, features: async () => ({ ...offered, autoPr: 1 }) } };
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(button("Auto PR: on").textContent).toBe("Auto PR");
+    expect(slop(/^Permission mode/).right + slop(/^Auto PR/).left).toBeLessThanOrEqual(12);
+    await type("Fix the date"); await click("Send");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledWith("claude", "Fix the date", [], expect.any(String), true);
+
+    await click("Auto PR: on");
+    const sheet = container.querySelector('[role="dialog"]')!;
+    for (const step of ["Create pull request", "Review pull request", "Resolve conflicts", "Merge pull request"]) expect(sheet.textContent).toContain(step);
+    await act(async () => { sheet.querySelector<HTMLInputElement>('input[aria-label="Auto PR"]')!.click(); });
+    expect(mocks.app.api.setAutoPr).toHaveBeenCalledWith("worktree", { on: false });
+    expect(button("Auto PR: off")).toBeDefined();
   });
 
   it("drops the status line while not connected; the composer keeps its buttons (22.01)", async () => {

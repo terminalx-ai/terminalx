@@ -7,6 +7,7 @@ import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { showError } from "@/lib/errorToasts";
 import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
+import { withoutAuthorBrief } from "@terminalx/portable/transcript";
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
@@ -19,16 +20,20 @@ import {
   isDeciding,
   isDevScope,
   markCloudAgentRead,
+  markCloudAgentUnread,
   readCloudAgentTab,
   refreshFromCheckpoint,
   cancelCloudAgentCommand,
   sendAgain,
   sendToCloudAgent,
+  setCloudAgentFastMode,
+  dismissCloudAgentFastModeNotice,
   setCloudTabHistoryError,
   setViewing,
   steerCloudAgent,
   stopCloudAgent,
   applyLiveTab,
+  changesFollowUpsV2,
   changeCloudFollowUp,
   changesFollowUps,
 } from "@/lib/cloudAgents";
@@ -155,11 +160,18 @@ export const HANDOFF_NEED_ADMIN: Readonly<HandoffOff> = Object.freeze({
 const remoteOff = new Map<string, Readonly<SessionUnavailable>>();
 const TURNS_REASONS = [TURNS_OFFLINE, TURNS_OLD_RUNTIME, TURNS_NEED_ADMIN];
 const HANDOFF_REASONS = [HANDOFF_OFFLINE, HANDOFF_OLD_RUNTIME, HANDOFF_NEED_ADMIN];
-function remoteUnavailable(turns: object | null, handoff: object | null): Readonly<SessionUnavailable> {
-  if (!turns && !handoff) return REMOTE_UNAVAILABLE;
-  const key = `${turns ? TURNS_REASONS.indexOf(turns) : -1}:${handoff ? HANDOFF_REASONS.indexOf(handoff) : -1}`;
+function remoteUnavailable(turns: object | null, handoff: object | null, heldV2 = false): Readonly<SessionUnavailable> {
+  if (!turns && !handoff && !heldV2) return REMOTE_UNAVAILABLE;
+  const key = `${turns ? TURNS_REASONS.indexOf(turns) : -1}:${handoff ? HANDOFF_REASONS.indexOf(handoff) : -1}:${heldV2 ? 1 : 0}`;
   let off = remoteOff.get(key);
-  if (!off) remoteOff.set(key, off = Object.freeze({ ...REMOTE_UNAVAILABLE, ...turns, ...handoff }));
+  if (!off) {
+    const merged: SessionUnavailable = { ...REMOTE_UNAVAILABLE, ...turns, ...handoff };
+    if (heldV2) {
+      delete merged.moveHeld;
+      delete merged.pauseHeld;
+    }
+    remoteOff.set(key, off = Object.freeze(merged));
+  }
   return off;
 }
 
@@ -260,6 +272,45 @@ export interface AgentTerminalTarget {
   wake(): void;
 }
 
+export type HandoffOffReason = "offline" | "old-runtime" | "need-admin";
+
+/** Maximum text payload accepted by the cloud mailbox API (48 KB). */
+export const CLOUD_MAILBOX_TEXT_LIMIT = 48 * 1024;
+/** Safe upper bound for a single live `session.send` RPC carrying handoff history. */
+export const CLOUD_LIVE_HANDOFF_TEXT_LIMIT = 256 * 1024;
+
+const HANDOFF_TRIM_NOTICE = "\n\n[Earlier conversation trimmed to fit message limit; full transcript is saved on the workspace.]\n\n";
+const utf8Encoder = new TextEncoder();
+
+function isHandoffText(text: string): boolean {
+  return text.includes("<continuation_context") || text.includes("[Handoff from");
+}
+
+/**
+ * Trim a history-carrying prompt to fit within `maxBytes` UTF-8 bytes while preserving
+ * the opening transcript reference and the trailing user message.
+ */
+export function boundHandoffText(text: string, maxBytes: number): string {
+  if (utf8Encoder.encode(text).length <= maxBytes) return text;
+  const noticeBytes = utf8Encoder.encode(HANDOFF_TRIM_NOTICE).length;
+  const budget = Math.max(0, maxBytes - noticeBytes);
+  const headBudget = Math.floor(budget * 0.25);
+  const tailBudget = budget - headBudget;
+  const slicePrefix = (src: string, bytes: number) => {
+    let end = Math.min(src.length, bytes);
+    while (end > 0 && utf8Encoder.encode(src.slice(0, end)).length > bytes) end = Math.floor(end * 0.9);
+    return src.slice(0, end);
+  };
+  const sliceSuffix = (src: string, bytes: number) => {
+    let start = Math.max(0, src.length - bytes);
+    while (start < src.length && utf8Encoder.encode(src.slice(start)).length > bytes) {
+      start += Math.max(1, Math.floor((src.length - start) * 0.1));
+    }
+    return src.slice(start);
+  };
+  return `${slicePrefix(text, headBudget)}${HANDOFF_TRIM_NOTICE}${sliceSuffix(text, tailBudget)}`;
+}
+
 export interface SendResult {
   events: AgentEvent[];
   queued: boolean;
@@ -303,7 +354,7 @@ export interface SessionBackend {
    * stored in the session's attachments folder first and the message carries
    * their references; a failed store sends nothing. A cloud session refuses them.
    */
-  send(tabId: string, text: string, images: ImageInput[], options?: { wake?: boolean; pressedAt?: number; files?: FileInput[]; fromAgent?: boolean }): Promise<SendResult>;
+  send(tabId: string, text: string, images: ImageInput[], options?: { wake?: boolean; pressedAt?: number; files?: FileInput[]; fromAgent?: boolean; handoff?: boolean }): Promise<SendResult>;
   steer(tabId: string, text: string): Promise<void>;
   /**
    * Persist and control messages held until the turn ends. A cloud or
@@ -355,6 +406,8 @@ export interface SessionBackend {
   /** Local Claude PTY (PRO-216): dismiss the CLI's Fast mode credit warning. */
   dismissFastModeNotice?(tabId: string): Promise<void>;
   markRead(tabId: string): Promise<void>;
+  /** Mark a tab unread on runtimes that support `session/6` (C6). */
+  markUnread?(tabId: string): Promise<void>;
   /** The UI's copy of a tab. A cloud tab's store updates itself, so this is local only. */
   patchTab(tabId: string, patch: Partial<TabEntry>): void;
   setTabStatus(tabId: string, status: TabStatus): void;
@@ -393,6 +446,10 @@ export interface SessionBackend {
   checkpoints?: TurnCheckpointApi;
   /** Why this person may not answer permission requests (a shared workspace's non-approver), or null. */
   approveBlockedReason?: string | null;
+  /** Cloud only: why cross-agent handoff is currently unavailable, structured for the switch dialog (A13). */
+  handoffOffReason?: HandoffOffReason | null;
+  /** Cloud only: human-readable reason corresponding to `handoffOffReason`. */
+  handoffOffMessage?: string | null;
   /** The workspace client for model discovery, independent of collaboration capabilities. */
   modelClient?: WorkspaceRpcClient | null;
   /**
@@ -594,7 +651,8 @@ export async function sendHeldFirstMessage(sessionId: string, tabId: string, tex
   const requestId = crypto.randomUUID();
   const finish = showFirstMessage(sessionId, tabId, {
     requestId,
-    text,
+    // As the message itself is shown once it arrives.
+    text: withoutAuthorBrief(text),
     images: (images ?? []).map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
     files: (files ?? []).map(({ name }) => ({ name })),
     startedAt: Date.now(),
@@ -660,6 +718,7 @@ export function resetCloudWakes() {
   waking.clear();
   agentPtySeen.clear();
   followUpsSeen.clear();
+  followUpsV2Seen.clear();
 }
 
 /**
@@ -682,6 +741,7 @@ export function agentPtyServed(workspaceKey: string, served: boolean | null): bo
  * them; one never connected to here is not offered them until it says so.
  */
 const followUpsSeen = new Map<string, boolean>();
+const followUpsV2Seen = new Map<string, boolean>();
 
 /** The mailbox kind that changes a held follow-up. */
 const FOLLOW_UP_KIND = "follow-up";
@@ -867,17 +927,36 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
   const turnsOff = !client ? TURNS_OFFLINE : !client.hasCapability("checkpoints/1") ? TURNS_OLD_RUNTIME : ctx.authority !== "manage" ? TURNS_NEED_ADMIN : null;
   const turns = !turnsOff && write && client ? cloudTurnActions(ctx, client) : undefined;
   // A second opinion, Retry in a new tab and the agent handoff (#1327): a new tab with its first prompt, by a workspace admin.
-  const handoffOff = !client ? HANDOFF_OFFLINE : !client.hasCapability("handoff/1") ? HANDOFF_OLD_RUNTIME : ctx.authority !== "manage" ? HANDOFF_NEED_ADMIN : null;
+  const handoffOffReason: HandoffOffReason | null = !client
+    ? "offline"
+    : !client.hasCapability("handoff/1")
+      ? "old-runtime"
+      : ctx.authority !== "manage"
+        ? "need-admin"
+        : null;
+  const handoffOff = handoffOffReason === "offline"
+    ? HANDOFF_OFFLINE
+    : handoffOffReason === "old-runtime"
+      ? HANDOFF_OLD_RUNTIME
+      : handoffOffReason === "need-admin"
+        ? HANDOFF_NEED_ADMIN
+        : null;
   const handoff = !handoffOff && write && client ? cloudHandoff(ctx, client) : undefined;
   // Turn cards read what a turn changed while the runtime is up, whoever may read the chat.
   const readsCheckpoints = !!client?.hasCapability("checkpoints/1");
   // Held follow-ups (#1328): a machine's change is a live call; a cloud workspace's goes through the mailbox
   // whether or not it is connected now, to a runtime that last said it takes it, through an API that lists
   // the `follow-up` kind (one that does not refuses every such change for good).
-  if (client && !isDevScope(scope)) followUpsSeen.set(ctx.workspaceKey, changesFollowUps(scope, client));
+  if (client && !isDevScope(scope)) {
+    followUpsSeen.set(ctx.workspaceKey, changesFollowUps(scope, client));
+    followUpsV2Seen.set(ctx.workspaceKey, changesFollowUpsV2(scope, client));
+  }
   const heldChanges = write && (isDevScope(scope)
     ? changesFollowUps(scope, client)
     : (followUpsSeen.get(ctx.workspaceKey) ?? false) && !!ctx.mailboxKinds?.includes(FOLLOW_UP_KIND));
+  const heldChangesV2 = heldChanges && (isDevScope(scope)
+    ? changesFollowUpsV2(scope, client)
+    : (followUpsV2Seen.get(ctx.workspaceKey) ?? false));
   const changeHeld = async (tabId: string, change: HeldQueueChange): Promise<SendResult> => {
     guard();
     switch (change.type) {
@@ -901,9 +980,13 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
         await interactive(() => changeCloudFollowUp(scope, tabId, { op: "release", followUpId: change.id }, client));
         break;
       case "move":
-        throw new Error(REMOTE_UNAVAILABLE.moveHeld);
+        if (!heldChangesV2) throw new Error(REMOTE_UNAVAILABLE.moveHeld);
+        await interactive(() => changeCloudFollowUp(scope, tabId, { op: "move", followUpId: change.id, beforeId: change.beforeId }, client));
+        break;
       case "pause":
-        throw new Error(REMOTE_UNAVAILABLE.pauseHeld);
+        if (!heldChangesV2) throw new Error(REMOTE_UNAVAILABLE.pauseHeld);
+        await interactive(() => changeCloudFollowUp(scope, tabId, { op: "pause", paused: change.paused }, client));
+        break;
     }
     return { events: [], queued: true };
   };
@@ -948,9 +1031,11 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     caps: { local: false, write, steer: !asleep && connected, images: !!client?.hasCapability("composer/3"), files: isDevScope(scope) ? !client || client.hasCapability("composer/4") : !!client?.hasCapability("composer/4"), recovery: false, interrupt: interrupts },
     readOnlyReason,
     approveBlockedReason,
-    unavailable: remoteUnavailable(turnsOff, handoffOff),
+    unavailable: remoteUnavailable(turnsOff, handoffOff, heldChangesV2),
     turns,
     handoff,
+    handoffOffReason,
+    handoffOffMessage: handoffOff?.agentHandoff ?? null,
     checkpoints: turns?.checkpoints ?? (readsCheckpoints && client ? remoteTurnCheckpoints(client, false) : undefined),
     collab: { key: ctx.workspaceKey, you, client: ctx.collabClient ?? null },
     logSessionId: ctx.sessionId,
@@ -1023,6 +1108,25 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       }
       // Settings chosen while this person could approve are not sent once they cannot: the runtime would ignore them.
       if (!mayConfigure(you)) discardPendingConfig(scope, tabId);
+      const carriesHistory = options?.handoff === true || isHandoffText(text);
+      const textBytes = utf8Encoder.encode(text).length;
+      if ((carriesHistory || textBytes > CLOUD_MAILBOX_TEXT_LIMIT) && images.length === 0 && files.length === 0) {
+        if (client && client.connection.state === "connected" && client.hasCapability("session/1") && typeof client.mutate === "function") {
+          const requestId = `send-${crypto.randomUUID().replace(/-/g, "")}`;
+          const payloadText = boundHandoffText(text, CLOUD_LIVE_HANDOFF_TEXT_LIMIT);
+          await client.mutate("session.send", {
+            sessionId: ctx.sessionId,
+            tabId,
+            text: payloadText,
+            ...(options?.fromAgent ? { fromAgent: true } : {}),
+          }, requestId);
+          return { events: [], queued: true };
+        }
+        const bounded = boundHandoffText(text, CLOUD_MAILBOX_TEXT_LIMIT - 512);
+        if (options?.wake === false) await sendToCloudAgent(scope, tabId, bounded, client, images, { wake: false, files, fromAgent: options.fromAgent });
+        else await interactive(() => sendToCloudAgent(scope, tabId, bounded, client, images, { files, fromAgent: options?.fromAgent }));
+        return { events: [], queued: true };
+      }
       // Told not to start anything: the server refuses a stopped workspace, and no wake follows from here either.
       if (options?.wake === false) await sendToCloudAgent(scope, tabId, text, client, images, { wake: false, files, fromAgent: options.fromAgent });
       else await interactive(() => sendToCloudAgent(scope, tabId, text, client, images, { files, fromAgent: options?.fromAgent }));
@@ -1037,14 +1141,30 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
           await client!.interruptAgentTab({ sessionId: ctx.sessionId, tabId });
         }
       : undefined,
-    // Retry and Send again (#1289): the message's own text, as a new message through the mailbox.
+    // Retry and Send again (#1289, A7, C1): use live `session.resendMessage` on `session/5` (preserves attachments),
+    // falling back to live `session.send` for oversized/handoff prompts or text-only mailbox send on older runtimes.
     resendMessage: async (tabId, seq) => {
       guard();
+      if (client && client.connection.state === "connected" && client.hasCapability("session/5") && typeof client.resendAgentMessage === "function") {
+        await client.resendAgentMessage(ctx.sessionId, tabId, seq);
+        return { events: [], queued: true };
+      }
       const event = getTabLog(ctx.sessionId, tabId).events.find((candidate) => candidate.seq === seq && candidate.payload.type === "user_message");
       if (!event || event.payload.type !== "user_message") throw new Error(RESEND_MISSING);
       const { text, images, files } = event.payload;
       if (images?.length || files?.length) throw new Error(RESEND_ATTACHMENTS);
-      await interactive(() => sendToCloudAgent(scope, tabId, text, client, []));
+      const carriesHistory = isHandoffText(text) || utf8Encoder.encode(text).length > CLOUD_MAILBOX_TEXT_LIMIT;
+      if (carriesHistory && client && client.connection.state === "connected" && client.hasCapability("session/1") && typeof client.mutate === "function") {
+        const requestId = `send-${crypto.randomUUID().replace(/-/g, "")}`;
+        await client.mutate("session.send", {
+          sessionId: ctx.sessionId,
+          tabId,
+          text: boundHandoffText(text, CLOUD_LIVE_HANDOFF_TEXT_LIMIT),
+        }, requestId);
+        return { events: [], queued: true };
+      }
+      const sendText = carriesHistory ? boundHandoffText(text, CLOUD_MAILBOX_TEXT_LIMIT - 512) : text;
+      await interactive(() => sendToCloudAgent(scope, tabId, sendText, client, []));
       return { events: [], queued: true };
     },
     // Never through the mailbox: a queued Escape would land in some later turn. A runtime that cannot take it is left alone.
@@ -1070,6 +1190,12 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       if (approveBlockedReason) return Promise.reject(new Error(approveBlockedReason));
       return interactive(() => decideCloudAgent(scope, tabId, { requestId, answers }, client));
     },
+    answerTerminalPrompt: write && client?.hasCapability("session/6")
+      ? async (tabId, promptId, choice) => {
+          guard();
+          await client.answerTerminalPrompt(ctx.sessionId, tabId, promptId, choice);
+        }
+      : undefined,
     setModel: async (tabId, model) => {
       guard();
       await configureCloudAgentTab(scope, tabId, { model }, client);
@@ -1082,6 +1208,18 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       guard();
       await configureCloudAgentTab(scope, tabId, { mode }, client);
     },
+    setFastMode: write && client?.hasCapability("session/5")
+      ? async (tabId, enabled) => {
+          guard();
+          await setCloudAgentFastMode(scope, tabId, enabled, client, ctx.sessionId);
+        }
+      : undefined,
+    dismissFastModeNotice: write && client?.hasCapability("session/5")
+      ? async (tabId) => {
+          guard();
+          await dismissCloudAgentFastModeNotice(scope, tabId, client, ctx.sessionId);
+        }
+      : undefined,
     settingsNotice: (tabId) => {
       const notice = ctx.settingsNotice?.(tabId) ?? null;
       // Someone who may no longer configure is not told their change "applies with the next message".
@@ -1093,6 +1231,9 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     },
     agentLogin: (tabId) => ctx.agentLogin?.(tabId) ?? null,
     markRead: (tabId) => markCloudAgentRead(scope, tabId, client),
+    markUnread: client?.hasCapability("session/6")
+      ? (tabId) => markCloudAgentUnread(scope, tabId, client)
+      : undefined,
     patchTab: () => undefined,
     setTabStatus: () => undefined,
     terminalView: (tab) => {

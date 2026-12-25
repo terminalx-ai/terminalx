@@ -6,6 +6,7 @@ import { PipelineStatus } from "@/components/issues/IssuePipelinePanel";
 import { SessionPipelineControls } from "@/components/session/SessionPipelineControls";
 import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { useSessionStore } from "@/lib/sessions";
+import { autoPrUnavailable, useAutoPr } from "@/lib/autoPr";
 import { cn } from "@/lib/cn";
 
 /**
@@ -26,11 +27,14 @@ export function BranchAutopilot({ sessionId, offer }: { sessionId?: string; offe
   const role = pipelineForSession(useIssuePipelines(), sessionId ?? "");
   const shown = useVisibleSessionTab(sessionId ?? "");
   const authorTab = shown?.kind === "agent" ? shown.id : !shown ? session?.activeTab ?? undefined : undefined;
+  const project = store.projects.find((candidate) => candidate.path === session?.projectPath);
+  const auto = useAutoPr(session ?? { id: sessionId ?? "" }, project);
   const [open, setOpen] = useState<boolean | null>(null);
   useLayoutEffect(() => sessionId ? registerSelfUiFold(sessionId, () => setOpen(true)) : undefined, [sessionId]);
   if (!session || (!role && !offer)) return null;
   const expanded = open ?? !!role;
-  const project = store.projects.find((candidate) => candidate.path === session.projectPath);
+  // As the chat box's Auto PR menu has it.
+  const waits = !role && auto.on && !auto.refused && !autoPrUnavailable(session, project, { isGit: true });
   return (
     // A box like the next step's above it: same well, corner and padding, so the two read as one set.
     // Pulled up to 6px under the next step, so the two boxes read as a pair rather than separate sections.
@@ -47,7 +51,7 @@ export function BranchAutopilot({ sessionId, offer }: { sessionId?: string; offe
           {role ? (
             <PipelineStatus pipeline={role.pipeline} className="min-w-0" labelClassName="truncate" lead={role.role === "reviewer" ? <span className="font-normal text-muted-foreground">Reviewer · </span> : null} />
           ) : (
-            <span className="truncate">Off</span>
+            <span className="truncate">{waits ? "On, from your next message" : "Off"}</span>
           )}
           <ChevronRight className={cn("size-3 shrink-0 transition-transform duration-200", expanded && "rotate-90")} aria-hidden />
         </span>

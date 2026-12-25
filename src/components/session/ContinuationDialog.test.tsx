@@ -260,7 +260,7 @@ describe("linking a chat to a project", () => {
     expect(mocks.move).toHaveBeenCalledExactlyOnceWith(
       { id: "chat-1", title: "Login page plan" },
       { projectPath: "/repos/web", worktree: true },
-      { harness: "codex", model: "gpt-6-mini", effort: "medium", permissionMode: "plan" },
+      { harness: "codex", model: "gpt-6-mini", effort: "medium", permissionMode: "plan", pipeline: { autoMerge: true, resolveConflicts: true, standby: true, on: true } },
       continuationPrompt(chatContext, "focused", "/repos/web"),
       expect.any(Function),
       undefined,
@@ -489,8 +489,8 @@ describe("continuation project selection", () => {
     // A new session beside this one, in the same checkout: this chat stays its own row.
     expect(mocks.launchDestination.mock.calls[0][1]).toEqual({ projectPath: repo.path, worktree: false, cwd: context.cwd });
     expect(mocks.launchDestination.mock.calls[0][3]).toContain("This is the same shared workspace");
-    // The source session's automation is not handed to a new session.
-    expect(mocks.launchDestination.mock.calls[0][2]).not.toHaveProperty("pipeline");
+    // The source session's automation is not handed to a new session: it starts with its own, on as in any session.
+    expect(mocks.launchDestination.mock.calls[0][2].pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true, on: true });
     expect(mocks.launch).not.toHaveBeenCalled();
   });
   it("infers an external worktree for a quick chat and preserves its cwd", async () => {

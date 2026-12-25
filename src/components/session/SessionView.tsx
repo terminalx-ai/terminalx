@@ -10,7 +10,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Plus, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -1262,13 +1262,24 @@ export const SessionView = memo(function SessionView({
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
+  const cloudUsageCap = !!cloud && !machine && !!cloud.client?.hasCapability("session-usage/1");
+  const cloudUsageSeenRef = useRef<Set<string>>(new Set());
+  if (cloud && cloudUsageCap) cloudUsageSeenRef.current.add(cloud.workspaceKey);
+  const showCloudCost = !!cloud && !machine && (cloudUsageCap || cloudUsageSeenRef.current.has(cloud.workspaceKey));
   const costChip = local && !optimistic ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} />
-    // A machine session's are the machine's: its list carries the totals, and it reads them again (PRO-408).
+    // A machine or cloud workspace session's usage (`machine/8` or `session-usage/1`, PRO-408, C5).
     : machine && cloud ? <SessionCost session={session} className={HEADER_TIGHT} machine={{
       name: machine.name,
       sessionId: cloud.backend.logSessionId,
       generation: cloud.backend.generation,
-      read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
+      read: cloud.client?.hasCapability("machine/8") || cloud.client?.hasCapability("session-usage/1") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
+    }} />
+    : showCloudCost ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} machine={{
+      name: cloud.workspaceName,
+      kind: "cloud",
+      sessionId: cloud.backend.logSessionId,
+      generation: cloud.backend.generation,
+      read: cloudUsageCap ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
   const securityProfilesSettings = useSecurityProfilesSettings(local && !cloud && !compact && !optimistic);
@@ -1358,6 +1369,15 @@ export const SessionView = memo(function SessionView({
                   {session.title || workspaceLabel || "Untitled"}
                 </span>
                 {local && !cloud && <ChatTabMenu key={session.id} session={session} selected={inUse} noNewTab={chrome?.noNewTab} />}
+                {cloud && session.tabs.length > 1 && (
+                  <CloudChatTabMenu
+                    session={session}
+                    selected={inUse}
+                    cloud={cloud}
+                    harnesses={store.harnesses}
+                    noNewTab={chrome?.noNewTab}
+                  />
+                )}
                 {session.worktreeRemoved && <span className="min-w-0 shrink-[200] truncate text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
@@ -1411,6 +1431,15 @@ export const SessionView = memo(function SessionView({
                 <span className="truncate text-foreground" title={session.title} data-testid="session-title">
                   {session.title}
                 </span>
+                {cloud && session.tabs.length > 1 && (
+                  <CloudChatTabMenu
+                    session={session}
+                    selected={inUse}
+                    cloud={cloud}
+                    harnesses={store.harnesses}
+                    noNewTab={chrome?.noNewTab}
+                  />
+                )}
                 {costChip}
               </>
             )}
@@ -1432,7 +1461,7 @@ export const SessionView = memo(function SessionView({
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
             {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 min-w-0 shrink-[1000] overflow-hidden", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
-            {pipelineRole && (
+            {pipelineRole && !pipelineRole.pipeline.standby && (
               // The issue pipeline this session is part of, as its author or its reviewer.
               <WithTooltip label={`${pipelineRole.role === "reviewer" ? "Reviewing" : "Working on"} ${(pipelineRole.pipeline.issue?.identifier ?? pipelineRole.pipeline.branch)} · ${pipelineRole.pipeline.note ?? (pipelineRole.pipeline.issue?.title ?? pipelineRole.pipeline.branch)}`}>
                 <button
@@ -1869,6 +1898,7 @@ export const SessionView = memo(function SessionView({
                 hasArtifacts={local && !cloud}
                 hasComputer={(local && !cloud) || !!desktopScope}
                 hasPorts={!!cloud?.ports.offered}
+                cloudClient={cloud?.client ?? null}
                 cloudTerminals={cloudTerminals}
                 onOpenTerminal={hasTerminalDrawer ? () => setPrefs({ terminalDrawerOpen: true }) : undefined}
                 // In a tight cloud header it gives way to the title: the open side panel has the same overview.
@@ -2112,3 +2142,93 @@ export const SessionView = memo(function SessionView({
     </TerminalChatProvider>
   );
 });
+
+/**
+ * Compact header chat switcher for cloud sessions with multiple chats (A10).
+ * Uses cloud-safe tab selection, add, and close handlers without touching local session APIs.
+ */
+function CloudChatTabMenu({
+  session,
+  selected,
+  cloud,
+  harnesses,
+  noNewTab = false,
+}: {
+  session: SessionEntry;
+  selected: SelectedSessionTab | null;
+  cloud: CloudSessionModel;
+  harnesses: readonly { id: string; name: string }[];
+  noNewTab?: boolean;
+}) {
+  if (session.tabs.length <= 1) return null;
+  const activeIndex = Math.max(
+    0,
+    session.tabs.findIndex(
+      (tab) =>
+        (selected?.kind === "agent" && selected.id === tab.id) ||
+        (selected?.kind !== "agent" && tab.id === session.activeTab),
+    ),
+  );
+  const activeTab = session.tabs[activeIndex] ?? session.tabs[0]!;
+  const labelOf = (tab: SessionEntry["tabs"][number]) =>
+    tab.title?.trim() || harnesses.find((h) => h.id === tab.harness)?.name || tab.harness;
+  const otherTabs = session.tabs.filter((tab) => tab.id !== activeTab.id);
+  const otherNeedsYou = otherTabs.some((tab) => tab.status === "waiting");
+  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => tab.status === "in_progress");
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="chat-tab-menu-trigger"
+          className="ml-1 inline-flex h-6 max-w-44 shrink-0 items-center gap-1 rounded-md bg-veil-raised px-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          {(otherNeedsYou || otherWorking) && (
+            <span
+              aria-hidden
+              className={cn("size-1.5 shrink-0 rounded-full", otherNeedsYou ? "bg-warning" : "bg-accent")}
+            />
+          )}
+          <span className="min-w-0 truncate">{labelOf(activeTab)}</span>
+          <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">
+            {activeIndex + 1}/{session.tabs.length}
+          </span>
+          <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-60">
+        {session.tabs.map((tab) => {
+          const isActive = tab.id === activeTab.id;
+          return (
+            <DropdownMenuItem
+              key={tab.id}
+              onSelect={() => selectSessionTab(session.id, { kind: "agent", id: tab.id })}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="min-w-0 flex-1 truncate">{labelOf(tab)}</span>
+                {tab.status === "waiting" && <span className="shrink-0 text-2xs text-warning">Needs you</span>}
+                {tab.status === "in_progress" && <span className="shrink-0 text-2xs text-muted-foreground">Working</span>}
+                {isActive && <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />}
+              </span>
+            </DropdownMenuItem>
+          );
+        })}
+        {!noNewTab && cloud.canAddTabs && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                void cloud.addAgentTab({ agent: activeTab.harness || "claude" }).then((tabId: string | void) => {
+                  if (tabId) selectSessionTab(session.id, { kind: "agent", id: tabId });
+                });
+              }}
+            >
+              <Plus /> New chat
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

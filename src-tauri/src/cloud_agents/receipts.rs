@@ -6,7 +6,7 @@
 //! it guards. `incarnation` names this store to the API: a new one tells the
 //! server that receipts which could prove an earlier outcome are gone.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -218,18 +218,26 @@ pub struct FollowUp {
 /// accepted (`applied`) follow-up survives a runtime restart.
 pub struct FollowUps {
     path: PathBuf,
+    paused_path: PathBuf,
     tabs: Mutex<BTreeMap<String, Vec<FollowUp>>>,
+    paused: Mutex<BTreeSet<String>>,
 }
 
 impl FollowUps {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join("followups.json");
+        let paused_path = dir.join("followups-paused.json");
         let tabs = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
-        Ok(Self { path, tabs: Mutex::new(tabs) })
+        let paused = match fs::read(&paused_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", paused_path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => return Err(error).with_context(|| format!("read {}", paused_path.display())),
+        };
+        Ok(Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) })
     }
 
     pub fn list(&self, tab_id: &str) -> Vec<FollowUp> {
@@ -328,6 +336,57 @@ impl FollowUps {
             }
         })?;
         Ok(found)
+    }
+
+    /// Reorder a held follow-up before `before_id`, or to the end when
+    /// `before_id` is `None`, durably (`follow-ups/2`). Returns false when
+    /// `id` is not held or `before_id` names an item not in the tab's queue.
+    pub fn move_before(&self, tab_id: &str, id: &str, before_id: Option<&str>) -> Result<bool> {
+        let mut ok = false;
+        self.change(|tabs| {
+            let Some(queue) = tabs.get_mut(tab_id) else { return };
+            let Some(from) = queue.iter().position(|follow_up| follow_up.client_command_id == id) else { return };
+            if before_id == Some(id) {
+                ok = true;
+                return;
+            }
+            if let Some(target) = before_id {
+                if !queue.iter().any(|follow_up| follow_up.client_command_id == target) {
+                    return;
+                }
+            }
+            let item = queue.remove(from);
+            match before_id {
+                Some(target) => {
+                    let to = queue.iter().position(|follow_up| follow_up.client_command_id == target).unwrap_or(queue.len());
+                    queue.insert(to, item);
+                }
+                None => queue.push(item),
+            }
+            ok = true;
+        })?;
+        Ok(ok)
+    }
+
+    /// Whether a tab's held follow-up queue is paused (`follow-ups/2`).
+    pub fn is_paused(&self, tab_id: &str) -> bool {
+        self.paused.lock().unwrap().contains(tab_id)
+    }
+
+    /// Pause or resume a tab's held follow-up queue durably (`follow-ups/2`).
+    pub fn set_paused(&self, tab_id: &str, paused: bool) -> Result<bool> {
+        let mut guard = self.paused.lock().unwrap();
+        let mut next = guard.clone();
+        if paused {
+            next.insert(tab_id.to_string());
+        } else {
+            next.remove(tab_id);
+        }
+        if next != *guard {
+            crate::cloud_bootstrap::write_durable(&self.paused_path, &serde_json::to_vec(&next)?)?;
+            *guard = next;
+        }
+        Ok(paused)
     }
 
     /// Drop every follow-up of a tab (a stop); returns what was dropped.
@@ -471,5 +530,32 @@ mod tests {
         queue.remove("t1", "b").unwrap();
         queue.remove("t1", "c").unwrap();
         assert!(queue.tabs().is_empty(), "a tab whose last follow-up was withdrawn is gone");
+    }
+
+    #[test]
+    fn follow_ups_can_be_reordered_and_paused_durably() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = FollowUps::open(dir.path()).unwrap();
+        let item = |id: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: id.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new(), from_agent: false };
+        for id in ["a", "b", "c"] {
+            queue.push("t1", item(id)).unwrap();
+        }
+        assert!(queue.move_before("t1", "c", Some("b")).unwrap());
+        assert_eq!(queue.list("t1").iter().map(|f| f.client_command_id.as_str()).collect::<Vec<_>>(), vec!["a", "c", "b"]);
+        assert!(queue.move_before("t1", "a", None).unwrap());
+        assert_eq!(queue.list("t1").iter().map(|f| f.client_command_id.as_str()).collect::<Vec<_>>(), vec!["c", "b", "a"]);
+        assert!(!queue.move_before("t1", "c", Some("missing")).unwrap());
+        assert!(!queue.move_before("t1", "missing", None).unwrap());
+        assert!(!queue.is_paused("t1"));
+        assert!(queue.set_paused("t1", true).unwrap());
+        assert!(queue.is_paused("t1"));
+        drop(queue);
+
+        let reopened = FollowUps::open(dir.path()).unwrap();
+        assert_eq!(reopened.list("t1").iter().map(|f| f.client_command_id.as_str()).collect::<Vec<_>>(), vec!["c", "b", "a"]);
+        assert!(reopened.is_paused("t1"));
+        assert!(!reopened.set_paused("t1", false).unwrap());
+        drop(reopened);
+        assert!(!FollowUps::open(dir.path()).unwrap().is_paused("t1"));
     }
 }

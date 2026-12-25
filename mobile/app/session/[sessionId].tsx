@@ -90,6 +90,9 @@ import {
   type SessionTabTarget,
 } from "@mobile/ui/lifecycle/TabLifecycleSheets";
 import { MentionPopover } from "@mobile/ui/composer/MentionPopover";
+import { AutoPrChip, AutoPrSheet } from "@mobile/ui/composer/AutoPrSheet";
+import { ChipStrip } from "@mobile/ui/composer/ChipStrip";
+import { useAutoPr } from "@mobile/data/use-auto-pr";
 import { SnippetPickerSheet } from "@mobile/ui/composer/SnippetPickerSheet";
 import { SnippetVariablesSheet } from "@mobile/ui/composer/SnippetVariablesSheet";
 import { HeldQueueTray } from "@mobile/ui/composer/HeldQueueTray";
@@ -858,16 +861,18 @@ function IconButton({ label, icon, disabled, onPress }: { label: string; icon: R
 /**
  * The composer's model, effort and permission mark are small words and an
  * 18 pt icon, as 22.03 draws them; each is tapped through a 44 pt place.
- * The strip they scroll in reaches past the 32 pt row (`chipStrip`) so a
+ * The strip they scroll in reaches past the 32 pt row (`ChipStrip`) so a
  * ScrollView, which clips touches to its frame, does not cut those places
  * short. Side by side, the places split the gaps between them instead of
  * overlapping: model and effort share their 5 pt gap, effort and the mark
- * their 12 pt one, and the mark takes the room to its right.
+ * their 12 pt one, and the mark takes the room to its right, which is the
+ * 12 pt gap where Auto PR follows it.
  */
 const CHIP_SLOP = {
   model: { top: 13, bottom: 13, left: 8, right: 2 },
   effort: { top: 13, bottom: 13, left: 3, right: 10 },
   mode: { top: 13, bottom: 13, left: 2, right: 24 },
+  modeBesideAutoPr: { top: 13, bottom: 13, left: 2, right: 12 },
 };
 
 /** What a question's card says on a phone paired with a computer that takes no answer from it (#979). */
@@ -1078,8 +1083,8 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
   const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
   const resendQueued = useCallback(
-    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id),
-    [app.api, tabId],
+    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id, ...(features?.autoPr === 1 ? [true] : [])),
+    [app.api, features?.autoPr, tabId],
   );
   const { pendingSends, recordQueued } = usePendingSends({
     stateKey,
@@ -1472,6 +1477,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const tabBarInset = useTabBarInset();
   const composerBottomInset = Math.max(insets.bottom, tabBarInset);
   const isViewer = deviceScope === "viewer";
+  const offersAutoPr = useHostFeatures(app.api, hostId)?.autoPr === 1;
+  const autoPr = useAutoPr(app.api, sessionId, connected && offersAutoPr, String(!!status));
+  const [autoPrOpen, setAutoPrOpen] = useState(false);
   const [draft, setDraft] = useConversationState(`${stateKey}:draft`, "");
   const [cursor, setCursor] = useState<number | undefined>(undefined);
   const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
@@ -1709,7 +1717,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       // A failed send leaves the draft and its attachments where they are.
       if (sendToAgent) {
         const inputs = attachments.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
-        const sent = await app.api.sendSession(tabId, text, inputs, sendId.id);
+        const sent = await app.api.sendSession(tabId, text, inputs, sendId.id, ...(offersAutoPr ? [true] : []));
         if (!sent.sent) return showError(sent.message);
         if (sent.queued) {
           await onQueuedSend({ id: sendId.id, text, inputs, createdAt: Date.now() });
@@ -1993,6 +2001,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const sendDisabled = !available || isViewer || (!draft.trim() && !attachments.length) || sending || held;
   // The model, effort and mode stay in place while not connected, dimmed (#983).
   const dimmed = connected ? undefined : styles.dimmed;
+  const autoPrView = sendToAgent && offersAutoPr ? autoPr.view : null;
+  const openAutoPr = () => { Keyboard.dismiss(); setAutoPrOpen(true); autoPr.refresh(); };
 
   return <SessionControls sessionId={sessionId} tabId={tabId} events={events} asks={asks} connected={connected} deviceScope={hasComposerExtras ? deviceScope : undefined} onOpenTab={onOpenTab}>{(controls) => {
     // Send stays Send while the agent works; the turn is stopped from the status line (22.03).
@@ -2123,7 +2133,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         </View> : <View style={styles.toolbar}>
           {sendToAgent ? <IconButton label="Add attachment" icon={<Plus size={20} color={palette.ink} strokeWidth={2} />} disabled={!available || sending || isViewer} onPress={chooseAttachment} /> : null}
           {hasComposerExtras && sendToAgent ? <IconButton label="Prompt snippets" icon={<Bookmark size={18} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => setSnippetsOpen(true)} /> : null}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={[styles.flex, styles.chipStrip]} contentContainerStyle={styles.chips}>
+          <ChipStrip last={autoPrView && ((named) => <AutoPrChip view={autoPrView} named={named} dimmed={!connected} onPress={openAutoPr} />)}>
             {controls ? <>
               {/* The model and its effort in one line, the model bold; each opens its own picker. */}
               <View style={[styles.model, dimmed]}>
@@ -2145,11 +2155,11 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
                 </Pressable>
               ) : null}
               {/* The permission mode as a mark alone, named for assistive technology; Bypass by its own shape, not a colour. */}
-              <Pressable accessibilityRole="button" accessibilityLabel={`Permission mode: ${controls.settings.mode.label}`} disabled={controls.settings.mode.disabled} hitSlop={CHIP_SLOP.mode} onPress={controls.settings.mode.open} style={dimmed}>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Permission mode: ${controls.settings.mode.label}`} disabled={controls.settings.mode.disabled} hitSlop={autoPrView ? CHIP_SLOP.modeBesideAutoPr : CHIP_SLOP.mode} onPress={controls.settings.mode.open} style={dimmed}>
                 {controls.settings.mode.bypass ? <ShieldAlert size={18} color={palette.muted} /> : <Shield size={18} color={palette.muted} />}
               </Pressable>
             </> : null}
-          </ScrollView>
+          </ChipStrip>
           {dictation.available ? <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => void beginDictation()} /> : null}
           {hasVoiceDuplex && canDrive ? (
             <Pressable
@@ -2178,6 +2188,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           {action}
         </View>}
       </Glass>
+      <AutoPrSheet visible={autoPrOpen} view={autoPr.view} busy={autoPr.busy} error={autoPr.error} canChange={connected && !isViewer} onChange={(set) => void autoPr.choose(set)} onClose={() => setAutoPrOpen(false)} />
       {hasComposerExtras ? (
         <>
           <SnippetPickerSheet
@@ -2671,9 +2682,6 @@ const styles = StyleSheet.create({
   noteBanner: { flexDirection: "row", alignItems: "center", gap: 7 },
   noteBannerText: { flex: 1, fontSize: 13 },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 12 },
-  // 6 pt above and below the 32 pt row, and 8 pt at each end, given back by the margins: the strip's frame is 44 pt tall, nothing moves.
-  chipStrip: { marginVertical: -6, marginHorizontal: -8 },
-  chips: { alignItems: "center", gap: 12, minHeight: 44, paddingLeft: 8, paddingRight: 24 },
   sendFeedback: { flex: 1, fontSize: 13, lineHeight: 18 },
   feedbackLine: { flexDirection: "row", alignItems: "center", gap: 9 },
   feedbackCard: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },

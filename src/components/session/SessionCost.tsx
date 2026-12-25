@@ -127,6 +127,8 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
  */
 export interface MachineUsage {
   name: string;
+  /** Whether the remote runtime is a paired machine or a cloud workspace. */
+  kind?: "machine" | "cloud";
   /** The session's id on the machine, which its `terminalx` names it by. */
   sessionId: string;
   generation: string;
@@ -134,7 +136,7 @@ export interface MachineUsage {
   read: (() => Promise<RuntimeSessionUsage>) | null;
 }
 
-function UsagePopover({ session, models, total, onClose, machine }: { session: SessionEntry; models: ModelUsage[]; total: UsageTotals; onClose: () => void; machine?: { name: string; sessionId: string; answer: RuntimeSessionUsage | null } }) {
+function UsagePopover({ session, models, total, onClose, machine }: { session: SessionEntry; models: ModelUsage[]; total: UsageTotals; onClose: () => void; machine?: { name: string; kind?: "machine" | "cloud"; sessionId: string; answer: RuntimeSessionUsage | null } }) {
   const { usage } = useStatus();
   const agents = useMemo(() => [...new Set(models.map((row) => modelAgent(row.model)))], [models]);
   const [localMethods, setMethods] = useState<(string | null | undefined)[] | null>(null);
@@ -152,6 +154,7 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
   const windows = (machine ? (machine.answer?.windows ?? []) as UsageWindow[] : usage.windows).filter((window) => agents.includes(window.agent as "claude" | "codex"));
   const tabs = session.tabs.filter((tab) => tab.usage?.models.length);
   const command = `terminalx sessions usage ${machine ? machine.sessionId : session.id} --json`;
+  const where = machine ? `${machine.kind === "cloud" ? "in" : "on"} ${machine.name}` : null;
   return <>
     <div className="flex items-center gap-2 px-3.5 pt-3 pb-2.5 text-xs">
       <span className="shrink-0 whitespace-nowrap font-medium">Session usage</span>
@@ -189,11 +192,11 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
     </div>}
     <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-xs text-muted-foreground">
       <button type="button" className="flex min-w-0 items-center gap-2 hover:text-foreground"
-        title={copied ? "Copied" : machine ? `Copy ${command}, to run on ${machine.name}` : `Copy ${command}`}
-        aria-label={copied ? "Copied" : machine ? `Copy ${command}, to run on ${machine.name}` : `Copy ${command}`} onClick={() => void copyText(command).then(() => setCopied(true))}>
+        title={copied ? "Copied" : where ? `Copy ${command}, to run ${where}` : `Copy ${command}`}
+        aria-label={copied ? "Copied" : where ? `Copy ${command}, to run ${where}` : `Copy ${command}`} onClick={() => void copyText(command).then(() => setCopied(true))}>
         <Terminal className="size-[13px] shrink-0" />
         <span className="truncate font-mono text-xs">terminalx sessions usage</span>
-        {machine && <span className="shrink-0 truncate text-2xs text-faint" data-testid="session-usage-where">on {machine.name}</span>}
+        {where && <span className="shrink-0 truncate text-2xs text-faint" data-testid="session-usage-where">{where}</span>}
       </button>
       {/* Stats counts this computer's sessions; a machine's are counted on the machine. */}
       {!machine && <button type="button" className="ml-auto flex shrink-0 items-center gap-1.5 hover:text-foreground" onClick={() => { onClose(); openStatsSettings(); }}>
@@ -298,6 +301,26 @@ export function SessionCost({ session, className, machine }: { session: SessionE
   useEffect(() => {
     if (open) void latestReread.current();
   }, [open, session.id]);
+  // Refresh remote session usage automatically whenever a tab finishes a turn
+  // (e.g. turns 2, 3, … on cloud workspaces where `AgentTabInfo` does not carry `tab.usage`, C5).
+  const tabStatusesKey = session.tabs.map((tab) => `${tab.id}:${tab.status}`).join(",");
+  const prevTabStatuses = useRef<{ sessionId: string; statuses: Map<string, string> }>({ sessionId: session.id, statuses: new Map() });
+  useEffect(() => {
+    const prev = prevTabStatuses.current.sessionId === session.id ? prevTabStatuses.current.statuses : new Map<string, string>();
+    const next = new Map<string, string>();
+    let completedTurn = false;
+    for (const tab of session.tabs) {
+      next.set(tab.id, tab.status);
+      const before = prev.get(tab.id);
+      if ((before === "in_progress" || before === "waiting") && (tab.status === "idle" || tab.status === "completed")) {
+        completedTurn = true;
+      }
+    }
+    prevTabStatuses.current = { sessionId: session.id, statuses: next };
+    if (completedTurn && remote && enabled && readable) {
+      void latestReread.current();
+    }
+  }, [tabStatusesKey, session.id, remote, enabled, readable]);
   if (!enabled || !models.length) return null;
   // A cost that leaves models out says so: "+" for the tokens it could not price.
   const partial = total.costUsd != null && total.unpricedModels.length > 0;
@@ -320,7 +343,7 @@ export function SessionCost({ session, className, machine }: { session: SessionE
       <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Session usage"
         className="z-(--z-menu) w-[400px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-hairline bg-popover text-sm text-popover-foreground shadow-surface outline-none">
         <UsagePopover session={usageSession} models={models} total={total} onClose={() => setOpen(false)}
-          machine={machine ? { name: machine.name, sessionId: machine.sessionId, answer: machineAnswer } : undefined} />
+          machine={machine ? { name: machine.name, kind: machine.kind, sessionId: machine.sessionId, answer: machineAnswer } : undefined} />
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>;

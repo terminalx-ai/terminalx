@@ -259,6 +259,7 @@ export function Composer({
   onSwarmCreated,
   mentionExtras,
   beforeSend,
+  autoPr,
   mcpStatus,
   aiEditor = null,
   aiEditorUnavailable = null,
@@ -279,6 +280,11 @@ export function Composer({
   threadLabels,
   onApplyModelLoadout,
   unifiedModels,
+  workspaceConnecting = false,
+  workspaceError = null,
+  onRetryWorkspaceModels,
+  antigravitySignInRequired = false,
+  onAntigravitySignIn,
   onAskSideQuestion,
   onCancelSideQuestion,
 }: {
@@ -323,6 +329,16 @@ export function Composer({
   onApplyModelLoadout?: (slot: ModelLoadoutSlot, slotNumber: LoadoutSlotIndex) => void;
   /** Optional cross-provider model choices shown inside the unified loadouts picker. */
   unifiedModels?: readonly UnifiedModelChoice[];
+  /** Remote workspace agent discovery is still connecting or retrying (A9). */
+  workspaceConnecting?: boolean;
+  /** Remote workspace agent discovery failed with an error (A9). */
+  workspaceError?: string | null;
+  /** Retry remote workspace agent discovery (A9). */
+  onRetryWorkspaceModels?: () => void;
+  /** Cloud workspace Antigravity requires sign-in (A4). */
+  antigravitySignInRequired?: boolean;
+  /** Open the cloud Antigravity sign-in dialog (A4). */
+  onAntigravitySignIn?: () => void;
   /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
   onAskSideQuestion?: SideQuestionResponder;
   /** Best-effort cancel hook for an in-flight side question when the drawer closes or cancels. */
@@ -454,6 +470,8 @@ export function Composer({
   };
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
+  /** The Auto PR menu, told whether the box is too narrow for its words. */
+  autoPr?: (narrow: boolean) => ReactNode;
 }) {
   const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(tab.harness), !modelsAreLocal, modelClient, tab.harness);
   const model = modelForTab(listed, tab.model);
@@ -1752,12 +1770,19 @@ export function Composer({
       const lower = id.trim().toLowerCase();
       if (!lower || seen.has(lower)) return;
       seen.add(lower);
-      out.push({ id: lower, name: agentName(lower), available: true });
+      out.push({
+        id: lower,
+        name: agentName(lower),
+        available: true,
+        ...(lower === "antigravity" && antigravitySignInRequired
+          ? { signInRequired: true, onSignIn: onAntigravitySignIn }
+          : {}),
+      });
     };
     add(tab.harness);
     for (const c of unifiedModelChoices) add(c.provider);
     return out;
-  }, [tab.harness, unifiedModelChoices]);
+  }, [tab.harness, unifiedModelChoices, antigravitySignInRequired, onAntigravitySignIn]);
   const listedModelIds = useMemo(
     () => (modelsAreLocal ? null : new Set(listed.map((choice) => choice.id))),
     [modelsAreLocal, listed],
@@ -2349,8 +2374,8 @@ export function Composer({
 
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
-              {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). */}
-              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
+              {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). It grows to its whole name before the empty space beside it does. */}
+              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[100_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
                 <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative brand />
                 <span className="min-w-0 truncate text-foreground/90">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
@@ -2409,6 +2434,9 @@ export function Composer({
                 onToggleFast={onSetFastMode}
                 onSwitch={handleSwitchModel}
                 onClose={() => modelMenu.root.onOpenChange(false)}
+                workspaceConnecting={workspaceConnecting}
+                workspaceError={workspaceError}
+                onRetryWorkspace={onRetryWorkspaceModels ?? retryModels}
               />
               {!modelQuery.trim() && (
                 <>
@@ -2498,6 +2526,8 @@ export function Composer({
               </Popover.Portal>
             </Popover.Root>
           )}
+
+          {autoPr?.(isNarrow || (containerWidth > 0 && containerWidth < (showTurnTrackInline ? 720 : 560)))}
 
           {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
           {showTurnTrackInline && (

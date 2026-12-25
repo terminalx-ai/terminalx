@@ -50,10 +50,8 @@ mobile/scripts/__pycache__/
 # killed mid-link and then reads as uncommitted work
 /src-tauri/binaries/rustc*/
 
-# AI assistant files (root only: templates/agent-starter ships its own)
-/CLAUDE.md
+# Personal AI assistant files. AGENTS.md and the CLAUDE.md that imports it are shared, so tracked.
 /CLAUDE.local.md
-/AGENTS.md
 /GEMINI.md
 /.claude/
 /.cursor/

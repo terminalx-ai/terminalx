@@ -422,6 +422,8 @@ export interface HostFeatures {
   fsWrite?: number;
   /** PRO-636: multi-tracker issues, work claims, issue pipeline, and `sessions.create.issue`. */
   issuesPipeline?: number;
+  /** Auto PR in the chat box: `session.autoPr`, and `autoPr` on a send and a new session. */
+  autoPr?: number;
   /** PRO-637: SSH fleet listing and host-to-host workspace transfers. */
   multiMachineTransfer?: number;
   /** PRO-638: Full bots authoring & management (only advertised while desktop Bots setting is enabled). */
@@ -554,6 +556,8 @@ export interface NewSessionRequest {
   images?: AttachmentInput[];
   /** Linked issue reference from GitHub, Linear, or Jira (PRO-636, requires `issuesPipeline: 1`). */
   issue?: NewSessionIssueRef | null;
+  /** What the Auto PR sheet says for it, empty where nobody touched it; absent where the sheet is not offered, and nothing is started. */
+  autoPr?: AutoPrChoice;
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +836,30 @@ export interface MacSettings {
   dataPrivacyManaged?: boolean;
 }
 
+/** What a person chooses for a session's Auto PR; what is absent follows its project. */
+export interface AutoPrChoice { on?: boolean; resolveConflicts?: boolean; autoMerge?: boolean }
+
+/** Auto PR of a session, or of one about to start (`session.autoPr`), as `auto_pr::View` on the Mac says it. */
+export interface AutoPrView {
+  /** Why it cannot be used here. */
+  unavailable?: string;
+  on: boolean;
+  resolveConflicts: boolean;
+  autoMerge: boolean;
+  /** Why "Merge pull request" cannot be changed. */
+  mergeLocked?: string;
+  /** A run is there, and its switches are the ones shown. */
+  running: boolean;
+  /** What it is doing now. */
+  note?: string;
+}
+
+export function isAutoPrView(value: unknown): value is AutoPrView {
+  const view = value as Partial<AutoPrView> | null;
+  return !!view && typeof view.on === "boolean" && typeof view.resolveConflicts === "boolean" && typeof view.autoMerge === "boolean" && typeof view.running === "boolean"
+    && [view.unavailable, view.mergeLocked, view.note].every((text) => text === undefined || typeof text === "string");
+}
+
 export class HostApi {
   private readonly clientId = `mobile-${Crypto.randomUUID()}`;
 
@@ -1042,6 +1070,11 @@ export class HostApi {
       typeof target?.sessionId === "string" && typeof target.tabId === "string").map(({ sessionId, tabId }) => ({ sessionId, tabId }));
   }
 
+  /** Some session changed on the Mac: it does not say which. */
+  onSessionsChanged(listener: () => void): () => void {
+    return this.connection.onEvent((event) => { if (event.method === "sessions.changed") listener(); });
+  }
+
   /** Each conversation a prefetch sends, as the page `session.sync` would have read from `after` (#1283). */
   onPrefetched(listener: (prefetched: Prefetched) => void): () => void {
     return this.connection.onEvent((event) => {
@@ -1196,17 +1229,45 @@ export class HostApi {
     return { sent: false, message: "The host did not promote these notes." };
   }
 
-  /** `messageId`: as for `postNote`. */
-  async sendSession(tabId: string, text: string, attachments: AttachmentInput[] = [], messageId?: string): Promise<SendResult> {
+  /**
+   * `messageId`: as for `postNote`. `autoPr`: the message is from a chat box
+   * that shows the Auto PR menu (so its Mac names it), and may start what the
+   * menu says; a message a button sends never does.
+   */
+  async sendSession(tabId: string, text: string, attachments: AttachmentInput[] = [], messageId?: string, autoPr = false): Promise<SendResult> {
     const result = await this.connection.request<{ status?: unknown; queued?: unknown }>("session.send", {
       tabId,
       text,
       ...(attachments.length ? { attachments } : {}),
       ...await this.messageId(messageId),
+      // Asked of the Mac that takes it: a message held while offline can meet an older one, which refuses what it does not know.
+      ...(autoPr && (await this.features()).autoPr === 1 ? { autoPr: true } : {}),
     });
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value.status === "sent" && typeof result.value.queued === "boolean") return { sent: true, queued: result.value.queued };
     return { sent: false, message: "The host did not send this message to the agent." };
+  }
+
+  /** Auto PR of a session; null from a Mac that does not name `autoPr`. */
+  async autoPr(sessionId: string): Promise<AutoPrView | null> {
+    return this.readAutoPr({ sessionId });
+  }
+
+  /** The same for a session about to start in `projectId`, on a branch of its own or on the checkout. */
+  async autoPrForNew(projectId: string, useWorktree: boolean): Promise<AutoPrView | null> {
+    return this.readAutoPr({ projectId, useWorktree });
+  }
+
+  /** Changes what `set` names, on the Mac and every phone; how it then stands. */
+  async setAutoPr(sessionId: string, set: AutoPrChoice): Promise<AutoPrView | null> {
+    return this.readAutoPr({ sessionId, set });
+  }
+
+  private async readAutoPr(params: Record<string, unknown>): Promise<AutoPrView | null> {
+    if ((await this.features()).autoPr !== 1) return null;
+    const result = await this.connection.request<unknown>("session.autoPr", params);
+    if (!result.ok) throw new Error(result.refusal.message);
+    return isAutoPrView(result.value) ? result.value : null;
   }
 
   /** Waits for the connection while the phone reconnects (`RESUME_REQUEST_WAIT_MS` unless said); true once it is up (#1290). */
@@ -1435,6 +1496,7 @@ export class HostApi {
       ...(request.attachments?.length ? { attachments: request.attachments } : {}),
       ...(request.images?.length ? { images: request.images } : {}),
       ...(issue ? { issue } : {}),
+      ...(request.autoPr && features.autoPr === 1 ? { autoPr: request.autoPr } : {}),
       ...(messageId ? { clientMessageId: messageId } : {}),
     });
     if (!result.ok) return { created: false, message: result.refusal.message };
