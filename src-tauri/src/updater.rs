@@ -67,13 +67,13 @@ pub async fn app_update_check(app: tauri::AppHandle, window: tauri::WebviewWindo
             .endpoints(vec![endpoint])?
             .timeout(crate::data_privacy::TRANSFER_TIMEOUT)
             .build()?;
-        let update = crate::data_privacy::transfer(&privacy, async {
+        let (update, no_feed) = crate::data_privacy::transfer(&privacy, async {
             match updater.check().await {
-                Ok(update) => Ok(update),
+                Ok(update) => Ok((update, false)),
                 Err(error) if no_build_for_this_system(&error) => {
                     // The plugin says "no release" for any failed answer, not only a missing feed: kept visible in the log.
                     log::warn!("no update for this system in the feed: {error}");
-                    Ok(None)
+                    Ok((None, true))
                 }
                 Err(error) => Err(error.into()),
             }
@@ -82,14 +82,21 @@ pub async fn app_update_check(app: tauri::AppHandle, window: tauri::WebviewWindo
         DOWNLOADED.lock().unwrap().take();
         let mut found = FOUND.lock().unwrap();
         *found = update.map(|update| Found { id: uuid::Uuid::new_v4().to_string(), update, privacy });
+        // Not "you have the latest": nothing is known about newer versions.
+        anyhow::ensure!(!no_feed, "{NO_UPDATE_FEED}");
         Ok::<_, anyhow::Error>(found.as_ref().map(|found| Available { id: found.id.clone(), version: found.update.version.clone() }))
     }.await;
     result.map_err(|error| format!("{error:#}"))
 }
 
+/// The answer of [`app_update_check`] when there is no update information for
+/// this system. The page has the same word (`updateErrors.ts`).
+const NO_UPDATE_FEED: &str = "no_update_feed";
+
 /// Windows and Linux builds are published after the macOS one, and by a job of
 /// their own: until then the feed has no entry for them, or no feed answers at
-/// all. That is no update yet, not an error to show. On macOS it stays one.
+/// all. That is no error to show, and not the latest version either. On macOS
+/// it stays an error.
 fn no_build_for_this_system(error: &tauri_plugin_updater::Error) -> bool {
     !cfg!(target_os = "macos") && matches!(error, tauri_plugin_updater::Error::TargetsNotFound(_) | tauri_plugin_updater::Error::ReleaseNotFound)
 }

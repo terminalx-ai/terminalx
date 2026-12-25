@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
-import { UpdateStageError } from "@/lib/updateErrors";
+import { NO_UPDATE_FEED, NoUpdateFeed, UpdateStageError } from "@/lib/updateErrors";
 
 export interface Update {
   version: string;
@@ -13,7 +13,9 @@ export interface Update {
 
 /** Both native calls retain privacy admission through the plugin transport. */
 export async function check({ headers }: { headers: { "X-Raccoon-Channel": string } }): Promise<Update | null> {
-  const found = await invoke<{ id: string; version: string } | null>("app_update_check", { channel: headers["X-Raccoon-Channel"] });
+  const found = await invoke<{ id: string; version: string } | null>("app_update_check", { channel: headers["X-Raccoon-Channel"] }).catch((error: unknown) => {
+    throw error === NO_UPDATE_FEED ? new NoUpdateFeed() : error;
+  });
   if (!found) return null;
   return {
     version: found.version,
