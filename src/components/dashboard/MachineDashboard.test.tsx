@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   machineSessions: [] as unknown[],
   machines: [] as PairedMachine[],
   pipelines: [] as unknown[],
+  tickets: { cards: [], unread: [], inUse: false },
   states: {} as Record<string, MachineConnectionState>,
   select: vi.fn(),
   openMachine: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock("@/lib/machineDashboard", async (original) => ({
   openMachineSession: state.openMachine,
 }));
 vi.mock("@/lib/machineAutomations", () => ({ getMachinePipelines: () => state.pipelines, subscribeMachinePipelines: () => () => {} }));
+vi.mock("@/lib/tickets", () => ({ useTickets: () => state.tickets }));
 vi.mock("@/components/dashboard/AgentCard", () => ({
   AgentCard: ({ session }: { session: SessionEntry }) => <div>{session.title}</div>,
   CloudAgentCard: ({ session }: { session: CloudDashboardSession }) => <div>{session.title}</div>,

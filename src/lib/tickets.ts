@@ -53,6 +53,8 @@ export interface TicketsState {
   cards: readonly TicketCard[];
   /** The places whose tickets are missing here, or are only what was last known. */
   unread: readonly UnreadPlace[];
+  /** Some place works on tickets, or did: with none, nobody needs to hear of them. */
+  inUse: boolean;
 }
 
 /** An organization none of whose tickets can change is still asked now and then: somebody may have made an automation. */
@@ -80,7 +82,7 @@ const HERE: TicketPlace = { kind: "here", id: "" };
 let orgs: Record<string, CloudOrg> = {};
 /** This computer's automations whose runs could not be read, and those that were. */
 let localRuns: Record<string, "asking" | "read" | "failed"> = {};
-let state: TicketsState = { cards: [], unread: [] };
+let state: TicketsState = { cards: [], unread: [], inUse: false };
 const listeners = new Set<() => void>();
 let stop: (() => void) | null = null;
 
@@ -103,9 +105,11 @@ function computers(pipelines: readonly IssuePipeline[], unread: UnreadPlace[]): 
     const place: TicketPlace = { kind: "machine", id: machineId };
     const entry = machines[machineId];
     const current = entry?.source === "live" && !entry.error;
-    if (!current) {
-      const client = connections.connections[machineId]?.client;
-      const connected = client?.connection.state === "connected";
+    const client = connections.connections[machineId]?.client;
+    const connected = client?.connection.state === "connected";
+    // Away, and it had nothing to do with tickets when it last answered: there is nothing to miss.
+    const nothing = !connected && !!entry?.syncedAt && !entry.automations.some(worksOnTickets) && !entry.pipelines.length && !Object.keys(entry.runs).length;
+    if (!current && !nothing) {
       unread.push({ place, why: !connected ? "away" : !client!.hasCapability(AUTOMATIONS_CAPABILITY) ? "old" : entry?.error ? "failed" : "asking", asOf: entry?.syncedAt ?? null });
     }
     // Its first answer has not come: what little was saved names no ticket.
@@ -144,7 +148,11 @@ function publish() {
   if (!stop) return;
   const unread: UnreadPlace[] = [];
   const pipelines = getIssuePipelines();
-  state = { cards: oneCardEach([...computers(pipelines, unread), ...cloud(pipelines, unread)]), unread };
+  const cards = oneCardEach([...computers(pipelines, unread), ...cloud(pipelines, unread)]);
+  const inUse = cards.length > 0 || getAutomationStore().automations.some(worksOnTickets)
+    || Object.values(getMachineAutomations().machines).some((entry) => entry.automations.some(worksOnTickets))
+    || Object.values(orgs).some((org) => Object.keys(org.automations).length > 0);
+  state = { cards, unread, inUse };
   for (const listener of [...listeners]) listener();
 }
 

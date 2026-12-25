@@ -164,7 +164,7 @@ describe("when the cloud is asked", () => {
     await settle();
     expect(cards()).toHaveLength(1);
     act(() => m.privacy.set({ ready: true, enabled: true }));
-    expect(store.getTickets()).toEqual({ cards: [], unread: [] });
+    expect(store.getTickets()).toEqual({ cards: [], unread: [], inUse: false });
     await wait(120_000);
     expect(m.list).toHaveBeenCalledTimes(1);
   });
@@ -237,9 +237,9 @@ describe("what cannot be asked", () => {
   it("says of a machine whether it is away, too old, failed or still asked, and since when its tickets are what they are", async () => {
     const client = (capability: boolean) => ({ client: { connection: { state: "connected" }, hasCapability: () => capability } });
     m.account.value = signedIn() as never;
-    m.connections.value = { machines: ["away", "old", "broken", "new"].map((machineId) => ({ machineId })), connections: { old: client(false), broken: client(true), new: client(true) } };
+    m.connections.value = { machines: ["away", "plain", "old", "broken", "new"].map((machineId) => ({ machineId })), connections: { old: client(false), broken: client(true), new: client(true) } };
     const entry = (change: object) => ({ source: "cache", error: null, syncedAt: NOW - 9_000, automations: [], runs: {}, pipelines: [], ...change });
-    m.machines.value = { machines: { away: entry({ runs: { A: [localRun(6)] } }), broken: entry({ source: "live", error: "It did not answer." }) } };
+    m.machines.value = { machines: { away: entry({ runs: { A: [localRun(6)] } }), plain: entry({}), broken: entry({ source: "live", error: "It did not answer." }) } };
     show();
     await settle();
     expect(unread()).toEqual(["machine away away", "machine old old", "machine broken failed", "machine new asking"]);
