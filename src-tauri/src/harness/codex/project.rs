@@ -108,6 +108,13 @@ fn folders(cwd: &Path, looks_further: bool) -> Vec<(PathBuf, String)> {
     all
 }
 
+/// Whether Codex, climbing the path as it is given, comes through no other
+/// folder than along the real one.
+pub fn climbs_only_its_own(cwd: &Path, home: Option<&Path>) -> bool {
+    let further = theirs(home).looks_further;
+    folders(cwd, further).len() == folders_above(&real(cwd), further).len()
+}
+
 fn folders_above(cwd: &Path, looks_further: bool) -> Vec<(PathBuf, String)> {
     let root = checkout(cwd);
     let above = root.ancestors().skip(1).take_while(|_| looks_further).enumerate().map(|(up, folder)| (folder.to_path_buf(), "../".repeat(up + 1)));

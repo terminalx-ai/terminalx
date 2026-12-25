@@ -649,7 +649,7 @@ impl SessionManager {
             permission_mode: Some(source.tab.permission_mode.clone()),
         };
         crate::session_ops::select_default_chat_transport(&mut new_tab_req, false);
-        let created = match self.add_tab(session_id, &new_tab_req) {
+        let created = match self.add_tab_beside(session_id, &new_tab_req, source.tab) {
             Ok(tab) => tab,
             Err(error) => {
                 log::warn!("automatic agent failover: failed adding {} tab in {session_id}: {error:#}", target.harness);

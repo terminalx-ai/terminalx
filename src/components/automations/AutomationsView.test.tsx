@@ -55,6 +55,16 @@ vi.mock("@/lib/automations", () => ({
   updateAutomation,
   useAutomationStore: () => automationStore,
 }));
+// The queue is the real one, but for a test that says what waits.
+const waiting = vi.hoisted(() => ({ items: [] as unknown[] }));
+vi.mock("@/lib/automationReviews", async (original) => {
+  const real = await original<typeof import("@/lib/automationReviews")>();
+  return {
+    ...real,
+    listPendingReviewsForAutomations: async (...asked: Parameters<typeof real.listPendingReviewsForAutomations>) =>
+      waiting.items.length ? { items: waiting.items, errors: [] } : real.listPendingReviewsForAutomations(...asked),
+  };
+});
 vi.mock("@/lib/models", async (original) => ({
   // The pure helpers stay real; only the list and its loading are stubbed.
   ...(await original<typeof import("@/lib/models")>()),
@@ -346,6 +356,30 @@ describe("automation workspace navigation", () => {
 
     expect(await screen.findByRole("heading", { name: "Nightly repository audit" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Back to automations" })).toBeTruthy();
+  });
+});
+
+describe("events that wait for approval", () => {
+  const waits = (automationId: string, automationName: string) => ({
+    automationId, automationName,
+    review: {
+      reviewId: `pr:${automationId}`, subject: `Pull request for ${automationName}`, version: "v1", record: [], payloadSummary: "{}", queuedAt: "2026-12-21T12:00:00Z", approved: false,
+      assessment: { trust: "untrusted", gate: "reviewBeforeSend", requiresReview: true, provenance: { trust: "untrusted", sourceKind: "github_pull_request", tags: [], reason: "Opened by somebody else." } },
+    },
+  });
+
+  it("say which agent keeps all its tools, in the list and in the automation's own view", async () => {
+    automationStore.automations[1]!.harness = "antigravity";
+    waiting.items = [waits("automation-1", "Dependency audit"), waits("automation-2", "Release notes")];
+    onTestFinished(() => { waiting.items = []; });
+    render(<AutomationsView />);
+    const line = "Antigravity keeps all its tools and connections in this run.";
+    const card = (await screen.findByText(line)).closest("article")!;
+    expect(card.getAttribute("data-automation-id")).toBe("automation-2");
+    expect(screen.getAllByTestId("pending-review-card")).toHaveLength(2);
+    fireEvent.click(within(card).getByRole("button", { name: "Release notes" }));
+    await waitFor(() => expect(screen.getAllByTestId("pending-review-card")).toHaveLength(1));
+    expect(screen.getByText(line)).toBeTruthy();
   });
 });
 

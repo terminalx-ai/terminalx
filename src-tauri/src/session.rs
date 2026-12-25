@@ -3321,13 +3321,23 @@ impl SessionManager {
             env.insert(k, v);
         }
 
+        // As in the terminal: a conversation on outside text gets no server.
+        let outside = tab_identity.is_some_and(|(session, tab)| crate::outside_work::starts_with_own_tools(session, tab));
         let mut extra_args = Vec::new();
-        if !cloud_cfg.args.trim().is_empty() {
+        if outside && *provider == ProviderKind::Claude {
+            extra_args.extend(crate::outside_work::CLAUDE_ARGS.map(String::from));
+            let mut settings = serde_json::json!({});
+            crate::outside_work::claude_settings(&mut settings);
+            extra_args.extend(["--settings".to_string(), settings.to_string()]);
+            env.extend(crate::outside_work::CLAUDE_ENV.map(|(name, value)| (name.to_string(), value.to_string())));
+        }
+        if !outside && !cloud_cfg.args.trim().is_empty() {
             extra_args.extend(codex_stdio::shell_words(&cloud_cfg.args));
         }
         let loaded_settings = store::settings::load_arc();
         let design_note = crate::design_context::agent_note(Path::new(cwd));
-        let swarm_guidance = loaded_settings.experimental.agent_tools_mcp.then_some(SWARM_TOOL_GUIDANCE);
+        let agent_tools = loaded_settings.experimental.agent_tools_mcp && !outside;
+        let swarm_guidance = agent_tools.then_some(SWARM_TOOL_GUIDANCE);
         let prompt_notes = [cloud_cfg.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_guidance, design_note.as_deref()];
         let cli_prompt_args = crate::cloud_config::prompt_argv(provider.as_str(), &prompt_notes);
         let system_prompt_append = if cli_prompt_args.is_empty() {
@@ -3343,7 +3353,7 @@ impl SessionManager {
         if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
             env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
         }
-        if loaded_settings.experimental.agent_tools_mcp {
+        if agent_tools {
             match provider {
                 ProviderKind::Claude => match std::env::current_exe() {
                     Ok(exe) => match crate::mcp_server::write_claude_mcp_config(&exe) {
@@ -3758,6 +3768,14 @@ impl SessionManager {
             .0
     }
 
+    /// Tell the reader, once in a conversation on outside text, which tools its agent has.
+    pub(super) fn say_outside_notice(&self, rt: &mut TabRuntime) {
+        let first = index::update_tab(&rt.session_id, &rt.tab_id, |tab| Ok(tab.unknown.insert(crate::outside_work::NOTICE_SAID.into(), true.into()).is_none()));
+        if first.is_ok_and(|first| first) {
+            self.publish(rt, Payload::Status { text: crate::outside_work::NOTICE.into(), handoff: None }, None);
+        }
+    }
+
     /// Like [`Self::prepare_structured_stdio_launch`], also returning any newly
     /// minted Claude session id and optional ephemeral lent grant id.
     fn prepare_structured_stdio_launch_with_minted(
@@ -3892,12 +3910,13 @@ impl SessionManager {
                 })
                 .unwrap_or_else(|| "local".to_string())
         };
+        let outside = crate::outside_work::own_tools_only(entry, tab);
         let mut mcp_servers = resolve_structured_acp_mcp_servers(
             &provider,
-            loaded_settings.experimental.agent_tools_mcp,
+            loaded_settings.experimental.agent_tools_mcp && !outside,
             &env,
         );
-        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        if !outside && !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
             let gw_account = grant.account.as_deref().or(asked);
             match provider {
                 ProviderKind::Claude => {
@@ -4082,10 +4101,25 @@ impl SessionManager {
             env.entry(name)
                 .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
         }
-        // Last, so that what is said of the project's folder is as it is now.
+        // Late, so that what is said of the project's folder is as it is now, and
+        // before Codex is asked which servers it has with that word.
         if provider == ProviderKind::Codex {
             let home = codex::project::home_in(&env);
-            extra_args.extend(self.codex_project_word(rt_arc, entry, tab_cwd, home.as_deref()));
+            extra_args.extend(self.codex_project_word(rt_arc, entry, tab_cwd, home.as_deref(), outside));
+        }
+        if outside {
+            crate::outside_work::check_agent(&tab.harness)?;
+            self.say_outside_notice(&mut rt_arc.lock().unwrap());
+            match provider {
+                ProviderKind::Codex => {
+                    let program = resolved_binary.as_deref().context("Codex is not installed. Install it and log in, then try again.")?;
+                    let home = codex::project::home_in(&env);
+                    let given = crate::outside_work::codex_configuration(&extra_args);
+                    extra_args.extend(crate::outside_work::codex_args(program, Path::new(tab_cwd), home.as_deref(), &given)?);
+                }
+                ProviderKind::Gemini => extra_args.extend(crate::outside_work::gemini_args()),
+                _ => {}
+            }
         }
         let config = StructuredSessionConfig {
             session_id,
@@ -4116,10 +4150,11 @@ impl SessionManager {
     /// What a Codex that starts now for this chat is told of the project's
     /// folder (`codex::project`), and the chat's reader where the project's own
     /// settings are left out. A cloud workspace is a machine of its own, where
-    /// nobody could approve them: there only a ticket's agents are held to it.
-    fn codex_project_word(&self, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, cwd: &str, home: Option<&Path>) -> Vec<String> {
+    /// nobody could approve them: there only a ticket's agents are held to it,
+    /// and every chat on `outside` text.
+    fn codex_project_word(&self, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, cwd: &str, home: Option<&Path>, outside: bool) -> Vec<String> {
         use codex::project;
-        if entry.automation.is_none() && codex_stdio::in_workspace() { return Vec::new(); }
+        if entry.automation.is_none() && !outside && codex_stdio::in_workspace() { return Vec::new(); }
         let word = project::word(Path::new(cwd), home);
         // Nobody may be reading a run's chats, so its record says it too.
         if word == project::Word::Untrusted {
@@ -4128,13 +4163,18 @@ impl SessionManager {
                 log::warn!("note in the run that the project's Codex settings are left out: {error:#}");
             }
         }
-        let mut rt = rt_arc.lock().unwrap();
-        // Said once for as long as it stays so, not at every start.
+        self.say_codex_project(&mut rt_arc.lock().unwrap(), word);
+        project::arguments(Path::new(cwd), home, word)
+    }
+
+    /// Tell the reader where `word` leaves the project's own Codex settings
+    /// out: once for as long as it stays so, not at every start.
+    fn say_codex_project(&self, rt: &mut TabRuntime, word: codex::project::Word) {
+        use codex::project;
         if word != project::Word::Untrusted { rt.codex_project_left_out = false; }
         else if !std::mem::replace(&mut rt.codex_project_left_out, true) {
-            self.publish(&mut rt, Payload::Status { text: project::NOT_USED.into(), handoff: None }, None);
+            self.publish(rt, Payload::Status { text: project::NOT_USED.into(), handoff: None }, None);
         }
-        project::arguments(Path::new(cwd), home, word)
     }
 
     /// Whether a `StructuredEvent::TurnStarted` represents a real turn rather
@@ -9682,11 +9722,17 @@ impl SessionManager {
         let (tab, _privacy) = self.launching(rt, tab)?;
         // Cursor's agent from the PATH, or a custom agent as it was approved
         // (`harness::custom::approved`); either refuses here when it cannot start.
-        let plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
+        let outside = crate::outside_work::own_tools_only(entry, &tab);
+        if outside { crate::outside_work::check_agent(&tab.harness)?; }
+        let mut plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
+        if outside {
+            self.say_outside_notice(rt);
+            plan.args.extend(crate::outside_work::gemini_args());
+        }
         // The built-in TerminalX MCP server, as Claude Code and Codex get it
         // (Experimental › Agent tools over MCP).
         let loaded_settings = store::settings::load();
-        let mut mcp_servers = loaded_settings.experimental.agent_tools_mcp
+        let mut mcp_servers = (loaded_settings.experimental.agent_tools_mcp && !outside)
             .then(|| std::env::current_exe().ok())
             .flatten()
             .map(|exe| crate::mcp_server::acp_mcp_servers(&exe))
@@ -9696,8 +9742,8 @@ impl SessionManager {
             crate::session_ops::project_key(entry),
             crate::session_ops::tab_account(&tab),
         ) {
-            Ok(Some(gw_entry)) => mcp_servers.push(gw_entry),
-            Ok(None) => {}
+            Ok(Some(gw_entry)) if !outside => mcp_servers.push(gw_entry),
+            Ok(_) => {}
             Err(err) => log::warn!("prepare MCP Gateway for ACP launch: {err:#}"),
         }
         rt.engine = Engine::Acp(acp::Acp::new(cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode).with_mcp_servers(mcp_servers));
@@ -9717,6 +9763,7 @@ impl SessionManager {
         let _launch_policy = launch_permits.iter().map(|permit| permit.collaboration.try_enter_admission()
             .context("OpenCode launch Configure policy is changing")).collect::<Result<Vec<_>>>()?;
         let (tab, _privacy) = self.launching(rt, tab)?;
+        if crate::outside_work::own_tools_only(entry, &tab) { crate::outside_work::check_agent(&tab.harness)?; }
         let plan = opencode::spawn_plan().ok_or_else(|| anyhow!("OpenCode is not installed. Install it and log in, then try again."))?;
         rt.engine = Engine::OpenCode(opencode::OpenCode::new(plan.port, cwd, tab.provider_session_id.clone(), Some(tab.model.clone()).filter(|m| !m.is_empty()), &tab.permission_mode));
         self.spawn_child(rt, rt_arc, &plan.program, &plan.args, None, cwd).context("start OpenCode")?;
@@ -12709,6 +12756,12 @@ impl SessionManager {
         self.add_tab_on(session_id, tab, None)
     }
 
+    /// [`Self::add_tab`] for a tab that goes on with `with`'s work, or looks
+    /// at it: what `with` began from holds for it as well.
+    pub fn add_tab_beside(&self, session_id: &str, tab: &crate::session_ops::NewTab, with: &TabEntry) -> Result<index::TabEntry> {
+        self.admit_new_tab(session_id, tab, || crate::session_ops::add_tab_entry_beside(session_id, tab, with))
+    }
+
     /// [`Self::add_tab`] on agent account `account` (#980); without one, on
     /// the account its agent's other tabs in the session asked for.
     pub fn add_tab_on(&self, session_id: &str, tab: &crate::session_ops::NewTab, account: Option<&str>) -> Result<index::TabEntry> {
@@ -13655,7 +13708,17 @@ impl SessionManager {
         // Its desktop tools (`computer_targets.rs`): a guest worker's own
         // binding, else the computer the tab chose, else the Local VM while
         // the reader has it on (`container_vm.rs`).
-        let (guest_env, computer) = computer_launch(guest, || crate::computer_targets::launch_args(&rt.session_id, tab))?;
+        // A conversation on outside text gets none of what follows here
+        // (`outside_work`): each is a server of its own.
+        let outside = crate::outside_work::own_tools_only(entry, tab);
+        let (guest_env, computer) = if outside { Default::default() } else { computer_launch(guest, || crate::computer_targets::launch_args(&rt.session_id, tab))? };
+        let config_args = if outside { "" } else { config.args.as_str() };
+        if outside {
+            self.say_outside_notice(rt);
+        }
+        if outside && kind == CliKind::Claude {
+            env.extend(crate::outside_work::CLAUDE_ENV.map(|(name, value)| (name.to_string(), value.to_string())));
+        }
         if kind == CliKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
             env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
         }
@@ -13716,16 +13779,16 @@ impl SessionManager {
         // The text itself travels in a variable the shell expands as one
         // word, never on its command line, and the agent is not left with it.
         crate::bots::chat::look_before_launch(self.sink().as_ref(), entry);
-        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
+        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE), swarm_tool_guidance_note().filter(|_| !outside)]);
         let prompt = cli_prompt(entry, tab, workspace.as_deref(), computer.note)?;
         if let Some(value) = prompt.value {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));
             unset.push(crate::cloud_config::APPENDED_PROMPT_ENV.to_string());
         }
         // The cloud desktop's browser, only while the workspace offers it (PRO-209).
-        let browser = crate::cloud_browser::launch_args(&tab.harness, &exe.to_string_lossy(), &token, &rt.session_id, &rt.tab_id);
+        let browser = if outside { String::new() } else { crate::cloud_browser::launch_args(&tab.harness, &exe.to_string_lossy(), &token, &rt.session_id, &rt.tab_id) };
         // Opt-in Executor MCP Gateway (additive, never injected into bound Local VM guests).
-        let gateway_args = if is_guest || crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        let gateway_args = if outside || is_guest || crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
             String::new()
         } else {
             let gw_settings = &store::settings::load_arc().mcp_gateway;
@@ -13755,7 +13818,7 @@ impl SessionManager {
                 },
             }
         };
-        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}{}{}", launch.command, config.args, computer.args, browser, gateway_args, prompt.args), &unset, &after_profile);
+        let spawned = crate::cloud_grants::env_prefix(&format!("{}{}{}{}{}{}", launch.command, config_args, computer.args, browser, gateway_args, prompt.args), &unset, &after_profile);
         let usage_account = (kind == CliKind::Claude).then(crate::status::usage::claude_account_identity).flatten();
         let tail = Arc::new(launch.tail);
         // Kept up with the file this tab's tail follows, wherever it moves,
@@ -13979,7 +14042,11 @@ impl SessionManager {
             settings["skipAutoPermissionPrompt"] = true.into();
         }
         // Built-in TerminalX MCP server (`raccoon mcp`, PRO-229), gated by Experimental › Agent tools over MCP.
-        let mcp_config = if loaded_settings.experimental.agent_tools_mcp {
+        let outside = crate::outside_work::own_tools_only(entry, tab);
+        if outside {
+            crate::outside_work::claude_settings(&mut settings);
+        }
+        let mcp_config = if loaded_settings.experimental.agent_tools_mcp && !outside {
             match crate::mcp_server::write_claude_mcp_config(exe) {
                 Ok(path) => Some(path),
                 Err(error) => {
@@ -14028,6 +14095,7 @@ impl SessionManager {
             claude::trust::is_trusted(tab_cwd),
         )
         .ok_or_else(|| anyhow!("Claude Code is not installed. Install it and log in, then try again."))?;
+        let command = if outside { crate::outside_work::CLAUDE_ARGS.iter().fold(command, |line, arg| format!("{line} {}", crate::container_vm::shell_quote(arg))) } else { command };
 
         // The CLI's first-run screens — onboarding's theme picker on a fresh
         // machine, the trust dialog for a folder it has not seen — would take
@@ -14200,7 +14268,25 @@ impl SessionManager {
             personality: Some(codex_personality.as_str()),
         });
         // The route's model provider, as user-level overrides.
-        let command = format!("{command}{}", route.map(|route| route.codex_args.as_str()).unwrap_or_default());
+        let route_args = route.map(|route| route.codex_args.as_str()).unwrap_or_default();
+        let mut command = format!("{command}{route_args}");
+        if crate::outside_work::own_tools_only(entry, tab) {
+            use codex::project;
+            // Our home for terminals does not have what the reader told Codex of their projects: theirs is asked too.
+            let word = || match project::word(Path::new(tab_cwd), codex::home::user_root().as_deref()) {
+                project::Word::Theirs => project::Word::Theirs,
+                _ => project::word(Path::new(tab_cwd), Some(&home)),
+            };
+            let now = word();
+            self.say_codex_project(rt, now);
+            let said = project::arguments(Path::new(tab_cwd), Some(&home), now);
+            let given = [crate::outside_work::codex_configuration(&codex_stdio::shell_words(route_args)), said.clone()].concat();
+            let held = crate::outside_work::codex_args(launcher.program(), Path::new(tab_cwd), Some(&home), &given)?;
+            anyhow::ensure!(word() == now, "{}", crate::outside_work::PROJECT_CHANGED);
+            for arg in said.into_iter().chain(held) {
+                command.push_str(&format!(" {}", crate::container_vm::shell_quote(&arg)));
+            }
+        }
         Ok(CliLaunch {
             command,
             model: (model != tab.model).then_some(model),

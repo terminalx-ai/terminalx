@@ -2369,7 +2369,8 @@ impl Step<'_> {
         self.save()?;
         let author = self.p.author.clone();
         let prompt = prompts::address(&verdict.findings, &verdict.commit, &pr_url, verdict.round, self.p.max_rounds);
-        self.host.send(&author, &if self.p.ticket_run.is_some() { prompts::for_ticket(&prompt) } else { prompt })?;
+        let on_a_ticket = self.p.ticket_run.is_some() || self.author.as_ref().and_then(|entry| entry.tab(&author.tab_id)).is_some_and(crate::outside_work::marked);
+        self.host.send(&author, &if on_a_ticket { prompts::for_ticket(&prompt) } else { prompt })?;
         self.p.findings_sent_round = verdict.round;
         let open = verdict.findings.len();
         self.record("findingsSent", format!("Sent {open} finding{} to the author session ({blocking} of medium severity or higher).", if open == 1 { "" } else { "s" })).session_id = Some(author.session_id);

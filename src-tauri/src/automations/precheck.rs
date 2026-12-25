@@ -698,7 +698,7 @@ pub(crate) fn run_now_of(app: &impl AutomationHost, automation: Automation) -> R
         std::thread::Builder::new().name("automation-run-now".into()).spawn(move || {
             let _claim = claim;
             let prompt = automation.prompt.clone();
-            finishing(&worker, &automation.id, || super::start_run(&worker, &automation, pending, prompt, None, worktree_name).map(|_| ()));
+            finishing(&worker, &automation.id, || super::start_run(&worker, &automation, pending, prompt, None, worktree_name, None).map(|_| ()));
         }).map(|_| ())
     };
     if let Err(error) = spawned {

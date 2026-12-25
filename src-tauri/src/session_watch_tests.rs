@@ -8040,3 +8040,49 @@ fn the_default_model_written_another_way_is_no_change() {
     assert!(!engine.settings_outdated(SESSION, TAB));
     let _ = engine.stop_session(SESSION, TAB);
 }
+
+/// A project's own server, allowed by a person for their own chats, is one
+/// more for Codex to turn off on outside text. So Codex is asked with the
+/// word that lets the project in, and never before it is said.
+#[cfg(unix)]
+#[test]
+fn a_ticket_turns_off_the_servers_of_a_project_a_person_approved() {
+    let rig = Rig::new();
+    let cwd = rig._dir.path().join("work");
+    std::fs::create_dir_all(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "[mcp_servers.project]\ncommand = \"true\"\n").unwrap();
+    // It has the project's server only once it is told to trust the project.
+    let program = rig._dir.path().join("codex");
+    std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo codex-cli 0.166.0 && exit\ncase \"$*\" in *'\"trusted\"'*) ;; *) echo '[]'; exit;; esac\ncase \"$*\" in *'\"project\" = {'*) on=false;; *) on=true;; esac\nprintf '[{\"name\":\"project\",\"enabled\":%s,\"transport\":{\"type\":\"stdio\"}}]' $on\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::harness::executables::set("codex", program.to_str()).unwrap();
+    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
+    let mut entry = codex_automation_entry(&rig, &cwd);
+    crate::outside_work::mark(entry.tab_mut(TAB).unwrap(), &crate::outside_work::Source::event("ticket"));
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let at = |start: &str| config.extra_args.iter().position(|arg| arg.starts_with(start)).unwrap_or_else(|| panic!("no {start} in {:?}", config.extra_args));
+    assert!(at("projects=") < at("mcp_servers="), "{:?}", config.extra_args);
+    assert!(config.extra_args[at("mcp_servers=")].contains("\"project\" = { command = \"false\", enabled = false }"), "{:?}", config.extra_args);
+}
+
+/// Claude Code in a chat of its own is started as in a terminal: held to its
+/// own tools on outside text, and with everything it has otherwise.
+#[cfg(unix)]
+#[test]
+fn a_structured_claude_is_held_to_its_own_tools_on_outside_text_alone() {
+    let rig = Rig::new();
+    let cwd = rig._dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut entry = codex_automation_entry(&rig, &cwd);
+    entry.automation = None;
+    entry.tab_mut(TAB).unwrap().harness = "claude".into();
+    for outside in [false, true] {
+        if outside { crate::outside_work::mark(entry.tab_mut(TAB).unwrap(), &crate::outside_work::Source::event("ticket")); }
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        for arg in crate::outside_work::CLAUDE_ARGS { assert_eq!(config.extra_args.iter().any(|given| given == arg), outside, "{arg}: {:?}", config.extra_args); }
+        for (name, value) in crate::outside_work::CLAUDE_ENV { assert_eq!(config.env.get(name).is_some_and(|given| given == value), outside, "{name}"); }
+    }
+}
