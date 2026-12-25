@@ -180,6 +180,15 @@ describe("a message queued behind the running turn", () => {
     };
     render(<TooltipProvider><TurnBlock turn={replied} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
     expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude read it while it worked");
+
+    // A withdrawn steered message shows its withdrawn notice without claiming it was read mid-turn.
+    cleanup();
+    const withdrawn: Turn = {
+      ...betweenTools,
+      work: [{ ...steered, withdrawn: true }],
+    };
+    render(<TooltipProvider><TurnBlock turn={withdrawn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.queryByTestId("steered-note")).toBeNull();
   });
 });
 

@@ -4819,6 +4819,21 @@ impl SessionManager {
             },
             prompt.request_id,
         );
+        let mut events = vec![user_ev];
+        // Publish `PromptAbsorbed` atomically under `rt` before releasing the
+        // lock to write to provider stdin, so a fast `AssistantText` or
+        // `TurnCompleted` from the stdout reader can never land ahead of it,
+        // invert message order, or reopen a completed turn in `recovery::from_history`.
+        if steered_in_turn {
+            let absorbed = self.publish(
+                &mut rt,
+                Payload::PromptAbsorbed {
+                    prompt_seq: events[0].seq,
+                },
+                None,
+            );
+            events.push(absorbed);
+        }
         rt.suppress_unarchive = false;
         if !steering_mid_turn {
             rt.open_turn();
@@ -4861,33 +4876,23 @@ impl SessionManager {
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Idle);
             }
-            if require_live_portfolio_manager {
-                self.cancel_shared_prompt(&mut rt, user_ev.seq);
-                return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
-            }
             if steered_in_turn {
+                rt.suppress_unarchive = require_live_portfolio_manager;
                 self.publish(
                     &mut rt,
                     Payload::PromptWithdrawn {
-                        prompt_seq: user_ev.seq,
+                        prompt_seq: events[0].seq,
                         unconfirmed: false,
                     },
                     None,
                 );
+                rt.suppress_unarchive = false;
+            }
+            if require_live_portfolio_manager {
+                self.cancel_shared_prompt(&mut rt, events[0].seq);
+                return Err(anyhow::Error::new(PortfolioRefusal(err.to_string())));
             }
             return Err(err);
-        }
-        let mut events = vec![user_ev];
-        if steered_in_turn {
-            let mut rt = rt_arc.lock().unwrap();
-            let absorbed = self.publish(
-                &mut rt,
-                Payload::PromptAbsorbed {
-                    prompt_seq: events[0].seq,
-                },
-                None,
-            );
-            events.push(absorbed);
         }
         self.observer.automation_running(&session_id, &tab_id);
         if let Some(tx) = receipt {
