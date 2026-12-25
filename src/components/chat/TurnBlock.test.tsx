@@ -146,6 +146,41 @@ describe("a message queued behind the running turn", () => {
     expect(screen.queryByTestId("queued-message")).toBeNull();
     expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
   });
+
+  it("says a live steered message is waiting for the running tool to finish, then shifts to past tense once replied", () => {
+    const runningTool = {
+      kind: "tool" as const,
+      key: "c1",
+      call: { callId: "c1", name: "Bash", toolType: "shell" as const, input: { command: "cargo test" }, seq: 2 },
+    };
+    const steered = { kind: "message" as const, text: "How is it going?", key: "m9", seq: 9 };
+    const waitingTurn: Turn = { ...turn([]), live: true, toolCount: 1, work: [runningTool, steered] };
+    render(<TooltipProvider><TurnBlock turn={waitingTurn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it after the current tool finishes");
+
+    // Between tools (tool finished, no reply yet): present tense at its next step.
+    cleanup();
+    const betweenTools: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 1,
+      work: [
+        { ...runningTool, call: { ...runningTool.call, result: { text: "ok", isError: false } } },
+        steered,
+      ],
+    };
+    render(<TooltipProvider><TurnBlock turn={betweenTools} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it at its next step");
+
+    // Once assistant text follows the steered message, it shifts to past tense.
+    cleanup();
+    const replied: Turn = {
+      ...betweenTools,
+      work: [...betweenTools.work, { kind: "text", key: "a10", seq: 10, text: "Almost done, tests are passing." }],
+    };
+    render(<TooltipProvider><TurnBlock turn={replied} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude read it while it worked");
+  });
 });
 
 // #551: folded away with the tool calls, the message looked as if it was never sent.

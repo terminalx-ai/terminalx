@@ -14,7 +14,7 @@ export type TurnRow = { key: string; startsTurn: boolean; ts?: string } & (
   /** `note`: under the last of a message's rows, what became of it on its way to the agent (#722). */
   /** `images`: under the first of a message's rows, the images sent with it. */
   /** `delivery`: under the last of a message's rows, where the message is. */
-  | { kind: "prompt"; text: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }
+  | { kind: "prompt"; text: string; note?: string; steered?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }
   | { kind: "markdown"; token: Token }
   | { kind: "work"; item: WorkItem }
   /** Consecutive tool calls, folded into one line ("Ran 2 commands") that opens to show each. */
@@ -225,10 +225,23 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
   const addMarkdown = (key: string, text: string, ts?: string) => {
     for (const [index, token] of markdownBlocks(swarmUpdate(text).text).entries()) rows.push({ key: `${key}:${index}`, kind: "markdown", token, startsTurn: false, ts: index === 0 ? ts : undefined });
   };
+  const lastTextIndex = turn.live ? turn.work.reduce((last, item, idx) => (item.kind === "text" ? idx : last), -1) : -1;
+  const hasRunningTool = turn.live && turn.work.some(
+    (item) =>
+      (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
+      (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)) ||
+      (item.kind === "subagent" && !item.done),
+  );
+  const steeredNoteFor = (item: WorkItem, index: number): string | undefined => {
+    if (!turn.live || item.kind !== "message" || index <= lastTextIndex || item.replaced || item.withdrawn) return undefined;
+    return hasRunningTool
+      ? "Sent mid-turn · waiting for the current tool to finish"
+      : "Sent mid-turn · waiting for the next step";
+  };
   /** The reader's words, a row per chunk: images on the first, what became of it and where it is on the last. */
-  const addMessage = (key: string, message: { text: string; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery, waiting: boolean) => {
+  const addMessage = (key: string, message: { text: string; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery, waiting: boolean, steered?: string) => {
     const chunks = message.text ? textChunks(message.text) : [""];
-    for (const [index, text] of chunks.entries()) rows.push({ key: `${key}:${index}`, kind: "prompt", text, startsTurn: false, ts: index === 0 ? message.messageTs : undefined, ...(index === 0 && message.images?.length ? { images: message.images } : {}) });
+    for (const [index, text] of chunks.entries()) rows.push({ key: `${key}:${index}`, kind: "prompt", text, startsTurn: false, ts: index === 0 ? message.messageTs : undefined, ...(index === 0 && steered ? { steered } : {}), ...(index === 0 && message.images?.length ? { images: message.images } : {}) });
     const last = rows[rows.length - 1];
     if (last?.kind !== "prompt") return;
     const note = deliveryNote(message);
@@ -249,12 +262,13 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
       );
     const activityItems: WorkItem[] = [];
     const heldSafetyCalls: ToolCall[] = [];
-    const otherWork: WorkItem[] = [];
+    const otherWork: { item: WorkItem; index: number }[] = [];
     const hasToolOrSteps =
       turnSteps !== null ||
       turnFocus !== null ||
       turn.work.some((item) => item.kind === "tool" || item.kind === "tool_group" || item.kind === "subagent");
-    for (const item of turn.work) {
+    for (let index = 0; index < turn.work.length; index++) {
+      const item = turn.work[index];
       if (item.kind === "compaction" && compactionStatus(item) === null) continue;
       if (item.kind === "tool") {
         if (isSuppressedCall(item.call, item.key)) continue;
@@ -284,7 +298,7 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
         activityItems.push(item);
         continue;
       }
-      otherWork.push(item);
+      otherWork.push({ item, index });
     }
 
     if (prompt) addMessage(`prompt:${prompt.seq}`, prompt, false);
@@ -307,9 +321,9 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     for (const call of heldSafetyCalls) {
       rows.push({ key: `calls:${call.callId}`, kind: "calls", calls: [call], startsTurn: false });
     }
-    for (const item of otherWork) {
+    for (const { item, index } of otherWork) {
       if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
-      else if (item.kind === "message") addMessage(item.key, item, false);
+      else if (item.kind === "message") addMessage(item.key, item, false, steeredNoteFor(item, index));
       else if (item.kind === "queued") addMessage(item.key, item, true);
       else if ("text" in item) pushTextWorkItem(rows, item);
       else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
@@ -323,7 +337,8 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
   /** The run of calls being folded, until something that is not a call ends it. */
   let run: Extract<TurnRow, { kind: "calls" }> | null = null;
   if (prompt) addMessage(`prompt:${prompt.seq}`, prompt, false);
-  for (const item of turn.work) {
+  for (let index = 0; index < turn.work.length; index++) {
+    const item = turn.work[index];
     const calls = runCalls(item);
     if (calls) {
       for (const call of calls) {
@@ -344,7 +359,7 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
     run = null;
     if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
     // A message the agent took mid-turn, or one still queued for it, is the reader's, drawn like the prompt.
-    else if (item.kind === "message") addMessage(item.key, item, false);
+    else if (item.kind === "message") addMessage(item.key, item, false, steeredNoteFor(item, index));
     else if (item.kind === "queued") addMessage(item.key, item, true);
     else if ("text" in item) pushTextWorkItem(rows, item);
     else rows.push({ key: item.key, kind: "work", item, startsTurn: false });

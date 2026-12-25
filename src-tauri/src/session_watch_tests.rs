@@ -7428,6 +7428,10 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         .expect("Antigravity structured launch must populate system_prompt_append");
     assert!(agy_append.contains(STEP_GUIDANCE), "expected STEP_GUIDANCE in Antigravity system_prompt_append, got: {agy_append}");
     assert!(agy_append.contains("briefly confirm what you understood"), "STEP_GUIDANCE should ask for a brief opening update: {agy_append}");
+    assert!(
+        agy_append.contains("asks a direct question, status check, or ETA"),
+        "STEP_GUIDANCE should instruct agents to answer direct/status/ETA questions immediately: {agy_append}"
+    );
 
     let claude_entry: index::SessionEntry = serde_json::from_value(json!({
         "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Progress Guidance",
@@ -7459,6 +7463,171 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         "Claude structured launch must include SWARM_TOOL_GUIDANCE when agent_tools_mcp is on: {:?}",
         claude_cfg.extra_args
     );
+}
+
+#[cfg_attr(windows, ignore = "runs a POSIX shell mock provider")]
+#[test]
+fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION,
+        "projectPath": rig._dir.path(),
+        "cwd": rig._dir.path(),
+        "title": "Structured Mid-Turn Steer",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "claude",
+            "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    }))
+    .unwrap();
+    let tab = entry.tab(TAB).unwrap().clone();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let script = r#"
+        echo '{"type":"system","subtype":"init","session_id":"claude-steer-1","model":"claude-sonnet"}'
+        while IFS= read -r line; do
+            :
+        done
+        sleep 30
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION,
+        "tabId": TAB,
+        "provider": "claude",
+        "cwd": rig._dir.path(),
+        "binary": "/bin/sh",
+        "extraArgs": ["-c", script]
+    }))
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let engine = rig.manager.structured_chat();
+    let info = engine
+        .start_session(
+            config,
+            Some(Arc::new(move |ev| {
+                let _ = tx.send(ev.event.clone());
+            })),
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        StructuredEvent::TurnStarted { .. }
+    ));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Claude,
+            provider_session_id: Some("claude-steer-1".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "How is it going?".into(),
+        display: "How is it going?".into(),
+        files: Vec::new(),
+    };
+    let outcome = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager
+            .send_structured_stdio(
+                rt,
+                &rig.rt,
+                &entry,
+                &tab,
+                prompt,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                false,
+            )
+            .expect("mid-turn steer on live StructuredStdio Claude must succeed")
+    };
+    assert!(!outcome.queued, "delivered mid-turn steer is not held in the backend queue");
+    assert_eq!(outcome.events.len(), 2, "mid-turn steer emits queued user_message + prompt_absorbed");
+    let seq = match &outcome.events[0].payload {
+        Payload::UserMessage { text, queued, .. } => {
+            assert_eq!(text, "How is it going?");
+            assert!(*queued, "mid-turn steer must set queued: true so it stays inside the open turn");
+            outcome.events[0].seq
+        }
+        other => panic!("expected UserMessage, got {other:?}"),
+    };
+    assert!(
+        matches!(outcome.events[1].payload, Payload::PromptAbsorbed { prompt_seq } if prompt_seq == seq),
+        "mid-turn steer must emit PromptAbsorbed for the steered message, got {:?}",
+        outcome.events[1].payload
+    );
+
+    // If mid-turn delivery fails (e.g. credential binding mismatch rejected at
+    // delivery while the session is still alive), the provisional queued
+    // user_message is withdrawn cleanly instead of lingering.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.lent_grant_id = Some("mismatched-grant-id".into());
+    }
+    let failed_prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "Any update?".into(),
+        display: "Any update?".into(),
+        files: Vec::new(),
+    };
+    let err = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager.send_structured_stdio(
+            rt,
+            &rig.rt,
+            &entry,
+            &tab,
+            failed_prompt,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            false,
+        )
+    };
+    assert!(err.is_err(), "credential binding mismatch must reject the steered write");
+    let events = rig.events();
+    let failed_seq = events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::UserMessage { text, queued: true, .. } if text == "Any update?" => Some(ev.seq),
+            _ => None,
+        })
+        .expect("failed steer published a provisional queued user_message");
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev.payload,
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == failed_seq
+        )),
+        "failed mid-turn steer must withdraw its provisional queued user_message"
+    );
+
+    engine.shutdown_all();
 }
 
 #[test]

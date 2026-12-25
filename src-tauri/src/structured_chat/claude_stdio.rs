@@ -419,15 +419,20 @@ impl ClaudeStreamParser {
     }
 
     /// Prepare for a prompt the host is about to send. A Stop still waiting for
-    /// its `result` survives a follow-up sent right after it.
+    /// its `result` survives a follow-up sent right after it. When steering
+    /// mid-turn while an earlier prompt is still running without an interrupt,
+    /// keep its in-flight streaming tool state and `begun_current_turn` intact.
     pub fn begin_prompt(&mut self) {
         let interrupt_pending = self.interrupt_requested;
         // A turn that already failed, whose error `result` has not landed yet:
         // that result still belongs to it, not to the prompt sent now.
         let failure_pending = self.failure_reported && self.prompts_in_flight > 0;
-        self.reset_for_new_turn();
-        self.interrupt_requested = interrupt_pending;
-        self.failure_reported = failure_pending;
+        let steering_active_turn = self.prompts_in_flight > 0 && !interrupt_pending;
+        if !steering_active_turn {
+            self.reset_for_new_turn();
+            self.interrupt_requested = interrupt_pending;
+            self.failure_reported = failure_pending;
+        }
         self.prompts_in_flight = self.prompts_in_flight.saturating_add(1);
     }
 
@@ -2337,5 +2342,48 @@ mod tests {
             out.events.as_slice(),
             [StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }]
         ));
+    }
+
+    #[test]
+    fn claude_parser_mid_turn_steer_preserves_in_flight_streaming_tool_and_text_state() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            10,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Working on it."}}}"#,
+            11,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-1","name":"Bash","input":{}}}}"#,
+            12,
+        );
+        // Mid-turn steer arrives while tool input is still streaming.
+        parser.begin_prompt();
+        let delta = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"cargo test\"}"}}}"#,
+            13,
+        );
+        assert!(
+            delta.events.iter().any(|ev| matches!(
+                ev,
+                StructuredEvent::ToolUse { call_id, name, input, .. }
+                    if call_id == "call-1" && name == "Bash" && input["command"] == "cargo test"
+            )),
+            "mid-turn steer must not clear in-flight streaming_tools: {:?}",
+            delta.events
+        );
+        // Because `begun_current_turn` survived, the final `result` frame must not re-emit text.
+        let done = parser.parse_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Working on it."}"#,
+            14,
+        );
+        assert!(
+            !done.events.iter().any(|ev| matches!(ev, StructuredEvent::TokenDelta { .. })),
+            "mid-turn steer must not cause duplicate TokenDelta on result: {:?}",
+            done.events
+        );
     }
 }
