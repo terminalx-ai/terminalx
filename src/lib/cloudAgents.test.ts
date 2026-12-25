@@ -703,6 +703,20 @@ describe("cloud agent tabs store", () => {
     expect(tab.info.reset).toEqual({ turn: 1, filesRestored: 3, undoable: true });
   });
 
+  it("takes from a checkpoint whether the held follow-ups are paused, and that they no longer are", async () => {
+    backend.metas = [{ tabId: "t-1", epoch: 1, version: 1 }];
+    const followUps = [{ clientCommandId: "cmd-a", text: "then run the tests" }];
+    const at = (version: number, more: Partial<Checkpoint["projection"]>): Checkpoint => ({ epoch: 1, version, projection: { ...tabInfo(), v: 1, events: [ev(version, { type: "assistant_text", text: `turn ${version}` })], truncated: false, followUps, updatedAt: version, ...more } });
+    backend.checkpoints["t-1"] = at(1, { followUpsPaused: true });
+    await loadCloudAgents(scope);
+    await refreshFromCheckpoint(scope, "t-1");
+    expect(getCloudAgents(scope).tabs[0]!.info.followUpsPaused).toBe(true);
+    // A runtime that does not hold them back leaves the field out.
+    backend.checkpoints["t-1"] = at(2, {});
+    await refreshFromCheckpoint(scope, "t-1");
+    expect(getCloudAgents(scope).tabs[0]!.info.followUpsPaused).toBe(false);
+  });
+
   it("treats the runtime's tab list as authoritative and marks a finished tab unread", () => {
     applyLiveTabs(scope, [tabInfo(), tabInfo({ tabId: "t-2", sessionId: "s-2", created: "2026-09-29T00:00:01Z" })]);
     expect(getCloudAgents(scope).tabs.map((t) => t.tabId)).toEqual(["t-1", "t-2"]);

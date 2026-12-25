@@ -867,6 +867,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     (tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [],
     [],
   );
+  const followUpsPaused = useCallback((tabId: string) => !!agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, []);
   const settingsNotice = useCallback(
     (tabId: string) => {
       const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
@@ -898,6 +899,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         authority,
         outbox: readOutbox,
         followUps,
+        followUpsPaused,
         mailboxKinds,
         workspaceStatus,
         comingUp,
@@ -914,7 +916,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         historyError,
         checkoutPath: worktreePath || null,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, mailboxKinds, workspaceStatus, comingUp, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, followUpsPaused, mailboxKinds, workspaceStatus, comingUp, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
   );
 
   const ownTabs = useMemo(() => {

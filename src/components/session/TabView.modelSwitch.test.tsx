@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "@/types/session";
 
@@ -237,5 +237,34 @@ describe("TabView model switches main's picker requests (P6, G22)", () => {
     await waitFor(() => expect(addSessionTab).toHaveBeenCalledWith(session.id, expect.objectContaining({ agent: "codex", model: "gpt-5.4" })));
     await waitFor(() => expect(closeAgentTab).toHaveBeenCalledWith(session.id, tabId, true));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("asks a remote tab once for its MCP servers while the menu that shows them is open, however often it is drawn", async () => {
+    const mcpStatus = vi.fn(async () => ({ harness: "claude", cwd: "/w", servers: [{ name: "github", state: "connected" }], checkedAt: "2026-12-01T10:00:00.000Z", source: "claude mcp list" }));
+    const backend = {
+      key: "cloud:org-1:ws-1",
+      generation: 1,
+      logSessionId: session.id,
+      caps: { local: false, write: true, files: true, recovery: false, steer: false },
+      modelClient: { connection: { state: "connected" }, onState: () => () => {}, hasCapability: () => true, listAgentTabs: vi.fn(async () => []), listRuntimeAgents: vi.fn(async () => []), mcpStatus },
+      openTab: () => () => {},
+      send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), setPermissionMode: vi.fn(),
+      setTabStatus: vi.fn(), patchTab: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), resendUnsent: vi.fn(), markRead: vi.fn(),
+    } as unknown as SessionBackend;
+    const drawn = (title: string) => (
+      <TooltipProvider>
+        <TabView session={{ ...session, title }} tab={{ ...session.tabs[0], title }} backend={backend} active />
+      </TooltipProvider>
+    );
+    const view = render(drawn("One"));
+    await composer();
+    // Nothing is asked before the menu is opened.
+    expect(mcpStatus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    await waitFor(() => expect(screen.getByTestId("mcp-server-count").textContent).toBe("1"));
+    for (const title of ["Two", "Three", "Four"]) view.rerender(drawn(title));
+    await act(async () => undefined);
+    expect(mcpStatus).toHaveBeenCalledOnce();
+    expect(mcpStatus).toHaveBeenCalledWith({ sessionId: session.id, tabId: session.tabs[0].id, harness: "claude", refresh: false });
   });
 });
