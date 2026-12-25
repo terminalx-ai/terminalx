@@ -124,7 +124,7 @@ export function botSourceLabel(source: BotSessionSource): string {
   return BOT_SOURCE_META[source].label;
 }
 
-/** Source app micro-icon for a bot session (shared by BotsSidebarSection and unified StatusGroups). */
+/** Source app micro-icon for a bot session in BotsSidebarSection. */
 export function BotSourceIcon({ source, className }: { source: BotSessionSource; className?: string }) {
   const { Icon } = BOT_SOURCE_META[source];
   return <Icon aria-hidden className={cn("size-3 shrink-0", className)} />;
