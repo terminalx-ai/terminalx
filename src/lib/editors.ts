@@ -142,6 +142,8 @@ export interface CheckLogEditorEntry extends EditorBase {
   };
   /** How many of the pull request's checks were failing when it was opened, for the hand-off bar. */
   failures: number;
+  /** True when opened from a cloud workspace PR (D6: no local `gh` checkout available). */
+  cloud?: boolean;
 }
 /**
  * A local artifact published in a session (PRO-245), opened full-size in a
@@ -604,10 +606,10 @@ export function openPr(sessionId: string, root: string, pr: PrAssociation) {
  * Open (or focus) a check's log in a tab of the right panel (PRO-394). One tab per check:
  * opening it again for a newer state of the check points the tab at that.
  */
-export function openCheckLog(sessionId: string, root: string, pr: { url: string; number: number }, check: Omit<CheckLogEditorEntry["check"], "prUrl" | "prNumber">, failures: number) {
+export function openCheckLog(sessionId: string, root: string, pr: { url: string; number: number }, check: Omit<CheckLogEditorEntry["check"], "prUrl" | "prNumber">, failures: number, options?: { cloud?: boolean }) {
   const id = JSON.stringify([sessionId, root, "checkLog", pr.url.toLowerCase().replace(/\/$/, ""), check.url]);
   const entry: CheckLogEditorEntry = { id, sessionId, root, workspaceRoot: root, rel: check.url, name: `${check.name} · log`, kind: "checkLog", dirty: false, viewMode: "source",
-    check: { ...check, prUrl: pr.url, prNumber: pr.number }, failures };
+    check: { ...check, prUrl: pr.url, prNumber: pr.number }, failures, ...(options?.cloud ? { cloud: true } : {}) };
   if (state.editors.some((e) => e.id === id)) set({ editors: state.editors.map((e) => e.id === id ? { ...entry, created: e.created } : e) });
   return openReview(entry);
 }

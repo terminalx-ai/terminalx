@@ -2098,6 +2098,8 @@ impl WorkspaceRpc {
             | "session.answerTerminalPrompt"
             | "session.aiEdit"
             | "session.aiEditDraft"
+            | "session.linkIssue"
+            | "session.unlinkIssue"
             | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
@@ -2414,7 +2416,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide" | "session.answerTerminalPrompt") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.resendMessage" | "session.aiEdit" | "session.aiEditDraft" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.resendMessage" | "session.aiEdit" | "session.aiEditDraft" | "session.linkIssue" | "session.unlinkIssue" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2627,6 +2629,8 @@ impl WorkspaceRpc {
             "session.dismissFastModeNotice" => self.session_dismiss_fast_mode_notice(peer, params),
             "session.answerTerminalPrompt" => self.session_answer_terminal_prompt(peer, params),
             "session.setUnread" => self.session_set_unread(peer, params),
+            "session.linkIssue" => self.session_link_issue(peer, params),
+            "session.unlinkIssue" => self.session_unlink_issue(peer, params),
             "session.askSideQuestion" => self.session_ask_side_question(peer, params),
             "session.cancelSideQuestion" => self.session_cancel_side_question(peer, params),
             "session.aiEdit" => self.session_ai_edit(peer, params),
@@ -7586,6 +7590,28 @@ impl WorkspaceRpc {
             agents.changed(Some(&tab.tab_id), false);
         }
         Ok(json!({ "ok": true, "unread": unread }))
+    }
+
+    /// `session/7`: link a validated tracker issue to a visible remote session.
+    fn session_link_issue(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let issue: index::IssueRef = serde_json::from_value(
+            params.get("issue").cloned().ok_or_else(|| RpcError::invalid("issue is required"))?,
+        )
+        .map_err(|_| RpcError::invalid("issue must include provider, id, identifier, title and url"))?;
+        check_issue(&issue)?;
+        let updated = crate::work_claims::link_issue(&session.id, issue)
+            .map_err(|error| RpcError::invalid(format!("{error:#}")))?;
+        self.sink.emit("session_updated", &updated);
+        Ok(json!({ "session": updated }))
+    }
+
+    /// `session/7`: unlink any tracker issue from a visible remote session.
+    fn session_unlink_issue(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let updated = crate::work_claims::unlink_issue(&session.id).map_err(RpcError::internal)?;
+        self.sink.emit("session_updated", &updated);
+        Ok(json!({ "session": updated }))
     }
 
     /// `ai-assist/1`: ask an ephemeral read-only side question strictly on this

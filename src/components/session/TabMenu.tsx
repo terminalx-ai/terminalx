@@ -53,6 +53,9 @@ import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { getTabLog, loadFullTab } from "@/lib/agentEvents";
 import { markCloudAgentUnread } from "@/lib/cloudAgents";
+import { getAccount } from "@/lib/account";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { tabLinkFor } from "@/lib/tabDeepLink";
 import { serializeTranscriptMarkdown, type TranscriptMarkdownMode } from "@/lib/transcriptCopy";
@@ -346,7 +349,16 @@ export async function copyTabTranscript(session: SessionEntry, tab: TabEntry, mo
 async function copyTabLink(session: SessionEntry, tab: TabEntry) {
   const key = `copy-tab-link:${session.id}:${tab.id}`;
   try {
-    await copyText(await tabLinkFor(session.id, tab.id));
+    const cloud = parseCloudWorkspaceKey(session.id);
+    if (cloud?.sessionId) {
+      const item = findCloudWorkspace(getCloudCatalog(), cloud.orgId, cloud.workspaceId);
+      const orgSlug = item ? getAccount().status.organizations?.find((org) => org.id === item.workspace.orgId)?.slug : undefined;
+      const url = item ? cloudSessionWebUrl(item.workspace, orgSlug, { session: cloud.sessionId, tab: tab.id }) : null;
+      if (!url) throw new Error("Refresh this workspace to get its link.");
+      await copyText(url);
+    } else {
+      await copyText(await tabLinkFor(session.id, tab.id));
+    }
     showError("", undefined, { title: "Copied link to this tab", key, tone: "success", copy: false });
   } catch (error) {
     showError("Couldn't copy a link to this tab", error, { key });

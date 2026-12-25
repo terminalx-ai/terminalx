@@ -12,9 +12,10 @@ import {
   type WorkspaceLink,
   type ResolvedWorkspaceLink,
 } from "@/lib/cloudWorkspaceLinks";
-import { getSessionStore, selectCloudWorkspace } from "@/lib/sessions";
+import { getSessionStore, selectCloudSession, selectCloudWorkspace } from "@/lib/sessions";
+import { activatePeer } from "@/lib/sessionTabs";
 import { registerShortcut } from "@/lib/hotkeys";
-import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
+import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 
 type LinkFailure = {
   title: string;
@@ -143,7 +144,16 @@ export function CloudWorkspaceLinkHost() {
       const result = await invoke<ResolvedWorkspaceLink>("cloud_workspace_link_resolve", { link });
       await refreshCloudWorkspaces(result.orgId);
       if (!active || getAccount().status.context?.account !== account) return;
-      selectCloudWorkspace(cloudWorkspaceKey(result.orgId, result.workspaceId));
+      if (link.session) {
+        const sessionKey = cloudSessionKey(result.orgId, result.workspaceId, link.session);
+        selectCloudSession(sessionKey);
+        if (link.tab) activatePeer(sessionKey, { kind: "agent", id: link.tab });
+        if (link.turn && typeof window !== "undefined") {
+          window.location.hash = `turn=${encodeURIComponent(link.turn)}`;
+        }
+      } else {
+        selectCloudWorkspace(cloudWorkspaceKey(result.orgId, result.workspaceId));
+      }
       await invoke("cloud_workspace_link_clear", { link });
       if (active) setLink(null);
     };

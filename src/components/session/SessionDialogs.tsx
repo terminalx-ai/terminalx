@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { closeLinkIssue, closeLinkPr, closeMoveToProject, closeRenameSession, useDialogs } from "@/lib/dialogs";
 import { conversationTitle, moveQuickChatToProject, renameConversation, useSessionStore } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { cloudWorkspaceKey, cloudWorkspaceRoot, parseCloudWorkspaceKey } from "@/types/target";
 import { LocalSectionDialogs } from "./LocalSectionDialogs";
 import { TabDialogs } from "./TabDialogs";
 import { LinkIssueDialog } from "./LinkIssueDialog";
@@ -30,6 +30,9 @@ export function SessionDialogs() {
     : null;
   const moving = sessions.find((session) => session.id === dialogs.moveToProject);
   const linking = sessions.find((session) => session.id === dialogs.linkIssue);
+  const linkingCloudKey = !linking && dialogs.linkIssue && parseCloudWorkspaceKey(dialogs.linkIssue)?.sessionId
+    ? dialogs.linkIssue
+    : null;
   const linkingPr = sessions.find((session) => session.id === dialogs.linkPr);
   return (
     <>
@@ -46,10 +49,63 @@ export function SessionDialogs() {
       )}
       {moving && <MoveToProjectDialog key={moving.id} session={moving} onClose={closeMoveToProject} />}
       {linking && <LinkIssueDialog key={linking.id} session={linking} onClose={closeLinkIssue} />}
+      {linkingCloudKey && <CloudLinkIssueDialog key={linkingCloudKey} sessionKey={linkingCloudKey} onClose={closeLinkIssue} />}
       {linkingPr && <LinkPrDialog key={linkingPr.id} session={linkingPr} onClose={closeLinkPr} />}
       <TabDialogs />
       <LocalSectionDialogs />
     </>
+  );
+}
+
+function CloudLinkIssueDialog({ sessionKey, onClose }: { sessionKey: string; onClose: () => void }) {
+  const [title, setTitle] = useState<string | null>(null);
+  const parsed = parseCloudWorkspaceKey(sessionKey);
+  useEffect(() => {
+    let active = true;
+    if (!parsed?.sessionId) {
+      setTitle("Untitled session");
+      return;
+    }
+    void Promise.all([import("@/lib/cloudSessions"), import("@/lib/cloudCatalog")]).then(([cs, cc]) => {
+      if (!active) return;
+      const fromLive = cs.liveCloudSessionList(parsed.orgId, parsed.workspaceId)?.find((entry) => entry.id === parsed.sessionId);
+      const fromCache = cc.getCloudCatalog().orgs[parsed.orgId]?.sessions[parsed.workspaceId]?.sessions.find((entry) => entry.id === parsed.sessionId);
+      setTitle(fromLive?.title ?? fromCache?.title ?? "Untitled session");
+    });
+    return () => { active = false; };
+  }, [parsed?.orgId, parsed?.workspaceId, parsed?.sessionId]);
+
+  if (!parsed?.sessionId || title === null) return null;
+  const remoteRoot = cloudWorkspaceRoot(parsed.orgId, parsed.workspaceId);
+  const placeholder = {
+    id: sessionKey,
+    title,
+    projectPath: remoteRoot,
+    cwd: remoteRoot,
+    branch: "",
+    tabs: [],
+    activeTab: "",
+    created: "",
+    modified: "",
+  } as unknown as SessionEntry;
+
+  return (
+    <LinkIssueDialog
+      session={placeholder}
+      onLink={async (issue) => {
+        const { connectedCloudClient } = await import("@/lib/cloudConnections");
+        const client = connectedCloudClient(cloudWorkspaceKey(parsed.orgId, parsed.workspaceId));
+        if (!client) throw new Error("Connect to this workspace to link an issue.");
+        if (!client.hasCapability("session/7")) {
+          throw new Error("Update this workspace's runtime to link issues.");
+        }
+        if (issue.provider !== "github" && issue.provider !== "linear" && issue.provider !== "jira") {
+          throw new Error("Unsupported issue provider.");
+        }
+        await client.linkSessionIssue(parsed.sessionId!, { ...issue, provider: issue.provider });
+      }}
+      onClose={onClose}
+    />
   );
 }
 

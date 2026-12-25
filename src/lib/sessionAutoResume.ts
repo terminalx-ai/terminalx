@@ -307,3 +307,257 @@ export function useSessionAutoResume(
 
   return { entry, busy, cancel, snooze };
 }
+
+// ---- client-side remote auto-resume store (D5: cloud VM auto-resume only, NEVER account-switch) ----
+
+interface RemoteAutoResumeRecord {
+  entry: AutoResumeEntry;
+  timer: ReturnType<typeof setTimeout> | null;
+  onFire: (prompt: string) => Promise<void> | void;
+  canFire?: () => boolean;
+}
+
+const remoteAutoResumes = new Map<string, RemoteAutoResumeRecord>();
+const remoteAutoResumeListeners = new Set<() => void>();
+
+function remoteKey(sessionId: string, tabId: string): string {
+  return `${sessionId}::${tabId}`;
+}
+
+function notifyRemoteAutoResume() {
+  for (const listener of [...remoteAutoResumeListeners]) listener();
+}
+
+function clearRemoteTimer(rec: RemoteAutoResumeRecord) {
+  if (rec.timer) {
+    clearTimeout(rec.timer);
+    rec.timer = null;
+  }
+}
+
+function scheduleRemoteTimer(key: string, rec: RemoteAutoResumeRecord, nowMs = Date.now()) {
+  clearRemoteTimer(rec);
+  const delay = Math.max(0, rec.entry.resumeAtMs - nowMs);
+  rec.timer = setTimeout(() => {
+    rec.timer = null;
+    const latest = remoteAutoResumes.get(key);
+    if (!latest || latest !== rec) return;
+    if (!isAutoResumePending(rec.entry)) return;
+    if (rec.canFire && !rec.canFire()) {
+      rec.entry = {
+        ...rec.entry,
+        status: "cancelled",
+        cancelReason: "not_applicable",
+        updatedAtMs: Date.now(),
+      };
+      notifyRemoteAutoResume();
+      return;
+    }
+    const dispatchTime = Date.now();
+    rec.entry = { ...rec.entry, status: "dispatching", updatedAtMs: dispatchTime };
+    notifyRemoteAutoResume();
+    void Promise.resolve(rec.onFire(AUTO_RESUME_PROMPT)).then(
+      () => {
+        if (remoteAutoResumes.get(key) !== rec) return;
+        rec.entry = {
+          ...rec.entry,
+          status: "dispatched",
+          attemptsUsed: rec.entry.attemptsUsed + 1,
+          lastError: null,
+          updatedAtMs: Date.now(),
+        };
+        notifyRemoteAutoResume();
+      },
+      (error: unknown) => {
+        if (remoteAutoResumes.get(key) !== rec) return;
+        rec.entry = {
+          ...rec.entry,
+          status: "failed",
+          lastError: error instanceof Error ? error.message : String(error),
+          updatedAtMs: Date.now(),
+        };
+        notifyRemoteAutoResume();
+      },
+    );
+  }, delay);
+}
+
+/**
+ * Arm a client-side auto-resume timer for a cloud/remote tab after a usage-limit error (D5).
+ * Security invariant: never switches accounts on cloud workspaces; only sends `AUTO_RESUME_PROMPT`.
+ */
+export function armRemoteSessionAutoResume(params: {
+  sessionId: string;
+  tabId: string;
+  resetsAtMs: number;
+  window?: string | null;
+  onFire: (prompt: string) => Promise<void> | void;
+  canFire?: () => boolean;
+  nowMs?: number;
+}): AutoResumeEntry {
+  const key = remoteKey(params.sessionId, params.tabId);
+  const now = params.nowMs ?? Date.now();
+  const prev = remoteAutoResumes.get(key);
+  if (prev) clearRemoteTimer(prev);
+  const attemptsUsed = prev?.entry.attemptsUsed ?? 0;
+  const maxAttempts = MAX_AUTO_RESUME_ATTEMPTS;
+  const maxResumeAt = now + MAX_AUTO_RESUME_WAIT_MS;
+  const capped = params.resetsAtMs > maxResumeAt;
+  const resumeAtMs = Math.min(Math.max(params.resetsAtMs, now), maxResumeAt);
+  const exhausted = attemptsUsed >= maxAttempts;
+
+  const entry: AutoResumeEntry = {
+    sessionId: params.sessionId,
+    tabId: params.tabId,
+    dispatchId: `remote-${params.sessionId}-${params.tabId}-${now}`,
+    status: exhausted ? "exhausted" : "armed",
+    resetsAtMs: params.resetsAtMs,
+    resumeAtMs,
+    armedAtMs: now,
+    updatedAtMs: now,
+    window: params.window ?? null,
+    capped,
+    attemptsUsed,
+    maxAttempts,
+    snoozeCount: 0,
+    isSwarmWorker: false,
+    cancelReason: null,
+    lastError: null,
+  };
+  const rec: RemoteAutoResumeRecord = {
+    entry,
+    timer: null,
+    onFire: params.onFire,
+    canFire: params.canFire,
+  };
+  remoteAutoResumes.set(key, rec);
+  if (!exhausted) scheduleRemoteTimer(key, rec, now);
+  notifyRemoteAutoResume();
+  return entry;
+}
+
+export function cancelRemoteSessionAutoResume(
+  sessionId: string,
+  tabId: string,
+  reason = "user_cancelled",
+): AutoResumeEntry | null {
+  const key = remoteKey(sessionId, tabId);
+  const rec = remoteAutoResumes.get(key);
+  if (!rec) return null;
+  clearRemoteTimer(rec);
+  rec.entry = {
+    ...rec.entry,
+    status: "cancelled",
+    cancelReason: reason,
+    updatedAtMs: Date.now(),
+  };
+  notifyRemoteAutoResume();
+  return rec.entry;
+}
+
+export function snoozeRemoteSessionAutoResume(
+  sessionId: string,
+  tabId: string,
+  snoozeMs: number = DEFAULT_AUTO_RESUME_SNOOZE_MS,
+  nowMs: number = Date.now(),
+): AutoResumeEntry | null {
+  const key = remoteKey(sessionId, tabId);
+  const rec = remoteAutoResumes.get(key);
+  if (!rec || !isAutoResumePending(rec.entry)) return null;
+  const maxResumeAt = rec.entry.armedAtMs + MAX_AUTO_RESUME_WAIT_MS;
+  const nextResumeAt = Math.min(Math.max(rec.entry.resumeAtMs, nowMs) + snoozeMs, maxResumeAt);
+  rec.entry = {
+    ...rec.entry,
+    status: "snoozed",
+    resumeAtMs: nextResumeAt,
+    capped: rec.entry.capped || nextResumeAt >= maxResumeAt,
+    snoozeCount: rec.entry.snoozeCount + 1,
+    updatedAtMs: nowMs,
+  };
+  scheduleRemoteTimer(key, rec, nowMs);
+  notifyRemoteAutoResume();
+  return rec.entry;
+}
+
+export function getRemoteSessionAutoResume(
+  sessionId: string,
+  tabId: string,
+): AutoResumeEntry | null {
+  return remoteAutoResumes.get(remoteKey(sessionId, tabId))?.entry ?? null;
+}
+
+export function resetRemoteSessionAutoResumes(): void {
+  for (const rec of remoteAutoResumes.values()) clearRemoteTimer(rec);
+  remoteAutoResumes.clear();
+  notifyRemoteAutoResume();
+}
+
+/**
+ * Live client-side auto-resume state and controls for a cloud/remote `(sessionId, tabId)` pair (D5).
+ * Returns the same `{ entry, busy, cancel, snooze }` shape as `useSessionAutoResume`, plus `arm`.
+ */
+export function useRemoteSessionAutoResume(
+  sessionId: string | null | undefined,
+  tabId: string | null | undefined,
+  enabled = true,
+  options?: {
+    onFire?: (prompt: string) => Promise<void> | void;
+    canFire?: () => boolean;
+  },
+) {
+  const [entry, setEntry] = useState<AutoResumeEntry | null>(() =>
+    enabled && sessionId && tabId ? getRemoteSessionAutoResume(sessionId, tabId) : null,
+  );
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  useEffect(() => {
+    if (!enabled || !sessionId || !tabId) {
+      setEntry(null);
+      return;
+    }
+    const sync = () => {
+      const rec = remoteAutoResumes.get(remoteKey(sessionId, tabId));
+      if (rec && optionsRef.current?.onFire) {
+        rec.onFire = optionsRef.current.onFire;
+        rec.canFire = optionsRef.current.canFire;
+      }
+      setEntry(rec?.entry ?? null);
+    };
+    sync();
+    remoteAutoResumeListeners.add(sync);
+    return () => {
+      remoteAutoResumeListeners.delete(sync);
+    };
+  }, [enabled, sessionId, tabId]);
+
+  const arm = useCallback(
+    (resetsAtMs: number, window?: string | null) => {
+      if (!enabled || !sessionId || !tabId || !optionsRef.current?.onFire) return null;
+      return armRemoteSessionAutoResume({
+        sessionId,
+        tabId,
+        resetsAtMs,
+        window,
+        onFire: (prompt) => optionsRef.current?.onFire?.(prompt),
+        canFire: () => optionsRef.current?.canFire?.() ?? true,
+      });
+    },
+    [enabled, sessionId, tabId],
+  );
+
+  const cancel = useCallback(async () => {
+    if (!sessionId || !tabId) return;
+    cancelRemoteSessionAutoResume(sessionId, tabId);
+  }, [sessionId, tabId]);
+
+  const snooze = useCallback(
+    async (snoozeMs: number = DEFAULT_AUTO_RESUME_SNOOZE_MS) => {
+      if (!sessionId || !tabId) return;
+      snoozeRemoteSessionAutoResume(sessionId, tabId, snoozeMs);
+    },
+    [sessionId, tabId],
+  );
+
+  return { entry, busy: entry?.status === "dispatching", arm, cancel, snooze };
+}
