@@ -50,10 +50,11 @@ async function ensureAvailable(harness: string) {
 /**
  * A launch request's tab and account (#980): the account goes beside the
  * tab, as the request takes it, and only when one was chosen, so a start
- * with one account sends what it always did.
+ * with one account sends what it always did. The automation is not the
+ * tab's: it starts once the session is there.
  */
 function onAccount(settings: LaunchSettings) {
-  const { account, ...tab } = settings;
+  const { account, pipeline: _pipeline, ...tab } = settings;
   return { tab, ...(account ? { account } : {}) };
 }
 
