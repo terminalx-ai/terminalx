@@ -103,7 +103,7 @@ impl std::ops::Sub<Duration> for ActiveInstant {
 /// as a TOML table key. Unlike `toml::Value::String`'s `Display`, which emits a
 /// multiline literal string (`'''...'''`) when a Windows path contains both `\`
 /// and `'` (invalid as a TOML key), a basic string is always valid as a key.
-fn toml_basic_string(value: &str) -> String {
+pub(crate) fn toml_basic_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
@@ -2008,6 +2008,8 @@ pub struct TabRuntime {
     /// sign-in (`retire_codex_stdio`): until it is gone the tab is busy to
     /// the cloud mailbox, and it keeps showing the refusal.
     stdio_retiring: Option<Arc<()>>,
+    /// The chat has been told that the project's own Codex settings are left out.
+    codex_project_left_out: bool,
     pub status: TabStatus,
     pub child: Option<Arc<LiveChild>>,
     pub child_pid: Option<u32>,
@@ -3827,19 +3829,6 @@ impl SessionManager {
                 extra_args = route_args;
             }
         }
-        if provider == ProviderKind::Codex
-            && entry.automation.is_some()
-            && !store::configuration::is_agent_trusted(Path::new(tab_cwd))
-        {
-            // Every chat of the session, a ticket's reviewer among them.
-            // With no explicit trust level, Codex can persist trust on thread/start.
-            // Scope the restriction to this launch. A dotted -c key would split
-            // worktree paths such as .raccoon/worktrees into multiple TOML keys.
-            let cwd = crate::paths::canonicalize(tab_cwd).unwrap_or_else(|_| PathBuf::from(tab_cwd));
-            let key = toml_basic_string(&cwd.to_string_lossy());
-            extra_args.push("-c".into());
-            extra_args.push(format!(r#"projects={{ {key} = {{ trust_level = "untrusted" }} }}"#));
-        }
         if provider == ProviderKind::Codex && grant.codex_auth.is_some() {
             let codex_home = if let (Some(isolated_root), Some(Some(auth_file))) =
                 (&grant.isolated_codex_home, &grant.codex_auth)
@@ -4093,6 +4082,11 @@ impl SessionManager {
             env.entry(name)
                 .or_insert_with(|| crate::structured_chat::provider::ENV_UNSET_SENTINEL.to_string());
         }
+        // Last, so that what is said of the project's folder is as it is now.
+        if provider == ProviderKind::Codex {
+            let home = codex::project::home_in(&env);
+            extra_args.extend(self.codex_project_word(rt_arc, entry, tab_cwd, home.as_deref()));
+        }
         let config = StructuredSessionConfig {
             session_id,
             tab_id,
@@ -4117,6 +4111,30 @@ impl SessionManager {
             mcp_servers,
         };
         Ok(((provider, session_key, config, on_event), minted_provider_session_id, lent_grant_id, cb_token))
+    }
+
+    /// What a Codex that starts now for this chat is told of the project's
+    /// folder (`codex::project`), and the chat's reader where the project's own
+    /// settings are left out. A cloud workspace is a machine of its own, where
+    /// nobody could approve them: there only a ticket's agents are held to it.
+    fn codex_project_word(&self, rt_arc: &Arc<Mutex<TabRuntime>>, entry: &index::SessionEntry, cwd: &str, home: Option<&Path>) -> Vec<String> {
+        use codex::project;
+        if entry.automation.is_none() && codex_stdio::in_workspace() { return Vec::new(); }
+        let word = project::word(Path::new(cwd), home);
+        // Nobody may be reading a run's chats, so its record says it too.
+        if word == project::Word::Untrusted {
+            let run = crate::issue_pipeline::store::for_session(&entry.id).ok().flatten();
+            if let Some(Err(error)) = run.map(|run| crate::issue_pipeline::store::note_start(&run.id, "projectSettings", project::NOT_USED_IN_A_RUN)) {
+                log::warn!("note in the run that the project's Codex settings are left out: {error:#}");
+            }
+        }
+        let mut rt = rt_arc.lock().unwrap();
+        // Said once for as long as it stays so, not at every start.
+        if word != project::Word::Untrusted { rt.codex_project_left_out = false; }
+        else if !std::mem::replace(&mut rt.codex_project_left_out, true) {
+            self.publish(&mut rt, Payload::Status { text: project::NOT_USED.into(), handoff: None }, None);
+        }
+        project::arguments(Path::new(cwd), home, word)
     }
 
     /// Whether a `StructuredEvent::TurnStarted` represents a real turn rather
@@ -6626,6 +6644,7 @@ impl SessionManager {
             message_times: HashMap::new(),
             compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
+            codex_project_left_out: false,
             turn_started_at: None,
             turn_usage: Default::default(),
             turn_by_command: false,

@@ -1070,6 +1070,9 @@ fn cloud_launch_fixture(local: bool) {
     if local {
         // Outside a workspace: step + swarm tool guidance + the app server alone, and no browser hook socket.
         let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
+        // And what holds of the project.
+        expected.extend(codex::project::arguments(&root, None, codex::project::Word::Trusted));
+        assert_eq!(expected[expected.len() - 2], "-c");
         expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
         assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
         let env = std::fs::read_to_string(bin.join("env")).unwrap();

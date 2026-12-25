@@ -865,6 +865,22 @@ pub fn approve_agent_trust(cwd: &Path) -> Result<String> {
     })
 }
 
+/// What one repository is known by from any of its checkouts.
+pub(crate) fn identity(cwd: &Path) -> Option<String> {
+    repository(cwd).ok().map(|repository| repository.identity)
+}
+
+/// Whether a person has approved `hash` under `key`.
+pub(crate) fn is_approved(key: &str, hash: &str) -> bool {
+    Store::current().is_ok_and(|store| store.trusted_key(key, hash))
+}
+
+/// Keep a person's approval of `hash` under `key`.
+pub(crate) fn record_approval(key: &str, hash: &str) -> Result<()> {
+    let store = Store::current()?;
+    super::transaction::run(&store.home.join("configuration.lock"), Duration::from_secs(10), || store.record_trust_entries(&[(key, hash)]))
+}
+
 /// A resolved value and every layer that supplies its key, highest first
 /// (`ConfigurationValue` in src/types/configuration.ts).
 #[derive(Serialize)]
