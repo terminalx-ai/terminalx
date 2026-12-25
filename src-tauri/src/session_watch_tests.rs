@@ -4231,6 +4231,8 @@ while True:
             os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
             break
 "#).unwrap();
+    // The stand-in makes a file before it writes it.
+    let written = |file: &std::path::Path| std::fs::metadata(file).is_ok_and(|file| file.len() > 0);
     let mut rig = Rig::new();
     rig.pane = SessionManager::pane_id(TAB);
     if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
@@ -4284,12 +4286,14 @@ while True:
 
     // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
     rig.tick();
-    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up; the screen: {:?}", rig.manager.terminals.screen(&rig.pane, |screen| screen.contents()));
 
     // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    assert!(rig.observer.answered.lock().unwrap().is_empty());
     rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    assert_eq!(*rig.observer.answered.lock().unwrap(), [(SESSION.to_string(), TAB.to_string())], "whoever carries a ticket is told that a person answered");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !chosen.exists() {
+    while !written(&chosen) {
         assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4297,7 +4301,7 @@ while True:
     assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !delivered.exists() {
+    while !written(&delivered) {
         assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
         std::thread::sleep(Duration::from_millis(20));
     }
