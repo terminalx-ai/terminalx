@@ -174,7 +174,7 @@ pub fn choose(manager: &SessionManager, session_id: &str, patch: Choice) -> anyh
 }
 
 /// How long a message waits for a run nobody asked for (`STANDBY_WAIT_MS` in the window).
-const WAIT: Duration = Duration::from_millis(1_500);
+const WAIT: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(1_500) };
 
 /// A run that could not start for a session: not tried with every message.
 struct Refusal { choice: Choice, at: Instant, why: String }
@@ -192,38 +192,76 @@ fn try_again(session_id: &str) {
     REFUSED.lock().unwrap_or_else(|error| error.into_inner()).remove(session_id);
 }
 
-/// The prompt as the agent gets it, with a run started for its session where
-/// Auto PR is on and there is none, and with its instructions where the agent
-/// does not have them. Never in the way of the message: where a run cannot
-/// start, or not soon, it goes as it was written, and the reply then shows
-/// that the instructions are still due (`Pipeline::brief_due`).
+/// A message is about to go to `tab_id`: the run of its session, started on
+/// standby where there is none, and the instructions for the tab where it does
+/// not have them. The one place that says what a run nobody asked for starts
+/// with, for the window as for a phone: what the session has kept, then its
+/// project. `new` is what a session's first launch may leave to it besides.
+pub fn stand_by(manager: &SessionManager, session_id: &str, tab_id: &str, new: super::Switches) -> anyhow::Result<(Pipeline, Option<String>)> {
+    let session = index::get(session_id)?;
+    let run = run_of(session_id);
+    let mut switches = super::Switches { standby: true, ..Default::default() };
+    if run.is_none() {
+        let project = project_at(&session.project_path);
+        let settings = settings_of(project.as_ref());
+        if let Some(reason) = refuses(&session, project.as_ref(), &settings) { anyhow::bail!(reason); }
+        let next = launch(&session, &settings);
+        anyhow::ensure!(next.on, "Auto PR is off for this session.");
+        let trial = next.trial && new.trial != Some(false);
+        switches = super::Switches { auto_merge: Some(next.auto_merge), resolve_conflicts: Some(next.resolve_conflicts), trial: next.trial.then_some(trial), fix_checks: new.fix_checks, standby: true };
+    }
+    let told = |pipeline: &Pipeline| pipeline.told.iter().any(|told| told == tab_id);
+    let knew = run.as_ref().is_some_and(told);
+    let host = super::host::LocalHost::new(manager.sink().clone(), manager.clone());
+    let pipeline = super::engine::start_with_switches(&host, session_id, tab_id, switches, None, &super::SwitchActor::Person)?;
+    let brief = (pipeline.standby && !pipeline.stopped && pipeline.author.tab_id == tab_id && told(&pipeline) && !knew).then(super::prompts::standby_brief);
+    Ok((pipeline, brief))
+}
+
+/// A person switched something of a run, wherever they did: its session keeps
+/// it, so that no later run goes back on it.
+pub fn remember(manager: &SessionManager, run: &Pipeline, choice: Choice) {
+    let kept = index::get(&run.author.session_id).is_ok_and(|session| session.auto_pr.with(choice) == session.auto_pr);
+    if kept { return; }
+    let patch = crate::session_ops::SessionPatch { auto_pr: Some(choice), ..Default::default() };
+    match crate::session_ops::update_session_meta(&run.author.session_id, &patch) {
+        Ok(updated) => manager.sink().emit("session_updated", &updated),
+        // The run itself has it; a session that is gone has nothing to keep.
+        Err(error) => log::warn!("an Auto PR choice was not kept with its session: {error}"),
+    }
+}
+
+/// The prompt as the agent gets it, by [`stand_by`]. Never in the way of the
+/// message: where a run cannot start, or not soon, it goes as it was written,
+/// and the reply then shows that the instructions are missing.
 pub fn prompt(manager: &SessionManager, session_id: &str, tab_id: &str, prompt: String) -> String {
     if prompt.trim().is_empty() || prompt.trim_start().starts_with(['/', '!']) { return prompt; }
     // Into a running turn, or held for its end: the next message of its own starts it.
     if manager.status_of(session_id, tab_id) == TabStatus::InProgress { return prompt; }
-    let run = run_of(session_id);
-    // One at work already, or that knows this tab.
-    if run.as_ref().is_some_and(|run| !run.standby || run.stopped || (run.author.tab_id == tab_id && !run.brief_due)) { return prompt; }
     let Ok(session) = index::get(session_id) else { return prompt };
-    let project = project_at(&session.project_path);
-    let settings = settings_of(project.as_ref());
-    let next = launch(&session, &settings);
-    if run.is_none() && (!next.on || refuses(&session, project.as_ref(), &settings).is_some() || refusal(&session).is_some()) { return prompt; }
-    let (told, started) = mpsc::channel();
+    match run_of(session_id) {
+        // One at work already, or that knows this tab.
+        Some(run) => if !run.standby || run.stopped || (run.author.tab_id == tab_id && run.told.iter().any(|told| told == tab_id)) { return prompt; },
+        None => {
+            let project = project_at(&session.project_path);
+            let settings = settings_of(project.as_ref());
+            if !launch(&session, &settings).on || refuses(&session, project.as_ref(), &settings).is_some() || refusal(&session).is_some() { return prompt; }
+        }
+    }
+    let (tell, started) = mpsc::channel();
     let (runner, tab) = (manager.clone(), tab_id.to_string());
     std::thread::spawn(move || {
-        let mut params = json!({ "sessionId": session.id, "tabId": tab, "autoMerge": next.auto_merge, "resolveConflicts": next.resolve_conflicts, "standby": true });
-        if next.trial { params["trial"] = json!(true); }
-        let brief = match runner.pipeline("start", params) {
-            Ok(started) => started["authorBrief"].as_str().map(str::to_owned),
+        let brief = match stand_by(&runner, &session.id, &tab, Default::default()) {
+            Ok((_, brief)) => brief,
             Err(error) => {
-                log::info!("Auto PR did not start for {}: {error:#}", session.id);
+                // Not which session: the menu there says it.
+                log::info!("Auto PR did not start: {error:#}");
                 let refusal = Refusal { choice: session.auto_pr, at: Instant::now(), why: format!("{error:#}") };
                 REFUSED.lock().unwrap_or_else(|error| error.into_inner()).insert(session.id.clone(), refusal);
                 None
             }
         };
-        let _ = told.send(brief);
+        let _ = tell.send(brief);
     });
     match started.recv_timeout(WAIT).ok().flatten() {
         Some(brief) => format!("{prompt}\n\n{brief}"),

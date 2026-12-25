@@ -57,7 +57,7 @@ fn work_that_goes_to_someone_else_has_no_run() {
     // A worker its lead waits for a report from. The window asks the runtime, which says the same.
     crate::worker_report::expect("s", "t").unwrap();
     assert!(why().unwrap().contains("reports to the one that started it"));
-    let started = rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t", "autoMerge": true, "standby": true }));
+    let started = rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" }));
     assert!(started.unwrap_err().to_string().contains("reports to the one"));
     assert!(run_of("s").is_none());
 }
@@ -171,7 +171,7 @@ fn a_phones_message_starts_the_run_and_only_the_agent_is_told() {
     assert_eq!(prompt(&rig.manager, "s", "t", "And the time".into()), "And the time");
     // A reply without the block the instructions ask for: they did not arrive, and go with the next message.
     let mut due = run_of("s").unwrap();
-    due.brief_due = true;
+    due.told.clear();
     store::commit(&mut due).unwrap();
     assert!(prompt(&rig.manager, "s", "t", "And the zone".into()).starts_with("And the zone\n\n---\n\nTerminalX carries"));
     assert_eq!(prompt(&rig.manager, "s", "t", "And the year".into()), "And the year");
@@ -196,4 +196,65 @@ fn one_switch_is_the_macs_and_the_phones() {
     assert!(merging.running && merging.auto_merge && run_of("s").unwrap().auto_merge);
     assert!(!choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap().on);
     assert!(run_of("s").unwrap().stopped);
+}
+
+#[test]
+fn what_a_run_nobody_asked_for_starts_with_is_what_the_session_has_kept() {
+    let rig = rig(json!({}));
+    let stand_by = || rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t", "autoMerge": true })).unwrap();
+    let patch = |choice| crate::session_ops::update_session_meta("s", &crate::session_ops::SessionPatch { auto_pr: Some(choice), ..Default::default() }).unwrap();
+    patch(Choice { auto_merge: Some(false), ..Default::default() });
+    let first = stand_by();
+    // Whoever asks has no say in it.
+    assert_eq!((&first["pipeline"]["autoMerge"], &first["pipeline"]["standby"]), (&json!(false), &json!(true)));
+    assert!(first["authorBrief"].as_str().unwrap().contains("TerminalX carries"));
+    assert!(stand_by()["authorBrief"].is_null(), "the tab has it");
+}
+
+#[test]
+fn a_switch_turned_on_a_run_is_the_sessions_choice_wherever_it_was_turned() {
+    let rig = rig(json!({}));
+    prompt(&rig.manager, "s", "t", "Fix the date".into());
+    let id = run_of("s").unwrap().id;
+    let kept = || index::get("s").unwrap().auto_pr;
+    rig.manager.pipeline("autoMerge", json!({ "id": id, "value": false })).unwrap();
+    rig.manager.pipeline("act", json!({ "id": id, "action": "stop" })).unwrap();
+    assert_eq!(kept(), Choice { on: Some(false), auto_merge: Some(false), resolve_conflicts: None });
+    rig.manager.pipeline("act", json!({ "id": id, "action": "resume" })).unwrap();
+    rig.manager.pipeline("resolveConflicts", json!({ "id": id, "value": false })).unwrap();
+    assert_eq!(kept(), Choice { on: Some(true), auto_merge: Some(false), resolve_conflicts: Some(false) });
+}
+
+#[test]
+fn only_changes_made_since_the_run_started_are_new_work() {
+    use crate::issue_pipeline::{engine::Host as _, host::LocalHost};
+    let rig = rig(json!({}));
+    let folder = std::path::PathBuf::from(index::get("s").unwrap().cwd);
+    let host = LocalHost::new(rig.manager.sink().clone(), rig.manager.clone());
+    // Commits from before are dated so; what is written again later is dated later.
+    let git_at = |when: &str, args: &[&str]| {
+        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).env("GIT_COMMITTER_DATE", when).current_dir(&folder).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let (before, later) = ("2026-12-25T08:00:00Z", "2026-12-25T10:00:00Z");
+    let commit = |when: &str, file: &str| { std::fs::write(folder.join(file), file).unwrap(); git_at(when, &["add", file]); git_at(when, &["commit", "-q", "-m", file]); };
+    commit(before, "half-done");
+    let from = git_at(before, &["rev-parse", "HEAD"]);
+    let new = || host.new_work(&folder, &from, &host.workspace(&folder).unwrap(), "2026-12-25T09:00:00Z").unwrap();
+    // The base moves on, and the branch is rebased on it: the same change, written again.
+    git_at(before, &["checkout", "-q", "--detach", "origin/main"]);
+    commit(later, "theirs");
+    git_at(later, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_at(later, &["checkout", "-q", "raccoon/fix"]);
+    git_at(later, &["rebase", "-q", "origin/main"]);
+    assert_ne!(git_at(later, &["rev-parse", "HEAD"]), from);
+    assert!(!new(), "a rebase");
+    // A colleague's commit from before, pulled in only now.
+    commit(before, "pulled");
+    assert!(!new(), "a pull");
+    git_at(later, &["merge", "-q", "--no-ff", "-m", "Merge", "origin/main"]);
+    assert!(!new(), "a merge of the base");
+    commit(later, "finished");
+    assert!(new(), "a commit of its own");
 }

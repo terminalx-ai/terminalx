@@ -179,7 +179,7 @@ mod tests {
             author_followed: false,
             standby: false,
             standby_from: None,
-            brief_due: false,
+            told: Vec::new(),
             resolutions: 0,
             resolve_conflicts: false,
             auto_merge: false,

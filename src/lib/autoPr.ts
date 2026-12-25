@@ -79,11 +79,12 @@ export function withAutoPr(input: { session: SessionEntry; tabId: string; projec
   const run = pipelineForSession(getIssuePipelines(), session.id)?.pipeline;
   if (run) {
     // At work already, or known to this tab.
-    if (!run.standby || run.stopped || (run.author.tabId === tabId && !run.briefDue)) return text;
+    if (!run.standby || run.stopped || (run.author.tabId === tabId && run.told?.includes(tabId))) return text;
     return preparePipelineLaunch(session.id, tabId, text, { on: true, autoMerge: run.autoMerge, resolveConflicts: !!run.resolveConflicts, standby: true });
   }
   if (autoPrUnavailable(session, project, input.place)) return text;
   const launch = autoPrLaunch(session, project);
   if (!launch.on || autoPrRefusals()[session.id]) return text;
+  // The runtime starts it with what the session has kept; this says only that there is something to ask it.
   return preparePipelineLaunch(session.id, tabId, text, launch);
 }

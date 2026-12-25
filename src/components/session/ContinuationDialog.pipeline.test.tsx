@@ -158,6 +158,21 @@ it("starts nothing for the new session before the reader writes there, with ever
   for (const name of ["issue_pipeline_start", "issue_pipeline_continue", "set_session_auto_pr"]) expect(mocks.invoke.mock.calls.some(([command]) => command === name), name).toBe(false);
 });
 
+it("takes what a person had chosen for the chat along to the session that continues it", async () => {
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return [];
+    if (command === "create_session") return { id: "fresh", projectPath: "/repo", cwd: args.req.cwd, title: args.req.title, tabs: [{ ...source, id: "next" }] };
+    return null;
+  });
+  render(<ContinuationDialog session={{ ...session, autoPr: { autoMerge: false } }} source={source} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  // Shown off, and left alone.
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
+  releaseHandoff("next");
+  expect(mocks.invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "fresh", choice: { autoMerge: false } });
+});
+
 it("does not take a run that only stands by for one that is bound here", async () => {
   mocks.invoke.mockImplementation(async (command, args) => {
     if (command === "issue_pipelines_list") return [{ ...prior, state: "working", standby: true }];

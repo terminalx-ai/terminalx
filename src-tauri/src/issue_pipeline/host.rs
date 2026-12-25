@@ -135,6 +135,20 @@ fn workspace(cwd: &Path) -> Result<Workspace> {
     })
 }
 
+/// Whether the branch has work that is new since it was at `from`: a commit
+/// made after `since` whose change was not there before. A rebase writes the
+/// same changes again, a merge or a pull brings what others did, and neither
+/// is work the author finished.
+fn new_work(cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Result<bool> {
+    let since = chrono::DateTime::parse_from_rfc3339(since)?.timestamp();
+    let range = format!("{from}...{}", workspace.head);
+    let base = workspace.default_branch.as_deref().map(|base| format!("^{}", base_ref(cwd, base)));
+    let mut args = vec!["log", "--format=%ct", "--right-only", "--cherry-pick", "--no-merges", &range];
+    args.extend(base.as_deref());
+    args.push("--");
+    Ok(crate::git::run(cwd, &args)?.lines().filter_map(|line| line.trim().parse::<i64>().ok()).any(|made| made >= since))
+}
+
 /// The base branch as this checkout can name it: the remote's, when it has
 /// been fetched, since that is what the pull request merges into.
 fn base_ref(cwd: &Path, base_branch: &str) -> String {
@@ -640,6 +654,10 @@ impl Host for LocalHost {
 
     fn workspace(&self, cwd: &Path) -> Result<Workspace> {
         workspace(cwd)
+    }
+
+    fn new_work(&self, cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Result<bool> {
+        new_work(cwd, from, workspace, since)
     }
 
     fn base_ref(&self, cwd: &Path, base_branch: &str) -> String {

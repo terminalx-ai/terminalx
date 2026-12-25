@@ -8,7 +8,7 @@ import { agent, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, launchOptions, pipelineSettings, preparePipelineLaunch, usePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
 import { chooseAutoPr } from "@/lib/autoPrChoices";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry } from "@/types/session";
@@ -26,14 +26,15 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
     change: ({ autoMerge, resolveConflicts, ...rest }: Partial<PipelineLaunch>) => {
       if (Object.keys(rest).length) own.change(rest);
       if (autoMerge === undefined && resolveConflicts === undefined) return;
-      void chooseAutoPr(session.id, { ...(autoMerge === undefined ? {} : { autoMerge }), ...(resolveConflicts === undefined ? {} : { resolveConflicts }) })
+      // Switched off as a whole in the chat box, it is on again with the first switch turned on here.
+      const on = !automates(own.value) && (autoMerge || resolveConflicts) ? { on: true } : {};
+      void chooseAutoPr(session.id, { ...on, ...(autoMerge === undefined ? {} : { autoMerge }), ...(resolveConflicts === undefined ? {} : { resolveConflicts }) })
         .catch((cause) => setError(errorMessage(cause)));
     },
   };
   const root = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const { autoMerge, resolveConflicts, trial } = launch.value;
-  const chosen = automates({ autoMerge, resolveConflicts, trial });
+  const chosen = automates(launch.value);
   const [error, setError] = useState<string | null>(null);
   const enable = async () => {
     if (!tabId) return;
@@ -41,8 +42,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
     setError(null);
     try {
       // Asked for: it starts now or says why not, and is not on standby.
-      const { standby: _standby, on: _on, kept: _kept, ...asked } = launch.value;
-      const brief = await preparePipelineLaunch(session.id, tabId, "", asked);
+      const brief = await preparePipelineLaunch(session.id, tabId, "", { ...launchOptions(launch.value), on: true });
       if (brief) await agent.send(session.id, tabId, brief);
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }

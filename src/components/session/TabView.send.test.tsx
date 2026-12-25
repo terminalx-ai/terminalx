@@ -145,7 +145,7 @@ describe("sending a message (#727)", () => {
     mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "list_projects") return { projects: [{ path: "/workspace", name: "Workspace", kind: "git" }], lastSelected: null };
       if (command === "list_sessions") return [session];
-      if (command === "issue_pipeline_start") return { pipeline: { id: "run", projectPath: "/workspace", branch: "raccoon/fix", author: { sessionId: args!.sessionId, tabId: args!.tabId }, standby: true, autoMerge: true, resolveConflicts: true, stage: "work", state: "working", events: [], created: "1", modified: "1" }, authorBrief: brief };
+      if (command === "issue_pipeline_stand_by") return { pipeline: { id: "run", projectPath: "/workspace", branch: "raccoon/fix", author: { sessionId: args!.sessionId, tabId: args!.tabId }, standby: true, told: [args!.tabId], autoMerge: true, resolveConflicts: true, stage: "work", state: "working", events: [], created: "1", modified: "1" }, authorBrief: brief };
       return answer(command, args);
     });
     await act(async () => { await refreshEverything(); });
@@ -153,7 +153,7 @@ describe("sending a message (#727)", () => {
     fireEvent.change(field(), { target: { value: "Fix the date" } });
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ text: `Fix the date\n\n${brief}` })));
-    expect(mocks.invoke).toHaveBeenCalledWith("issue_pipeline_start", expect.objectContaining({ sessionId: session.id, standby: true }));
+    expect(mocks.invoke).toHaveBeenCalledWith("issue_pipeline_stand_by", { sessionId: session.id, tabId: session.tabs[0].id });
     await waitFor(() => expect(sendingText()).toBeNull());
     const mine = screen.getAllByTestId("reader-message").filter((node) => node.textContent?.includes("Fix the date"));
     expect(mine).toHaveLength(1);

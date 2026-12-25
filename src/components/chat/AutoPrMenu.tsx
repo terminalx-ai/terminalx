@@ -220,13 +220,13 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
         on={!pipeline.stopped}
         onToggle={(on) => {
           run(async () => {
+            // The runtime keeps what is switched on a run with its session.
             await actOnPipeline(pipeline.id, on ? "resume" : "stop");
-            await chooseAutoPr(session.id, { on });
           });
         }}
         unavailable={over ? "This branch's pull request was merged. Start new work in a new session." : null}
-        resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(async () => { await setPipelineResolveConflicts(pipeline.id, resolveConflicts); await chooseAutoPr(session.id, { resolveConflicts }); }) }}
-        merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(async () => { await setPipelineAutoMerge(pipeline.id, autoMerge); await chooseAutoPr(session.id, { autoMerge }); }), locked: mergeLocked }}
+        resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(() => setPipelineResolveConflicts(pipeline.id, resolveConflicts)) }}
+        merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(() => setPipelineAutoMerge(pipeline.id, autoMerge)), locked: mergeLocked }}
         note={pipeline.note}
         status={statusOf(pipeline)}
         busy={busy}
@@ -259,13 +259,14 @@ export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch
   const { value, settings } = launch;
   const on = automates(value);
   // Its own switch says whether it is on, as in an open chat: with both of these off it still opens a pull request and has it reviewed.
-  const mode = value.standby ? { on } : {};
+  const mode = { on };
   const unavailable = launch.unavailable ?? (!settings.enabled ? "Autopilot is off for this project." : null);
   const mergeLocked = launch.mergeUnavailable ?? (settings.requirePerson ? PERSON_MERGES : launch.trial ? IN_TRIAL : null);
   return (
     <AutoPrMenu
       on={on}
-      onToggle={(next) => launch.change(value.standby ? { on: next } : { autoMerge: next, resolveConflicts: next, ...(launch.trial ? { trial: next } : {}) })}
+      // It remembers what it turned off. A cloud session, where nothing merges by itself, has no run without resolving conflicts.
+      onToggle={(next) => launch.change({ on: next, ...(next && launch.mergeUnavailable ? { resolveConflicts: true } : {}), ...(next && launch.trial && !value.trial ? { trial: true } : {}) })}
       unavailable={unavailable}
       resolve={{ on: value.resolveConflicts, onChange: (resolveConflicts) => launch.change({ resolveConflicts, ...mode }) }}
       merge={{ on: value.autoMerge, onChange: (autoMerge) => launch.change({ autoMerge, ...mode }), locked: mergeLocked }}

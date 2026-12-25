@@ -175,6 +175,8 @@ pub enum AuthorReport {
     Done { checks: LocalChecks, summary: Option<String> },
     /// Not done: the agent's own reason, when it gave one.
     NotDone { reason: Option<String> },
+    /// Nothing to carry: it was asked something, and answered (`prompts::standby_brief`).
+    Answered,
     /// No status block in the reply.
     Missing,
 }
@@ -203,6 +205,7 @@ pub fn author_report(message: &str) -> AuthorReport {
         return AuthorReport::Missing;
     };
     let status = text_field(&value, &["status"]).unwrap_or_default().to_ascii_lowercase();
+    if status == "answered" { return AuthorReport::Answered; }
     if status != "done" {
         return AuthorReport::NotDone { reason: text_field(&value, &["reason", "summary"]) };
     }

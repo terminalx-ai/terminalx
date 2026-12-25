@@ -7,12 +7,12 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { withAutoPr } from "@/lib/autoPr";
-import { resetAutoPrForTests } from "@/lib/autoPrChoices";
+import { autoPrLaunch, withAutoPr } from "@/lib/autoPr";
+import { resetAutoPrForTests, TRY_AGAIN_MS } from "@/lib/autoPrChoices";
 import { getIssuePipelines, upsertPipeline } from "@/lib/issuePipeline";
 import { getSessions, upsertSession, useSessionStore } from "@/lib/sessions";
 import { withoutAuthorBrief } from "@terminalx/portable/transcript";
-import { pipelineSettings, preparePipelineLaunch, usePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
 import { LaunchAutoPrMenu, SessionAutoPrMenu } from "./AutoPrMenu";
 
 const project = { path: "/repo", name: "App" } as Project;
@@ -35,7 +35,7 @@ beforeEach(() => {
   resetAutoPrForTests();
   invoke.mockReset();
   invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-    if (command === "issue_pipeline_start") return { pipeline: run({ id: args.sessionId } as SessionEntry, { autoMerge: !!args.autoMerge, resolveConflicts: !!args.resolveConflicts, standby: !!args.standby }), authorBrief: "BRIEF" };
+    if (command === "issue_pipeline_stand_by") return { pipeline: run({ id: args.sessionId } as SessionEntry, { standby: true, told: [args.tabId as string] }), authorBrief: "BRIEF" };
     return null;
   });
 });
@@ -48,11 +48,11 @@ it("is on with all four steps for a session nobody set up, new or old", async ()
   open();
   expect(["create", "review", "resolve", "merge"].map(on)).toEqual(["true", "true", "true", "true"]);
   expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "Fix the date" })).toBe("Fix the date\n\nBRIEF");
-  // One request, which says that nobody asked for it: a question then stays a question.
-  expect(calls("issue_pipeline_start")).toEqual([{ sessionId: chat.id, tabId: "t1", autoMerge: true, resolveConflicts: true, standby: true }]);
+  // One request, which leaves what it starts with to the runtime: the session's own choice, then the project's.
+  expect(calls("issue_pipeline_stand_by")).toEqual([{ sessionId: chat.id, tabId: "t1" }]);
   // The next message finds the run there.
   expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "And the time" })).toBe("And the time");
-  expect(calls("issue_pipeline_start")).toHaveLength(1);
+  expect(calls("issue_pipeline_stand_by")).toHaveLength(1);
 });
 
 it("starts what the switches say, keeps them with the session, and starts nothing once it is off", async () => {
@@ -66,10 +66,10 @@ it("starts what the switches say, keeps them with the session, and starts nothin
   expect(screen.getByTestId("auto-pr-mode").textContent).toContain("to a reviewed pull request. You merge it.");
   expect(calls("set_session_auto_pr")).toEqual([{ sessionId: chat.id, choice: { autoMerge: false } }]);
   await withAutoPr({ session: stored(chat.id), tabId: "t1", project, place, text: "Go" });
-  expect(calls("issue_pipeline_start")[0]).toMatchObject({ autoMerge: false, resolveConflicts: true });
+  expect(calls("issue_pipeline_stand_by")).toHaveLength(1);
 
   expect(await withAutoPr({ session: session({ autoPr: { on: false } }), tabId: "t1", project, place, text: "Go" })).toBe("Go");
-  expect(calls("issue_pipeline_start")).toHaveLength(1);
+  expect(calls("issue_pipeline_stand_by")).toHaveLength(1);
 });
 
 it("goes back to what it was, and says why, when a change cannot be kept", async () => {
@@ -105,17 +105,16 @@ it("does not wait for a slow start, and tells the agent once its reply shows tha
     const sent = withAutoPr({ session: chat, tabId: "t1", project, place, text: "Go" });
     await vi.advanceTimersByTimeAsync(1_500);
     expect(await sent).toBe("Go");
-    answer({ pipeline: run(chat, { standby: true }), authorBrief: "BRIEF" });
+    answer({ pipeline: run(chat, { standby: true, told: ["t1"] }), authorBrief: "BRIEF" });
     await vi.advanceTimersByTimeAsync(0);
     expect(withAutoPr({ session: chat, tabId: "t1", project, place, text: "And this" })).toBe("And this");
-    // The runtime heard a reply that does not end as the instructions ask. The run's own switches stand.
-    upsertPipeline(run(chat, { standby: true, briefDue: true, autoMerge: false, modified: "2" }));
-    invoke.mockReset().mockResolvedValue({ pipeline: run(chat, { standby: true, autoMerge: false, modified: "3" }), authorBrief: "BRIEF" });
+    // The runtime heard a reply that does not end as the instructions ask.
+    upsertPipeline(run(chat, { standby: true, told: [], modified: "2" }));
+    invoke.mockReset().mockResolvedValue({ pipeline: run(chat, { standby: true, told: ["t1"], modified: "3" }), authorBrief: "BRIEF" });
     expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "Then this" })).toBe("Then this\n\nBRIEF");
-    expect(calls("issue_pipeline_start")).toEqual([{ sessionId: chat.id, tabId: "t1", autoMerge: false, resolveConflicts: true, standby: true }]);
     expect(withAutoPr({ session: chat, tabId: "t1", project, place, text: "Last" })).toBe("Last");
-    // Another tab of the session has not been told either; the runtime says whether the run goes there.
-    invoke.mockResolvedValue({ pipeline: run(chat, { standby: true, modified: "4" }), authorBrief: null });
+    // Another tab of the session: the runtime says whether the run goes there, and whether that tab was told.
+    invoke.mockResolvedValue({ pipeline: run(chat, { standby: true, told: ["t1", "t2"], modified: "4" }), authorBrief: null });
     expect(await withAutoPr({ session: chat, tabId: "t2", project, place, text: "Here" })).toBe("Here");
   } finally {
     vi.useRealTimers();
@@ -130,16 +129,24 @@ it("starts nothing by itself in the project's own folder, which other work share
   expect(await withAutoPr({ session: { ...chat, autoPr: { on: true } }, tabId: "t1", project, place, text: "Go" })).toBe("Go\n\nBRIEF");
 });
 
-it("does not go on with a run of a runtime from before standby, which asks for a report at every turn", async () => {
-  const chat = session();
-  invoke.mockImplementation(async (command: string) => command === "issue_pipeline_start" ? { pipeline: run(chat), authorBrief: "BRIEF" } : run(chat, { stopped: true }));
-  expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "Go" })).toBe("Go");
-  expect(calls("issue_pipeline_act")).toEqual([expect.objectContaining({ id: `p-${chat.id}`, action: "stop" })]);
+it("tries a run that could not start again after a while, as when the runtime has been replaced", async () => {
+  vi.useFakeTimers();
+  try {
+    const chat = session();
+    invoke.mockRejectedValue(new Error("unsupported desktop pipeline operation"));
+    expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "Go" })).toBe("Go");
+    expect(withAutoPr({ session: chat, tabId: "t1", project, place, text: "On" })).toBe("On");
+    await vi.advanceTimersByTimeAsync(TRY_AGAIN_MS);
+    invoke.mockResolvedValue({ pipeline: run(chat, { standby: true, told: ["t1"] }), authorBrief: "BRIEF" });
+    expect(await withAutoPr({ session: chat, tabId: "t1", project, place, text: "Again" })).toBe("Again\n\nBRIEF");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** The New Session box's menu, over its launch. */
-function Launch({ of = project, seen }: { of?: Project; seen: (value: PipelineLaunch) => void }) {
-  const launch = usePipelineLaunch(of.path, pipelineSettings(of));
+function Launch({ of = project, start = "session", seen }: { of?: Project; start?: "issue" | "session"; seen: (value: PipelineLaunch) => void }) {
+  const launch = usePipelineLaunch(of.path, pipelineSettings(of), undefined, undefined, start);
   seen(launch.value);
   return <LaunchAutoPrMenu launch={launch} project={of} />;
 }
@@ -148,6 +155,14 @@ const press = (row: string) => fireEvent.click(screen.getByTestId(`auto-pr-${row
 it("gives back in New Session what its main switch turned off, and keeps what a person chose for the session", async () => {
   let value!: PipelineLaunch;
   const mine = { ...project, issuePipeline: { enabled: true, autoMerge: false } } as Project;
+  // A picked issue makes no difference to what the switch remembers.
+  const issue = render(<Launch of={mine} start="issue" seen={(next) => { value = next; }} />);
+  open();
+  press("mode");
+  expect(automates(value)).toBe(false);
+  press("mode");
+  expect([automates(value), value.autoMerge, value.resolveConflicts]).toEqual([true, false, true]);
+  issue.unmount();
   render(<Launch of={mine} seen={(next) => { value = next; }} />);
   open();
   expect([value.on, value.autoMerge, value.resolveConflicts, value.kept]).toEqual([true, false, true, undefined]);
@@ -167,19 +182,25 @@ it("keeps merging off for the session's later messages where its first could not
   render(<Launch seen={(next) => { value = next; }} />);
   open();
   press("merge");
-  invoke.mockImplementation(async (command: string) => { if (command === "issue_pipeline_start") throw new Error("no branch"); return null; });
+  invoke.mockImplementation(async (command: string) => { if (command === "issue_pipeline_stand_by") throw new Error("no branch"); return null; });
   expect(await preparePipelineLaunch("new", "t1", "Go", value)).toBe("Go");
   expect(calls("set_session_auto_pr")).toEqual([{ sessionId: "new", choice: { on: true, autoMerge: false } }]);
   // Not saved: then nothing starts, or the next message could merge.
   invoke.mockReset().mockRejectedValue(new Error("disk full"));
   expect(await preparePipelineLaunch("other", "t1", "Go", value)).toBe("Go");
-  expect(calls("issue_pipeline_start")).toEqual([]);
+  expect(calls("issue_pipeline_stand_by")).toEqual([]);
+});
+
+it("keeps Auto PR off for a session started from an issue with it off", async () => {
+  const off = { autoMerge: true, resolveConflicts: true, on: false, kept: { on: false } };
+  expect(await preparePipelineLaunch("new", "t1", "The issue", off)).toBe("The issue");
+  expect(calls("set_session_auto_pr")).toEqual([{ sessionId: "new", choice: { on: false } }]);
 });
 
 it("sends a command as a new session's first message as it is", async () => {
   const value = { autoMerge: true, resolveConflicts: true, standby: true, on: true };
   for (const command of ["/review", "!git status", "  /goal ship it"]) expect(await preparePipelineLaunch("new", "t1", command, value)).toBe(command);
-  expect(calls("issue_pipeline_start")).toEqual([]);
+  expect(calls("issue_pipeline_stand_by")).toEqual([]);
 });
 
 it("reads every row to the arrow keys, with why one cannot be changed", () => {
@@ -204,7 +225,7 @@ it("leaves commands, base branches, folders, bots, runs' workers and other forge
   await send(session({ issue: { provider: "jira" } as SessionEntry["issue"] }));
   await send(session(), "Go", { isGit: false });
   await send(session(), "Go", { isGit: true, forge: "localOnly" });
-  expect(calls("issue_pipeline_start")).toEqual([]);
+  expect(calls("issue_pipeline_stand_by")).toEqual([]);
   render(<SessionAutoPrMenu session={session({ cwd: "/repo", branch: "main" })} project={project} place={place} />);
   expect(screen.getByRole("button", { name: "Auto PR: not available here" })).toBeTruthy();
   open();
@@ -213,11 +234,14 @@ it("leaves commands, base branches, folders, bots, runs' workers and other forge
 
 it("follows a project that turned it off, has a person merge, or is in Trial", async () => {
   const settings = (patch: object) => ({ ...project, issuePipeline: { enabled: true, requirePerson: false, ...patch } }) as Project;
-  const start = async (of: Project) => { const before = calls("issue_pipeline_start").length; await withAutoPr({ session: session(), tabId: "t1", project: of, place, text: "Go" }); return calls("issue_pipeline_start").slice(before)[0]; };
+  const start = async (of: Project) => { const before = calls("issue_pipeline_stand_by").length; await withAutoPr({ session: session(), tabId: "t1", project: of, place, text: "Go" }); return calls("issue_pipeline_stand_by").slice(before)[0]; };
   expect(await start(settings({ enabled: false }))).toBeUndefined();
   expect(await start(settings({ autoMerge: false, resolveConflicts: false }))).toBeUndefined();
-  expect(await start(settings({ requirePerson: true }))).toMatchObject({ autoMerge: false, resolveConflicts: true });
-  expect(await start(settings({ trial: true, autoMerge: false }))).toMatchObject({ autoMerge: false, trial: true });
+  for (const of of [settings({ requirePerson: true }), settings({ trial: true, autoMerge: false })]) expect(await start(of)).toMatchObject({ tabId: "t1" });
+  // What the menu shows of it, whatever the session had chosen.
+  const chosen = { autoPr: { autoMerge: true } };
+  expect(autoPrLaunch(chosen, settings({ requirePerson: true }))).toMatchObject({ on: true, autoMerge: false, resolveConflicts: true });
+  expect(autoPrLaunch(chosen, settings({ trial: true, autoMerge: false }))).toMatchObject({ on: true, autoMerge: false, trial: true });
   render(<SessionAutoPrMenu session={session()} project={settings({ requirePerson: true })} place={place} />);
   open();
   expect(screen.getByTestId("auto-pr-merge").getAttribute("aria-disabled")).toBe("true");
@@ -238,8 +262,6 @@ it("shows and steers a run that is under way", async () => {
   });
   fireEvent.click(screen.getByTestId("auto-pr-merge"));
   await waitFor(() => expect(on("merge")).toBe("false"));
-  // Kept with the session too, which outlives its run.
-  await waitFor(() => expect(calls("set_session_auto_pr")).toEqual([{ sessionId: chat.id, choice: { autoMerge: false } }]));
   await waitFor(() => expect(screen.getByTestId("auto-pr-mode").hasAttribute("data-disabled")).toBe(false));
   fireEvent.click(screen.getByTestId("auto-pr-mode"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Auto PR: off", hidden: true })).toBeTruthy());

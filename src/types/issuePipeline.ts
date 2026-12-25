@@ -130,8 +130,8 @@ export interface IssuePipeline {
   resolveConflicts?: boolean;
   /** Started because the chat box has automation on by default: it does nothing until the author reports work done that is new since then. */
   standby?: boolean;
-  /** On standby, and the author's last reply shows that it does not have the instructions: the next message carries them. */
-  briefDue?: boolean;
+  /** The tabs that have the instructions of a run on standby. One whose reply shows otherwise is taken out, and its next message carries them. */
+  told?: string[];
   /** "Fix failed checks", for this run. Never on in a cloud workspace. */
   fixChecks?: boolean;
   ciFix?: CiFix | null;

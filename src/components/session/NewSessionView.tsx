@@ -8,7 +8,7 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
-import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Network, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
@@ -1127,7 +1127,7 @@ export function NewSessionView({
       setCheckoutBranch(rolled.checkoutBranch);
       setUseWorktree(true);
     }
-    if (rolled.pipeline) pipelineLaunch.change(rolled.pipeline);
+    if (rolled.pipeline) pipelineLaunch.restore(rolled.pipeline);
     setOrchestrateAgain(!!rolled.orchestrate);
   };
   useEffect(() => subscribeOptimisticRollback(() => restoreRollback.current()), []);
@@ -1163,7 +1163,7 @@ export function NewSessionView({
     // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
     prompt: promptOverride ?? text,
     useWorktree,
-    ...(pipelineLaunch.value.resolveConflicts ? { pipeline: pipelineLaunch.value, pipelineSettings: pipelineLaunch.settings } : {}),
+    ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
     ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
   });
 
@@ -1396,7 +1396,7 @@ export function NewSessionView({
         useWorktree,
         worktreeName: issue ? issueWorktreeName(issue.identifier, issue.title) : null,
         baseRef,
-        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" } : null,
+        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" && pipelineLaunch.value.on !== false } : null,
         nativeCodex,
       }, id);
       if (launchedMachineSwarm && made.key) {

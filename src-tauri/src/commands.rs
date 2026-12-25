@@ -6583,9 +6583,18 @@ pub async fn issue_pipelines_list() -> CmdResult<Vec<crate::issue_pipeline::Pipe
 /// cannot serve: one on the default branch, or in a project that turned it off.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>, standby: Option<bool>) -> CmdResult<StartedIssuePipeline> {
+pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>) -> CmdResult<StartedIssuePipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks,"standby":standby})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
+}
+
+/// A message is about to go to a session's tab, which may start a run nobody
+/// asked for by name (`auto_pr::stand_by`). `authorBrief` is null where the tab
+/// has the instructions.
+#[tauri::command]
+pub async fn issue_pipeline_stand_by(app: AppHandle, session_id: String, tab_id: String, trial: Option<bool>, fix_checks: Option<bool>) -> CmdResult<serde_json::Value> {
+    let sessions = app.state::<AppState>().sessions().map_err(err)?;
+    github_work(move || sessions.pipeline("standBy", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"trial":trial,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]

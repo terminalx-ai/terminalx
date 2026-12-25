@@ -2,7 +2,10 @@ import { api } from "@/lib/api";
 import { getSessions, patchSession } from "@/lib/sessions";
 import type { AutoPrChoice } from "@/types/session";
 
-/** Why a session's run could not start, by its id. It is tried again once a person changes something in the menu, or the app starts again. */
+/** How long until a run that could not start is tried again by itself: the runtime may have been replaced, or the checkout put right. */
+export const TRY_AGAIN_MS = 10 * 60_000;
+
+/** Why a session's run could not start, by its id. A person changing something in the menu has it tried again at once. */
 let refused: Readonly<Record<string, string>> = {};
 const listeners = new Set<() => void>();
 
@@ -38,6 +41,11 @@ export async function chooseAutoPr(sessionId: string, patch: AutoPrChoice): Prom
 /** A run could not start: say why in the menu, and do not ask again with every message. */
 export function noteAutoPrRefused(sessionId: string, reason: string) {
   setRefused({ ...refused, [sessionId]: reason });
+  setTimeout(() => {
+    if (refused[sessionId] !== reason) return;
+    const { [sessionId]: _old, ...others } = refused;
+    setRefused(others);
+  }, TRY_AGAIN_MS);
 }
 
 /** Forget what this module read, for a test that starts afresh. */

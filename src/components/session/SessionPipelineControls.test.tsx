@@ -56,7 +56,7 @@ it("in the Branch tab's plain form, offers nothing to press until a switch is on
   fireEvent.click(screen.getByRole("switch", { name: "Merge when green" }));
   expect(screen.getByRole("button", { name: "Turn on autopilot" })).toBeTruthy();
   // Kept with the session: the chat box and the next message follow it.
-  expect(invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "session-1", choice: { autoMerge: true } });
+  expect(invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "session-1", choice: { on: true, autoMerge: true, resolveConflicts: false } });
 });
 
 it("says why autopilot could not be turned on, and sends the agent nothing", async () => {

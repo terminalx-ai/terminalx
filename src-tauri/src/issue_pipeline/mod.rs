@@ -205,11 +205,12 @@ pub struct Pipeline {
     /// there before is nobody's finished work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby_from: Option<String>,
-    /// The author's last reply shows that it does not have the instructions
-    /// of a run on standby (they were lost with a message, a `/clear` or a
-    /// restart), so the next message a person sends it carries them.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub brief_due: bool,
+    /// The tabs that have the instructions of a run on standby. One whose
+    /// reply shows that it does not (they were lost with a message, a
+    /// `/clear` or a restart) is taken out, and the next message a person
+    /// sends it carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
     /// The fixes this pull request's failed checks have had.
     #[serde(default, deserialize_with = "ci_fix::record", skip_serializing_if = "Option::is_none")]
     pub ci_fix: Option<ci_fix::CiFix>,
@@ -480,7 +481,7 @@ impl Pipeline {
     pub fn stand_up(&mut self) {
         self.standby = false;
         self.standby_from = None;
-        self.brief_due = false;
+        self.told.clear();
     }
 
     pub fn label(&self) -> &str {

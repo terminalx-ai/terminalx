@@ -123,6 +123,11 @@ pub trait Host: Send + Sync {
     /// Type a prompt into a session's tab.
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()>;
     /// Whether a conversation's agent is in a turn, or has a prompt waiting for it.
+    /// Whether the branch in `cwd` has work that is new since it was at
+    /// `from`, at the time `since`.
+    fn new_work(&self, _cwd: &Path, from: &str, workspace: &Workspace, _since: &str) -> Result<bool> {
+        Ok(!same_commit(from, &workspace.head))
+    }
     fn agent_busy(&self, who: &SessionRef) -> bool {
         self.session(&who.session_id).is_ok_and(|session| session.tab(&who.tab_id).is_some_and(|tab| matches!(tab.status, crate::store::index::TabStatus::InProgress | crate::store::index::TabStatus::Waiting)))
     }
@@ -878,7 +883,7 @@ impl Step<'_> {
         if !matches!(self.p.stage, Stage::Work | Stage::Address) || !matches!(self.p.state, State::Working | State::NeedsYou) {
             return Ok(());
         }
-        if self.standing_by(&report, message) { return Ok(()); }
+        if self.standing_by(&report, message)? { return Ok(()); }
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -896,6 +901,8 @@ impl Step<'_> {
                     self.push_and_review()?;
                 }
             }
+            // Asked something on the way: the work goes on as it was.
+            AuthorReport::Answered => {}
             AuthorReport::NotDone { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
@@ -910,27 +917,44 @@ impl Step<'_> {
     /// Whether a run that is only on by default has nothing to carry yet, so
     /// the turn that ended is the reply to a question or a step on the way:
     /// it goes on waiting, and says what for. It goes ahead once the author
-    /// says the work is done and the branch has a commit it did not have when
-    /// the run started, or the person asked for a pull request of those that
-    /// were there; it is a run like any other from then on.
-    fn standing_by(&mut self, report: &AuthorReport, message: &str) -> bool {
-        if !self.p.standby { return false; }
+    /// says the work is done and the branch has work of its own that is new
+    /// since the run started ([`Host::new_work`]), or the person asked for a
+    /// pull request of what was there; it is a run like any other from then on.
+    fn standing_by(&mut self, report: &AuthorReport, message: &str) -> Result<bool> {
+        if !self.p.standby { return Ok(false); }
         // A reply in words that does not end as the instructions ask: the author does not have them.
-        if *report == AuthorReport::Missing && !message.trim().is_empty() { self.p.brief_due = true; }
-        // Nobody is told that a checkout nobody waits for cannot be read; the next turn looks again.
-        let Ok(workspace) = self.host.workspace(&self.cwd) else { return true };
-        let fresh = self.p.standby_from.as_deref().is_none_or(|from| !same_commit(from, &workspace.head));
+        let untold = *report == AuthorReport::Missing && !message.trim().is_empty();
+        if untold {
+            let tab = self.p.author.tab_id.clone();
+            self.p.told.retain(|told| *told != tab);
+        }
+        let workspace = self.host.workspace(&self.cwd)?;
+        let own = workspace.ahead_of_base > 0 && workspace.branch.as_deref() == Some(self.p.branch.as_str());
+        let fresh = own && match self.p.standby_from.as_deref() {
+            Some(from) if same_commit(from, &workspace.head) => false,
+            Some(from) => self.host.new_work(&self.cwd, from, &workspace, &self.p.created)?,
+            None => true,
+        };
         let done = matches!(report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
-        if done && workspace.ahead_of_base > 0 && workspace.branch.as_deref() == Some(self.p.branch.as_str()) && (fresh || verdict::asks_for_pull_request(message)) {
+        if done && own && (fresh || verdict::asks_for_pull_request(message)) {
             self.p.stand_up();
-            return false;
+            return Ok(false);
         }
         let note = if !workspace.dirty.is_empty() { "Changes are not committed yet. The pull request opens once they are and the agent says the work is done." }
             else if workspace.ahead_of_base == 0 { "Waiting for the first commit on this branch." }
             else if fresh { "The branch has new commits. The pull request opens when the agent says the work is done." }
             else { "The branch has commits from before. The pull request opens after the next one, or when you ask for it." };
         self.settle(State::Working, None, note);
-        true
+        // It did new work and cannot know how to say so. Asked once: nobody may write here again.
+        if untold && fresh && !self.p.reminded && !self.halted() {
+            let author = self.p.author.clone();
+            self.p.reminded = true;
+            self.p.told.push(author.tab_id.clone());
+            // Written first: the answer may come before this step ends.
+            self.save()?;
+            self.host.send(&author, &prompts::standby_brief())?;
+        }
+        Ok(true)
     }
 
     /// Ask a session once more for the block its reply lacked; a second
@@ -1764,7 +1788,7 @@ impl Step<'_> {
             AuthorReport::Done { checks: LocalChecks::Passed | LocalChecks::None, .. } => {}
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => { self.needs_you(StopReason::LocalChecksFailed); return Ok(false); }
             AuthorReport::NotDone { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver could not complete the merge.".into()))); return Ok(false); }
-            AuthorReport::Missing => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
+            AuthorReport::Missing | AuthorReport::Answered => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
         }
         self.doing = "Verifying conflict resolution";
         if !self.host.workspace_idle(&self.p, &self.cwd)? { bail!("Another conversation became active during resolution. Nothing was pushed."); }
@@ -3048,12 +3072,13 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
 /// now, unless its author is still at it. Any other run is left as it is.
 fn stand_by_with(host: &dyn Host, existing: Pipeline, tab_id: &str) -> Result<Pipeline> {
     if !existing.standby || existing.stopped { return Ok(existing); }
-    if existing.author.tab_id == tab_id && !existing.brief_due { return Ok(existing); }
+    let knows = |pipeline: &Pipeline| pipeline.told.iter().any(|told| told == tab_id);
+    if existing.author.tab_id == tab_id && knows(&existing) { return Ok(existing); }
     run(host, &existing.id, false, OnError::Report, |step| {
         if !step.p.standby || (step.p.author.tab_id != tab_id && host.agent_busy(&step.p.author)) { return Ok(()); }
         step.p.author.tab_id = tab_id.into();
         step.p.author_followed = false;
-        step.p.brief_due = false;
+        if !knows(&step.p) { step.p.told.push(tab_id.into()); }
         Ok(())
     })
 }
@@ -3079,7 +3104,6 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // Left to the project, a session started from an issue starts with both
     // switches on unless the project turned them off (#700).
     let from_issue = issue.is_some();
-    let standby = switches.standby && !from_issue;
     // A cloud workspace's pipeline has no switch to turn on: it never merges.
     if !cloud { may_start_merging(&settings, from_issue, switches.auto_merge, actor)?; }
     // A project in Trial starts its runs in it, whoever starts them and
@@ -3106,9 +3130,9 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         trial: starts_in_trial.then(trial::Trial::default),
         fix_checks: !cloud && switches.fix_checks.unwrap_or(settings.fix_checks().enabled),
         ci_fix: None,
-        standby,
-        standby_from: standby.then(|| workspace.head.clone()),
-        brief_due: false,
+        standby: switches.standby,
+        standby_from: switches.standby.then(|| workspace.head.clone()),
+        told: if switches.standby { vec![tab_id.to_string()] } else { Vec::new() },
         resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,
         resolver: None,
@@ -3196,7 +3220,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         }
         if !adopt_pr && existing.standby {
             // Asked for by name: no longer only on by default.
-            let owed = existing.brief_due;
+            let owed = !existing.told.contains(&existing.author.tab_id);
             let mut woken = store::set_switches(&existing.id, |pipeline| {
                 pipeline.stand_up();
                 if let Some(value) = auto_merge { pipeline.auto_merge = value && !pipeline.cloud && !host.cloud(); }
