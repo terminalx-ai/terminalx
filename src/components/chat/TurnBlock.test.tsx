@@ -2424,3 +2424,46 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("terminalx-status hiding in chat", () => {
+  it("hides terminalx-status blocks in settled and streaming replies while keeping prose visible", () => {
+    const settled: Turn = {
+      ...turn([]),
+      work: [
+        {
+          kind: "text",
+          key: "a-status",
+          seq: 2,
+          text: "Releasing 0.2.82 is fine.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Team resumed.\"}\n```",
+        },
+      ],
+    };
+    const { container, rerender } = render(
+      <TurnBlock turn={settled} sessionId="s-status" stream={[]} working={false} />,
+    );
+    expect(container.textContent).toContain("Releasing 0.2.82 is fine.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain('"status": "blocked"');
+
+    // While streaming an incomplete status block, hide the trailing fence and JSON without flickering.
+    const liveTurn = { ...turn([]), live: true } as Turn;
+    rerender(
+      <TurnBlock
+        turn={liveTurn}
+        sessionId="s-status"
+        stream={[{
+          kind: "text",
+          ref: { messageId: "m-1", index: 0 },
+          text: "Team is still working.\n\n```terminalx-status\n{\"status\": \"blocked\"",
+          partialJson: "",
+          done: false,
+        }]}
+        working
+        progressing
+      />,
+    );
+    expect(container.textContent).toContain("Team is still working.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain("blocked");
+  });
+});

@@ -1,5 +1,5 @@
 import type { Token } from "marked";
-import { callTarget, compactionStatus, swarmLaunchGoal, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
+import { callTarget, compactionStatus, swarmLaunchGoal, swarmUpdate, withoutStatusBlock, type Delivery, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
 import { markdownBlocks, textChunks } from "./markdown-blocks";
 import { extractTurnFocus, extractTurnSteps, type RunningStepItem } from "./turn-steps";
 
@@ -223,7 +223,9 @@ function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
   const goal = turn.prompt && swarmLaunchGoal(turn.prompt.text);
   const prompt = turn.prompt && goal ? { ...turn.prompt, text: goal } : turn.prompt;
   const addMarkdown = (key: string, text: string, ts?: string) => {
-    for (const [index, token] of markdownBlocks(swarmUpdate(text).text).entries()) rows.push({ key: `${key}:${index}`, kind: "markdown", token, startsTurn: false, ts: index === 0 ? ts : undefined });
+    const visible = swarmUpdate(withoutStatusBlock(text)).text;
+    if (!visible.trim()) return;
+    for (const [index, token] of markdownBlocks(visible).entries()) rows.push({ key: `${key}:${index}`, kind: "markdown", token, startsTurn: false, ts: index === 0 ? ts : undefined });
   };
   /** The reader's words, a row per chunk: images on the first, what became of it and where it is on the last. */
   const addMessage = (key: string, message: { text: string; messageTs?: string; images?: { url: string; name?: string }[] } & Delivery, waiting: boolean) => {

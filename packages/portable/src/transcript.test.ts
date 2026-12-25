@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -1003,5 +1003,80 @@ describe("cutOffByRestart", () => {
     expect(cutOffByRestart(turnOf(asked, { type: "status", text: notice } as Payload, { type: "turn_completed", status: "ok", authFailed: false } as Payload))).toBe(false);
     expect(cutOffByRestart(turnOf(asked, { type: "status", text: "Retrying" } as Payload))).toBe(false);
     expect(cutOffByRestart(undefined)).toBe(false);
+  });
+});
+
+describe("withoutStatusBlock", () => {
+  it("hides top-level terminalx-status blocks from replies while keeping prose and spacing intact", () => {
+    const blocked = "Please don't merge yet.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Team resumed.\"}\n```";
+    expect(withoutStatusBlock(blocked)).toBe("Please don't merge yet.");
+    expect(withoutStatusBlock("```terminalx-status\n{\"status\": \"done\", \"checks\": \"passed\"}\n```")).toBe("");
+    // Middle and trailing blocks collapse cleanly into a single paragraph break.
+    const multi = "First part.\n\n```terminalx-status\n{\"status\":\"blocked\"}\n```\n\nSecond part.\n\n  ```TerminalX-Status  \n{\"status\":\"done\",\"summary\":\"Fixed ```code``` fence\"}\n  ```  ";
+    expect(withoutStatusBlock(multi)).toBe("First part.\n\nSecond part.");
+    // CRLF endings and status block before prose.
+    expect(withoutStatusBlock("```terminalx-status\r\n{\"status\":\"blocked\"}\r\n```\r\n\r\nStill working.")).toBe("Still working.");
+    // Indentation of surrounding prose or indented code is preserved.
+    expect(withoutStatusBlock("    indented()\n\n```terminalx-status\n{\"status\":\"done\"}\n```")).toBe("    indented()");
+  });
+
+  it("leaves quoted examples, indented blocks, inline mentions, and unrelated fences alone", () => {
+    const fourTick = "Example:\n\n````markdown\n```terminalx-status\n{\"status\": \"done\"}\n```\n````";
+    expect(withoutStatusBlock(fourTick)).toBe(fourTick);
+    const tilde = "~~~\n```terminalx-status\n{\"status\": \"done\"}\n```\n~~~";
+    expect(withoutStatusBlock(tilde)).toBe(tilde);
+    const threeTick = "For example:\n\n```text\n```terminalx-status\n{\"status\":\"done\"}\n```\n```";
+    expect(withoutStatusBlock(threeTick)).toBe(threeTick);
+    const indented = "    ```terminalx-status\n    {\"status\":\"done\"}\n    ```";
+    expect(withoutStatusBlock(indented)).toBe(indented);
+    const inline = "End your reply with a `terminalx-status` block.";
+    expect(withoutStatusBlock(inline)).toBe(inline);
+    const review = "Reviewed.\n\n```terminalx-review\n{\"verdict\":\"merge\"}\n```";
+    expect(withoutStatusBlock(review)).toBe(review);
+  });
+
+  it("withholds a partial or unclosed trailing status fence while streaming without delaying normal code fences", () => {
+    expect(withoutStatusBlock("Done.\n\n```", { streaming: true })).toBe("Done.");
+    expect(withoutStatusBlock("Done.\n\n```t", { streaming: true })).toBe("Done.");
+    expect(withoutStatusBlock("Done.\n\n```terminalx-stat", { streaming: true })).toBe("Done.");
+    expect(withoutStatusBlock("Done.\n\n```terminalx-status\n{\"status\": \"blocked\"", { streaming: true })).toBe("Done.");
+    // Non-matching code fence labels render immediately while streaming.
+    expect(withoutStatusBlock("Done.\n\n```ts", { streaming: true })).toBe("Done.\n\n```ts");
+    expect(withoutStatusBlock("Done.\n\n```\ncode", { streaming: true })).toBe("Done.\n\n```\ncode");
+    // Outside streaming, a bare or partial fence is never treated as a status block.
+    expect(withoutStatusBlock("Done.\n\n```t")).toBe("Done.\n\n```t");
+    // An unclosed status block (for example from an aborted turn) is still hidden.
+    expect(withoutStatusBlock("Halfway.\n\n```terminalx-status\n{\"status\": \"blocked\"")).toBe("Halfway.");
+  });
+
+  it("strips status blocks in TranscriptReducer for assistant_text and turn_completed finalText", () => {
+    const ev = (seq: number, payload: Payload): AgentEvent => ({
+      id: `st-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-12-25T16:46:00Z", payload,
+    });
+    const reply = "The team resumed.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Team resumed.\"}\n```";
+    const statusOnly = "```terminalx-status\n{\"status\": \"done\", \"checks\": \"passed\"}\n```";
+    const transcript = buildTranscript([
+      ev(1, { type: "user_message", text: "Continue", queued: false }),
+      ev(2, { type: "assistant_text", text: reply }),
+      ev(3, { type: "assistant_text", text: statusOnly }),
+      ev(4, { type: "turn_completed", status: "ok", finalText: reply, authFailed: false }),
+    ], false);
+    const turn = transcript.turns[0];
+    expect(turn.work.filter((item) => item.kind === "text").map((item) => item.kind === "text" && item.text)).toEqual(["The team resumed."]);
+    expect(turn.finalText).toBeUndefined();
+
+    // A turn whose reply arrived only in turn_completed.finalText also hides the block.
+    const fromFinal = buildTranscript([
+      ev(1, { type: "user_message", text: "Check", queued: false }),
+      ev(2, { type: "turn_completed", status: "ok", finalText: reply, authFailed: false }),
+    ], false).turns[0];
+    expect(fromFinal.work.filter((item) => item.kind === "text").map((item) => item.kind === "text" && item.text)).toEqual(["The team resumed."]);
+
+    // A status-only turn_completed leaves no empty text item.
+    const onlyBlock = buildTranscript([
+      ev(1, { type: "user_message", text: "Report", queued: false }),
+      ev(2, { type: "turn_completed", status: "ok", finalText: statusOnly, authFailed: false }),
+    ], false).turns[0];
+    expect(onlyBlock.work.filter((item) => item.kind === "text")).toEqual([]);
   });
 });
