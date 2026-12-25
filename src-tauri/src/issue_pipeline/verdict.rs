@@ -175,6 +175,8 @@ pub enum AuthorReport {
     Done { checks: LocalChecks, summary: Option<String> },
     /// Not done: the agent's own reason, when it gave one.
     NotDone { reason: Option<String> },
+    /// Nothing to carry: it was asked something, and answered (`prompts::standby_brief`).
+    Answered,
     /// No status block in the reply.
     Missing,
 }
@@ -203,6 +205,7 @@ pub fn author_report(message: &str) -> AuthorReport {
         return AuthorReport::Missing;
     };
     let status = text_field(&value, &["status"]).unwrap_or_default().to_ascii_lowercase();
+    if status == "answered" { return AuthorReport::Answered; }
     if status != "done" {
         return AuthorReport::NotDone { reason: text_field(&value, &["reason", "summary"]) };
     }
@@ -213,6 +216,12 @@ pub fn author_report(message: &str) -> AuthorReport {
         _ => LocalChecks::Failed,
     };
     AuthorReport::Done { checks, summary: text_field(&value, &["summary"]) }
+}
+
+/// Whether the author says that the person asked for a pull request of the
+/// commits that are there, for a run on standby (`prompts::standby_brief`).
+pub fn asks_for_pull_request(message: &str) -> bool {
+    last_block(message, STATUS_FENCE).and_then(|block| serde_json::from_str::<Value>(&block).ok()).is_some_and(|value| value["pullRequest"] == Value::Bool(true))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

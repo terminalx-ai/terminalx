@@ -3749,6 +3749,16 @@ pub async fn set_session_pinned(app: AppHandle, session_id: String, pinned: bool
     .map_err(err)?
 }
 
+/// What a person chose in a session's Auto PR menu; `choice` names what changes.
+#[tauri::command]
+pub async fn set_session_auto_pr(app: AppHandle, session_id: String, choice: crate::issue_pipeline::auto_pr::Choice) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        patch_session(&app, &session_id, crate::session_ops::SessionPatch { auto_pr: Some(choice), ..Default::default() })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 pub async fn set_session_status(state: State<'_, crate::AppState>, session_id: String, status: index::ManualStatus) -> CmdResult<()> {
     let sessions = state.sessions().map_err(err)?;
@@ -4241,9 +4251,10 @@ pub async fn prepare_continuation(state: State<'_, AppState>, session_id: String
 }
 
 #[tauri::command]
-pub async fn load_tab_events(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<Vec<crate::events::AgentEvent>> {
+/// Answers a list of `AgentEvent`, as the JSON the runtime has already written.
+pub async fn load_tab_events(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<tauri::ipc::Response> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.load_events(&session_id, &tab_id).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || m.shown_history(&session_id, &tab_id).map(tauri::ipc::Response::new).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -6601,9 +6612,19 @@ pub async fn issue_pipelines_list() -> CmdResult<Vec<crate::issue_pipeline::Pipe
 /// review and a merge. Refused, with the reason, for a session the pipeline
 /// cannot serve: one on the default branch, or in a project that turned it off.
 #[tauri::command]
-pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>) -> CmdResult<StartedIssuePipeline> {
+#[allow(clippy::too_many_arguments)]
+pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>) -> CmdResult<StartedIssuePipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
+}
+
+/// A message is about to go to a session's tab, which may start a run nobody
+/// asked for by name (`auto_pr::stand_by`). `authorBrief` is null where the tab
+/// has the instructions.
+#[tauri::command]
+pub async fn issue_pipeline_stand_by(app: AppHandle, session_id: String, tab_id: String, trial: Option<bool>, fix_checks: Option<bool>) -> CmdResult<serde_json::Value> {
+    let sessions = app.state::<AppState>().sessions().map_err(err)?;
+    github_work(move || sessions.pipeline("standBy", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"trial":trial,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -8027,6 +8048,7 @@ mod command_tests {
             captured_workspaces.lock().unwrap().push(event.payload().to_string());
         });
         let removed = crate::store::index::SessionEntry {
+            auto_pr: Default::default(),
             id: "removed-session".into(),
             kind: crate::store::index::SessionKind::Project,
             project_path: "/repo".into(),

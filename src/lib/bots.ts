@@ -60,13 +60,20 @@ let generation = 0;
 let booted = false;
 let unlisten: (() => void)[] = [];
 
+/** What the app answers while no runtime is attached (`runtime_error` in src-tauri/src/lib.rs). */
+const RUNTIME_CONNECTING = "The background runtime is not attached.";
+
 async function listBots(mine: number) {
   try {
     const list = await botsApi.list();
     if (mine === generation && isList(list)) take(list);
   } catch (error) {
+    if (mine !== generation) return;
+    // The window is up before its runtime: the app says it is connecting, and once it has, the list is read again
+    // (`local_runtime_reattached`). Until then it is still being read, not failed.
+    if (reason(error).includes(RUNTIME_CONNECTING)) return;
     // The bots are unknown, not absent: keep what was read and say why.
-    if (mine === generation) set({ loaded: true, error: reason(error) });
+    set({ loaded: true, error: reason(error) });
   }
 }
 

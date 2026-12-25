@@ -1,14 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync } from "react-dom";
 import { registerSelfUiPanel, SelfUiRefusal } from "@/lib/selfUi";
-import { getIssuePipelines, upsertPipeline } from "@/lib/issuePipeline";
+import { getIssuePipelines, pipelineLaunchDefaults, upsertPipeline } from "@/lib/issuePipeline";
 import type { StartedIssuePipeline } from "@/types/issuePipeline";
 import { useLayoutEffect, useRef, useState } from "react";
 import { agent, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
-import { automates, pipelineSettings, preparePipelineLaunch, usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, launchOptions, pipelineSettings, preparePipelineLaunch, usePipelineLaunch, type PipelineLaunch } from "@/lib/pipelineLaunch";
+import { chooseAutoPr } from "@/lib/autoPrChoices";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry } from "@/types/session";
 
@@ -18,7 +19,19 @@ const PERSON_TURNS_ON = "Only a person can turn on automatic merge: in the proje
 /** Enable the same launch contract later, without interrupting an active turn. */
 export function SessionPipelineControls({ session, project, tabId, pipeline, plain = false }: { session: SessionEntry; project?: Project; tabId?: string; pipeline?: IssuePipeline; plain?: boolean }) {
   // Shown only while the session has no pipeline; one started from an issue offers the issue's defaults (#700).
-  const launch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !tabId ? "Choose an agent conversation first." : undefined, undefined, session.issue ? "issue" : "session");
+  // The same switches as the chat box's Auto PR: what the session has, and what is changed here is kept with it.
+  const own = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !tabId ? "Choose an agent conversation first." : undefined, undefined, session.issue ? "issue" : "session", session.autoPr);
+  const launch = {
+    ...own,
+    change: ({ autoMerge, resolveConflicts, ...rest }: Partial<PipelineLaunch>) => {
+      if (Object.keys(rest).length) own.change(rest);
+      if (autoMerge === undefined && resolveConflicts === undefined) return;
+      // Switched off as a whole in the chat box, it is on again with the first switch turned on here.
+      const on = !automates(own.value) && (autoMerge || resolveConflicts) ? { on: true } : {};
+      void chooseAutoPr(session.id, { ...on, ...(autoMerge === undefined ? {} : { autoMerge }), ...(resolveConflicts === undefined ? {} : { resolveConflicts }) })
+        .catch((cause) => setError(errorMessage(cause)));
+    },
+  };
   const root = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const chosen = automates(launch.value);
@@ -28,8 +41,9 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
     setBusy(true);
     setError(null);
     try {
-      const brief = await preparePipelineLaunch(session.id, tabId, "", launch.value);
-      await agent.send(session.id, tabId, brief);
+      // Asked for: it starts now or says why not, and is not on standby.
+      const brief = await preparePipelineLaunch(session.id, tabId, "", { ...launchOptions(launch.value), on: true });
+      if (brief) await agent.send(session.id, tabId, brief);
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
@@ -68,7 +82,10 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         else if (request.action === "start-autopilot" || request.action === "adopt-pr") {
           flushSync(() => setBusy(true));
           try {
-            const started = await invoke<StartedIssuePipeline>("self_ui_start", { id: request.id, autoMerge: launch.value.autoMerge, resolveConflicts: launch.value.resolveConflicts });
+            // On because it starts on for a person's session is not a person turning it on: an agent's run then has no merge.
+            // Only a person can have chosen it on: an agent's own click turns it off and nothing else.
+            const mayMerge = session.autoPr?.autoMerge === true || pipelineLaunchDefaults(launch.settings, !!session.issue).autoMerge;
+            const started = await invoke<StartedIssuePipeline>("self_ui_start", { id: request.id, autoMerge: launch.value.autoMerge && mayMerge, resolveConflicts: launch.value.resolveConflicts });
             flushSync(() => upsertPipeline(started.pipeline));
           } finally { flushSync(() => setBusy(false)); }
         } else throw new Error("Unsupported session control");
@@ -82,7 +99,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
       {/* Nothing to press until a switch is on; then one small button, and when it starts. */}
       {chosen && tabId && <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-faint">Starts after the current turn</span>
-        <Button size="xs" variant="accent" disabled={busy} onClick={() => void enable()}>Turn on autopilot</Button>
+        <Button size="xs" variant="accent" className="text-xs" disabled={busy} onClick={() => void enable()}>Turn on autopilot</Button>
       </div>}
     </> : <>
       <PipelineLaunchControls launch={launch} disabled={busy} />

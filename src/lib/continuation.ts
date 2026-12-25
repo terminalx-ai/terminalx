@@ -1,5 +1,6 @@
 import { holdHandoff } from "@/lib/pendingHandoffs";
 import { automates, preparePipelineLaunch, preparePipelineContinuation } from "@/lib/pipelineLaunch";
+import { chooseAutoPr } from "@/lib/autoPrChoices";
 import { agent, api, files, errorMessage, type ImageInput, onPromptDelivery } from "@/lib/api";
 import { applyEvent } from "@/lib/agentEvents";
 import { getDraftRevision, setDraft } from "@/lib/drafts";
@@ -49,10 +50,11 @@ async function ensureAvailable(harness: string) {
 /**
  * A launch request's tab and account (#980): the account goes beside the
  * tab, as the request takes it, and only when one was chosen, so a start
- * with one account sends what it always did.
+ * with one account sends what it always did. The automation is not the
+ * tab's: it starts once the session is there.
  */
 function onAccount(settings: LaunchSettings) {
-  const { account, ...tab } = settings;
+  const { account, pipeline: _pipeline, ...tab } = settings;
   return { tab, ...(account ? { account } : {}) };
 }
 
@@ -202,7 +204,7 @@ export async function moveChatToProject(
       onCreated(launched);
     }
     if (!automated(settings)) {
-      holdHandoff(launched.tab.id, prompt);
+      await waitForReader(launched, settings, prompt);
       let unarchived: string | null = null;
       try {
         await archiveSession(chat.id, true);
@@ -243,9 +245,17 @@ export function forkTitle(title: string): string {
 /**
  * A new session opens and waits for the reader, the history held for their first message, unless
  * automation was chosen for it: that needs the agent working, so it starts at once, as before.
+ * Auto PR, on by default in every session, is no such choice: their first message starts it.
  */
 function automated(settings: LaunchSettings): boolean {
-  return automates(settings.pipeline);
+  return automates(settings.pipeline) && !settings.pipeline.standby;
+}
+
+/** Hold the history for the reader's first message, which follows what they switched in the dialog. */
+async function waitForReader(launched: Launched, settings: LaunchSettings, prompt: string): Promise<void> {
+  // Without it that message could merge what the reader said not to: then the session is not opened as if it would not.
+  if (settings.pipeline?.kept) await chooseAutoPr(launched.sessionId, settings.pipeline.kept);
+  holdHandoff(launched.tab.id, prompt);
 }
 
 /** Continue in a different destination without changing or archiving the source. */
@@ -273,7 +283,7 @@ export async function launchContinuationInDestination(
     }
     // Nothing runs before the reader asks: the history waits for their first message there.
     if (!automated(settings)) {
-      holdHandoff(launched.tab.id, prompt);
+      await waitForReader(launched, settings, prompt);
       return { stage: "ready", launched };
     }
     // This destination owns its own automation; never transfer the source's authority.

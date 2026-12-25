@@ -22,14 +22,14 @@ import { isMachineKey, parseMachineKey, type CloudProject } from "@/types/target
 const ROUNDS = ["1", "2", "3", "4", "5"] as const;
 
 const SWITCH_DEFAULTS: { value: SwitchDefault; label: string; title: string }[] = [
-  { value: "issues", label: "From issues", title: "On for a session started from a GitHub or Linear issue, off for any other" },
-  { value: "all", label: "All sessions", title: "On for every new session on a worktree branch" },
+  { value: "issues", label: "My sessions", title: "On for every session you start on a branch, and for one started from a GitHub or Linear issue. Off for one an agent, a link or an automation starts" },
+  { value: "all", label: "All sessions", title: "On for every new session on a branch, whoever starts it" },
   { value: "off", label: "Off", title: "Off for every new session, including those started from an issue" },
 ];
 
 /**
- * Which new sessions a launch switch starts on in. Left alone it is "From
- * issues" and nothing is stored; "All sessions" and "Off" are the project's
+ * Which new sessions a launch switch starts on in. Left alone it is "My
+ * sessions" and nothing is stored; "All sessions" and "Off" are the project's
  * own choice, which every launch then starts at (#700).
  */
 function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLabel }: { choice: boolean | undefined; onChange: (choice: boolean | undefined) => void; disabled: boolean; "aria-label": string }) {

@@ -487,7 +487,7 @@ it("launches a non-issue branch with project automation defaults and the handoff
     if (command === "preview_workspace_name") return "quiet-fox";
     if (command === "work_status") return { isRepo: true, branch: "main", defaultBranch: "main" };
     if (command === "create_session") return created;
-    if (command === "issue_pipeline_start") return { pipeline: { id: "p1", resolveConflicts: true }, authorBrief: "HANDOFF BRIEF" };
+    if (command === "issue_pipeline_stand_by") return { pipeline: { id: "p1", resolveConflicts: true, standby: true }, authorBrief: "HANDOFF BRIEF" };
     if (command === "issue_pipeline_set_resolve_conflicts") return { id: "p1", resolveConflicts: true };
     throw new Error(`Unexpected command ${command}`);
   });
@@ -500,12 +500,11 @@ it("launches a non-issue branch with project automation defaults and the handoff
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Improve the parser" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true }));
-  expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_resolve_conflicts", { id: "p1", value: true });
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_stand_by", { sessionId: "session-1", tabId: "tab-1" }));
   expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", "Improve the parser\n\nHANDOFF BRIEF", []);
 });
 
-it("starts a branch with both switches off, and one started from an issue picked here with both on", async () => {
+it("starts a branch with both switches on, and one started from an issue picked here too", async () => {
   const issue = {
     provider: "github", id: "700", identifier: "#700", number: 700, title: "Merge issue sessions when green",
     url: "https://example.test/issues/700", state: "OPEN", stateType: "open", labels: [], updatedAt: "2026-11-01T00:00:00Z", body: "Turn both on.",
@@ -526,7 +525,7 @@ it("starts a branch with both switches off, and one started from an issue picked
     return [screen.getByRole("switch", { name: "Resolve conflicts automatically" }), screen.getByRole("switch", { name: "Merge when green" })].map((toggle) => toggle.getAttribute("aria-checked"));
   };
   const closeOptions = () => fireEvent.keyDown(screen.getByRole("switch", { name: "Merge when green" }), { key: "Escape" });
-  expect(await switches()).toEqual(["false", "false"]);
+  expect(await switches()).toEqual(["true", "true"]);
   closeOptions();
 
   await openStartFromMenu();
@@ -537,7 +536,8 @@ it("starts a branch with both switches off, and one started from an issue picked
   closeOptions();
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true, resolveConflicts: true }));
+  // This runtime answered that it had not taken it, as one from before it could does.
   expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_resolve_conflicts", { id: "p1", value: true });
 });
 

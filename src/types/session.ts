@@ -225,11 +225,21 @@ export interface SessionBotRef {
   org?: string;
 }
 
+/** The Auto PR menu of one session; what is absent follows the project. */
+export interface AutoPrChoice {
+  /** The whole mode. */
+  on?: boolean;
+  resolveConflicts?: boolean;
+  autoMerge?: boolean;
+}
+
 export interface SessionEntry {
   /** Live presentation facts supplied by the owning runtime. */
   rowStatus?: import("@terminalx/portable/sessionStatus").SessionStatusInput;
   /** The person’s workflow status; older entries default to Backlog. */
   manualStatus?: ManualStatus;
+  /** What a person chose for Auto PR here (`auto_pr::Choice`); absent, the session follows its project. */
+  autoPr?: AutoPrChoice;
   id: string;
   kind?: SessionKind;
   /** Absent for a session no other session started. */

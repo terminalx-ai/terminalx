@@ -366,6 +366,7 @@ mod tests {
 
     fn session(project: &Path, cwd: &Path, tabs: Vec<TabEntry>) -> SessionEntry {
         SessionEntry {
+            auto_pr: Default::default(),
             id: uuid::Uuid::now_v7().to_string(),
             kind: crate::store::index::SessionKind::Project,
             project_path: project.to_string_lossy().into_owned(),

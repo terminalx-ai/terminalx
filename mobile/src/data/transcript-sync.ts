@@ -43,6 +43,9 @@ export function retryHaltedTranscript(host: string, session: string, tab: string
   if (loss) loss.count = Math.min(loss.count, haltAfter(loss.code) - 1);
 }
 
+/** While a turn runs, its events are read together this often at most. */
+const READ_GAP_MS = 100;
+
 /** Subscribe before reading; live delivery is an invalidation, never a checkpoint.
  * A single worker drains every forward page and persists each contiguous page.
  * Duplicate/out-of-order live notifications only request another conditional read.
@@ -167,7 +170,9 @@ export function watchTranscript(
         };
         update(state, page.reset, "page");
         await save(appended);
-        dirty ||= page.hasMore;
+        if (page.hasMore) dirty = true;
+        // News that came meanwhile waits its turn, below; only a subscription confirmed meanwhile is caught up with at once.
+        else if (heardSince || !subscribed) break;
       }
       // Read to the end of the Mac's history, with the subscription confirmed before that read: caught up. Not
       // confirmed yet, the confirmation asks for another drain, which then is.
@@ -180,12 +185,21 @@ export function watchTranscript(
         error(cause);
       }
       // The last persisted page stays valid. Retry without jumping to a tail.
-    } finally { running = false; legacyDuringRead = null; }
+    } finally {
+      running = false; legacyDuringRead = null;
+      if (dirty && !halted && current() && initialized && connected) schedule();
+    }
   };
-  const invalidate = () => {
-    dirty = true;
-    if (!timer) timer = setTimeout(() => { timer = undefined; void drain(); }, 100);
+  let readAt = 0;
+  const schedule = () => {
+    if (timer) return;
+    // Never longer than the gap, wherever the phone's clock is moved to.
+    const wait = Math.min(READ_GAP_MS, Math.max(0, readAt + READ_GAP_MS - Date.now()));
+    timer = setTimeout(() => { timer = undefined; if (!running) { readAt = Date.now(); void drain(); } }, wait);
   };
+  // The first news after a quiet moment is read at once: it is the reply someone waits for. What follows it closely is
+  // read together, `READ_GAP_MS` after the read before: a short burst takes two reads, a long one ten a second.
+  const invalidate = () => { dirty = true; schedule(); };
 
   const watched = lossKey(host, session, tab);
   openTranscripts.set(watched, (openTranscripts.get(watched) ?? 0) + 1);

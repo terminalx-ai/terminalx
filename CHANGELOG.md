@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.81
+
+- Cloud workspaces & runtime parity: brought cloud sessions to parity for resend, fast mode, follow-ups, cost, prompts, unread counts, AI assist, and MCP status (#2120); improved agent switching, VM sign-in recovery, sent-bubble UX, and live sync/history/approval/repository recovery (#2109, #2115); paginated large history, delivered late events, and retired signed-out agents (#2114); reconnected immediately after cloud VM sleep (#2112); showed resume elapsed time while waiting on slow resumes (#2106); and stabilized Cloud VM cards with a Continue action when restarts interrupt answers (#2108).
+- Session-to-PR autopilot & long chat performance: enabled taking any session all the way to a merged pull request and sped up opening long chats without blocking (#2121), and tightened end-to-end ticket pickup-to-merge tracking (#2111).
+- Desktop UI, terminal & sidebar polish: unified the terminal panel on one surface with compact tabs and grouped actions (#2110), scoped right-sidebar overview and swarm state strictly to the active session (#2119), retired stale composer error banners on working sessions (#2117), kept dialog content visible in Safari (#2116), and ensured Settings buttons and full model names stay visible (#2104).
+- Mobile & build hygiene: polished Settings screens and guards on iPhone Duo (#2107), bumped mobile to `0.1.16` (build `20`), added coding-agent repository instructions and path checks (#2122), and exposed `ai_edit` and `side_question` to headless `terminalx-serve` builds (#2124).
+
 ## 0.2.80
 
 - Terminals, agent switching & session order: restored the terminal dock in both the right panel and under the chat, fixed copy/paste/close/split-pane and `Ctrl+W` terminal shortcuts, asked before closing busy terminals on Windows, kept earlier conversations and drafts intact across agent switches and closed cloud session tabs, and aligned next/previous session shortcuts with on-screen sidebar and compact workstream order (#2096, #2102).

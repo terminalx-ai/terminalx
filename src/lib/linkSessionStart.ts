@@ -192,7 +192,8 @@ export async function startLinkSession(shownId: number): Promise<void> {
     // The project's launch switches, as a new session from the form or the Issues page starts with them,
     // except Merge when green: what an outside link starts never merges unless someone turns that on in the session.
     const settings = pipelineSettings(project);
-    const launch = { ...pipelineLaunchDefaults(settings, !!issue), autoMerge: false };
+    // Kept with the session as well, whose later messages may start one.
+    const launch = { ...pipelineLaunchDefaults(settings, !!issue), autoMerge: false, kept: { autoMerge: false } };
     const launched = settings.enabled && isGit ? await preparePipelineLaunch(session.id, tab.id, first, launch).catch((cause) => {
       console.error("the link's session pipeline did not start", cause);
       return first;

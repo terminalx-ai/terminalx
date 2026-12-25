@@ -11,7 +11,8 @@ import type { IssueDetails } from "@/lib/issueOps";
 import { forgetIssueViewers } from "@/lib/issueViewer";
 import { createIssueOpsMock, type IssueOpsMock } from "@/test/issueOpsMock";
 
-const { invoke, openAutomation, catalog, sessionStore, pipelineStore, startPipeline } = vi.hoisted(() => ({
+const { invoke, openAutomation, catalog, sessionStore, pipelineStore, startPipeline, keepChoice } = vi.hoisted(() => ({
+  keepChoice: vi.fn(async () => true),
   invoke: vi.fn(),
   openAutomation: vi.fn(),
   catalog: { models: [] as ModelInfo[] },
@@ -74,6 +75,7 @@ vi.mock("@/lib/models", async (original) => ({
 }));
 vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn(), noteSessionStarted: vi.fn() }));
+vi.mock("@/lib/pipelineLaunch", async (original) => ({ ...await original<typeof import("@/lib/pipelineLaunch")>(), keepChoice }));
 vi.mock("@/lib/issuePipeline", async (original) => ({
   // What a pipeline means stays real; which ones exist, and starting one, are the test's.
   ...(await original<typeof import("@/lib/issuePipeline")>()),
@@ -544,7 +546,7 @@ describe("the pipeline an issue session starts", () => {
     expect(launchSwitches()).toEqual(["true", "true"]);
     expect(screen.getByText("TerminalX opens a pull request, reviews it, and merges it once its checks pass.")).toBeTruthy();
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: true }]);
     expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", `${issuePrompt(provider === "github" ? issues[0] : linearIssues[0])}\n\n${BRIEF}`);
     expect(selectSession).not.toHaveBeenCalled();
@@ -560,8 +562,10 @@ describe("the pipeline an issue session starts", () => {
     fireEvent.click(mergeSwitch());
     expect(launchSwitches()).toEqual(["true", "false"]);
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false, {});
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: true }]);
+    // Kept with the session, which a later message or a copy of it follows.
+    expect(keepChoice).toHaveBeenCalledWith("session-1", expect.objectContaining({ kept: { autoMerge: false, on: true } }));
     // The next issue starts with both on again, and so does this one if opened again.
     fireEvent.click(screen.getByText("Repair session target"));
     await screen.findByText("Second issue body.");
@@ -576,7 +580,7 @@ describe("the pipeline an issue session starts", () => {
     await open();
     expect(launchSwitches()).toEqual(["false", "false"]);
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false, {});
     // The started pipeline already holds the project's off: nothing to change.
     expect(resolveChoices()).toEqual([]);
   });
@@ -591,7 +595,7 @@ describe("the pipeline an issue session starts", () => {
     await screen.findByText("Second issue body.");
     expect(mergeSwitch().getAttribute("aria-checked")).toBe("true");
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
   });
 
   it.each([
@@ -604,7 +608,7 @@ describe("the pipeline an issue session starts", () => {
     expect(mergeSwitch().hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("This project requires a person to merge.")).toBeTruthy();
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false, {});
   });
 
   it("is not started for a session on the project's own checkout, which has no branch to open a pull request from", async () => {
@@ -664,7 +668,7 @@ describe("the pipeline an issue session starts", () => {
     pipelineStore.pipelines = [pipelineOf(issues[0], { autoMerge: true, state: "needsYou", note: "The author session stopped before it finished." })];
     await open();
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
   });
 
   // Its launch switches are hidden behind its pipeline's: what they default to must not come back unseen.
@@ -678,7 +682,7 @@ describe("the pipeline an issue session starts", () => {
     expect(screen.getByTestId("issue-pipeline").contains(shown)).toBe(true);
     expect(shown.getAttribute("aria-checked")).toBe("false");
     await start();
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false, {});
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: false }]);
   });
 });
@@ -841,7 +845,7 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     // The issue itself, then how the pipeline wants the work handed over.
     expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", `${issuePrompt(issue)}\n\n${BRIEF}`);
     // Set to merge when green, as every issue starts unless its project says otherwise.
-    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
+    expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
     view.unmount();
     render(<NewSessionView />);
     const agent = screen.getByTestId("agent-menu");
@@ -1476,7 +1480,7 @@ describe("Orchestrate on an issue (PRO-337)", () => {
       const created = invoke.mock.calls.filter(([command]) => command === "create_session");
       expect(created).toHaveLength(1);
       // The same pipeline, started the same way: the project's default merges when green.
-      expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true);
+      expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
       starts.push({ req: (created[0][1] as { req: Record<string, unknown> }).req, prompt: onCreated.mock.calls[0][2], runShown: screen.getByTestId("run-shown").textContent });
       view.unmount();
     }

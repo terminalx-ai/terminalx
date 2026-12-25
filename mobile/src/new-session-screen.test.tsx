@@ -157,6 +157,19 @@ describe("starting a session from the phone", () => {
     expect(mocks.app.api.createSession.mock.calls[2][1]).toBe("draft-2");
   });
 
+  it("starts with what Auto PR's menu says, under another draft id once that changes", async () => {
+    mocks.app.api.autoPrForNew = vi.fn(async () => ({ on: true, resolveConflicts: true, autoMerge: true, running: false }));
+    await render(<NewSessionScreen />);
+    await type("First message", "Fix the date");
+    mocks.app.api.createSession.mockResolvedValueOnce({ created: false, message: "lost" });
+    await click("Start session");
+    expect(mocks.app.api.createSession.mock.calls[0][0]).toMatchObject({ autoPr: {} });
+    await click("Auto PR: on");
+    await act(async () => { (container.querySelector('input[aria-label="Merge pull request"]') as HTMLInputElement).click(); });
+    await click("Start session");
+    expect(mocks.app.api.createSession.mock.calls[1]).toEqual([expect.objectContaining({ autoPr: { autoMerge: false } }), "draft-2"]);
+  });
+
   it("does not offer a worktree for a folder project", async () => {
     await render(<NewSessionScreen />);
     await click("notes");

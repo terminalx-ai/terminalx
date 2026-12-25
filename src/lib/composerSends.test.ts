@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { beginComposerSend, cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, finishComposerSend, noteLocalComposerProgress, useComposerSend } from "./composerSends";
+import { beginComposerSend, cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, finishComposerSend, hasArrived, noteLocalComposerProgress, useComposerSend } from "./composerSends";
 
 afterEach(cleanup);
 
@@ -130,4 +130,12 @@ it("clears both error and deliveredAfterCancel via dismissComposerSendNotice, an
   expect(view.result.current.deliveredAfterCancel).toBe("deploy");
   act(() => dismissComposerSendNotice(key));
   expect(view.result.current.deliveredAfterCancel).toBeUndefined();
+});
+
+it("knows a message again behind Autopilot's instructions, and no other one", () => {
+  const brief = "---\n\nTerminalX carries this work on from here. More.\n\n`checks` is \"none\" when the project has nothing to run.";
+  const events = (text: string) => [{ id: "e", seq: 5, payload: { type: "user_message", text } }] as unknown as Parameters<typeof hasArrived>[0];
+  expect(hasArrived(events(`Fix the date\n\n${brief}`), { text: "Fix the date", afterSeq: 4 })).toBe(true);
+  expect(hasArrived(events(`Fix the time\n\n${brief}`), { text: "Fix the date", afterSeq: 4 })).toBe(false);
+  expect(hasArrived(events(`Fix the date\n\n${brief}`), { text: "Fix the date", afterSeq: 5 })).toBe(false);
 });

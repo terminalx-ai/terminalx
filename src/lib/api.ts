@@ -46,6 +46,7 @@ export interface ResetChatPreview {
   rewindStrategy: "nativeJsonl" | "freshSession" | "contextHandoff" | "none";
 }
 import type {
+  AutoPrChoice,
   BranchInfo,
   DetectedFavicon,
   IssueRef,
@@ -946,6 +947,7 @@ export const api = {
    */
   archiveIdleSessions: (keep: string[]) => invoke<string[]>("archive_idle_sessions", { keep }),
   setSessionStatus: (sessionId: string, status: import("@/types/session").ManualStatus) => invoke<void>("set_session_status", { sessionId, status }),
+  setSessionAutoPr: (sessionId: string, choice: AutoPrChoice) => invoke<void>("set_session_auto_pr", { sessionId, choice }),
   setSessionPinned: (sessionId: string, pinned: boolean) => invoke<void>("set_session_pinned", { sessionId, pinned }),
   setActiveTab: (sessionId: string, tabId: string) => invoke<void>("set_active_tab", { sessionId, tabId }),
   /** Delete one session; its workspace and every other session stay. */
@@ -4994,7 +4996,9 @@ export interface GithubIdentity {
 export const issuePipelines = {
   list: () => invoke<IssuePipeline[]>("issue_pipelines_list"),
   /** Rejects, with the reason, for a session the pipeline cannot serve (one on the default branch, a project that turned it off). */
-  start: (sessionId: string, tabId: string, autoMerge: boolean | null, trial?: boolean) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...(trial === undefined ? {} : { trial }) }),
+  start: (sessionId: string, tabId: string, autoMerge: boolean | null, options: { trial?: boolean; resolveConflicts?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...options }),
+  /** A message is about to go to the tab: its session's run, started on standby where there is none, with what the session has kept (`auto_pr::stand_by`). */
+  standBy: (sessionId: string, tabId: string, options: { trial?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_stand_by", { sessionId, tabId, ...options }),
   continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),

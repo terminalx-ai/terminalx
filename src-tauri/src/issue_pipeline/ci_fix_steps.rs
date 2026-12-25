@@ -601,7 +601,7 @@ impl Step<'_> {
                 let words = ci_fix::summary(reason.as_deref()).unwrap_or_else(|| "it did not say why".into());
                 self.stop_fixing("blocked", format!("The author session could not fix {names}: {}", sentence(&words)), None)
             }
-            AuthorReport::Missing if !self.p.reminded => {
+            AuthorReport::Missing | AuthorReport::Answered if !self.p.reminded => {
                 if self.halted() { return Ok(()); }
                 if !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), None); }
                 self.p.reminded = true;
@@ -611,7 +611,7 @@ impl Step<'_> {
                 let author = self.p.author.clone();
                 self.host.send_fix(&author, &prompts::author_reminder(), &self.p.id)
             }
-            AuthorReport::Missing => self.stop_fixing("blocked", format!("The author session could not fix {names}: it ended its turn without saying whether the work is done."), None),
+            AuthorReport::Missing | AuthorReport::Answered => self.stop_fixing("blocked", format!("The author session could not fix {names}: it ended its turn without saying whether the work is done."), None),
         }
     }
 

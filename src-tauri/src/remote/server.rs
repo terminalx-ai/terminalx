@@ -4416,7 +4416,7 @@ impl WorkspaceRpc {
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
                 let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks) },
+                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby) },
                     p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
@@ -4425,7 +4425,7 @@ impl WorkspaceRpc {
             });
             match started {
                 Ok(started) => {
-                    let brief = crate::issue_pipeline::prompts::author_brief();
+                    let brief = if started.standby { crate::issue_pipeline::prompts::standby_brief() } else { crate::issue_pipeline::prompts::author_brief() };
                     prompt = Some(match prompt {
                         Some(prompt) => format!("{prompt}\n\n{brief}"),
                         None => brief,

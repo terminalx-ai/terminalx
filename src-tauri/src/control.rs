@@ -2957,7 +2957,7 @@ impl ControlService {
         let pipeline_default = settings.as_ref().is_some_and(|settings| settings.enabled && (settings.auto_merge == Some(true) || settings.resolve_conflicts == Some(true) || settings.trial_at_start(false)));
         // The project says which new sessions start in Trial.
         let trial = settings.as_ref().filter(|settings| settings.in_trial()).map(|settings| settings.trial_at_start(issue.is_some()));
-        let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial, fix_checks: None };
+        let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial, fix_checks: None, standby: false };
         // A worker hands its result to its lead, not to a pipeline of its own.
         if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
             match self.start_pipeline(&entry.id, &tab.id, switches, issue.as_ref().and_then(|issue| issue.body.as_deref()), &pipeline_actor(&caller_params["caller"])) {
@@ -3008,7 +3008,7 @@ impl ControlService {
     /// What `tab`'s last turn reported, as `sessions report` returns it.
     fn report_of(&self, session_id: &str, tab_id: &str, events: &[crate::events::AgentEvent]) -> Value {
         // Held to a report, and so reminded of one: asked for it at its start, and no pipeline's tab.
-        let owed = crate::worker_report::expected(session_id, tab_id) && !crate::issue_pipeline::store::takes_part(session_id, tab_id);
+        let owed = crate::worker_report::expected(session_id, tab_id) && !crate::issue_pipeline::store::is_waited_on(session_id, tab_id);
         let mut report = crate::worker_report::of_tab(events, open_turn(&self.manager.wait_view(session_id, tab_id)), owed);
         report["sessionId"] = json!(session_id);
         report["tabId"] = json!(tab_id);
@@ -9690,6 +9690,7 @@ mod tests {
     fn resolves_an_agentless_session_for_cli_show_and_tab_listing() {
         let _home = crate::store::temp_home();
         let session = SessionEntry {
+            auto_pr: Default::default(),
             id: "zero-tab-session".into(),
             kind: crate::store::index::SessionKind::Project,
             project_path: "/repo".into(),
