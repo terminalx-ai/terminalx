@@ -15515,6 +15515,9 @@ impl SessionManager {
                         // the user can answer it (e.g. Claude's folder trust
                         // dialog) without waiting for the watcher, and never
                         // fall through to typing Enter into a default "No, exit".
+                        // The pane is let go of first: a click on what is
+                        // shown is refused for as long as somebody types.
+                        *held = None;
                         let mut rt = rt_arc.lock().unwrap();
                         if rt.pending.is_empty()
                             && matches!(&rt.engine, Engine::Cli(p) if Arc::ptr_eq(&p.ready, &ready) && p.by_hand.is_none())
