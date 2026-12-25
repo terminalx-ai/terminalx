@@ -420,6 +420,32 @@ describe("CloudVmsView", () => {
     expect(pill.title).toBe("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
   });
 
+  it("names the VM and the organization that is out of compute, and offers what can be done", async () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [
+        { id: "org-1", name: "Acme", role: "owner", cloud: { enabled: true, flags: {} } },
+        { id: "org-2", name: "Labs", role: "owner", cloud: { enabled: true, flags: {} } },
+      ],
+    } as unknown as AccountStatus;
+    const org = (orgId: string, workspaces: CloudWorkspaceListItem[]) => ({ orgId, workspaces, repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live" as const, error: null, sessions: {} });
+    mocks.catalog.orgs = {
+      "org-1": org("org-1", [makeWorkspace({ id: "ws-up" })]),
+      "org-2": org("org-2", [makeWorkspace({ id: "ws-off", orgId: "org-2", name: "beta-dev", number: undefined, state: "suspended", launch: null as never })]),
+    };
+    mocks.resumeCloudWorkspace.mockRejectedValueOnce({ code: "COMPUTE_QUOTA_EXCEEDED" });
+    renderView();
+    fireEvent.click(screen.getByRole("button", { name: "Wake" }));
+    const banner = await screen.findByTestId("compute-quota-exceeded-banner");
+    expect(banner.textContent).toContain("beta-dev can't start: Labs has used the TerminalX compute included in this billing period.");
+    expect(within(banner).getByRole("button", { name: "View billing" })).toBeTruthy();
+    expect(within(banner).getByRole("button", { name: "Connect your own provider" })).toBeTruthy();
+    expect(screen.queryByTestId("cloud-vms-error")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("compute-quota-exceeded-banner")).toBeNull();
+  });
+
   describe("a VM that needs attention", () => {
     const failed = (overrides: Partial<CloudWorkspaceListItem["workspace"]> = {}) => makeWorkspace({
       id: "ws-failed", name: "beta-dev", state: "suspended",

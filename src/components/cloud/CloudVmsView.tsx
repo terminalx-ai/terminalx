@@ -62,6 +62,7 @@ import { cloudProviderIcon, cloudProviderLabel, learnCloudProviders, useCloudPro
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { deriveCloudActivity, type ActivityInput, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
 import { CloudWorkspaceAttention } from "./CloudWorkspaceAttention";
+import { COMPUTE_QUOTA_EXCEEDED_CODE, ComputeQuotaBanner } from "./ComputeQuotaBanner";
 import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { errorCode } from "@/lib/cloudTerminals";
 import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -356,15 +357,20 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
     openCloudSetup(setupTarget);
   }, [signedIn, computeReady, selectedOrg, setupTarget]);
 
+  /** The start refused because its organization is out of included compute. */
+  const [outOfCompute, setOutOfCompute] = useState<{ orgId: string; name: string } | null>(null);
+
   const handleWake = useCallback(async (item: CloudWorkspaceListItem) => {
     setError(null);
     setWakeError((current) => (current?.workspaceId === item.workspace.id ? null : current));
+    setOutOfCompute(null);
     setWakingId(item.workspace.id);
     try {
       await resumeCloudWorkspace(item);
     } catch (cause) {
       const message = lifecycleErrorMessage(errorCode(cause));
-      setError(message);
+      if (errorCode(cause) === COMPUTE_QUOTA_EXCEEDED_CODE) setOutOfCompute({ orgId: item.workspace.orgId, name: workspaceLabel(item.workspace) });
+      else setError(message);
       setWakeError({ workspaceId: item.workspace.id, message });
     } finally {
       setWakingId((current) => (current === item.workspace.id ? null : current));
@@ -466,6 +472,14 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
 
       <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
         <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-4 px-6 py-4">
+          {outOfCompute && (
+            <div className="relative [&>[role=alert]]:pr-10">
+              <ComputeQuotaBanner organizationId={outOfCompute.orgId} message={`${outOfCompute.name} can't start: ${orgById.has(outOfCompute.orgId) ? organizationName(orgById.get(outOfCompute.orgId)!) : "its organization"} has used the TerminalX compute included in this billing period.`} />
+              <Button variant="ghost" size="icon-xs" className="absolute right-2 top-2" aria-label="Dismiss" onClick={() => setOutOfCompute(null)}>
+                <X />
+              </Button>
+            </div>
+          )}
           {error && (
             <div
               role="alert"
