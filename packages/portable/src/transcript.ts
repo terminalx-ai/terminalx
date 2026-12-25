@@ -1400,8 +1400,17 @@ export class ConversationView {
   private talkedView: ReadonlySet<string | null> = new Set();
   private reducer: TranscriptReducer;
 
-  /** `whole`: every event of the log is this conversation's, markers or not (a cloud tab's log, as `buildTranscript` reads it). */
-  constructor(readonly conversation: string | null, readonly compactionContinuityKnown: boolean, readonly whole = false) {
+  /**
+   * `whole`: every event of the log is this conversation's, markers or not (a cloud tab's log, as `buildTranscript` reads it).
+   * `initialConversation`: conversation active immediately before `events[0]` on a tail-loaded slice whose `Payload::Conversation` marker predates the loaded window.
+   */
+  constructor(
+    readonly conversation: string | null,
+    readonly compactionContinuityKnown: boolean,
+    readonly whole = false,
+    readonly initialConversation: string | null = null,
+  ) {
+    this.under = initialConversation;
     this.reducer = this.fresh();
   }
 
@@ -1456,7 +1465,7 @@ export class ConversationView {
       this.source = events;
       this.consumed = 0;
       this.usageReplacementVersion = meta?.version ?? 0;
-      this.under = null;
+      this.under = this.initialConversation;
       this.own = [];
       this.ownView = [];
       this.talked = new Set();

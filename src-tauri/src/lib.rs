@@ -1354,6 +1354,7 @@ pub fn run() {
             commands::diff_media_content,
             commands::log_commits,
             commands::load_tab_events,
+            commands::load_tab_events_tail,
             commands::prepare_continuation,
             commands::send_message,
             commands::store_attachments,

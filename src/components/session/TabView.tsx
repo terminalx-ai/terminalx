@@ -14,7 +14,7 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -376,9 +376,11 @@ export function TabView({
   const events = view.events();
   const talked = view.conversationsWithMessages();
   // The ones before the current that have anything in them, newest first.
+  // While older tail pages remain unloaded, keep recorded past conversations
+  // selectable so their markers outside the newest tail stay reachable.
   const earlier = useMemo(
-    () => (tab.history ?? []).filter((past) => talked.has(past.id ?? null)).reverse(),
-    [tab.history, talked],
+    () => (tab.history ?? []).filter((past) => log.hasMoreOlder || talked.has(past.id ?? null)).reverse(),
+    [tab.history, talked, log.hasMoreOlder],
   );
   const eventRecovery = useMemo(() => (readOnly ? null : recoveryFromEvents(events)), [events, readOnly]);
   // PRO-30: on a shared cloud workspace, who may send, stop and answer here.
@@ -528,6 +530,14 @@ export function TabView({
   useEffect(() => {
     if (viewing && !(tab.history ?? []).some((past) => (past.id ?? null) === (viewing.id ?? null))) setViewing(null);
   }, [tab.history, viewing]);
+
+  // Viewing a past conversation on a tail-loaded local tab needs the older
+  // pages where that conversation lives.
+  useEffect(() => {
+    if (local && viewing && log.hasMoreOlder) {
+      void loadAllOlderTabEvents(backend.logSessionId, tab.id);
+    }
+  }, [local, viewing, log.hasMoreOlder, backend.logSessionId, tab.id]);
 
   /** Start the tab's agent again on one of its conversations, in the place of the idle shell. */
   const resume = useCallback(
@@ -2593,6 +2603,13 @@ export function TabView({
     tab.permissionMode,
   ]);
 
+  const handleLoadOlder = useCallback(() => {
+    void loadOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+  const handleEnsureAllLoaded = useCallback(() => {
+    void loadAllOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <Chat
@@ -2620,6 +2637,11 @@ export function TabView({
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
+      hasMoreOlder={local && !terminalTab && Boolean(log.hasMoreOlder)}
+      loadingOlder={local && !terminalTab && Boolean(log.loadingOlder)}
+      olderLoadError={local && !terminalTab ? (log.olderLoadError ?? null) : null}
+      onLoadOlder={local && !terminalTab ? handleLoadOlder : undefined}
+      onEnsureAllLoaded={local && !terminalTab ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
@@ -2677,7 +2699,7 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
+          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? (local && log.hasMoreOlder ? undefined : transcript.turns[0]?.prompt?.text)}
           cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
           remote={!local}
           fileSourceKey={fileSourceKey}

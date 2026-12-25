@@ -51,7 +51,7 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
-import { getTabLog, loadTab } from "@/lib/agentEvents";
+import { getTabLog, loadFullTab } from "@/lib/agentEvents";
 import { markCloudAgentUnread } from "@/lib/cloudAgents";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { tabLinkFor } from "@/lib/tabDeepLink";
@@ -314,8 +314,12 @@ function SwitchAccountItems({ session, tab, live, off }: { session: SessionEntry
 export async function copyTabTranscript(session: SessionEntry, tab: TabEntry, mode: TranscriptMarkdownMode, agentName: string): Promise<boolean> {
   const key = `copy-transcript:${session.id}:${tab.id}`;
   try {
-    if (!getTabLog(session.id, tab.id).loaded) await loadTab(session.id, tab.id);
-    const result = serializeTranscriptMarkdown(getTabLog(session.id, tab.id).events, { mode, agent: agentName, conversationId: tab.providerSessionId });
+    await loadFullTab(session.id, tab.id);
+    const loaded = getTabLog(session.id, tab.id);
+    if (loaded.hasMoreOlder) {
+      throw new Error(loaded.olderLoadError ?? "Earlier messages could not be loaded.");
+    }
+    const result = serializeTranscriptMarkdown(loaded.events, { mode, agent: agentName, conversationId: tab.providerSessionId });
     if (!result.markdown) {
       showError("", undefined, {
         title: "Nothing to copy — this chat has no messages yet",

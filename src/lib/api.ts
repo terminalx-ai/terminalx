@@ -3258,10 +3258,24 @@ export interface TabPtyEvent {
   terminal?: boolean;
 }
 
+export interface EventsTailPage {
+  events: AgentEvent[];
+  hasMoreOlder: boolean;
+  oldestSeq: number | null;
+  leadingConversation?: string | null;
+}
+
 export const agent = {
   /** `portable`: for a session on another computer (PRO-348): no path of this Mac, the bounded recent capture instead. */
   prepareContinuation: (sessionId: string, tabId: string, portable = false) => invoke<import("@/lib/continuation").ContinuationContext>("prepare_continuation", portable ? { sessionId, tabId, portable } : { sessionId, tabId }),
   loadEvents: (sessionId: string, tabId: string) => invoke<AgentEvent[]>("load_tab_events", { sessionId, tabId }),
+  loadEventsTail: (sessionId: string, tabId: string, options?: { before?: number; limit?: number }) =>
+    invoke<EventsTailPage>("load_tab_events_tail", {
+      sessionId,
+      tabId,
+      ...(options?.before !== undefined ? { before: options.before } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    }),
   /** `pressedAt`: when Send was pressed (ms since the epoch), for the tab's send timings (#727). */
   /** `files`: attachments already stored with `attachments.store` for this session (PRO-290). */
   send: (sessionId: string, tabId: string, text: string, images?: ImageInput[], confirmDelivery = false, pressedAt?: number, files?: FileRef[], promptRequestId?: string) =>
