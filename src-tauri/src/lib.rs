@@ -13,9 +13,7 @@ unsafe extern "C" {}
 
 #[cfg(feature = "desktop")]
 mod account;
-#[cfg(feature = "desktop")]
 mod ai_edit;
-#[cfg(feature = "desktop")]
 mod side_question;
 #[cfg(feature = "desktop")]
 mod composer_drafts;
