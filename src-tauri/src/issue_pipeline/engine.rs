@@ -3350,7 +3350,10 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
             Ok(())
         });
     }
-    if switches.standby { if let Some(reason) = super::auto_pr::reports_elsewhere(&session) { bail!(reason); } }
+    if switches.standby {
+        if let Some(reason) = super::auto_pr::reports_elsewhere(&session) { bail!(reason); }
+        if super::auto_pr::left_to_its_automation(&session) { bail!("This session's automation says what happens to its work."); }
+    }
     let pipeline = new_pipeline(host, &session, tab_id, switches, issue_body, actor)?;
     store::insert(&pipeline)?;
     host.changed(&pipeline);

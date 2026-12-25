@@ -6394,6 +6394,33 @@ fn new_work_whose_author_was_never_told_is_asked_about_once() {
     assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
 }
 
+/// Asked for by nobody: the session's next message is what starts it.
+fn by_default(host: &FakeHost, session: &str, tab: &str) -> Result<Pipeline> {
+    use super::{Switches, SwitchActor};
+    engine::start_with_switches(host, session, tab, Switches { auto_merge: Some(true), resolve_conflicts: Some(true), standby: true, ..Default::default() }, None, &SwitchActor::Person)
+}
+
+/// An automation with Autopilot off opens no pull request, and a message
+/// typed in its session changes nothing about that.
+#[test]
+fn a_run_on_by_default_does_not_start_in_an_automations_session() {
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    let turned = |on: Option<bool>| {
+        let mut world = host.world();
+        let session = world.sessions.get_mut("author").unwrap();
+        session.automation = Some(crate::store::index::AutomationRef { id: "a".into(), name: "Tickets".into(), run_id: "r".into(), run_number: 1 });
+        session.auto_pr.on = on;
+    };
+    turned(None);
+    let refused = by_default(&host, "author", "t1").unwrap_err().to_string();
+    assert_eq!(refused, "This session's automation says what happens to its work.");
+    assert!(super::store::list().unwrap().is_empty());
+    // Unless a person turned it on there.
+    turned(Some(true));
+    assert!(by_default(&host, "author", "t1").unwrap().standby);
+}
+
 #[test]
 fn an_answer_is_not_finished_work_even_where_there_is_some() {
     let run = standing_by();
