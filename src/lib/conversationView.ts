@@ -15,9 +15,16 @@ export function useConversationView(log: TabLog, conversation: string | null | u
   const view = useRef<ConversationView | null>(null);
   const known = log.compactionContinuityKnown ?? false;
   const whole = conversation === undefined;
+  const leading = log.leadingConversation ?? null;
   const current = view.current;
-  if (!current || current.whole !== whole || current.conversation !== (conversation ?? null) || current.compactionContinuityKnown !== known) {
-    view.current = new ConversationView(conversation ?? null, known, whole);
+  if (
+    !current
+    || current.whole !== whole
+    || current.conversation !== (conversation ?? null)
+    || current.compactionContinuityKnown !== known
+    || current.initialConversation !== leading
+  ) {
+    view.current = new ConversationView(conversation ?? null, known, whole, leading);
   }
   return view.current!.update(log.events);
 }

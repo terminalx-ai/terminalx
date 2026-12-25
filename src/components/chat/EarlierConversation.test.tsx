@@ -115,8 +115,45 @@ describe("the conversation before a switch", () => {
     mocks.invoke.mockImplementationOnce(async () => { throw new Error("tab not found"); });
     render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={[current]} currentTabId="current-tab" firstPrompt={handoffFrom("gone-tab", "claude")} waitingFor={{ agent: "codex" }} cwd="/work" />);
     expect((await screen.findByTestId("switch-waiting")).textContent).toContain("Switched from Claude to Codex");
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events", expect.objectContaining({ tabId: "gone-tab" })));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events_tail", expect.objectContaining({ tabId: "gone-tab" })));
     expect(screen.queryAllByRole("button", { name: "Copy answer" })).toHaveLength(0);
+  });
+
+  it("loads all older tail pages of a handed-off tab so multi-hop handoff chains stay intact", async () => {
+    const hop1 = turn("hop-1", "claude", "Original question", "Original answer");
+    const hop2Start = turn("hop-2", "antigravity", handoffFrom("hop-1", "claude"), "Middle answer 1");
+    const hop2Tail = turn("hop-2", "antigravity", "Follow-up in hop-2", "Middle answer 2");
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string; before?: number }) => {
+      if (cmd === "load_tab_events_tail") {
+        if (args?.tabId === "hop-2") {
+          if (args.before == null) {
+            return { events: hop2Tail, hasMoreOlder: true, oldestSeq: hop2Tail[0].seq };
+          }
+          return { events: hop2Start, hasMoreOlder: false, oldestSeq: hop2Start[0].seq };
+        }
+        if (args?.tabId === "hop-1") {
+          return { events: hop1, hasMoreOlder: false, oldestSeq: hop1[0].seq };
+        }
+      }
+      return null;
+    });
+    const chainTabs = [tab("hop-1", "claude"), tab("hop-2", "antigravity"), current];
+    render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={chainTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("hop-2", "antigravity")}
+        cwd="/work"
+      />,
+    );
+    const earlier = await screen.findByTestId("earlier-conversation");
+    await waitFor(() => {
+      expect(earlier.textContent).toContain("Original answer");
+      expect(earlier.textContent).toContain("Middle answer 1");
+      expect(earlier.textContent).toContain("Middle answer 2");
+    });
   });
 
   it("draws nothing when the conversation did not come from a switch in this session", () => {

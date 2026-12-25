@@ -1121,6 +1121,28 @@ describe("an empty chat", () => {
       expect(onEnsureAllLoaded).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps Load earlier messages reachable and hides the empty state when turns is empty but hasMoreOlder is true", () => {
+      const onLoadOlder = vi.fn();
+      render(
+        <Chat
+          sessionId="s"
+          transcript={buildTranscript([], false)}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          loading={false}
+          hasMoreOlder
+          onLoadOlder={onLoadOlder}
+        />,
+      );
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+      fireEvent.click(within(screen.getByTestId("chat-load-earlier")).getByRole("button", { name: "Load earlier messages" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    });
+
     it("shows Loading the conversation… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
       vi.useFakeTimers();
       const onRetryLoad = vi.fn();

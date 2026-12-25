@@ -132,17 +132,25 @@ impl Downloads {
     }
 }
 
+/// Strip Codex's duplicate `structured.aggregatedOutput` copy from a single
+/// event when it already matches `result.text`. Returns true if modified.
+pub(crate) fn strip_event_copy(event: &mut AgentEvent) -> bool {
+    let Payload::ToolCallCompleted { result, .. } = &mut event.payload else { return false };
+    let Some(Value::Object(structured)) = &mut result.structured else { return false };
+    if structured.get("aggregatedOutput").and_then(Value::as_str) == Some(result.text.as_str()) {
+        structured.remove("aggregatedOutput");
+        return true;
+    }
+    false
+}
+
 /// A history as a window shows it: without the second copy Codex keeps of a
 /// command's output, which nothing on screen reads. It is a third of a long
 /// Codex chat. The log keeps it, and so does every reader that asks for the
 /// history as it is.
 pub(crate) fn without_copies(mut events: Vec<AgentEvent>) -> Vec<AgentEvent> {
     for event in &mut events {
-        let Payload::ToolCallCompleted { result, .. } = &mut event.payload else { continue };
-        let Some(Value::Object(structured)) = &mut result.structured else { continue };
-        if structured.get("aggregatedOutput").and_then(Value::as_str) == Some(result.text.as_str()) {
-            structured.remove("aggregatedOutput");
-        }
+        strip_event_copy(event);
     }
     events
 }

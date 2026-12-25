@@ -405,6 +405,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
             tab,
             params["before"].as_u64(),
             params["limit"].as_u64().map(|n| n as usize),
+            params["shown"].as_bool() == Some(true),
         )?)?,
         "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || {
             let events = manager.load_events(session, tab)?;

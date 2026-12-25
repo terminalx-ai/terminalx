@@ -51,6 +51,8 @@ export interface TabLog {
   hasMoreOlder?: boolean;
   /** Exclusive `seq` cursor for loading the next older page. */
   oldestLoadedSeq?: number;
+  /** Conversation active immediately before `events[0]` when `hasMoreOlder` is true. */
+  leadingConversation?: string | null;
   /** True while an older page is currently being read. */
   loadingOlder?: boolean;
   /** Why the last older-page fetch failed; cleared on retry or success. */
@@ -93,6 +95,7 @@ const historyGenerations = new Map<string, string | undefined>();
 const listeners = new Map<string, Set<() => void>>();
 const dirty = new Set<string>();
 const inflightLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; promise: Promise<void> }>();
+const inflightOlderLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; promise: Promise<number> }>();
 let activeHistoryReads = 0;
 const historyReadQueue: { priority: boolean; start: () => void }[] = [];
 let frame: number | null = null;
@@ -137,7 +140,8 @@ async function fetchHistoryPage(
       if (page && Array.isArray(page.events)) return page;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (options?.before !== undefined || !/unsupported|unknown command|not found/i.test(message)) {
+      const isUnsupportedTail = /unsupported local session operation|unknown command|command\s+load_tab_events_tail\s+not found/i.test(message);
+      if (options?.before !== undefined || !isUnsupportedTail) {
         throw error;
       }
     }
@@ -300,6 +304,13 @@ function historyReadToken(log: StoredLog) {
   return { incarnation: log.admission, generation: log.admission.generation };
 }
 
+function highestCommittedSeq(events: AgentEvent[]): number | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (!transient(events[i])) return events[i].seq;
+  }
+  return undefined;
+}
+
 function admitHistoryRead(
   sessionId: string,
   tabId: string,
@@ -311,16 +322,31 @@ function admitHistoryRead(
   current.compactionContinuityKnown = true;
   current.loadError = undefined;
   const existingOldest = current.oldestLoadedSeq ?? current.events[0]?.seq;
+  const existingNewest = highestCommittedSeq(current.events);
   const pageOldest = page.oldestSeq ?? page.events[0]?.seq;
+  // If more than one tail page elapsed while detached/suspended, the new tail
+  // does not overlap our previously loaded window. Replace with the fresh
+  // contiguous tail rather than stitching a permanent gap into the middle.
+  if (page.hasMoreOlder && existingNewest !== undefined && pageOldest !== undefined && pageOldest > existingNewest) {
+    current.hasMoreOlder = true;
+    current.oldestLoadedSeq = pageOldest;
+    current.leadingConversation = page.leadingConversation ?? null;
+    current.olderLoadError = undefined;
+    replaceTabEvents(sessionId, tabId, page.events);
+    return;
+  }
   if (existingOldest === undefined) {
     current.hasMoreOlder = page.hasMoreOlder;
     current.oldestLoadedSeq = pageOldest;
+    current.leadingConversation = page.hasMoreOlder ? (page.leadingConversation ?? null) : null;
   } else if (pageOldest !== undefined && pageOldest <= existingOldest) {
     current.oldestLoadedSeq = pageOldest;
     current.hasMoreOlder = page.hasMoreOlder;
+    current.leadingConversation = page.hasMoreOlder ? (page.leadingConversation ?? null) : null;
   } else if (!page.hasMoreOlder) {
     // Tail page reached the very beginning of the log, so nothing older remains.
     current.hasMoreOlder = false;
+    current.leadingConversation = null;
   }
   mergeTabEvents(sessionId, tabId, page.events);
 }
@@ -618,49 +644,65 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
 
 /**
  * Load the next older page of saved history before `oldestLoadedSeq` for a
- * tail-loaded local tab. Returns how many events were added.
+ * tail-loaded local tab. Returns how many events were added. If a page fetch
+ * for this tab generation is already in flight, awaits and returns that read.
  */
 export async function loadOlderTabEvents(sessionId: string, tabId: string): Promise<number> {
   const k = key(sessionId, tabId);
   const log = logs.get(k);
-  if (!log || !log.hasMoreOlder || log.loadingOlder || log.oldestLoadedSeq == null) return 0;
+  if (!log || !log.hasMoreOlder || log.oldestLoadedSeq == null) return 0;
   const token = historyReadToken(log);
+  const existing = inflightOlderLoads.get(k);
+  if (existing && existing.incarnation === token.incarnation && existing.generation === token.generation) {
+    return existing.promise;
+  }
   const before = log.oldestLoadedSeq;
   log.loadingOlder = true;
   log.olderLoadError = undefined;
   touch(k, true);
-  try {
-    const page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before }));
-    const current = logs.get(k);
-    if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return 0;
-    current.loadingOlder = false;
-    current.olderLoadError = undefined;
-    current.hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
-    if (page.oldestSeq != null) {
-      current.oldestLoadedSeq = current.oldestLoadedSeq != null
-        ? Math.min(current.oldestLoadedSeq, page.oldestSeq)
-        : page.oldestSeq;
-    }
-    if (page.events.length > 0) {
-      mergeTabEvents(sessionId, tabId, page.events);
-    } else {
-      touch(k, true);
-    }
-    return page.events.length;
-  } catch (error) {
-    const current = logs.get(k);
-    if (current && current.admission === token.incarnation && current.admission.generation === token.generation) {
+  const promise = (async () => {
+    try {
+      const page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before }));
+      const current = logs.get(k);
+      if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return 0;
       current.loadingOlder = false;
-      current.olderLoadError = error instanceof Error ? error.message : String(error);
-      touch(k, true);
+      current.olderLoadError = undefined;
+      current.hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
+      current.leadingConversation = current.hasMoreOlder ? (page.leadingConversation ?? null) : null;
+      if (page.oldestSeq != null) {
+        current.oldestLoadedSeq = current.oldestLoadedSeq != null
+          ? Math.min(current.oldestLoadedSeq, page.oldestSeq)
+          : page.oldestSeq;
+      }
+      if (page.events.length > 0) {
+        mergeTabEvents(sessionId, tabId, page.events);
+      } else {
+        touch(k, true);
+      }
+      return page.events.length;
+    } catch (error) {
+      const current = logs.get(k);
+      if (current && current.admission === token.incarnation && current.admission.generation === token.generation) {
+        current.loadingOlder = false;
+        current.olderLoadError = error instanceof Error ? error.message : String(error);
+        touch(k, true);
+      }
+      return 0;
     }
-    return 0;
+  })();
+  const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+  inflightOlderLoads.set(k, entry);
+  try {
+    return await promise;
+  } finally {
+    if (inflightOlderLoads.get(k) === entry) inflightOlderLoads.delete(k);
   }
 }
 
 /**
  * Page backwards until all remaining older events are loaded (used on demand
- * by Find in chat so search covers the full conversation).
+ * by Find in chat, transcript copy, past conversation views, and handoff chains).
+ * Awaits any in-flight older-page fetch and retries past a stale prior error.
  */
 export async function loadAllOlderTabEvents(sessionId: string, tabId: string): Promise<void> {
   const k = key(sessionId, tabId);
@@ -668,18 +710,35 @@ export async function loadAllOlderTabEvents(sessionId: string, tabId: string): P
   if (!initial || !initial.hasMoreOlder) return;
   const token = historyReadToken(initial);
   for (let pages = 0; pages < 500; pages++) {
-    const current = logs.get(k);
+    const beforeStep = logs.get(k);
     if (
-      !current
-      || current.admission !== token.incarnation
-      || current.admission.generation !== token.generation
-      || !current.hasMoreOlder
-      || current.olderLoadError
+      !beforeStep
+      || beforeStep.admission !== token.incarnation
+      || beforeStep.admission.generation !== token.generation
+      || !beforeStep.hasMoreOlder
     ) {
       return;
     }
     const added = await loadOlderTabEvents(sessionId, tabId);
-    if (added === 0) return;
+    const afterStep = logs.get(k);
+    if (
+      !afterStep
+      || afterStep.admission !== token.incarnation
+      || afterStep.admission.generation !== token.generation
+      || !afterStep.hasMoreOlder
+      || afterStep.olderLoadError
+      || added === 0
+    ) {
+      return;
+    }
+  }
+}
+
+/** Load a tab's full saved history (initial tail plus any remaining older pages). */
+export async function loadFullTab(sessionId: string, tabId: string, resetGeneration?: string): Promise<void> {
+  await loadTab(sessionId, tabId, resetGeneration);
+  if (getTabLog(sessionId, tabId).hasMoreOlder) {
+    await loadAllOlderTabEvents(sessionId, tabId);
   }
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { parseContinuationPrompt } from "@terminalx/portable/continuation";
 import { agentName } from "@/components/AgentMark";
-import { loadTab, useTabLogEvents, type StreamBlock } from "@/lib/agentEvents";
+import { loadFullTab, useTabLog, type StreamBlock } from "@/lib/agentEvents";
 import { buildTranscript } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
 import { sanitizeRemoteTurn } from "./remoteTurn";
@@ -83,16 +83,16 @@ export function EarlierConversation({ sessionId, logSessionId, tabs, currentTabI
 
 function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { tab: SourceTab; shown: string[] } & Omit<Props, "currentTabId" | "firstPrompt" | "waitingFor">) {
   const { cwd, webLinksOnly, remote = false, fileSourceKey, fileRoot, gitSourceKey, read } = rest;
-  const log = useTabLogEvents(logSessionId, tab.id);
+  const log = useTabLog(logSessionId, tab.id);
   useEffect(() => {
-    // A tab never opened has not been read yet; one that cannot be read is simply not drawn.
+    // A tab never opened has not been read yet; load its full history so earlier turns and multi-hop handoffs stay intact.
     if (read) return read(tab.id) ?? undefined;
-    void loadTab(logSessionId, tab.id).catch(() => {});
+    void loadFullTab(logSessionId, tab.id).catch(() => {});
   }, [logSessionId, read, tab.id]);
   const transcript = useMemo(() => buildTranscript(log.events, false), [log.events]);
   const turns = useMemo(() => (remote ? transcript.turns.map(sanitizeRemoteTurn) : transcript.turns), [remote, transcript.turns]);
   const agent = useMemo(() => ({ id: tab.harness, name: agentName(tab.harness) }), [tab.harness]);
-  const before = shown.length <= MAX_SWITCHES ? handoffSource(transcript.turns[0]?.prompt?.text, sessionId, tabs, new Set(shown)) : null;
+  const before = !log.hasMoreOlder && shown.length <= MAX_SWITCHES ? handoffSource(transcript.turns[0]?.prompt?.text, sessionId, tabs, new Set(shown)) : null;
   return (
     <>
       {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}

@@ -454,7 +454,7 @@ impl Sessions {
         before: Option<u64>,
         limit: Option<usize>,
     ) -> Result<crate::session::EventsTailPage> {
-        let mut params = json!({});
+        let mut params = json!({"shown": true});
         if let Some(before) = before { params["before"] = json!(before); }
         if let Some(limit) = limit { params["limit"] = json!(limit); }
         match self.tab("eventsTail", session, tab, params) {
@@ -465,7 +465,7 @@ impl Sessions {
                 if error.to_string().contains("unsupported local session operation")
                     || error.to_string().contains(crate::session::TAIL_OVERSIZED_ERROR) =>
             {
-                let events = self.load_events(session, tab)?;
+                let events: Vec<AgentEvent> = serde_json::from_str(&self.shown_history(session, tab)?)?;
                 let turn_limit = limit
                     .unwrap_or(crate::session::DEFAULT_TAIL_TURNS)
                     .clamp(1, crate::session::MAX_TAIL_TURNS);
@@ -480,6 +480,8 @@ impl Sessions {
                     crate::session::DEFAULT_TAIL_MAX_EVENTS,
                     crate::session::DEFAULT_TAIL_MAX_BYTES,
                     None,
+                    true,
+                    true,
                 )
             }
             Err(error) => Err(error),

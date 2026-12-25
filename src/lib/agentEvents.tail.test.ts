@@ -187,15 +187,145 @@ it("records olderLoadError when loading earlier messages fails and clears it on 
   expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 2, 3]);
 });
 
-it("falls back to loadEvents when loadEventsTail is unsupported by an older runtime", async () => {
+it("falls back to loadEvents only when loadEventsTail is unsupported, not on normal tab-not-found errors", async () => {
   const store = await import("./agentEvents");
+  mocks.loadEventsTail.mockRejectedValueOnce(new Error("tab t1 not found"));
+  await expect(store.loadTab("s1", "t1")).rejects.toThrow("tab t1 not found");
+  expect(mocks.loadEvents).not.toHaveBeenCalled();
+
   mocks.loadEventsTail.mockRejectedValueOnce(new Error("unsupported local session operation"));
   mocks.loadEvents.mockResolvedValueOnce([msg(1, "legacy")]);
-  await store.loadTab("s1", "t1");
+  await store.reloadTabHistory("s1", "t1");
   expect(mocks.loadEvents).toHaveBeenCalledWith("s1", "t1");
   expect(store.getTabLog("s1", "t1")).toMatchObject({
     loaded: true,
     hasMoreOlder: false,
   });
   expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1]);
+});
+
+it("carries leadingConversation into ConversationView so multi-conversation tails render immediately", async () => {
+  const store = await import("./agentEvents");
+  const { ConversationView } = await import("@/lib/transcript");
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(10, "latest in conv-2")],
+    hasMoreOlder: true,
+    oldestSeq: 10,
+    leadingConversation: "conv-2",
+  });
+  await store.loadTab("s1", "t1");
+  const tailLog = store.getTabLog("s1", "t1");
+  expect(tailLog.leadingConversation).toBe("conv-2");
+
+  const view = new ConversationView("conv-2", true, false, tailLog.leadingConversation ?? null);
+  view.update(tailLog.events);
+  expect(view.transcript(false).turns).toHaveLength(1);
+  expect(view.transcript(false).turns[0]?.prompt?.text).toBe("latest in conv-2");
+
+  // Once older history reaches seq 1, leadingConversation clears to null and the marker takes over.
+  const marker: AgentEvent = {
+    id: "conv-marker",
+    sessionId: "s1",
+    tabId: "t1",
+    harness: "claude",
+    seq: 5,
+    ts: "2026-12-25T00:00:00Z",
+    payload: { type: "conversation", id: "conv-2", harness: "claude", resumed: false },
+  };
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(1, "first conv"), marker],
+    hasMoreOlder: false,
+    oldestSeq: 1,
+    leadingConversation: null,
+  });
+  await store.loadOlderTabEvents("s1", "t1");
+  const fullLog = store.getTabLog("s1", "t1");
+  expect(fullLog.leadingConversation).toBeNull();
+  const fullView = new ConversationView("conv-2", true, false, fullLog.leadingConversation ?? null);
+  fullView.update(fullLog.events);
+  expect(fullView.transcript(false).turns.map((t) => t.prompt?.text)).toEqual(["latest in conv-2"]);
+  expect(fullView.conversationsWithMessages().has(null)).toBe(true);
+  expect(fullView.conversationsWithMessages().has("conv-2")).toBe(true);
+});
+
+it("replaces stale history instead of stitching a middle gap when reconcile returns a non-overlapping tail", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+
+  // Initial load has seq 1..2 (whole chat so far).
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(1, "turn 1"), msg(2, "turn 2")],
+    hasMoreOlder: false,
+    oldestSeq: 1,
+  });
+  await store.loadTab("s1", "t1");
+
+  // While suspended, many turns happened so reconcile returns only the newest tail (seq 20..21).
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(20, "turn 20"), msg(21, "turn 21")],
+    hasMoreOlder: true,
+    oldestSeq: 20,
+  });
+  await store.reconcileAgentEvents();
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([20, 21]);
+  expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(true);
+  expect(store.getTabLog("s1", "t1").oldestLoadedSeq).toBe(20);
+
+  // Loading older recovers the middle events cleanly without any permanent gap.
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(10, "turn 10"), msg(11, "turn 11")],
+    hasMoreOlder: true,
+    oldestSeq: 10,
+  });
+  await store.loadOlderTabEvents("s1", "t1");
+  expect(mocks.loadEventsTail).toHaveBeenLastCalledWith("s1", "t1", { before: 20 });
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([10, 11, 20, 21]);
+  unsubscribe();
+});
+
+it("loadAllOlderTabEvents awaits an in-flight older-page read and retries past a stale olderLoadError", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(5, "latest")],
+    hasMoreOlder: true,
+    oldestSeq: 5,
+  });
+  await store.loadTab("s1", "t1");
+
+  // 1. Trigger a stale olderLoadError first.
+  mocks.loadEventsTail.mockRejectedValueOnce(new Error("transient io error"));
+  expect(await store.loadOlderTabEvents("s1", "t1")).toBe(0);
+  expect(store.getTabLog("s1", "t1").olderLoadError).toBe("transient io error");
+
+  // 2. Start an in-flight upward-scroll page fetch, then invoke loadAllOlderTabEvents concurrently.
+  let resolvePage2!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail
+    .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { resolvePage2 = resolve; }))
+    .mockResolvedValueOnce({ events: [msg(1, "oldest"), msg(2, "second")], hasMoreOlder: false, oldestSeq: 1 });
+
+  const scrollLoad = store.loadOlderTabEvents("s1", "t1");
+  const findLoadAll = store.loadAllOlderTabEvents("s1", "t1");
+
+  resolvePage2({ events: [msg(3, "middle"), msg(4, "fourth")], hasMoreOlder: true, oldestSeq: 3 });
+  await Promise.all([scrollLoad, findLoadAll]);
+
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+  expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(false);
+  expect(store.getTabLog("s1", "t1").olderLoadError).toBeUndefined();
+});
+
+it("loadFullTab fetches the tail and drains every older page even when the tail was already loaded", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEventsTail
+    .mockResolvedValueOnce({ events: [msg(5, "latest")], hasMoreOlder: true, oldestSeq: 5 })
+    .mockResolvedValueOnce({ events: [msg(3, "middle")], hasMoreOlder: true, oldestSeq: 3 })
+    .mockResolvedValueOnce({ events: [msg(1, "earliest")], hasMoreOlder: false, oldestSeq: 1 });
+
+  await store.loadTab("s1", "t1");
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([5]);
+
+  await store.loadFullTab("s1", "t1");
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 3, 5]);
+  expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(false);
 });

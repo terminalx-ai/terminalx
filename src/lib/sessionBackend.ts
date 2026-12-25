@@ -6,7 +6,7 @@ import type { ContinuationContext } from "@terminalx/portable/continuation";
 import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { showError } from "@/lib/errorToasts";
-import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, loadFullTab, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
 import { withoutAuthorBrief } from "@terminalx/portable/transcript";
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
@@ -549,7 +549,7 @@ export function localSessionBackend(sessionId: string): SessionBackend {
       }
       void loadTab(sessionId, tabId).catch(onError);
     },
-    readTab: (tabId) => void loadTab(sessionId, tabId).catch(() => undefined),
+    readTab: (tabId) => void loadFullTab(sessionId, tabId).catch(() => undefined),
     send: (tabId, text, images, options) => whenStarted(async () => {
       if (!options?.files?.length) return agent.send(sessionId, tabId, text, images, false, options?.pressedAt);
       const stored = await storeOnce(sessionId, options.files);

@@ -988,13 +988,13 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && !hasMoreOlder && !loadingOlder && !olderLoadError && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
           {beforeTurns}
-          {turns.length > 0 && (loadingOlder ? (
+          {!loading && loadError == null && (loadingOlder ? (
             <div role="status" data-testid="chat-load-earlier-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />
               Loading earlier messages…

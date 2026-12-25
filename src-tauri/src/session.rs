@@ -199,10 +199,16 @@ pub struct EventsTailPage {
     pub events: Vec<AgentEvent>,
     pub has_more_older: bool,
     pub oldest_seq: Option<u64>,
+    /// Conversation active immediately before `oldest_seq` when `has_more_older`
+    /// is true on a multi-conversation tab, so `ConversationView` can filter the
+    /// tail slice without needing the earlier `Payload::Conversation` marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_conversation: Option<String>,
 }
 
 /// Select a contiguous newest-first suffix of events (strictly before `before` when set)
 /// bounded by `turn_limit`, `max_events`, and `max_bytes`, and return it in ascending order.
+#[allow(clippy::too_many_arguments)]
 pub fn select_events_tail(
     source: impl IntoIterator<Item = Result<(AgentEvent, usize)>>,
     before: Option<u64>,
@@ -210,19 +216,28 @@ pub fn select_events_tail(
     max_events: usize,
     max_bytes: usize,
     max_single_bytes: Option<usize>,
+    strip_copies: bool,
+    find_leading_conversation: bool,
 ) -> Result<EventsTailPage> {
+    let mut iter = source.into_iter();
     let mut events = Vec::new();
     let mut turns = 0usize;
     let mut has_more_older = false;
     let mut bytes = 0usize;
-    for item in source {
-        let (mut event, event_bytes) = item?;
+    let mut leading_conversation: Option<String> = None;
+    let mut stopped_event: Option<AgentEvent> = None;
+    for item in iter.by_ref() {
+        let (mut event, mut event_bytes) = item?;
         if before.is_some_and(|cursor| event.seq >= cursor) {
             continue;
         }
         if turns >= turn_limit || events.len() >= max_events {
             has_more_older = true;
+            stopped_event = Some(event);
             break;
+        }
+        if strip_copies && crate::local_runtime::history::strip_event_copy(&mut event) {
+            event_bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(event_bytes);
         }
         if events.is_empty() {
             if max_single_bytes.is_some_and(|cap| event_bytes > cap) {
@@ -230,6 +245,7 @@ pub fn select_events_tail(
             }
         } else if bytes.saturating_add(event_bytes) > max_bytes {
             has_more_older = true;
+            stopped_event = Some(event);
             break;
         }
         recovery::sanitize(&mut event.payload);
@@ -241,9 +257,25 @@ pub fn select_events_tail(
             turns += 1;
         }
     }
+    if has_more_older
+        && find_leading_conversation
+        && !matches!(events.last().map(|e| &e.payload), Some(Payload::Conversation { .. }))
+    {
+        if let Some(Payload::Conversation { id, .. }) = stopped_event.as_ref().map(|e| &e.payload) {
+            leading_conversation = id.clone();
+        } else {
+            for item in iter {
+                let (event, _) = item?;
+                if let Payload::Conversation { id, .. } = event.payload {
+                    leading_conversation = id;
+                    break;
+                }
+            }
+        }
+    }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
 }
 
 fn read_tail_page_from_disk(
@@ -252,31 +284,89 @@ fn read_tail_page_from_disk(
     turn_limit: usize,
     max_bytes: usize,
     max_single_bytes: Option<usize>,
+    strip_copies: bool,
+    find_leading_conversation: bool,
 ) -> Result<EventsTailPage> {
     let mut lines = match crate::summaries::TailLines::open_unbounded(path) {
         Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(EventsTailPage { events: Vec::new(), has_more_older: false, oldest_seq: None });
+            return Ok(EventsTailPage {
+                events: Vec::new(),
+                has_more_older: false,
+                oldest_seq: None,
+                leading_conversation: None,
+            });
         }
         Err(error) => return Err(error.into()),
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
-    let source = std::iter::from_fn(move || loop {
-        match lines.next_line() {
-            Ok(Some(line)) => {
-                let len = line.len();
-                match serde_json::from_str::<AgentEvent>(&line) {
-                    Ok(event) => return Some(Ok((event, len))),
-                    Err(error) => {
-                        log::warn!("skipping unreadable log line in {name}: {error}");
-                    }
+    let mut events = Vec::new();
+    let mut turns = 0usize;
+    let mut has_more_older = false;
+    let mut bytes = 0usize;
+    let mut leading_conversation: Option<String> = None;
+    let mut stopped_event: Option<AgentEvent> = None;
+    while let Some(line) = lines.next_line()? {
+        let mut event_bytes = line.len();
+        let mut event = match serde_json::from_str::<AgentEvent>(&line) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        if before.is_some_and(|cursor| event.seq >= cursor) {
+            continue;
+        }
+        if turns >= turn_limit || events.len() >= DEFAULT_TAIL_MAX_EVENTS {
+            has_more_older = true;
+            stopped_event = Some(event);
+            break;
+        }
+        if strip_copies && crate::local_runtime::history::strip_event_copy(&mut event) {
+            event_bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(event_bytes);
+        }
+        if events.is_empty() {
+            if max_single_bytes.is_some_and(|cap| event_bytes > cap) {
+                bail!("{TAIL_OVERSIZED_ERROR}");
+            }
+        } else if bytes.saturating_add(event_bytes) > max_bytes {
+            has_more_older = true;
+            stopped_event = Some(event);
+            break;
+        }
+        recovery::sanitize(&mut event.payload);
+        bytes = bytes.saturating_add(event_bytes);
+        let is_prompt = event.subagent.is_none()
+            && matches!(event.payload, Payload::UserMessage { queued: false, .. });
+        events.push(event);
+        if is_prompt {
+            turns += 1;
+        }
+    }
+    if has_more_older
+        && find_leading_conversation
+        && !matches!(events.last().map(|e| &e.payload), Some(Payload::Conversation { .. }))
+    {
+        if let Some(Payload::Conversation { id, .. }) = stopped_event.as_ref().map(|e| &e.payload) {
+            leading_conversation = id.clone();
+        } else {
+            // Cheap substring pre-filter avoids parsing unrelated lines while
+            // locating the active conversation marker before `oldest_seq`.
+            while let Some(line) = lines.next_line()? {
+                if !line.contains("\"conversation\"") {
+                    continue;
+                }
+                if let Ok(AgentEvent { payload: Payload::Conversation { id, .. }, .. }) = serde_json::from_str::<AgentEvent>(&line) {
+                    leading_conversation = id;
+                    break;
                 }
             }
-            Ok(None) => return None,
-            Err(error) => return Some(Err(error.into())),
         }
-    });
-    select_events_tail(source, before, turn_limit, DEFAULT_TAIL_MAX_EVENTS, max_bytes, max_single_bytes)
+    }
+    events.reverse();
+    let oldest_seq = events.first().map(|event| event.seq);
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
 }
 
 #[cfg(test)]
@@ -322,6 +412,25 @@ mod events_tail_tests {
         }
     }
 
+    fn conv_event(seq: u64, id: Option<&str>) -> AgentEvent {
+        AgentEvent {
+            id: format!("c-{seq}"),
+            session_id: "s".into(),
+            tab_id: "t".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-12-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::Conversation {
+                id: id.map(str::to_owned),
+                harness: "claude".into(),
+                resumed: false,
+            },
+        }
+    }
+
     #[test]
     fn select_events_tail_pages_backwards_without_gaps_or_duplicates() {
         let all = vec![
@@ -336,12 +445,12 @@ mod events_tail_tests {
             items.iter().rev().cloned().map(|e| Ok((e, 64))).collect::<Vec<_>>()
         };
 
-        let first = select_events_tail(to_source(&all), None, 2, 100, 10_000, Some(10_000)).unwrap();
+        let first = select_events_tail(to_source(&all), None, 2, 100, 10_000, Some(10_000), false, false).unwrap();
         assert_eq!(first.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4, 5, 6]);
         assert!(first.has_more_older);
         assert_eq!(first.oldest_seq, Some(3));
 
-        let second = select_events_tail(to_source(&all), first.oldest_seq, 2, 100, 10_000, Some(10_000)).unwrap();
+        let second = select_events_tail(to_source(&all), first.oldest_seq, 2, 100, 10_000, Some(10_000), false, false).unwrap();
         assert_eq!(second.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
         assert!(!second.has_more_older);
         assert_eq!(second.oldest_seq, Some(1));
@@ -357,6 +466,8 @@ mod events_tail_tests {
             100,
             150,
             Some(500),
+            false,
+            false,
         )
         .unwrap();
         assert_eq!(page.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
@@ -370,32 +481,84 @@ mod events_tail_tests {
             100,
             150,
             Some(500),
+            false,
+            false,
         );
         assert!(oversized.unwrap_err().to_string().contains(TAIL_OVERSIZED_ERROR));
     }
 
     #[test]
-    fn read_tail_page_from_disk_reads_backwards_and_skips_corrupt_lines() {
+    fn read_tail_page_from_disk_carries_leading_conversation_and_strips_duplicate_codex_output() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tab.jsonl");
+        let big = "x".repeat(400);
+        let codex_tool: AgentEvent = serde_json::from_value(serde_json::json!({
+            "id": "tool-5",
+            "seq": 5,
+            "sessionId": "s",
+            "tabId": "t",
+            "harness": "codex",
+            "ts": "2026-12-01T00:00:00Z",
+            "payload": {
+                "type": "tool_call_completed",
+                "callId": "c1",
+                "result": {
+                    "text": big,
+                    "isError": false,
+                    "structured": { "aggregatedOutput": big, "exitCode": 0 }
+                }
+            }
+        }))
+        .unwrap();
         let lines = [
-            serde_json::to_string(&user_event(1, "first")).unwrap(),
+            serde_json::to_string(&user_event(1, "first conv")).unwrap(),
+            serde_json::to_string(&conv_event(2, Some("conv-2"))).unwrap(),
+            serde_json::to_string(&user_event(3, "conv-2 older turn")).unwrap(),
             "not valid json".to_string(),
-            serde_json::to_string(&text_event(2, "reply one")).unwrap(),
-            serde_json::to_string(&user_event(3, "second")).unwrap(),
-            serde_json::to_string(&text_event(4, "reply two")).unwrap(),
+            serde_json::to_string(&user_event(4, "conv-2 newest turn")).unwrap(),
+            serde_json::to_string(&codex_tool).unwrap(),
         ];
         std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
 
-        let page1 = read_tail_page_from_disk(&path, None, 1, 1024 * 1024, Some(1024 * 1024)).unwrap();
-        assert_eq!(page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
+        // Single-turn tail starts at seq 4 (after the seq 2 conversation marker), so
+        // `leading_conversation` carries "conv-2" forward and strips duplicate `aggregatedOutput`.
+        let page1 = read_tail_page_from_disk(&path, None, 1, 1024 * 1024, Some(1024 * 1024), true, true).unwrap();
+        assert_eq!(page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4, 5]);
         assert!(page1.has_more_older);
-        assert_eq!(page1.oldest_seq, Some(3));
+        assert_eq!(page1.oldest_seq, Some(4));
+        assert_eq!(page1.leading_conversation.as_deref(), Some("conv-2"));
+        match &page1.events[1].payload {
+            Payload::ToolCallCompleted { result, .. } => {
+                assert_eq!(result.structured, Some(serde_json::json!({ "exitCode": 0 })));
+            }
+            other => panic!("expected ToolCallCompleted, got {other:?}"),
+        }
 
-        let page2 = read_tail_page_from_disk(&path, page1.oldest_seq, 5, 1024 * 1024, Some(1024 * 1024)).unwrap();
-        assert_eq!(page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
+        // Next older page reaches the start of the file (seq 1..3), so no leading conversation remains.
+        let page2 = read_tail_page_from_disk(&path, page1.oldest_seq, 5, 1024 * 1024, Some(1024 * 1024), true, true).unwrap();
+        assert_eq!(page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
         assert!(!page2.has_more_older);
         assert_eq!(page2.oldest_seq, Some(1));
+        assert_eq!(page2.leading_conversation, None);
+    }
+
+    #[test]
+    fn load_events_tail_rejects_unknown_traversal_session_without_creating_directories() {
+        let _home = store::temp_home();
+        let probe = store::root().unwrap().join("traversal-probe-dir");
+        assert!(!probe.exists());
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let result = manager.load_events_tail("../traversal-probe-dir", "t1", None, Some(5), true);
+        assert!(result.is_err());
+        assert!(!probe.exists(), "load_events_tail must not create directories for unknown sessions");
     }
 }
 #[path = "session_agent_failover.rs"]
@@ -7084,7 +7247,9 @@ impl SessionManager {
     }
 
     /// Read a bounded tail page of a tab's saved conversation, newest turns
-    /// first, returning events in ascending `seq` order. On cold open
+    /// first, returning events in ascending `seq` order. Validates tab
+    /// existence before touching the filesystem so callers cannot create
+    /// directories via unknown or traversal session ids. On cold open
     /// (`before: None` before reconciliation), runs the same canonical
     /// reconciliation as [`Self::load_events`] once and slices only the newest
     /// window; warm opens and older-page fetches (`before: Some(seq)`) read
@@ -7095,28 +7260,52 @@ impl SessionManager {
         tab_id: &str,
         before: Option<u64>,
         limit: Option<usize>,
+        strip_copies: bool,
     ) -> Result<EventsTailPage> {
         let turn_limit = limit.unwrap_or(DEFAULT_TAIL_TURNS).clamp(1, MAX_TAIL_TURNS);
-        let path = store::log_path(session_id, tab_id)?;
         let key = key_of(session_id, tab_id);
-        if before.is_some() {
-            let exists = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key)
-                || index::get(session_id).ok().is_some_and(|entry| entry.tab(tab_id).is_some())
-                || index::tab_state().ok().is_some_and(|state| {
-                    state.closed.iter().any(|c| c.session_id == session_id && c.tab.id == tab_id)
-                });
-            if !exists {
-                bail!("tab {tab_id} not found");
+        let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let live_tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
+        let closed_tab = if live_rt.is_none() && live_tab.is_none() {
+            index::tab_state().ok().and_then(|state| {
+                state
+                    .closed
+                    .into_iter()
+                    .find(|c| c.session_id == session_id && c.tab.id == tab_id)
+                    .map(|c| c.tab)
+            })
+        } else {
+            None
+        };
+        if live_rt.is_none() && live_tab.is_none() && closed_tab.is_none() {
+            bail!("tab {tab_id} not found");
+        }
+        let multi_conversation = live_tab
+            .as_ref()
+            .or(closed_tab.as_ref())
+            .is_none_or(|tab| tab.follow.conversation.is_some() || !tab.follow.history.is_empty());
+        // Resolve the log path purely from verified tab metadata (never `store::log_path`,
+        // which calls `create_dir_all` on unvalidated session ids).
+        let resolve_path = || -> Result<PathBuf> {
+            if let Some(rt_arc) = &live_rt {
+                return Ok(rt_arc.lock().unwrap().log_path.clone());
             }
+            let tab = live_tab.as_ref().or(closed_tab.as_ref()).context("tab not found")?;
+            store::log_path_for_tab(&store::root()?, session_id, tab)
+        };
+        if before.is_some() {
+            let path = resolve_path()?;
             return read_tail_page_from_disk(
                 &path,
                 before,
                 turn_limit,
                 DEFAULT_TAIL_MAX_BYTES,
                 Some(MAX_DIRECT_TAIL_BYTES),
+                strip_copies,
+                multi_conversation,
             );
         }
-        if let Some(rt_arc) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        if let Some(rt_arc) = &live_rt {
             let mut rt = rt_arc.lock().unwrap();
             if rt.history_reconciled {
                 let mut page = read_tail_page_from_disk(
@@ -7125,24 +7314,24 @@ impl SessionManager {
                     turn_limit,
                     DEFAULT_TAIL_MAX_BYTES,
                     Some(MAX_DIRECT_TAIL_BYTES),
+                    strip_copies,
+                    multi_conversation,
                 )?;
                 self.reconcile_lapsed_under_rt(&mut rt, &mut page.events);
                 page.oldest_seq = page.events.first().map(|event| event.seq);
                 return Ok(page);
             }
         }
-        let is_live_in_index = index::get(session_id).ok().is_some_and(|entry| entry.tab(tab_id).is_some());
-        if !is_live_in_index
-            && index::tab_state().ok().is_some_and(|state| {
-                state.closed.iter().any(|c| c.session_id == session_id && c.tab.id == tab_id)
-            })
-        {
+        if live_tab.is_none() {
+            let path = resolve_path()?;
             return read_tail_page_from_disk(
                 &path,
                 None,
                 turn_limit,
                 DEFAULT_TAIL_MAX_BYTES,
                 Some(MAX_DIRECT_TAIL_BYTES),
+                strip_copies,
+                multi_conversation,
             );
         }
         let events = self.load_events(session_id, tab_id)?;
@@ -7157,6 +7346,8 @@ impl SessionManager {
             DEFAULT_TAIL_MAX_EVENTS,
             DEFAULT_TAIL_MAX_BYTES,
             Some(MAX_DIRECT_TAIL_BYTES),
+            strip_copies,
+            multi_conversation,
         )
     }
 

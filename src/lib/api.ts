@@ -3192,6 +3192,7 @@ export interface EventsTailPage {
   events: AgentEvent[];
   hasMoreOlder: boolean;
   oldestSeq: number | null;
+  leadingConversation?: string | null;
 }
 
 export const agent = {
