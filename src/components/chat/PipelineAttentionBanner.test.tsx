@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   actOnAnyPipeline: vi.fn(async () => {}),
   openExternalWebUrl: vi.fn(async () => {}),
   showPanelTab: vi.fn(),
+  selectSession: vi.fn(),
+  selectSessionTab: vi.fn(),
   pipelines: [] as IssuePipeline[],
+  sessions: [] as { id: string; cwd: string }[],
   catalog: { orgs: {}, createMemory: {} } as unknown as CloudCatalogState,
 }));
 
@@ -15,6 +18,15 @@ vi.mock("@/lib/issuePipeline", async (original) => ({
   ...(await original<typeof import("@/lib/issuePipeline")>()),
   actOnAnyPipeline: mocks.actOnAnyPipeline,
   useIssuePipelines: () => mocks.pipelines,
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  selectSession: mocks.selectSession,
+  useSessionStore: () => ({ sessions: mocks.sessions }),
+}));
+
+vi.mock("@/lib/terminal", () => ({
+  selectSessionTab: mocks.selectSessionTab,
 }));
 
 vi.mock("@/lib/cloudCatalog", async (original) => ({
@@ -180,5 +192,31 @@ describe("PipelineAttentionBanner", () => {
 
     rerender(<PipelineAttentionBanner pipeline={pipeline({ reason: { kind: "pullRequestClosed" }, note: "Closed." })} canAct />);
     expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+  });
+
+  it("shows a checkout reservation banner with Open conflict resolver on non-resolver tabs only", () => {
+    mocks.selectSessionTab.mockReset();
+    mocks.sessions = [{ id: "sess-1", cwd: "/repo/.raccoon/worktrees/fix" }];
+    mocks.pipelines = [
+      pipeline({
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: "sess-1", tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId="sess-1" sessionCwd="/repo/.raccoon/worktrees/fix" tabId="tab-1" canAct />,
+    );
+    expect(screen.getByTestId("checkout-reservation-banner").textContent).toContain("Conflict resolution in progress");
+    fireEvent.click(screen.getByRole("button", { name: "Open conflict resolver" }));
+    expect(mocks.selectSessionTab).toHaveBeenCalledWith("sess-1", { kind: "agent", id: "tab-resolver" });
+
+    // The resolver tab itself owns the checkout and sees no reservation banner.
+    rerender(
+      <SessionPipelineAttentionBanner sessionId="sess-1" sessionCwd="/repo/.raccoon/worktrees/fix" tabId="tab-resolver" canAct />,
+    );
+    expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
   });
 });

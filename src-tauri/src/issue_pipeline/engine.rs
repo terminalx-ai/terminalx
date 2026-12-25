@@ -3392,11 +3392,18 @@ pub fn keep_task(host: &dyn Host, id: &str, prompt: &str) -> Result<Pipeline> {
 /// standby is told to the tab the message is for: that is where the work is
 /// now, unless its author is still at it. Any other run is left as it is.
 fn stand_by_with(host: &dyn Host, existing: Pipeline, tab_id: &str) -> Result<Pipeline> {
-    if !existing.standby || existing.stopped { return Ok(existing); }
+    if !existing.standby || existing.stopped || existing.has_left_standby() { return Ok(existing); }
     let knows = |pipeline: &Pipeline| pipeline.told.iter().any(|told| told == tab_id);
     if existing.author.tab_id == tab_id && knows(&existing) { return Ok(existing); }
     run(host, &existing.id, false, OnError::Report, |step| {
-        if !step.p.standby || (step.p.author.tab_id != tab_id && host.agent_busy(&step.p.author)) { return Ok(()); }
+        if !step.p.standby
+            || step.p.has_left_standby()
+            || step.p.resolver.as_ref().is_some_and(|r| r.tab_id == tab_id)
+            || step.p.reviewer.as_ref().is_some_and(|r| r.tab_id == tab_id)
+            || (step.p.author.tab_id != tab_id && host.agent_busy(&step.p.author))
+        {
+            return Ok(());
+        }
         step.p.author.tab_id = tab_id.into();
         step.p.author_followed = false;
         if !knows(&step.p) { step.p.told.push(tab_id.into()); }
@@ -4264,8 +4271,9 @@ pub fn poll(host: &dyn Host) {
     let Ok(pipelines) = store::list() else {
         return;
     };
-    // One on standby has no pull request, no conflicts to resolve and nobody waiting for it.
-    let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
+    // Reconcile any active checkout reservation even if an older build left
+    // `standby` set; one truly on standby has no pull request, no conflicts to
+    // resolve, and nobody waiting for it.
     let now = host.now();
     let mut parked = 0;
     // This pass also visits author work with no PR and takes no dependency on
@@ -4283,7 +4291,7 @@ pub fn poll(host: &dyn Host) {
                 Ok(())
             });
         }
-        if pipeline.stopped || matches!(pipeline.state, State::Merged | State::Stopped) { continue; }
+        if pipeline.standby || pipeline.stopped || matches!(pipeline.state, State::Merged | State::Stopped) { continue; }
         if let Ok(Some(message)) = host.startup_blocker(pipeline, false) {
             let reason = StopReason::Failed { step: "Local child startup".into(), message };
             if pipeline.reason.as_ref() != Some(&reason) {
@@ -4291,6 +4299,7 @@ pub fn poll(host: &dyn Host) {
             }
         }
     }
+    let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }
         let at_gate = pipeline.stage == Stage::Merge;

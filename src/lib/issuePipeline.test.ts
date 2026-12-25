@@ -671,3 +671,32 @@ describe("Trial", () => {
     expect(pipelineLaunchDefaults(settings({}), true)).toEqual({ autoMerge: true, resolveConflicts: true });
   });
 });
+
+describe("checkoutReservation", () => {
+  it("identifies conflict-resolution and local-check reservations across tabs in the same checkout", async () => {
+    const { checkoutReservation } = await load();
+    const sessions = [
+      { id: "author", cwd: "/repo/.raccoon/worktrees/feature" },
+      { id: "sibling", cwd: "/repo/.raccoon/worktrees/feature/" },
+      { id: "elsewhere", cwd: "/repo/.raccoon/worktrees/other" },
+    ];
+    const resolving = pipeline({
+      id: "p-res",
+      stage: "resolve",
+      state: "working",
+      standby: true,
+      author: { sessionId: "author", tabId: "t1" },
+      resolver: { sessionId: "author", tabId: "t2" },
+      resolution: { head: C1, base: "main", baseCommit: "0000000000000000000000000000000000000000" },
+    });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t1")).toMatchObject({ kind: "conflict", resolver: { sessionId: "author", tabId: "t2" } });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t3")).toMatchObject({ kind: "conflict" });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t2")).toBeNull();
+    expect(checkoutReservation([resolving], sessions, sessions[1], "t1")).toMatchObject({ kind: "conflict" });
+    expect(checkoutReservation([resolving], sessions, sessions[2], "t1")).toBeNull();
+
+    const checking = pipeline({ id: "p-chk", checkingLocally: true, author: { sessionId: "author", tabId: "t1" } });
+    expect(checkoutReservation([checking], sessions, sessions[0], "t1")).toMatchObject({ kind: "checks" });
+    expect(checkoutReservation([checking], sessions, sessions[2], "t1")).toBeNull();
+  });
+});

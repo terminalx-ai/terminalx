@@ -187,7 +187,9 @@ fn a_prompt_is_answered_while_storage_sizes_a_worktree() {
 
 /// Admission still does what it is for: a checkout reserved for conflict
 /// resolution takes no prompt but its resolver's, while every other
-/// checkout's prompts go as usual.
+/// checkout's prompts go as usual. The refusal surfaces its exact reason to
+/// the sender without writing a fake agent error or recovery state into the
+/// transcript.
 #[test]
 fn a_checkout_reserved_for_conflict_resolution_still_refuses_a_prompt() {
     use crate::issue_pipeline::{Pipeline, Resolution, SessionRef, Stage};
@@ -197,11 +199,12 @@ fn a_checkout_reserved_for_conflict_resolution_still_refuses_a_prompt() {
     pipeline.resolver = Some(SessionRef { session_id: IN_WORKTREE.into(), tab_id: "resolver".into() });
     pipeline.resolution = Some(Resolution { head: "head".into(), remote_head: None, target: None, base: "main".into(), base_commit: "base".into(), return_stage: Stage::Work, waiting_since: None });
     crate::issue_pipeline::store::insert(&pipeline).unwrap();
-    assert!(rig.send_within(IN_WORKTREE, "edit the conflicted file", None).expect("answered").is_err());
-    // The composer's send says why in the tab, as it does for any refusal.
+    let error = rig.send_within(IN_WORKTREE, "edit the conflicted file", None).expect("answered").unwrap_err();
+    assert!(error.to_string().contains("reserved for conflict resolution"), "{error:#}");
+    assert!(error.is::<crate::issue_pipeline::admission::Refusal>(), "{error:#}");
+    // Nothing failed in the agent: no fake error card, recovery banner, or user message is written.
     let events = rig.manager.load_events(IN_WORKTREE, TAB).unwrap();
-    assert!(events.iter().any(|event| matches!(&event.payload, Payload::Error { detail: Some(detail), .. } if detail.contains("reserved for conflict resolution"))), "{events:?}");
-    assert!(events.iter().all(|event| !matches!(event.payload, Payload::UserMessage { .. })), "the prompt never reached the chat");
+    assert!(events.iter().all(|event| !matches!(event.payload, Payload::Error { .. } | Payload::Recovery { .. } | Payload::UserMessage { .. })), "{events:?}");
     assert!(rig.manager.terminals.panes().is_empty(), "nor was an agent started for it");
     rig.send_within(IN_PROJECT, "elsewhere", None).expect("answered").expect("another checkout takes prompts");
 }

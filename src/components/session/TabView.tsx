@@ -86,7 +86,7 @@ import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
-import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { checkoutRefusalNotice, classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
@@ -597,11 +597,12 @@ export function TabView({
   // Only while the turn it met runs: once that has ended, the message in the composer is simply unsent. A command
   // native Codex cannot run (#1498) is refused whatever the turn is doing, so that notice stays until the next send.
   const commandNotice = local && sendState.error != null ? unsupportedCommandNotice(sendState.error) : null;
+  const checkoutNotice = local && sendState.error != null ? checkoutRefusalNotice(sendState.error) : null;
   // G27: a cancelled message the runtime took after all is sent; the composer says so until the next send.
   const lateNotice = sendState.deliveredAfterCancel
     ? "That message had already reached the agent, so cancelling couldn’t stop it. It was sent and taken out of the composer."
     : null;
-  const busyNotice = commandNotice ?? lateNotice ?? (live ? sendNotice ?? busyRefused : null);
+  const busyNotice = commandNotice ?? checkoutNotice ?? lateNotice ?? (live ? sendNotice ?? busyRefused : null);
   useEffect(() => {
     if (!live) setBusyRefused(null);
   }, [live]);
@@ -2771,7 +2772,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
-        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} canAct={canActOnPipeline} />}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} sessionKey={backend.key} sessionCwd={session.cwd} tabId={tab.id} canAct={canActOnPipeline} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.

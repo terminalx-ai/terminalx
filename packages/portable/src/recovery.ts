@@ -50,12 +50,37 @@ export function unsupportedCommandNotice(error: unknown): string | null {
   return UNSUPPORTED_COMMAND.test(message) ? message : null;
 }
 
+const CHECKOUT_REFUSAL_PREFIXES = [
+  "This checkout is reserved for conflict resolution.",
+  "TerminalX is running checks on this checkout.",
+  "The conflict resolver is releasing this checkout.",
+  "TerminalX is merging an orchestration run's pieces into this checkout",
+  "This workspace is being removed.",
+  "This session is being deleted.",
+  "This conversation is moving to another folder.",
+  "This tab is closing.",
+  "This tab's agent is being stopped.",
+  "This chat is being reset.",
+];
+
+/**
+ * Checkout/session admission refusals (`issue_pipeline/admission.rs`) happen
+ * before anything reaches the agent. Surface the exact reason in the composer
+ * instead of turning it into a generic agent failure.
+ */
+export function checkoutRefusalNotice(error: unknown): string | null {
+  const message = (error instanceof Error ? error.message : String(error)).trim();
+  return CHECKOUT_REFUSAL_PREFIXES.some((prefix) => message.includes(prefix)) ? message : null;
+}
+
 /** Request-only refusals preserve the composer without failing the running turn. */
 export function requestRefusalNotice(error: unknown): string | null {
   if (isBusyRefusal(error)) return BUSY_NOTICE;
   const message = error instanceof Error ? error.message : String(error);
   const command = unsupportedCommandNotice(message);
   if (command) return command;
+  const checkout = checkoutRefusalNotice(message);
+  if (checkout) return checkout;
   return message.includes("Codex's follow-up queue is full.")
     ? "Codex's follow-up queue is full. Your message is back in the composer. Wait for a queued message to be delivered, then send it again." : null;
 }

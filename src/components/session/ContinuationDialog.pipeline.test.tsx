@@ -187,3 +187,38 @@ it("does not take a run that only stands by for one that is bound here", async (
   expect(mocks.add).not.toHaveBeenCalled();
 });
 
+it("defaults same-project handoff to a new worktree when the checkout is reserved for conflict resolution", async () => {
+  const resolving = {
+    ...prior,
+    stage: "resolve" as const,
+    state: "working" as const,
+    standby: true,
+    resolver: { sessionId: session.id, tabId: "resolver-tab" },
+    resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+  };
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return [resolving];
+    if (command === "create_session") return { id: "fresh-wt", projectPath: "/repo", cwd: "/repo/.raccoon/worktrees/new", title: args.req.title, tabs: [{ ...source, id: "next-wt" }] };
+    return null;
+  });
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByTestId("continuation-checkout-reserved")).toBeTruthy());
+  const toggle = screen.getByRole("switch", { name: "Start on a new branch in a worktree" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+  // Turning off the new worktree toggle blocks starting in the reserved checkout instead of opening a broken tab.
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+
+  // Turning it back on creates a fresh worktree session instead of reusing the reserved checkout.
+  fireEvent.click(toggle);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(pendingHandoff("next-wt")).toBeTruthy());
+  releaseHandoff("next-wt");
+  expect(mocks.add).not.toHaveBeenCalled();
+  expect(mocks.invoke).toHaveBeenCalledWith("create_session", expect.objectContaining({
+    req: expect.objectContaining({ projectPath: "/repo", useWorktree: true, onMain: false }),
+  }));
+});
+

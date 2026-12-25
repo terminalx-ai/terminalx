@@ -52,7 +52,15 @@ fn file_path() -> Result<PathBuf> {
 }
 
 pub fn list() -> Result<Vec<Pipeline>> {
-    let pipelines = crate::store::read_json::<PipelineFile>(&file_path()?)?.unwrap_or_default().pipelines;
+    let mut pipelines = crate::store::read_json::<PipelineFile>(&file_path()?)?.unwrap_or_default().pipelines;
+    // Older builds could persist `standby: true` past `Stage::Work` (for example
+    // while holding a conflict-resolution reservation). Normalize on load so the
+    // poller, recovery, and UI never treat an active reservation as hidden standby.
+    for pipeline in &mut pipelines {
+        if pipeline.standby && pipeline.has_left_standby() {
+            pipeline.stand_up();
+        }
+    }
     note_waiting(&pipelines);
     Ok(pipelines)
 }
@@ -179,8 +187,8 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     working.resolve_conflicts = stored.resolve_conflicts;
     working.fix_checks = stored.fix_checks;
     working.stopped = stored.stopped;
-    // Asked for while this step ran: it does not go back to waiting.
-    if !stored.standby { working.stand_up(); }
+    // Asked for while this step ran, or already past Work: it does not go back to waiting.
+    if !stored.standby || working.has_left_standby() { working.stand_up(); }
     working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage
     // may still be working on an older copy. Keep that history too.
@@ -207,6 +215,7 @@ pub fn set_switches(id: &str, change: impl FnOnce(&mut Pipeline)) -> Result<Pipe
         let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == id).ok_or_else(|| anyhow!("Autopilot run {id} not found"))?;
         let (stage, state) = (stored.stage, stored.state);
         change(stored);
+        if stored.standby && stored.has_left_standby() { stored.stand_up(); }
         // Only the switches: a step in flight owns everything else.
         debug_assert!(stored.stage == stage && stored.state == state);
         // In Trial the switch is stored off, so a build that does not know
