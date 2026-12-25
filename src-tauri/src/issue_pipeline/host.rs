@@ -135,18 +135,32 @@ fn workspace(cwd: &Path) -> Result<Workspace> {
     })
 }
 
-/// Whether the branch has work that is new since it was at `from`: a commit
-/// made after `since` whose change was not there before. A rebase writes the
-/// same changes again, a merge or a pull brings what others did, and neither
-/// is work the author finished.
+/// Whether the branch has work that is new since it was at `from`: a change
+/// first made after `since` that was not there before. A rebase writes older
+/// changes again and keeps when they were made, a merge of the base brings
+/// what others did, and so does a pull: neither is work the author finished.
+/// What is on the branch's remote counts only if it is this checkout's own,
+/// pushed though the author is told not to.
 fn new_work(cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Result<bool> {
     let since = chrono::DateTime::parse_from_rfc3339(since)?.timestamp();
     let range = format!("{from}...{}", workspace.head);
     let base = workspace.default_branch.as_deref().map(|base| format!("^{}", base_ref(cwd, base)));
-    let mut args = vec!["log", "--format=%ct", "--right-only", "--cherry-pick", "--no-merges", &range];
-    args.extend(base.as_deref());
-    args.push("--");
-    Ok(crate::git::run(cwd, &args)?.lines().filter_map(|line| line.trim().parse::<i64>().ok()).any(|made| made >= since))
+    let remote = workspace.branch.as_deref().map(|branch| format!("refs/remotes/origin/{branch}"))
+        .filter(|name| crate::git::run(cwd, &["rev-parse", "--verify", "--quiet", name]).is_ok())
+        .map(|name| format!("^{name}"));
+    // By whom each change made since then was committed.
+    let made = |without: Option<&str>| -> Result<Vec<String>> {
+        let mut args = vec!["log", "--format=%at %ce", "--right-only", "--cherry-pick", "--no-merges", &range];
+        args.extend(base.as_deref());
+        args.extend(without);
+        args.push("--");
+        Ok(crate::git::run(cwd, &args)?.lines().filter_map(|line| line.split_once(' '))
+            .filter(|(at, _)| at.parse::<i64>().is_ok_and(|at| at >= since)).map(|(_, who)| who.to_string()).collect())
+    };
+    if !made(remote.as_deref())?.is_empty() { return Ok(true); }
+    if remote.is_none() { return Ok(false); }
+    let own = crate::git::run(cwd, &["config", "user.email"]).unwrap_or_default();
+    Ok(made(None)?.iter().any(|who| who == own.trim()))
 }
 
 /// The base branch as this checkout can name it: the remote's, when it has

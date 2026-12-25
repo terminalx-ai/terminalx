@@ -40,9 +40,9 @@ impl Choice {
 
 /// What the next run of a session starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Launch { on: bool, resolve_conflicts: bool, auto_merge: bool, trial: bool }
+pub(super) struct Launch { pub on: bool, pub resolve_conflicts: bool, pub auto_merge: bool, pub trial: bool }
 
-fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
+pub(super) fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
     launch_with(session.auto_pr, settings, session.cwd != session.project_path)
 }
 
@@ -63,9 +63,12 @@ fn project_refuses(project: Option<&projects::Project>, settings: &IssuePipeline
     let Some(project) = project.filter(|project| project.kind == projects::ProjectKind::Git) else {
         return Some("This chat has no Git branch to open a pull request from.".into());
     };
-    match crate::forge::kind_for(std::path::Path::new(&project.path)) {
+    let path = std::path::Path::new(&project.path);
+    match crate::forge::kind_for(path) {
         Some(ForgeKind::Github) => {}
         Some(_) => return Some("Auto PR works with GitHub pull requests for now.".into()),
+        // A company's own GitHub, or an SSH alias: its name does not say, and `gh` may know it.
+        None if crate::git::remote_url(path).is_some_and(|url| crate::github_identity::classify_remote_host(&url) == crate::github_identity::RemoteHost::Unknown) => {}
         None => return Some("This project has no GitHub remote to open a pull request on.".into()),
     }
     (!settings.enabled).then(|| "Autopilot is off for this project.".into())
@@ -216,6 +219,17 @@ pub fn stand_by(manager: &SessionManager, session_id: &str, tab_id: &str, new: s
     let pipeline = super::engine::start_with_switches(&host, session_id, tab_id, switches, None, &super::SwitchActor::Person)?;
     let brief = (pipeline.standby && !pipeline.stopped && pipeline.author.tab_id == tab_id && told(&pipeline) && !knew).then(super::prompts::standby_brief);
     Ok((pipeline, brief))
+}
+
+/// What a copy of `session` keeps: its own choice, and what is off on its run,
+/// which may have been started that way by name (the Issues page, an automation).
+pub fn choice_of(session: &SessionEntry) -> Choice {
+    let Some(run) = run_of(&session.id).filter(|run| run.author.session_id == session.id) else { return session.auto_pr };
+    session.auto_pr.with(Choice {
+        on: run.stopped.then_some(false),
+        auto_merge: (!run.auto_merge && !super::in_trial(&run)).then_some(false),
+        resolve_conflicts: (!run.resolve_conflicts).then_some(false),
+    })
 }
 
 /// A person switched something of a run, wherever they did: its session keeps

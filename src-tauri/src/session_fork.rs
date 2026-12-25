@@ -399,7 +399,7 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
                 scratch_copy = Some(copy_dir(Path::new(&src.cwd), Path::new(scratch)));
             }
             let mut entry = SessionEntry {
-                auto_pr: src.auto_pr,
+                auto_pr: crate::issue_pipeline::auto_pr::choice_of(&src),
                 id: id.clone(),
                 kind: src.kind,
                 project_path: scratch.clone().unwrap_or_else(|| src.project_path.clone()),

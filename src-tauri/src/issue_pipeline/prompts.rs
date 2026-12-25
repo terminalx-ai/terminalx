@@ -42,7 +42,7 @@ pub fn author_brief() -> String {
 /// is what the chat hides it by.
 pub fn standby_brief() -> String {
     const BEFORE: &str = "- End every reply with a status block";
-    author_brief().replacen(BEFORE, &format!("- This is on by default here; the person may only be asking something. Answer a question as a question, and do not look for work to do. For a reply that finishes no work (an answer, an explanation, a plan, a rebase or a pull) use the status \"answered\". The pull request opens once you report \"done\" with something new committed. Only if the person asks for a pull request of commits that are already on this branch, report \"done\" with `\"pullRequest\": true`.\n{BEFORE}"), 1)
+    author_brief().replacen(BEFORE, &format!("- This is on by default here; the person may only be asking something. Answer a question as a question, and do not look for work to do. For a reply that finishes no work (an answer, an explanation, a plan, or a rebase, squash or pull of what was there) use the status \"answered\". The pull request opens once you report \"done\" with something new committed. Only if the person asks for a pull request of commits that are already on this branch, report \"done\" with `\"pullRequest\": true`.\n{BEFORE}"), 1)
 }
 
 /// The conflict resolver's prompt. The merge is committed before any check

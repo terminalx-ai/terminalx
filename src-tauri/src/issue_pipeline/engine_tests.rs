@@ -6093,6 +6093,49 @@ fn a_run_on_by_default_goes_ahead_with_the_first_finished_commit() {
     assert!(pipeline.pr.is_some() && engine::waits_on_pull_request(&pipeline));
 }
 
+#[test]
+fn what_the_project_or_the_session_says_now_goes_before_what_the_run_started_with() {
+    let finished = |change: &dyn Fn(&Run)| {
+        let run = standing_by();
+        change(&run);
+        run.host.world().workspace.ahead_of_base = 1;
+        run.host.world().workspace.head = C2.into();
+        let pipeline = run.author(&done("Pads the minutes."));
+        let pushed = !run.host.world().pushes.is_empty();
+        (pipeline, pushed)
+    };
+    let (off, pushed) = finished(&|run| run.host.world().settings.enabled = false);
+    assert!(off.standby && !pushed && off.note.unwrap().contains("off for this project"));
+    let choose = |run: &Run, choice| run.host.world().sessions.get_mut("author").unwrap().auto_pr = choice;
+    let (off, pushed) = finished(&|run| choose(run, super::auto_pr::Choice { on: Some(false), ..Default::default() }));
+    assert!(off.standby && !pushed);
+    // Merging turned off for the project, or for the session: reviewed, and left to a person.
+    for change in [&(|run: &Run| run.host.world().settings.auto_merge = Some(false)) as &dyn Fn(&Run), &|run| choose(run, super::auto_pr::Choice { auto_merge: Some(false), ..Default::default() })] {
+        let (pipeline, _) = finished(change);
+        assert_eq!((pipeline.stage, pipeline.auto_merge, pipeline.resolve_conflicts), (Stage::Review, false, true));
+    }
+    let (trial, _) = finished(&|run| run.host.world().settings.trial = Some(true));
+    assert!(super::in_trial(&trial) && !trial.auto_merge && trial.stage == Stage::Review);
+    // Turned on since: the run was started without it, and a person switches that on the run.
+    let run = standing_by();
+    store::set_switches(&run.id, |pipeline| pipeline.auto_merge = false).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    assert!(!run.author(&done("Pads the minutes.")).auto_merge);
+}
+
+#[test]
+fn an_author_sent_findings_is_asked_again_when_it_only_answers() {
+    let run = Run::start(&github_issue(), true);
+    run.to_review();
+    let pipeline = run.reviewer(&reviewed(C1, "changes", HIGH));
+    assert_eq!(pipeline.stage, Stage::Address);
+    let before = run.host.prompts_to("author").len();
+    let answered = "The finding is wrong.\n\n```terminalx-status\n{\"status\": \"answered\"}\n```";
+    assert!(run.author(answered).reminded && run.host.prompts_to("author").len() == before + 1);
+    assert_eq!(run.author(answered).state, State::NeedsYou);
+}
+
 /// Started with everything off, forked, or written to from a phone: what is on by default is so for it too.
 #[test]
 fn a_message_in_an_issues_session_starts_a_run_on_standby_as_in_any_other() {

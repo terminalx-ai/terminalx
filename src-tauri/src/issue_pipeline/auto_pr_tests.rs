@@ -131,6 +131,8 @@ impl Drop for Rig {
 
 fn rig(settings: serde_json::Value) -> Rig {
     let home = crate::store::temp_home();
+    // Kept for the process, by session: every test here has the same one.
+    try_again("s");
     let repo = tempfile::tempdir().unwrap();
     let root = crate::paths::canonicalize(repo.path()).unwrap();
     let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).current_dir(&root).output().unwrap().status.success(), "{args:?}");
@@ -232,12 +234,13 @@ fn only_changes_made_since_the_run_started_are_new_work() {
     let folder = std::path::PathBuf::from(index::get("s").unwrap().cwd);
     let host = LocalHost::new(rig.manager.sink().clone(), rig.manager.clone());
     // Commits from before are dated so; what is written again later is dated later.
+    let later = "2026-12-25T10:00:00Z";
     let git_at = |when: &str, args: &[&str]| {
-        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).env("GIT_COMMITTER_DATE", when).current_dir(&folder).output().unwrap();
+        let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).env("GIT_COMMITTER_DATE", when).env("GIT_AUTHOR_DATE", if args[0] == "rebase" { later } else { when }).current_dir(&folder).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
-    let (before, later) = ("2026-12-25T08:00:00Z", "2026-12-25T10:00:00Z");
+    let before = "2026-12-25T08:00:00Z";
     let commit = |when: &str, file: &str| { std::fs::write(folder.join(file), file).unwrap(); git_at(when, &["add", file]); git_at(when, &["commit", "-q", "-m", file]); };
     commit(before, "half-done");
     let from = git_at(before, &["rev-parse", "HEAD"]);
@@ -255,6 +258,36 @@ fn only_changes_made_since_the_run_started_are_new_work() {
     assert!(!new(), "a pull");
     git_at(later, &["merge", "-q", "--no-ff", "-m", "Merge", "origin/main"]);
     assert!(!new(), "a merge of the base");
+    // A rebase that a person or an agent had to help along keeps when the work was first made.
+    git_at(later, &["commit", "-q", "--amend", "--allow-empty", "-m", "Pulled, reworded"]);
+    // A colleague's, made since, and brought in by a pull.
+    git_at(later, &["-c", "user.email=colleague@example.invalid", "commit", "-q", "--allow-empty", "-m", "Theirs"]);
+    git_at(later, &["update-ref", "refs/remotes/origin/raccoon/fix", "HEAD"]);
+    git_at(later, &["config", "user.email", "t@example.invalid"]);
+    assert!(!new(), "a colleague's commit");
     commit(later, "finished");
     assert!(new(), "a commit of its own");
+    // Pushed, though the agent is told not to: still its own.
+    git_at(later, &["update-ref", "refs/remotes/origin/raccoon/fix", "HEAD"]);
+    assert!(new(), "a commit of its own, pushed");
+}
+
+#[test]
+fn a_copy_of_a_session_keeps_what_is_off_on_its_run() {
+    let rig = rig(json!({}));
+    let source = || index::get("s").unwrap();
+    assert_eq!(choice_of(&source()), Choice::default());
+    // Started by name without merging, as the Issues page and an automation can: only the run knows.
+    rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t", "autoMerge": false, "resolveConflicts": true })).unwrap();
+    assert_eq!(source().auto_pr, Choice::default());
+    assert_eq!(choice_of(&source()), Choice { auto_merge: Some(false), ..Default::default() });
+}
+
+#[test]
+fn a_company_s_own_github_is_not_refused_for_its_name() {
+    let (dir, app) = project(json!({}));
+    let remote = |url: &str| { assert!(std::process::Command::new("git").args(["remote", "set-url", "origin", url]).current_dir(dir.path()).status().unwrap().success()); project_refuses(Some(&app), &settings(json!({}))) };
+    assert_eq!(remote("https://git.example.com/acme/app.git"), None);
+    assert_eq!(remote("git@work-gh:acme/app.git"), None);
+    assert!(remote("https://gitlab.com/acme/app.git").is_some() && remote("https://bitbucket.org/acme/app.git").is_some());
 }

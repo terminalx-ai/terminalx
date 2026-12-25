@@ -92,6 +92,22 @@ export function usePipelineLaunch(projectPath: string | null, settings: IssuePip
 export const COMMAND = /^\s*[/!]/;
 
 /**
+ * Keeps what a person switched in a launch with the session it starts, before
+ * anything else: a later message, here or in a copy of the session, must not
+ * go back on it. Where it cannot be saved no later message starts a run.
+ */
+export async function keepChoice(sessionId: string, { kept }: PipelineLaunch): Promise<boolean> {
+  if (!kept) return true;
+  try {
+    await chooseAutoPr(sessionId, kept);
+    return true;
+  } catch (cause) {
+    noteAutoPrRefused(sessionId, `Your choice could not be saved: ${errorMessage(cause)}`);
+    return false;
+  }
+}
+
+/**
  * The prompt a session's run starts with. What a person switched here is kept
  * for the session first, so that no later message goes back on it. A run that
  * is only on by default (`standby`) starts with what the session has kept, and
@@ -103,14 +119,8 @@ export const COMMAND = /^\s*[/!]/;
 export async function preparePipelineLaunch(sessionId: string, tabId: string, prompt: string, choice?: PipelineLaunch): Promise<string> {
   if (!choice) return prompt;
   const { standby, trial, fixChecks } = choice;
-  if (choice.kept) {
-    try { await chooseAutoPr(sessionId, choice.kept); }
-    catch (cause) {
-      // What they turned off must not come back with a later message. A run asked for by name goes on: it is told all of it.
-      noteAutoPrRefused(sessionId, `Your choice could not be saved: ${errorMessage(cause)}`);
-      if (standby) return prompt;
-    }
-  }
+  // A run asked for by name goes on without it: it is told all of the choice.
+  if (!await keepChoice(sessionId, choice) && standby) return prompt;
   if (!automates(choice)) return prompt;
   const told = (brief: string | null) => (brief === null ? prompt : `${prompt}\n\n${brief}`);
   if (!standby) {

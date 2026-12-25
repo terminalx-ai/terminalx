@@ -901,12 +901,12 @@ impl Step<'_> {
                     self.push_and_review()?;
                 }
             }
-            // Asked something on the way: the work goes on as it was.
-            AuthorReport::Answered => {}
+            // Asked something on the way: the work goes on as it was. Sent findings, it was not asked but told.
+            AuthorReport::Answered if self.p.stage == Stage::Work => {}
             AuthorReport::NotDone { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
-            AuthorReport::Missing => {
+            AuthorReport::Missing | AuthorReport::Answered => {
                 let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without saying whether the work is done.".into() };
                 self.remind(Role::Author, prompts::author_reminder(), otherwise)?;
             }
@@ -937,6 +937,10 @@ impl Step<'_> {
         };
         let done = matches!(report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
         if done && own && (fresh || verdict::asks_for_pull_request(message)) {
+            if let Some(off) = self.still_on() {
+                self.settle(State::Working, None, off);
+                return Ok(true);
+            }
             self.p.stand_up();
             return Ok(false);
         }
@@ -955,6 +959,30 @@ impl Step<'_> {
             self.host.send(&author, &prompts::standby_brief())?;
         }
         Ok(true)
+    }
+
+    /// Nobody asked for this run by name, so what the project and the session
+    /// say now goes before what they said when it started: it can only lose a
+    /// switch by it. Why it does not go ahead at all, if so.
+    fn still_on(&mut self) -> Option<&'static str> {
+        if self.settings_error.is_some() { return Some("The project's Autopilot settings could not be read, so nothing is opened."); }
+        if !self.settings.enabled { return Some("Autopilot is off for this project, so nothing is opened."); }
+        let now = super::auto_pr::launch(self.author.as_ref()?, &self.settings);
+        if !now.on { return Some("Auto PR is off here now, so nothing is opened."); }
+        let off = |has: bool, now: bool| has && !now;
+        if (now.trial && !in_trial(&self.p)) || off(self.p.auto_merge, now.auto_merge) || off(self.p.resolve_conflicts, now.resolve_conflicts) {
+            // Switches are the store's: what is set on this copy alone would be gone with the next save.
+            let stored = store::set_switches(&self.p.id, |pipeline| {
+                if now.trial { enter_trial(self.host, pipeline, &SwitchActor::Person); }
+                pipeline.auto_merge &= now.auto_merge;
+                pipeline.resolve_conflicts &= now.resolve_conflicts;
+            });
+            // Not written: going ahead would merge what the person has said not to.
+            let Ok(stored) = stored else { return Some("The run's switches could not be saved, so nothing is opened."); };
+            (self.p.auto_merge, self.p.resolve_conflicts) = (stored.auto_merge, stored.resolve_conflicts);
+            self.p.trial = stored.trial;
+        }
+        None
     }
 
     /// Ask a session once more for the block its reply lacked; a second

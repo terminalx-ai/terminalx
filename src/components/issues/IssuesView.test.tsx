@@ -11,7 +11,8 @@ import type { IssueDetails } from "@/lib/issueOps";
 import { forgetIssueViewers } from "@/lib/issueViewer";
 import { createIssueOpsMock, type IssueOpsMock } from "@/test/issueOpsMock";
 
-const { invoke, openAutomation, catalog, sessionStore, pipelineStore, startPipeline } = vi.hoisted(() => ({
+const { invoke, openAutomation, catalog, sessionStore, pipelineStore, startPipeline, keepChoice } = vi.hoisted(() => ({
+  keepChoice: vi.fn(async () => true),
   invoke: vi.fn(),
   openAutomation: vi.fn(),
   catalog: { models: [] as ModelInfo[] },
@@ -74,6 +75,7 @@ vi.mock("@/lib/models", async (original) => ({
 }));
 vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn(), noteSessionStarted: vi.fn() }));
+vi.mock("@/lib/pipelineLaunch", async (original) => ({ ...await original<typeof import("@/lib/pipelineLaunch")>(), keepChoice }));
 vi.mock("@/lib/issuePipeline", async (original) => ({
   // What a pipeline means stays real; which ones exist, and starting one, are the test's.
   ...(await original<typeof import("@/lib/issuePipeline")>()),
@@ -562,6 +564,8 @@ describe("the pipeline an issue session starts", () => {
     await start();
     expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", false, {});
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: true }]);
+    // Kept with the session, which a later message or a copy of it follows.
+    expect(keepChoice).toHaveBeenCalledWith("session-1", expect.objectContaining({ kept: { autoMerge: false, on: true } }));
     // The next issue starts with both on again, and so does this one if opened again.
     fireEvent.click(screen.getByText("Repair session target"));
     await screen.findByText("Second issue body.");
