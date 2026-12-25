@@ -116,6 +116,31 @@ anything reaches the phone, so the flow asks it from the page's switch.
 `permissions` cannot deny them on a simulator) and back on afterwards. The
 notifications are headed "Phone fixture", the copy's own app name.
 
+## Measuring with real chats
+
+With `fixtureHost: <url>` the app asks a server outside it first, and falls back
+to the placeholder data for what that server leaves to it. `bench-host.mjs` is
+that server: it answers with pages of real chats, sends events as an agent
+writes them, opens pages and presses buttons by their `testID` or label, and
+times how long the JavaScript thread is held.
+
+```sh
+# a page as the Mac would send it, from a chat's own log (run in src-tauri)
+TERMINALX_BENCH_LOGS=chat=<log.jsonl> TERMINALX_BENCH_PAGES=<folder> cargo test --release --lib bench_phone_first_page -- --ignored --nocapture
+node scripts/phone-fixture/bench-host.mjs --udid <simulator> --bundle <id> --app <TerminalX.app> --page chat=<folder>/chat.json --runs 5 --out phone.json
+```
+
+`--app` installs the app afresh for each run, so the first opening finds nothing
+saved. `againSaved` must be 100: it says that the second opening asked only for
+what is new, from what the phone had saved. With `--serve` the server only
+answers, and `/say` takes what to do next (`[{"open": "/session/chat?tabId=chat-0"}]`,
+`[{"press": "composer-auto-pr"}]`); `/away` with `true` makes the Mac unreachable
+for the chat.
+
+To compare two versions, bundle each under an id of its own, sign with a plain
+`codesign --force --sign -` (with the entitlements of the original id the app
+starts and saves nothing) and let them take turns: the simulator's speed drifts.
+
 ## Large text (PRO-563)
 
 `flow-large-text.yaml` shoots the screens whose buttons, titles, badges and

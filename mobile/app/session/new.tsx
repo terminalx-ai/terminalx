@@ -21,8 +21,11 @@ import {
   Paperclip,
   Square,
   X,
+  GitPullRequestCreate,
 } from "lucide-react-native";
-import type { AttachmentInput, NewSessionOptions, NewSessionProject } from "@mobile/data/host-api";
+import { AutoPrSheet, autoPrActive, autoPrLabel } from "@mobile/ui/composer/AutoPrSheet";
+import type { AutoPrChoice, AutoPrView, AttachmentInput, NewSessionOptions, NewSessionProject } from "@mobile/data/host-api";
+import { autoPrPromise } from "@terminalx/portable/pipelineSummary";
 import {
   agentDefaults,
   ALLOWED_NEW_SESSION_IMAGE_TYPES,
@@ -173,6 +176,23 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
   }, [app.api, app.connectionStage, loadAttempt]);
 
   const selectedProjectId = choices?.where && "projectId" in choices.where ? choices.where.projectId : null;
+  // Auto PR for the session about to start: how its project has it, with what was switched here on top.
+  const [autoPrRead, setAutoPrRead] = useState<{ of: string; view: AutoPrView | null } | null>(null);
+  const [autoPrChoice, setAutoPrChoice] = useState<AutoPrChoice>({});
+  const [autoPrOpen, setAutoPrOpen] = useState(false);
+  const inWorktree = !!choices?.where && "projectId" in choices.where && choices.where.useWorktree;
+  const autoPrOf = `${selectedProjectId}:${inWorktree}`;
+  useEffect(() => {
+    let current = true;
+    if (selectedProjectId && app.connectionStage === "connected" && typeof app.api?.autoPrForNew === "function") {
+      void app.api.autoPrForNew(selectedProjectId, inWorktree).then((view) => { if (current) setAutoPrRead({ of: autoPrOf, view }); }, () => undefined);
+    }
+    return () => { current = false; };
+  }, [app.api, app.connectionStage, autoPrOf, inWorktree, selectedProjectId]);
+  // What was read for another place says nothing of this one.
+  const autoPrStands = autoPrRead?.of === autoPrOf ? autoPrRead.view : null;
+  const autoPrView = autoPrStands && { ...autoPrStands, ...autoPrChoice, ...(autoPrStands.mergeLocked ? { autoMerge: autoPrStands.autoMerge } : {}) };
+
   const selectedProject = selectedProjectId && options
     ? options.projects.find((candidate) => candidate.id === selectedProjectId) ?? null
     : null;
@@ -489,7 +509,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
     );
     draftId.current = draftIdFor(draftId.current, content);
     try {
-      const result = await app.api.createSession(request(choices, options), draftId.current.id);
+      const result = await app.api.createSession({ ...request(choices, options), ...(autoPrView && !autoPrView.unavailable ? { autoPr: autoPrChoice } : {}) }, draftId.current.id);
       if (!result.created) { setError(result.message); return; }
       draftId.current = null;
       void app.refreshSessions();
@@ -576,6 +596,19 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
             {choice("main", "On the checkout", !where.useWorktree, () => selectWhere({ ...where, useWorktree: false }), "Works in the project's folder")}
           </Card>
         ) : null}
+        {autoPrView && project?.git ? (
+          <Card style={styles.group}>
+            <Pressable testID="new-session-auto-pr" accessibilityRole="button" accessibilityLabel={autoPrLabel(autoPrView)} onPress={() => setAutoPrOpen(true)} style={styles.autoPr}>
+              <GitPullRequestCreate size={18} color={autoPrActive(autoPrView) ? palette.accent : palette.muted} />
+              <View style={styles.autoPrWords}>
+                <Text style={[styles.autoPrName, { color: palette.ink }]}>Auto PR</Text>
+                <Text style={[styles.autoPrAbout, { color: palette.muted }]}>{autoPrView.unavailable ?? autoPrPromise(autoPrView.autoMerge && !autoPrView.mergeLocked, "button")}</Text>
+              </View>
+              <Text style={[styles.autoPrAbout, { color: palette.muted }]}>{autoPrActive(autoPrView) ? "On" : "Off"}</Text>
+            </Pressable>
+          </Card>
+        ) : null}
+        <AutoPrSheet visible={autoPrOpen} view={autoPrView} canChange from="firstCommit" onChange={(set) => setAutoPrChoice((was) => ({ ...was, ...set }))} onClose={() => setAutoPrOpen(false)} />
 
         {/* Collapsible Git Starting Point picker (PRO-629, 29.04) */}
         {showStartTarget && project ? (
@@ -956,6 +989,10 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
 }
 
 const styles = StyleSheet.create({
+  autoPr: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  autoPrWords: { flex: 1, gap: 2 },
+  autoPrName: { fontSize: 15, fontWeight: "600" },
+  autoPrAbout: { fontSize: 13 },
   flex: { flex: 1 },
   group: { padding: 6, gap: 4 },
   row: { padding: 8, flexDirection: "row", flexWrap: "wrap", gap: 8 },
