@@ -359,6 +359,12 @@ export function withoutStatusBlock(text: string, options?: { streaming?: boolean
     const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
     if (open) {
       const marker = open[1];
+      // CommonMark §4.5: a backtick code fence's info string cannot contain backticks,
+      // so a line starting with a triple-backtick inline code span is prose, not a fence.
+      if (marker[0] === "`" && open[2].includes("`")) {
+        current.push(line);
+        continue;
+      }
       const info = open[2].trim();
       if (marker[0] === "`") {
         const lower = info.toLowerCase();

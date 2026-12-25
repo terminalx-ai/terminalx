@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const openExternal = vi.hoisted(() => vi.fn());
+
+vi.mock("@mobile/ui/theme", () => ({
+  useTheme: () => ({
+    palette: {
+      card: "#141414",
+      border: "#2a2a2a",
+      ink: "#f5f5f5",
+      muted: "#a0a0a0",
+      warning: "#e0a030",
+      danger: "#e05252",
+      success: "#3fb950",
+    },
+  }),
+}));
+
+vi.mock("./issue-format", () => ({
+  openSafeExternalUrlWithConfirmation: openExternal,
+}));
+
+vi.mock("lucide-react-native", () => ({
+  CircleAlert: () => <span data-icon="alert" />,
+  ExternalLink: () => <span data-icon="external" />,
+  GitMerge: () => <span data-icon="merge" />,
+}));
+
+vi.mock("react-native", () => {
+  const Box = ({ children, testID, accessibilityLabel }: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
+    <div data-testid={testID} aria-label={accessibilityLabel}>{children}</div>
+  );
+  return {
+    Platform: { OS: "ios" },
+    View: Box,
+    Text: Box,
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    Pressable: ({ children, onPress, testID, accessibilityLabel }: any) => (
+      <button data-testid={testID} aria-label={accessibilityLabel} onClick={onPress}>
+        {typeof children === "function" ? children({ pressed: false }) : children}
+      </button>
+    ),
+  };
+});
+
+import { PipelineAttentionBanner } from "./PipelineAttentionBanner";
+
+describe("mobile PipelineAttentionBanner", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    openExternal.mockReset();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it("shows the Needs you reason, opens the PR link, and triggers Details", async () => {
+    const onOpenDetails = vi.fn();
+    await act(async () => {
+      root.render(
+        <PipelineAttentionBanner
+          pipeline={{
+            state: "needsYou",
+            stage: "merge",
+            reason: { kind: "checksStalled" },
+            note: "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+            pr: { number: 2129, url: "https://github.com/acme/repo/pull/2129" },
+          }}
+          onOpenDetails={onOpenDetails}
+        />,
+      );
+    });
+
+    const banner = container.querySelector('[data-testid="pipeline-attention-banner"]');
+    expect(banner?.textContent).toContain("Needs you");
+    expect(banner?.textContent).toContain("PR #2129");
+    expect(banner?.textContent).toContain(
+      "Checks have not finished after 60 minutes: cursor (check_suites #1), xcode-cloud (check_suites #2).",
+    );
+
+    const prBtn = container.querySelector('[data-testid="pipeline-attention-pr"]') as HTMLButtonElement;
+    await act(async () => prBtn.click());
+    expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/repo/pull/2129");
+
+    const detailsBtn = container.querySelector('[data-testid="pipeline-attention-details"]') as HTMLButtonElement;
+    await act(async () => detailsBtn.click());
+    expect(onOpenDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders nothing when the pipeline does not need attention", async () => {
+    await act(async () => {
+      root.render(
+        <PipelineAttentionBanner
+          pipeline={{
+            state: "working",
+            stage: "review",
+            note: "Review 1 of 3 running.",
+          }}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).toBeNull();
+  });
+});

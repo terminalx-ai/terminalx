@@ -1018,6 +1018,9 @@ describe("withoutStatusBlock", () => {
     expect(withoutStatusBlock("```terminalx-status\r\n{\"status\":\"blocked\"}\r\n```\r\n\r\nStill working.")).toBe("Still working.");
     // Indentation of surrounding prose or indented code is preserved.
     expect(withoutStatusBlock("    indented()\n\n```terminalx-status\n{\"status\":\"done\"}\n```")).toBe("    indented()");
+    // CommonMark §4.5: a line starting with a triple-backtick inline code span is not an opening code fence.
+    const inlineTriple = "```foo``` is an inline span.\n\n```terminalx-status\n{\"status\":\"blocked\"}\n```";
+    expect(withoutStatusBlock(inlineTriple)).toBe("```foo``` is an inline span.");
   });
 
   it("leaves quoted examples, indented blocks, inline mentions, and unrelated fences alone", () => {

@@ -145,3 +145,53 @@ export function autoPrPromise(merges: boolean, from: "nextMessage" | "firstCommi
   const start = from === "nextMessage" ? "From your next message, this session's work" : "The first finished commit";
   return merges ? `${start} goes all the way to a merged pull request.` : `${start} goes to a reviewed pull request. You merge it.`;
 }
+
+/** Input accepted by `pipelineAttention`, covering desktop pipelines and phone summaries. */
+export interface PipelineAttentionInput {
+  state: string;
+  standby?: boolean;
+  stage?: string | null;
+  reason?: { kind?: string; detail?: string } | string | null;
+  note?: string | null;
+  pr?: { number: number; url: string } | null;
+}
+
+export interface PipelineAttention {
+  label: string;
+  tone: "warning" | "add" | "failed";
+  detail: string;
+  pr?: { number: number; url: string };
+}
+
+function attentionReasonKind(reason: PipelineAttentionInput["reason"]): string | null {
+  if (!reason) return null;
+  if (typeof reason === "string") return reason.trim() || null;
+  return typeof reason.kind === "string" ? reason.kind : null;
+}
+
+/**
+ * Why a session's Auto PR pipeline needs a person, for the banner inside the
+ * chat view on desktop and mobile. Returns null when the pipeline is working,
+ * standing by, merged, stopped, or closed without merging.
+ */
+export function pipelineAttention(pipeline: PipelineAttentionInput | null | undefined): PipelineAttention | null {
+  if (!pipeline || pipeline.standby) return null;
+  const kind = attentionReasonKind(pipeline.reason);
+  if (!needsPerson({ state: pipeline.state, standby: pipeline.standby, stage: pipeline.stage, reason: kind ? { kind } : null, note: pipeline.note })) {
+    return null;
+  }
+  const note = pipeline.note?.trim() || "";
+  const reasonDetail = typeof pipeline.reason === "object" && pipeline.reason && typeof pipeline.reason.detail === "string"
+    ? pipeline.reason.detail.trim()
+    : "";
+  const detail = note || reasonDetail || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
+  const failed = pipeline.state === "needsYou" && kind === "checksFailed";
+  const label = pipeline.state === "readyToMerge" ? "Ready to merge" : failed ? "Required check failed" : "Needs you";
+  const tone: PipelineAttention["tone"] = pipeline.state === "readyToMerge" ? "add" : failed ? "failed" : "warning";
+  return {
+    label,
+    tone,
+    detail,
+    ...(pipeline.pr ? { pr: pipeline.pr } : {}),
+  };
+}
