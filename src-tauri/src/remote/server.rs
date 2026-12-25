@@ -6861,15 +6861,15 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        if sub.record_live_seq(event.seq) {
-                            if !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq)
+                            && !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            ) {
-                                subs.remove(&subscription_id);
-                                lagged = true;
-                                break;
-                            }
+                            )
+                        {
+                            subs.remove(&subscription_id);
+                            lagged = true;
+                            break;
                         }
                     }
                 }
@@ -7476,13 +7476,13 @@ impl WorkspaceRpc {
                         }
                     }
                     None => {
-                        if sub.record_live_seq(event.seq) {
-                            if !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq)
+                            && !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            ) {
-                                lagged_peers.push(sub.peer.clone());
-                            }
+                            )
+                        {
+                            lagged_peers.push(sub.peer.clone());
                         }
                     }
                 }
