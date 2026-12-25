@@ -378,6 +378,21 @@ fn a_turn_that_broke_awake_or_that_a_person_had_a_hand_in_is_theirs() {
     person(json!({"cwd": "/", "worktreeName": null}), true, false, "not in its own worktree");
 }
 
+#[test]
+fn an_answer_is_no_report_from_an_author_nobody_watches() {
+    let answered = "It pads.\n\n```terminalx-status\n{\"status\": \"answered\"}\n```";
+    for wrote in [false, true] {
+        let ticket = Restarted::new();
+        ticket.left(&[("author", "in_progress")], json!({}));
+        ticket.run.host.world().asks_the_store = true;
+        if wrote { taken_up::person_wrote("author", "t1"); }
+        let p = ticket.run.author(answered);
+        // A person who wrote there asked something, and reads the answer.
+        assert_eq!((p.stage, p.state, p.reminded), (Stage::Work, State::Working, !wrote));
+        assert_eq!(ticket.run.host.prompts_to("author").len(), usize::from(!wrote));
+    }
+}
+
 /// The lid closed on Friday and opened on Monday: the claim has run out.
 #[test]
 fn after_a_sleep_nothing_is_sent_before_the_ticket_is_known_to_be_ours() {

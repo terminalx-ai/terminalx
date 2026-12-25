@@ -997,8 +997,9 @@ impl Step<'_> {
                     self.push_and_review()?;
                 }
             }
-            // Asked something on the way: the work goes on as it was. Sent findings, it was not asked but told.
-            AuthorReport::Answered if self.p.stage == Stage::Work => {}
+            // Asked something on the way: the work goes on as it was. Sent findings, it was not asked
+            // but told, and nobody asks a ticket's author: no other turn would follow.
+            AuthorReport::Answered if self.p.stage == Stage::Work && !self.nobody_watches() => {}
             AuthorReport::NotDone { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }

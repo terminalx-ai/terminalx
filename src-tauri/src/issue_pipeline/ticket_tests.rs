@@ -753,6 +753,18 @@ fn an_author_cut_off_at_work_is_asked_to_go_on_and_not_given_the_ticket_twice() 
     assert_eq!((run.pipeline().state, run.host.world().created.len()), (State::Merged, 1));
 }
 
+/// Nobody asked a ticket's author anything, so an answer is no report: no turn would follow it.
+#[test]
+fn a_tickets_author_that_only_answers_is_asked_for_its_report() {
+    let run = ticket(verified(), 3);
+    let answered = "It pads.\n\n```terminalx-status\n{\"status\": \"answered\"}\n```";
+    let p = run.author(answered);
+    assert_eq!((p.stage, p.state, p.reminded), (Stage::Work, State::Working, true));
+    assert_eq!(run.host.prompts_to("author"), [super::super::prompts::author_reminder()]);
+    // And a second one is a person's, in a sentence.
+    assert_eq!((run.author(answered).state, run.needs()), (State::NeedsYou, Needs::Person));
+}
+
 #[test]
 fn a_cut_off_turn_is_not_taken_up_by_an_agent_that_is_signed_out() {
     let run = ticket(verified(), 3);

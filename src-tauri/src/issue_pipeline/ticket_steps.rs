@@ -234,17 +234,22 @@ impl Step<'_> {
         if let Some(ticket) = self.p.ticket_run.as_mut() { (ticket.merge_wait, ticket.merge_person) = (None, None); }
     }
 
+    /// Whether this is a ticket's run that goes on by itself: on a workspace
+    /// made for it, or on a computer until a person writes there.
+    pub(super) fn nobody_watches(&self) -> bool {
+        match &self.p.ticket_run {
+            Some(ticket) => ticket.begun,
+            None => self.host.unattended(&self.p),
+        }
+    }
+
     /// Whether a ticket's turn ended on an error after the workspace, or the
     /// computer its automation runs on, slept in the middle of it. One suspended with its memory carries on in the same
     /// process, with its agent's connections long gone: that is a turn cut off
     /// by the sleep, as after a restart. One that somebody stopped is not, and
     /// neither is one that breaks again without another sleep.
     pub(super) fn broke_asleep(&self, role: Role, who: &SessionRef) -> bool {
-        let alone = match &self.p.ticket_run {
-            Some(ticket) => ticket.begun,
-            None => self.host.unattended(&self.p),
-        };
-        if !alone || self.p.state != State::Working || self.p.stopped || ending_of(&self.p).is_some() { return false; }
+        if !self.nobody_watches() || self.p.state != State::Working || self.p.stopped || ending_of(&self.p).is_some() { return false; }
         // An answered author is at work beside whatever stage it was answered in.
         if role != Role::Author && self.p.answered.is_some() { return false; }
         self.host.broken_turn(who).is_some_and(|began| {
