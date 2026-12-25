@@ -59,7 +59,9 @@ import {
 import { useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { archiving, deletion, isArchived, lifecycleErrorMessage, machineRunning, machineStarting, resuming as workspaceResuming } from "@/lib/cloudLifecycle";
 import { cloudProviderIcon, cloudProviderLabel, learnCloudProviders, useCloudProviderDescriptors } from "@/lib/cloudProviders";
-import { deriveCloudActivity, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
+import { resolveCloudAttention } from "@/lib/cloudAttention";
+import { deriveCloudActivity, type ActivityInput, type CloudActivity, type RowTone } from "@/lib/cloudRowState";
+import { CloudWorkspaceAttention } from "./CloudWorkspaceAttention";
 import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { errorCode } from "@/lib/cloudTerminals";
 import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -67,7 +69,7 @@ import { cn } from "@/lib/cn";
 import { hasEscapeOverlay } from "@/lib/hotkeys";
 import { setPrefs } from "@/lib/prefs";
 import { showPanelTab } from "@/lib/panelTab";
-import { selectCloudSession, startCloudSessionIn } from "@/lib/sessions";
+import { selectCloudSession, selectCloudWorkspace, startCloudSessionIn } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 import { relativeTime } from "@/lib/time";
 import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
@@ -149,6 +151,11 @@ function openVmChat(
     const waiting = chat.tabs.find((tab) => tab.status === "waiting");
     if (waiting) selectSessionTab(chat.key, { kind: "agent", id: waiting.tabId });
     selectCloudSession(chat.key);
+    return;
+  }
+  // A new session never goes to one that needs attention: the form would create another workspace instead.
+  if (resolveCloudAttention(item)) {
+    selectCloudWorkspace(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
     return;
   }
   const repo = repositoryOf(item, createMemory);
@@ -721,7 +728,7 @@ function CloudVmCard({
   const { workspace } = item;
   const wsKey = cloudWorkspaceKey(workspace.orgId, workspace.id);
   const connection = useCloudConnection(wsKey);
-  const activity = deriveCloudActivity(item, {
+  const input: ActivityInput = {
     connection: connection.refs > 0 || connection.state !== "idle" ? connection.state : null,
     tabs: sessions.flatMap((session) =>
       session.tabs.map((tab) => ({
@@ -729,7 +736,8 @@ function CloudVmCard({
         unread: tab.status === "completed",
       })),
     ),
-  });
+  };
+  const activity = deriveCloudActivity(item, input);
 
   const ProviderIcon = cloudProviderIcon(workspace.provider);
   const providerName = cloudProviderLabel(workspace.provider);
@@ -924,6 +932,13 @@ function CloudVmCard({
           </Button>
         )}
       </div>
+
+      {/* Under the name, past the icon. */}
+      {activity.tone === "attention" && !noAccess && (
+        <div className="basis-full pl-10">
+          <CloudWorkspaceAttention item={item} input={input} compact />
+        </div>
+      )}
     </article>
   );
 }
