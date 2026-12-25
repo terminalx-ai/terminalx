@@ -1005,7 +1005,7 @@ impl Agent for ManagerAgent {
     }
 
     fn start(&self, run: &Run, title: &str) -> Result<(String, String), StartError> {
-        let entry = crate::session_ops::create_session_blocking(
+        let entry = crate::session_ops::create_session_from_outside(
             &*self.sink,
             crate::session_ops::NewSession {
                 parent: None,
@@ -1024,6 +1024,7 @@ impl Agent for ManagerAgent {
                 tab: Some(new_tab(run)),
                 orchestrate: false,
             },
+            &(&job.ticket.reference(place)).into(),
         )
         .map_err(|error| StartError::NotStarted(anyhow!("{error}")))?;
         let tab = entry.tabs.first().cloned().ok_or_else(|| StartError::NotStarted(anyhow!("the new session has no tab")))?;

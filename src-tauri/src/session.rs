@@ -12709,6 +12709,12 @@ impl SessionManager {
         self.add_tab_on(session_id, tab, None)
     }
 
+    /// [`Self::add_tab`] for a tab that goes on with `with`'s work, or looks
+    /// at it: what `with` began from holds for it as well.
+    pub fn add_tab_beside(&self, session_id: &str, tab: &crate::session_ops::NewTab, with: &TabEntry) -> Result<index::TabEntry> {
+        self.admit_new_tab(session_id, tab, || crate::session_ops::add_tab_entry_beside(session_id, tab, with))
+    }
+
     /// [`Self::add_tab`] on agent account `account` (#980); without one, on
     /// the account its agent's other tabs in the session asked for.
     pub fn add_tab_on(&self, session_id: &str, tab: &crate::session_ops::NewTab, account: Option<&str>) -> Result<index::TabEntry> {

@@ -311,6 +311,7 @@ mod sidebar_activity;
 mod session_archive;
 mod session_usage;
 mod session_issue;
+mod outside_work;
 mod session_names;
 mod session_title;
 mod session_fork;

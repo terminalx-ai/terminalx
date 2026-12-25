@@ -403,10 +403,18 @@ pub(crate) fn create_session_blocking(sink: &dyn EventSink, req: NewSession) -> 
     create_session_blocking_on(sink, req, None)
 }
 
+/// [`create_session_blocking`] for work that began from text written outside
+/// the app: its tab says so from its first moment ([`crate::outside_work`]).
+pub(crate) fn create_session_from_outside(sink: &dyn EventSink, req: NewSession, source: &crate::outside_work::Source) -> Result<SessionEntry> {
+    let (entry, workspace_created) = create_session_workspace(req, None, None, |tab| crate::outside_work::mark(tab, source)).map_err(err)?;
+    emit_created(sink, &entry, workspace_created);
+    Ok(entry)
+}
+
 /// [`create_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_session_blocking_on(sink: &dyn EventSink, req: NewSession, account: Option<&str>) -> Result<SessionEntry> {
     let account = requested_account(account)?;
-    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref()).map_err(err)?;
+    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref(), |_| {}).map_err(err)?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -425,7 +433,7 @@ pub(crate) fn create_named_session_blocking(sink: &dyn EventSink, req: NewSessio
 /// [`create_named_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_named_session_blocking_on(sink: &dyn EventSink, req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
     let account = requested_account(account).map_err(WorkspaceError::InvalidArguments)?;
-    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref())?;
+    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref(), |_| {})?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -437,10 +445,10 @@ fn emit_created(sink: &dyn EventSink, entry: &SessionEntry, workspace_created: b
 
 #[cfg(test)]
 fn create_session_entry_with_name(req: NewSession, name: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
-    create_session_workspace(req, name, None).map(|(entry, _)| entry)
+    create_session_workspace(req, name, None, |_| {}).map(|(entry, _)| entry)
 }
 
-fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
+fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>, mark: impl FnOnce(&mut TabEntry)) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
     let _request = crate::github_process::scope();
     let project_is_repo = crate::git::is_repo(Path::new(&req.project_path));
     if project_is_repo {
@@ -462,6 +470,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         .or_else(|| req.issue.as_ref().map(|issue| format!("{} {}", issue.identifier, issue.title)));
     let first_tab = req.tab.as_ref().map(new_tab_entry).map(|mut tab| {
         set_tab_account(&mut tab, account);
+        mark(&mut tab);
         tab
     });
     let has_agent = first_tab.is_some();
@@ -1851,6 +1860,13 @@ pub(crate) fn add_tab_entry(session_id: &str, tab: &NewTab) -> Result<TabEntry> 
 /// account another tab of its agent in the session asked for.
 pub(crate) fn add_tab_entry_on(session_id: &str, tab: &NewTab, account: Option<&str>) -> Result<TabEntry> {
     insert_tab_entry(session_id, tab, account, new_tab_entry(tab), true)
+}
+
+/// [`add_tab_entry`] for a tab that goes on with `with`'s work, or looks at it.
+pub(crate) fn add_tab_entry_beside(session_id: &str, tab: &NewTab, with: &TabEntry) -> Result<TabEntry> {
+    let mut entry = new_tab_entry(tab);
+    crate::outside_work::carry(with, &mut entry);
+    insert_tab_entry(session_id, tab, None, entry, true)
 }
 
 /// The tab entry key that names the live Swarm Mode worker a tab was opened

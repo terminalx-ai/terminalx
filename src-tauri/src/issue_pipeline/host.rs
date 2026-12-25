@@ -433,7 +433,7 @@ impl LocalHost {
     /// of the author's transcript. On `chosen`'s model and effort, else the author's.
     fn open_tab(&self, author: &SessionEntry, tab: &index::TabEntry, title: &str, chosen: Option<(String, Option<String>)>) -> Result<SessionRef> {
         let (model, effort) = chosen.unwrap_or_else(|| (tab.model.clone(), tab.effort.clone()));
-        let opened = self.manager.add_tab(&author.id, &NewTab { transport: Default::default(), harness: tab.harness.clone(), model, effort, permission_mode: Some(tab.permission_mode.clone()) })?;
+        let opened = self.manager.add_tab_beside(&author.id, &NewTab { transport: Default::default(), harness: tab.harness.clone(), model, effort, permission_mode: Some(tab.permission_mode.clone()) }, tab)?;
         crate::session_ops::rename_tab_entry(&author.id, &opened.id, Some(title.into())).map_err(anyhow::Error::msg)?;
         self.sink.emit("session_updated", &index::get(&author.id)?);
         if let Place::CloudWorkspace { tab_added, .. } = &self.place {
