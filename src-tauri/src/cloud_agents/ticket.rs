@@ -265,7 +265,24 @@ pub fn checkout(root: &Path, job: &Job<'_>) -> anyhow::Result<PathBuf> {
     if let Err(error) = crate::git::run(&path, &["config", "push.recurseSubmodules", "check"]) {
         log::warn!("have pushes from {} look at its submodules: {error:#}", path.display());
     }
+    name_commits(&path)?;
     Ok(path)
+}
+
+/// Whom Git names in a ticket's commits where nobody has said. The address is
+/// nobody's, so no account on GitHub is shown beside them.
+const COMMITTER: [(&str, &str); 2] = [("user.name", "TerminalX"), ("user.email", "noreply@terminalx.invalid")];
+
+/// A cloud machine has no name for Git, and without one every commit an agent
+/// makes there fails. One that is set stays, whether it comes with the image,
+/// from the environment's install script or in the repository.
+fn name_commits(checkout: &Path) -> anyhow::Result<()> {
+    let set = |key: &str| crate::git::run(checkout, &["config", "--get", key]).is_ok_and(|value| !value.trim().is_empty());
+    if COMMITTER.iter().all(|(key, _)| set(key)) { return Ok(()); }
+    for (key, value) in COMMITTER {
+        crate::git::run(checkout, &["config", key, value]).map_err(|error| anyhow!("give Git a name for the ticket's commits: {error:#}"))?;
+    }
+    Ok(())
 }
 
 // ---- the server ----------------------------------------------------------------
