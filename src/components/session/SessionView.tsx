@@ -1262,6 +1262,10 @@ export const SessionView = memo(function SessionView({
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
+  const cloudUsageCap = !!cloud && !machine && !!cloud.client?.hasCapability("session-usage/1");
+  const cloudUsageSeenRef = useRef<Set<string>>(new Set());
+  if (cloud && cloudUsageCap) cloudUsageSeenRef.current.add(cloud.workspaceKey);
+  const showCloudCost = !!cloud && !machine && (cloudUsageCap || cloudUsageSeenRef.current.has(cloud.workspaceKey));
   const costChip = local && !optimistic ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} />
     // A machine or cloud workspace session's usage (`machine/8` or `session-usage/1`, PRO-408, C5).
     : machine && cloud ? <SessionCost session={session} className={HEADER_TIGHT} machine={{
@@ -1270,11 +1274,12 @@ export const SessionView = memo(function SessionView({
       generation: cloud.backend.generation,
       read: cloud.client?.hasCapability("machine/8") || cloud.client?.hasCapability("session-usage/1") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
-    : cloud && cloud.client?.hasCapability("session-usage/1") ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} machine={{
+    : showCloudCost ? <SessionCost session={session} className={calmHeader ? HEADER_COST_YIELDS : HEADER_TIGHT} machine={{
       name: cloud.workspaceName,
+      kind: "cloud",
       sessionId: cloud.backend.logSessionId,
       generation: cloud.backend.generation,
-      read: () => cloud.client!.sessionUsage(cloud.backend.logSessionId),
+      read: cloudUsageCap ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
   const securityProfilesSettings = useSecurityProfilesSettings(local && !cloud && !compact && !optimistic);
