@@ -275,6 +275,42 @@ fn a_ticket_is_worked_on_in_its_own_repository_on_its_own_branch() {
     assert!(checkout(dir.path(), &job("main")).is_err());
 }
 
+/// A cloud machine has no name for Git. This computer may well have one, so an
+/// empty one stands for it: Git refuses to commit with either.
+#[test]
+fn an_agent_can_commit_in_a_tickets_checkout_and_a_name_that_is_set_stays() {
+    let _home = crate::store::temp_home();
+    let (issue, settings, repository) = (issue(), autopilot(), repository());
+    let named = |name: &str, email: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = clone_of(dir.path(), "src/widgets", "https://github.com/acme/widgets.git");
+        crate::git::run(&path, &["config", "user.name", name]).unwrap();
+        crate::git::run(&path, &["config", "user.email", email]).unwrap();
+        let commit = || crate::git::run(&path, &["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Pad the minutes"]);
+        assert_eq!(commit().is_ok(), !name.is_empty(), "before");
+        checkout(dir.path(), &Job { ticket: &issue, autopilot: &settings, work_branch: "terminalx/ticket-12", repository: &repository }).unwrap();
+        commit().unwrap();
+        crate::git::run(&path, &["log", "-1", "--format=%an <%ae>, %cn <%ce>"]).unwrap().trim().to_string()
+    };
+    let ours = "TerminalX <noreply@terminalx.invalid>, TerminalX <noreply@terminalx.invalid>";
+    assert_eq!(named("", ""), ours);
+    assert_eq!(named("", "ada@example.invalid"), ours, "half a name is none");
+    assert_eq!(named("Ada Example", "ada@example.invalid"), "Ada Example <ada@example.invalid>, Ada Example <ada@example.invalid>");
+}
+
+/// The disk is full, or the configuration is locked: said before the agent
+/// starts, and not by its first commit.
+#[test]
+fn a_ticket_whose_commits_can_have_no_name_does_not_start() {
+    let _home = crate::store::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let path = clone_of(dir.path(), "src/widgets", "https://github.com/acme/widgets.git");
+    crate::git::run(&path, &["config", "user.name", ""]).unwrap();
+    std::fs::write(path.join(".git/config.lock"), "").unwrap();
+    let error = name_commits(&path).unwrap_err();
+    assert!(format!("{error:#}").starts_with("give Git a name for the ticket's commits"), "{error:#}");
+}
+
 #[test]
 fn a_branch_that_points_at_a_submodules_commit_nobody_else_has_is_not_pushed() {
     let _home = crate::store::temp_home();
