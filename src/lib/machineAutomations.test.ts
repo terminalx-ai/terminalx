@@ -166,4 +166,18 @@ describe("news of a machine nobody sits in front of", () => {
     });
     expect(store.machineTickets(entry(), ID)).toEqual({ needsYou: 1, working: 1 });
   });
+
+  it("scopes resolver sessionId with the machine project session key", async () => {
+    await connected((it) => {
+      it.pipelines = [{
+        ...wirePipeline("p-resolve", "working", "2026-12-24T01:00:00Z"),
+        stage: "resolve",
+        resolver: { sessionId: "s7", tabId: "resolver-tab" },
+      }];
+    });
+    expect(entry()?.pipelines[0]?.resolver).toEqual({
+      sessionId: `machine:${BOX.machineId}:P1:s7`,
+      tabId: "resolver-tab",
+    });
+  });
 });

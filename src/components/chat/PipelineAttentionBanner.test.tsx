@@ -219,4 +219,48 @@ describe("PipelineAttentionBanner", () => {
     );
     expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
   });
+
+  it("only offers Open conflict resolver when resolver.sessionId stays in the current workspace namespace", () => {
+    mocks.selectSession.mockReset();
+    mocks.selectSessionTab.mockReset();
+    const cloudSession = "cloud:org-1:ws-1:sess-1";
+    mocks.sessions = [{ id: cloudSession, cwd: "cloud://org-1:ws-1" }];
+    // Properly scoped cloud resolver: opens on author tab, hides on resolver tab.
+    mocks.pipelines = [
+      pipeline({
+        author: { sessionId: cloudSession, tabId: "tab-1" },
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: cloudSession, tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-1" canAct />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open conflict resolver" }));
+    expect(mocks.selectSession).not.toHaveBeenCalled();
+    expect(mocks.selectSessionTab).toHaveBeenCalledWith(cloudSession, { kind: "agent", id: "tab-resolver" });
+
+    rerender(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-resolver" canAct />,
+    );
+    expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
+
+    // Unscoped or cross-workspace resolver id must never offer cross-namespace navigation.
+    mocks.pipelines = [
+      pipeline({
+        author: { sessionId: cloudSession, tabId: "tab-1" },
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: "unscoped-local-id", tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+    rerender(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-1" canAct />,
+    );
+    expect(screen.getByTestId("checkout-reservation-banner")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open conflict resolver" })).toBeNull();
+  });
 });

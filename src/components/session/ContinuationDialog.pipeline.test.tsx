@@ -222,3 +222,21 @@ it("defaults same-project handoff to a new worktree when the checkout is reserve
   }));
 });
 
+it("uses local-checks copy instead of conflict-resolver copy when checkingLocally reserves the checkout", async () => {
+  const checking = {
+    ...prior,
+    id: "p-checks-copy",
+    stage: "merge" as const,
+    state: "working" as const,
+    checkingLocally: true,
+    modified: "2026-12-25T10:00:00Z",
+  };
+  mocks.invoke.mockImplementation(async (command) => (command === "issue_pipelines_list" ? [checking] : null));
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+
+  const notice = await screen.findByTestId("continuation-checkout-reserved");
+  expect(notice.textContent).toContain("TerminalX is running checks on this checkout.");
+  expect(notice.textContent).toContain("without waiting for checks to finish");
+  expect(notice.textContent).not.toContain("resolver");
+});
+

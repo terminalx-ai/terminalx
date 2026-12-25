@@ -203,9 +203,17 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
     );
     return () => { canceled = true; };
   }, [boundKey, session.id]);
-  const allPipelines = boundAnswer?.key === boundKey && boundAnswer.pipelines
-    ? [...boundAnswer.pipelines, ...pipelines]
-    : pipelines;
+  // Deduplicate by pipeline id so live store updates (such as a reservation
+  // clearing while the dialog is open) supersede the one-shot list snapshot.
+  const mergedPipelines = new Map<string, IssuePipeline>();
+  if (boundAnswer?.key === boundKey && boundAnswer.pipelines) {
+    for (const item of boundAnswer.pipelines) mergedPipelines.set(item.id, item);
+  }
+  for (const item of pipelines) {
+    const snap = mergedPipelines.get(item.id);
+    if (!snap || item.modified >= snap.modified) mergedPipelines.set(item.id, item);
+  }
+  const allPipelines = [...mergedPipelines.values()];
   const reservation = staysInProject && !onMachine
     ? checkoutReservation(allPipelines, store.sessions ?? [], { id: session.id, cwd: context?.cwd ?? session.cwd })
     : null;
@@ -483,9 +491,15 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
             <p className="mt-1 text-muted-foreground">
               {canForkWorktreeHere
                 ? forkWorktreeHere
-                  ? "Starting on a new branch (worktree) lets you continue now without waiting for the resolver."
-                  : "Wait for the resolver to finish before starting a turn in this checkout, or switch on a new branch (worktree) below."
-                : "Wait for it to finish before starting another turn in this checkout."}
+                  ? reservation.kind === "conflict"
+                    ? "Starting on a new branch (worktree) lets you continue now without waiting for the resolver."
+                    : "Starting on a new branch (worktree) lets you continue now without waiting for checks to finish."
+                  : reservation.kind === "conflict"
+                    ? "Wait for the resolver to finish before starting a turn in this checkout, or switch on a new branch (worktree) below."
+                    : "Wait for checks to finish before starting a turn in this checkout, or switch on a new branch (worktree) below."
+                : reservation.kind === "conflict"
+                  ? "Wait for the resolver to finish before starting another turn in this checkout."
+                  : "Wait for checks to finish before starting another turn in this checkout."}
             </p>
             {canForkWorktreeHere && (
               <label className="mt-2.5 flex items-center gap-2 text-xs text-foreground">

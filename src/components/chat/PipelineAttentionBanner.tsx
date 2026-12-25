@@ -12,6 +12,31 @@ import { showPanelTab } from "@/lib/panelRequests";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";
 import type { IssuePipeline, PipelineAction } from "@/types/issuePipeline";
+import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
+
+/**
+ * Only allow navigating to a resolver session that lives in the same workspace
+ * namespace as the current session, so a remote runtime can never inject an
+ * unscoped or cross-workspace session key.
+ */
+function sameResolverNamespace(currentSessionId: string, resolverSessionId: string): boolean {
+  if (!resolverSessionId) return false;
+  const cloudCurrent = parseCloudWorkspaceKey(currentSessionId);
+  if (cloudCurrent) {
+    const cloudResolver = parseCloudWorkspaceKey(resolverSessionId);
+    return !!cloudResolver?.sessionId
+      && cloudResolver.orgId === cloudCurrent.orgId
+      && cloudResolver.workspaceId === cloudCurrent.workspaceId;
+  }
+  const machineCurrent = parseMachineKey(currentSessionId);
+  if (machineCurrent) {
+    const machineResolver = parseMachineKey(resolverSessionId);
+    return !!machineResolver?.sessionId
+      && machineResolver.machineId === machineCurrent.machineId
+      && machineResolver.projectId === machineCurrent.projectId;
+  }
+  return isLocalKey(currentSessionId) && isLocalKey(resolverSessionId);
+}
 
 const TONE_BOX: Record<PipelineAttention["tone"], string> = {
   warning: "border-warning/30 bg-warning/10",
@@ -146,7 +171,9 @@ export function SessionPipelineAttentionBanner({
   const reservation = checkoutReservation(pipelines, sessions, { id: sessionId, cwd: sessionCwd }, tabId);
   if (!reservation) return null;
   const base = reservation.pipeline.resolution?.base ?? reservation.pipeline.pr?.base ?? "main";
-  const resolver = reservation.resolver;
+  const resolver = reservation.resolver && sameResolverNamespace(sessionId, reservation.resolver.sessionId)
+    ? reservation.resolver
+    : null;
   const openResolver = () => {
     if (!resolver) return;
     if (resolver.sessionId !== sessionId) selectSession(resolver.sessionId);

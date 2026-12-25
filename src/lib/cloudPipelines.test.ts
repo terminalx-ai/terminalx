@@ -421,3 +421,18 @@ it("keeps shared-session reviewers in cloud work claims across caching and reloa
   const older = catalog.parseCatalog(JSON.parse(JSON.stringify(catalog.serializeCatalog(current))))!;
   expect(cloudReviewerSessions({ ...current, ...older }).has(`cloud:${ORG}:ws-1:s1`)).toBe(false);
 });
+
+it("scopes resolver sessionId with the cloud workspace session key", async () => {
+  const fake = runtime();
+  fake.listed = [raw({
+    stage: "resolve",
+    state: "working",
+    resolver: { sessionId: "s1", tabId: "resolver-tab" },
+    resolution: { head: C1, base: "main", baseCommit: "0000000000000000000000000000000000000000" },
+  })];
+  await connect(fake);
+  expect(getCloudPipelines()[0]?.resolver).toEqual({
+    sessionId: `cloud:${ORG}:ws-1:s1`,
+    tabId: "resolver-tab",
+  });
+});

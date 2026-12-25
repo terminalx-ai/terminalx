@@ -50,27 +50,63 @@ export function unsupportedCommandNotice(error: unknown): string | null {
   return UNSUPPORTED_COMMAND.test(message) ? message : null;
 }
 
-const CHECKOUT_REFUSAL_PREFIXES = [
-  "This checkout is reserved for conflict resolution.",
-  "TerminalX is running checks on this checkout.",
-  "The conflict resolver is releasing this checkout.",
-  "TerminalX is merging an orchestration run's pieces into this checkout",
-  "This workspace is being removed.",
-  "This session is being deleted.",
-  "This conversation is moving to another folder.",
-  "This tab is closing.",
-  "This tab's agent is being stopped.",
-  "This chat is being reset.",
+const CHECKOUT_REFUSALS: readonly [prefix: string, notice: string][] = [
+  [
+    "This checkout is reserved for conflict resolution.",
+    "This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.",
+  ],
+  [
+    "TerminalX is running checks on this checkout.",
+    "TerminalX is running checks on this checkout. Wait for them to finish before starting another turn.",
+  ],
+  [
+    "The conflict resolver is releasing this checkout.",
+    "The conflict resolver is releasing this checkout. Retry in a moment.",
+  ],
+  [
+    "TerminalX is merging an orchestration run's pieces into this checkout",
+    "TerminalX is merging an orchestration run's pieces into this checkout and running its checks. Send it again once the merge has ended.",
+  ],
+  [
+    "This workspace is being removed.",
+    "This workspace is being removed. Nothing was sent.",
+  ],
+  [
+    "This session is being deleted.",
+    "This session is being deleted. Nothing was sent.",
+  ],
+  [
+    "This conversation is moving to another folder.",
+    "This conversation is moving to another folder. Send it again once it has moved.",
+  ],
+  [
+    "This tab is closing.",
+    "This tab is closing. Nothing was sent.",
+  ],
+  [
+    "This tab's agent is being stopped.",
+    "This tab's agent is being stopped. Send it again in a moment.",
+  ],
+  [
+    "This chat is being reset.",
+    "This chat is being reset. Try again when reset finishes.",
+  ],
+  [
+    "Files in this checkout are being reset to an earlier turn.",
+    "Files in this checkout are being reset to an earlier turn. Send it again once the reset finishes.",
+  ],
 ];
 
 /**
  * Checkout/session admission refusals (`issue_pipeline/admission.rs`) happen
- * before anything reaches the agent. Surface the exact reason in the composer
- * instead of turning it into a generic agent failure.
+ * before anything reaches the agent. Match known prefixes and return the
+ * allowlisted notice instead of echoing raw text or turning it into a generic
+ * agent failure.
  */
 export function checkoutRefusalNotice(error: unknown): string | null {
   const message = (error instanceof Error ? error.message : String(error)).trim();
-  return CHECKOUT_REFUSAL_PREFIXES.some((prefix) => message.includes(prefix)) ? message : null;
+  const matched = CHECKOUT_REFUSALS.find(([prefix]) => message.startsWith(prefix));
+  return matched ? matched[1] : null;
 }
 
 /** Request-only refusals preserve the composer without failing the running turn. */

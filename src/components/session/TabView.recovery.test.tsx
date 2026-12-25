@@ -904,4 +904,16 @@ describe("TabView recovery lifecycle", () => {
     expect(getDraft(session.tabs[0].id)).toBe("");
     expect(screen.getByLabelText("Session recovery")).toBeTruthy();
   });
+
+  it("shows a checkout refusal notice when Continue here is refused on an idle tab", async () => {
+    const refusal = "This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.";
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string, args: unknown) => command === "send_message"
+      ? Promise.reject(refusal)
+      : original(command, args));
+    render(<Harness />);
+    emit({ type: "recovery", kind: "disconnected" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
+    await waitFor(() => expect(screen.getByText(refusal)).toBeTruthy());
+  });
 });

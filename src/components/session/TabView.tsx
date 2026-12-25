@@ -598,13 +598,19 @@ export function TabView({
   // native Codex cannot run (#1498) is refused whatever the turn is doing, so that notice stays until the next send.
   const commandNotice = local && sendState.error != null ? unsupportedCommandNotice(sendState.error) : null;
   const checkoutNotice = local && sendState.error != null ? checkoutRefusalNotice(sendState.error) : null;
+  // Refusals from recovery/resend actions (`refused()`) live in `busyRefused`.
+  // Checkout and unsupported-command refusals apply on idle tabs too, unlike turn-busy notices.
+  const actionCommandNotice = busyRefused ? unsupportedCommandNotice(busyRefused) : null;
+  const actionCheckoutNotice = busyRefused ? checkoutRefusalNotice(busyRefused) : null;
   // G27: a cancelled message the runtime took after all is sent; the composer says so until the next send.
   const lateNotice = sendState.deliveredAfterCancel
     ? "That message had already reached the agent, so cancelling couldn’t stop it. It was sent and taken out of the composer."
     : null;
-  const busyNotice = commandNotice ?? checkoutNotice ?? lateNotice ?? (live ? sendNotice ?? busyRefused : null);
+  const busyNotice = commandNotice ?? checkoutNotice ?? actionCommandNotice ?? actionCheckoutNotice ?? lateNotice ?? (live ? sendNotice ?? busyRefused : null);
   useEffect(() => {
-    if (!live) setBusyRefused(null);
+    if (!live) {
+      setBusyRefused((current) => (current && (checkoutRefusalNotice(current) || unsupportedCommandNotice(current)) ? current : null));
+    }
   }, [live]);
   const projected = view.transcript(live);
   const transcript = useMemo(() => log.permissionResponses?.size
@@ -1134,6 +1140,7 @@ export function TabView({
       // A queued cloud stop ends the turn on the runtime; there is nothing local to resume.
       if (backend.caps.recovery) setStopped(true);
       setError(null);
+      setBusyRefused(null);
       clearComposerSendError(sendScope);
       clearTabViewError(tab.id);
       done("ok");
@@ -1178,6 +1185,7 @@ export function TabView({
       setStopped(false);
       for (const ev of out.events) applyEvent(ev);
       setError(null);
+      setBusyRefused(null);
       clearComposerSendError(sendScope);
       clearTabViewError(tab.id);
       done("ok");
