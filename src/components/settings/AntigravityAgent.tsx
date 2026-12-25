@@ -43,6 +43,8 @@ import type { HarnessInfo } from "@/types/session";
 import { AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { RegisteredSetting } from "./settingsRegistry";
 import { copyText } from "@/lib/clipboard";
+import { openCloudAntigravitySignInDialog } from "@/components/cloud/CloudAntigravitySignInDialog";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
 
 const DOCS_URL = "https://antigravity.google/docs/getting-started?tab=cli";
 const PLANS_URL = "https://antigravity.google/docs/plans";
@@ -125,9 +127,19 @@ export function AntigravityAgent({
   const [usage, setUsage] = useState<AntigravityUsageSnapshot | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [signedOutLocally, setSignedOutLocally] = useState(false);
 
   const installed = readiness?.state !== "missing" && !!harness.path;
   const version = readiness?.version ?? null;
+  const catalog = useCloudCatalog();
+  const readyCloudWorkspace = Object.values(catalog.orgs)
+    .flatMap((org) => org.workspaces)
+    .find((item) => item.workspace.state === "ready" && item.workspace.authority === "manage")?.workspace ?? null;
+  const signedIn = !signedOutLocally && (readiness?.state === "ready" || flow?.phase === "signed_in");
+
+  useEffect(() => {
+    if (readiness?.state !== "ready") setSignedOutLocally(false);
+  }, [readiness?.state]);
 
   const loadState = useCallback(async () => {
     try {
@@ -222,6 +234,7 @@ export function AntigravityAgent({
   const startSignIn = async () => {
     setBusy("signIn");
     setError(null);
+    setSignedOutLocally(false);
     setPastedCode("");
     setCopiedLink(false);
     try {
@@ -266,6 +279,7 @@ export function AntigravityAgent({
     setError(null);
     try {
       setFlow(await antigravity.signOut("local"));
+      setSignedOutLocally(true);
       setModels([]);
       await refreshModels();
       recheck();
@@ -408,29 +422,55 @@ export function AntigravityAgent({
               </button>{" "}
               and paste the verification code shown on the completion page, or configure an API key below.
             </p>
+            <p className="mt-1 text-2xs text-muted-foreground" data-testid="antigravity-local-scope-note">
+              Signs in on this computer. Cloud workspaces sign in separately.
+              {readyCloudWorkspace && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="underline hover:text-foreground"
+                    onClick={() =>
+                      openCloudAntigravitySignInDialog({
+                        orgId: readyCloudWorkspace.orgId,
+                        workspaceId: readyCloudWorkspace.id,
+                        name: readyCloudWorkspace.name,
+                      })
+                    }
+                  >
+                    Sign in on {readyCloudWorkspace.name}
+                  </button>
+                </>
+              )}
+            </p>
           </div>
           {installed && usesWebsiteOAuth && (
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {flowActive ? (
                 <Button size="xs" variant="outline" disabled={busy === "cancel"} onClick={() => void cancelSignIn()}>
                   <X /> Cancel
                 </Button>
-              ) : (
+              ) : signedIn ? (
                 <>
-                  <Button size="xs" disabled={busy === "signIn"} onClick={() => void startSignIn()}>
-                    {busy === "signIn" ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink />} Sign in on antigravity.google
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-add" data-testid="antigravity-signed-in-status">
+                    <Check className="size-3" /> Signed in with Google account
+                  </span>
+                  <Button size="xs" variant="ghost" disabled={busy === "signIn"} onClick={() => void startSignIn()}>
+                    {busy === "signIn" ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink />} Sign in again
                   </Button>
-                  {flow?.phase === "signed_in" && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy === "signOut"}
-                      onClick={() => void signOut()}
-                    >
-                      <LogOut /> Sign out
-                    </Button>
-                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busy === "signOut"}
+                    onClick={() => void signOut()}
+                  >
+                    <LogOut /> Sign out
+                  </Button>
                 </>
+              ) : (
+                <Button size="xs" disabled={busy === "signIn"} onClick={() => void startSignIn()}>
+                  {busy === "signIn" ? <ProcessingMark size="icon" tone="current" decorative /> : <ExternalLink />} Sign in on antigravity.google
+                </Button>
               )}
             </div>
           )}

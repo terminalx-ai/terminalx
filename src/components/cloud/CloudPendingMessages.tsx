@@ -3,6 +3,8 @@ import { CircleAlert, Send, Trash2, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { QueuedCard } from "@/components/chat/TurnBlock";
+import { cn } from "@/lib/cn";
+import { usePrefs } from "@/lib/prefs";
 import { inputRefusalText } from "@/lib/cloudCollab";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import {
@@ -147,6 +149,7 @@ export function CloudPendingMessages({
   /** Dismiss a settled failed/expired outbox message locally so it no longer stays pinned in chat. */
   onDismiss?: (entry: OutboxEntry) => void;
 }) {
+  const layout = usePrefs().transcriptLayout;
   if (!messages.length) return null;
   return (
     <div data-testid="cloud-pending-messages">
@@ -192,6 +195,47 @@ export function CloudPendingMessages({
           );
         }
         const canCancelUnsent = !stuck && message.entry?.state === "unsent" && !!onRemove;
+        // A1: Newly sent cloud messages (non-held, non-failed, non-stuck) render as a normal user bubble
+        // with the live status line underneath (zero layout jump when the runtime echoes user_message).
+        if (!stuck && message.phase === "waiting") {
+          return (
+            <div
+              key={message.id}
+              className="transcript-turn flow-root pb-5"
+              data-testid="sending-message"
+              data-cloud-command={message.id}
+              data-phase={message.phase}
+              data-state={message.entry?.state}
+              aria-busy={moving}
+            >
+              <div className={cn("mb-3 flex flex-col", layout === "chat" ? "items-end" : "items-stretch")}>
+                <div
+                  className={cn(
+                    "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] border-[0.5px] border-hairline bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+                    layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
+                  )}
+                >
+                  {message.actorId && (
+                    <div className="mb-1 text-xs text-muted-foreground" data-user-id={message.actorId}>
+                      {nameOf(message.actorId)}
+                    </div>
+                  )}
+                  {attachmentSummary && <div className="mb-1 text-muted-foreground">{attachmentSummary}</div>}
+                  {message.text && <div>{message.text}</div>}
+                </div>
+              </div>
+              <div className="mb-3.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="queued-status">
+                {moving && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
+                <span className="min-w-0 flex-1 break-words">{line}</span>
+                {canCancelUnsent && (
+                  <Button size="xs" variant="ghost" className="shrink-0" onClick={() => onRemove!(message.entry!)} data-testid="queued-cancel-unsent">
+                    <Trash2 /> Cancel
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        }
         return (
           <QueuedCard
             key={message.id}

@@ -207,4 +207,12 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(getRemoteAuthRelay()).toBeNull();
     expect(REMOTE_AUTH_RELAY_EVENT).toBe("terminalx:remote-auth-relay");
   });
+
+  it("classifies headless Antigravity CLI login instructions as signed_out (A5)", () => {
+    const raw = "No browser is available here. Run `agy acp --login` in a terminal on this machine to authenticate.";
+    expect(classifyRecovery(raw)).toBe("signed_out");
+    expect(isMidTurnAuthFailure(raw)).toBe(true);
+    expect(midTurnAuthReason(raw)).toBe("signed_out");
+    expect(classifyRecovery("Please run agy acp --login first")).toBe("signed_out");
+  });
 });
