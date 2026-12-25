@@ -1,4 +1,5 @@
 import { inTrial, pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
+import { SESSION_STATUSES, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { issuePipelines as pipelinesApi, type PrCheck } from "@/lib/api";
@@ -563,6 +564,25 @@ export function withPipelines<T extends { id: string }>(sessions: readonly T[], 
     const pipeline = pipelines.get(session.id);
     return pipeline ? { ...session, pipeline } : session;
   });
+}
+
+/** The sidebar's own mark for each tone. A run that stopped, or whose pull request was closed, leaves the row its session's. */
+const ROW_STATUS: Partial<Record<PipelineTone, string>> = { add: "ready_to_merge", warning: "needs_attention", info: "working", merged: "merged", failed: "checks_failing" };
+
+/**
+ * A sidebar row's status by its session's run, for a session whose computer
+ * tells nothing of the pull request; null where the session's own status is
+ * the news. As on a card, an agent that waits comes before its run. So does
+ * one at work after its run is over.
+ */
+export function pipelineRowStatus(pipeline: PipelineSummary | null | undefined, agents: "waiting" | "in_progress" | "completed" | "idle"): StatusDescription | null {
+  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group === null)) return null;
+  const mark = SESSION_STATUSES.find(({ id }) => id === ROW_STATUS[pipeline.headline.tone]);
+  if (!mark) return null;
+  const { label } = pipeline.headline;
+  // As the other rows do: at work or merged, a row ends in its time, not in the pull request.
+  const pr = mark.id === "working" || mark.id === "merged" ? null : pipeline.pr?.number ?? null;
+  return { ...mark, label, detail: label, tooltip: pipeline.note ? `${label}: ${pipeline.note}` : `${label}.`, pr };
 }
 
 let everywhere: { here: readonly IssuePipeline[]; machines: readonly IssuePipeline[]; all: readonly IssuePipeline[] } | null = null;

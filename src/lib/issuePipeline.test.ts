@@ -611,6 +611,29 @@ describe("a pipeline on its session's card", () => {
   });
 });
 
+describe("a pipeline on its session's sidebar row", () => {
+  const at = async (change: Partial<IssuePipeline>, agents: "waiting" | "in_progress" | "idle" = "idle") => {
+    const { pipelineRowStatus, pipelineSummary } = await load();
+    const status = pipelineRowStatus(pipelineSummary(pipeline({ pr: { number: 9, url: "https://github.com/acme/api/pull/9", base: "main" }, ...change } as Partial<IssuePipeline>)), agents);
+    return status && [status.id, status.label, status.pr];
+  };
+
+  it("has the mark of its headline, and the pull request only while it asks for something", async () => {
+    expect(await at({ state: "readyToMerge", stage: "merge" })).toEqual(["ready_to_merge", "Ready to merge", 9]);
+    expect(await at({ state: "needsYou", stage: "review" })).toEqual(["needs_attention", "Needs you", 9]);
+    expect(await at({ state: "working", stage: "review" })).toEqual(["working", "In review", null]);
+    expect(await at({ state: "merged", stage: "merge" })).toEqual(["merged", "Merged", null]);
+  });
+
+  it("leaves the row to its session when an agent waits, works on after the run, or the run was stopped", async () => {
+    expect(await at({ state: "readyToMerge", stage: "merge" }, "waiting")).toBeNull();
+    expect(await at({ state: "merged", stage: "merge" }, "in_progress")).toBeNull();
+    expect(await at({ state: "stopped", stage: "review" })).toBeNull();
+    const { pipelineRowStatus } = await load();
+    expect(pipelineRowStatus(undefined, "idle")).toBeNull();
+  });
+});
+
 describe("a stop that asks something of a person", () => {
   const stop = (reason: IssuePipeline["reason"], note: string, stage: IssuePipeline["stage"] = "merge") => pipeline({ stage, state: "needsYou", reason, note });
 
