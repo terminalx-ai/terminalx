@@ -291,3 +291,24 @@ fn a_company_s_own_github_is_not_refused_for_its_name() {
     assert_eq!(remote("git@work-gh:acme/app.git"), None);
     assert!(remote("https://gitlab.com/acme/app.git").is_some() && remote("https://bitbucket.org/acme/app.git").is_some());
 }
+
+#[test]
+fn a_reviewers_session_never_gets_a_run_of_its_own() {
+    let rig = rig(json!({}));
+    let mut author = index::get("s").unwrap();
+    author.id = "author".into();
+    index::save(&[index::get("s").unwrap(), author]).unwrap();
+    rig.manager.pipeline("start", json!({ "sessionId": "author", "tabId": "t", "autoMerge": true })).unwrap();
+    let mut run = run_of("author").unwrap();
+    run.reviewer = Some(crate::issue_pipeline::SessionRef { session_id: "s".into(), tab_id: "t".into() });
+    store::commit(&mut run).unwrap();
+    // A window that has not heard of the run yet asks all the same.
+    let asked = rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" })).unwrap();
+    assert!(asked["pipeline"]["id"] == json!(run.id) && asked["authorBrief"].is_null());
+    assert_eq!(prompt(&rig.manager, "s", "t", "Why is this wrong?".into()), "Why is this wrong?");
+    // Its run off the record, it is a reviewer still.
+    run.reviewer = None;
+    store::commit(&mut run).unwrap();
+    assert!(view("s").unwrap().unavailable.unwrap().contains("reviews another one's work"));
+    assert_eq!(store::list().unwrap().len(), 1);
+}

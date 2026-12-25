@@ -78,6 +78,8 @@ fn project_refuses(project: Option<&projects::Project>, settings: &IssuePipeline
 pub(super) fn reports_elsewhere(session: &SessionEntry) -> Option<&'static str> {
     if crate::orchestration::guard::limited(session) { return Some("This session works for a run, which collects its branch."); }
     if crate::bots::chat::acting_bot(session).is_some() || crate::bots::builtins::of_session(session).is_some() { return Some("A bot's own rules say what happens to its work."); }
+    // Also once its run is over, or no longer on record.
+    if store::reviewer_sessions().is_ok_and(|reviewers| reviewers.contains(&session.id)) { return Some("This session reviews another one's work and has none of its own."); }
     session.tabs.iter().any(|tab| crate::worker_report::expected(&session.id, &tab.id)).then_some("This session reports to the one that started it, which decides what happens to its work.")
 }
 
@@ -203,6 +205,8 @@ fn try_again(session_id: &str) {
 pub fn stand_by(manager: &SessionManager, session_id: &str, tab_id: &str, new: super::Switches) -> anyhow::Result<(Pipeline, Option<String>)> {
     let session = index::get(session_id)?;
     let run = run_of(session_id);
+    // At work already, or another session's, which this one reviews or resolves for: no message here is for it.
+    if let Some(run) = run.as_ref().filter(|run| !run.standby || run.stopped || run.author.session_id != session_id) { return Ok((run.clone(), None)); }
     let mut switches = super::Switches { standby: true, ..Default::default() };
     if run.is_none() {
         let project = project_at(&session.project_path);
