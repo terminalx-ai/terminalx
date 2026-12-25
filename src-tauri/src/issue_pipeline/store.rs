@@ -143,7 +143,10 @@ pub fn insert(pipeline: &Pipeline) -> Result<()> {
         pipelines.push(pipeline.clone());
         trim_standby(pipelines, there.as_ref());
         // Stopped by a person in a session that is still there: without it the next message there would start another.
-        let kept = |pipeline: &Pipeline| pipeline.stopped && there.as_ref().is_some_and(|there| there.contains(&pipeline.author.session_id));
+        // Only a session's newest run says that ([`for_session`]); the ones before it are history.
+        let newest: std::collections::HashMap<String, String> = pipelines.iter().map(|pipeline| (pipeline.author.session_id.clone(), pipeline.id.clone())).collect();
+        let kept = |pipeline: &Pipeline| pipeline.stopped && newest.get(&pipeline.author.session_id) == Some(&pipeline.id)
+            && there.as_ref().is_some_and(|there| there.contains(&pipeline.author.session_id));
         let mut over = pipelines.iter().filter(|pipeline| finished(pipeline)).count().saturating_sub(RETENTION);
         pipelines.retain(|pipeline| {
             let drop = over > 0 && finished(pipeline) && !counts(pipeline) && !kept(pipeline);
