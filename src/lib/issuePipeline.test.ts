@@ -23,6 +23,14 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/api", () => ({ issuePipelines: { list, start, setAutoMerge, act } }));
 const { notePipelinesWaiting } = vi.hoisted(() => ({ notePipelinesWaiting: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notePipelineState, notePipelinesWaiting }));
+const paired = vi.hoisted(() => ({ pipelines: [] as unknown[], listeners: new Set<() => void>() }));
+vi.mock("@/lib/machineAutomations", () => ({
+  getMachinePipelines: () => paired.pipelines,
+  subscribeMachinePipelines: (listener: () => void) => {
+    paired.listeners.add(listener);
+    return () => paired.listeners.delete(listener);
+  },
+}));
 
 const C1 = "1111111111111111111111111111111111111111";
 
@@ -69,6 +77,8 @@ async function load() {
 }
 
 beforeEach(() => {
+  paired.pipelines = [];
+  paired.listeners.clear();
   vi.resetModules();
   listeners.clear();
   for (const mock of [list, start, setAutoMerge, act, notePipelineState]) mock.mockReset();
@@ -583,6 +593,21 @@ describe("a pipeline on its session's card", () => {
     expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual(["author"]);
     listeners.get("issue_pipeline")!({ payload: pipeline({ stage: "merge", state: "merged" }) });
     expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([]);
+  });
+
+  it("counts a paired machine's runs for its sessions, and keeps them out of this computer's own list", async () => {
+    list.mockResolvedValue([pipeline()]);
+    const { bootIssuePipelines, getIssuePipelines, getSessionPipelines } = await load();
+    await bootIssuePipelines();
+    const there = "machine:box:P1:s7";
+    paired.pipelines = [pipeline({ id: "there", stage: "merge", state: "readyToMerge", author: { sessionId: there, tabId: "t7" } })];
+    for (const listener of [...paired.listeners]) listener();
+    expect(getSessionPipelines().get(there)?.headline.label).toBe("Ready to merge");
+    expect(getSessionPipelines().get("author")?.headline.label).toBe("Working");
+    expect(getSessionPipelines()).toBe(getSessionPipelines());
+    expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([there]);
+    // The issue page acts on what this list holds, with this computer's own commands.
+    expect(getIssuePipelines().map(({ id }) => id)).toEqual(["p1"]);
   });
 });
 

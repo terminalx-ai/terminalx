@@ -129,7 +129,7 @@ export function AgentDashboard() {
   const everywhere = useMemo<CardSession[]>(() => [
     ...withPipelines(store.sessions.map((session) => ({ ...session, ownerId: localOwner, rowStatus: localFacts[session.id] ?? session.rowStatus })), pipelines),
     ...visibleCloud,
-    ...(hasPairedMachines ? machineSessions : []),
+    ...(hasPairedMachines ? withPipelines(machineSessions, pipelines) : []),
   ], [store.sessions, visibleCloud, hasPairedMachines, machineSessions, localOwner, localFacts, pipelines]);
   const sessions = useMemo(() => (place === "all" ? everywhere : everywhere.filter((session) => placeOf(session) === place)), [everywhere, place]);
   // The menu's counts: sessions with an agent that are not archived, wherever the other filters stand.

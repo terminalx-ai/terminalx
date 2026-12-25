@@ -167,3 +167,41 @@ describe("news of a machine nobody sits in front of", () => {
     expect(store.machineTickets(entry(), ID)).toEqual({ needsYou: 1, working: 1 });
   });
 });
+
+describe("where a machine's Autopilot runs stand", () => {
+  const ids = () => store.getMachinePipelines().map(({ id }) => id);
+  const runs = () => [
+    wirePipeline("ready", "readyToMerge", "2026-12-24T01:00:00Z"),
+    wirePipeline("working", "working", "2026-12-24T01:00:00Z"),
+    wirePipeline("checks", "waiting", "2026-12-24T01:00:00Z"),
+    wirePipeline("merged", "merged", "2026-12-24T01:00:00Z"),
+  ];
+
+  it("is listed for every machine under its session keys, as the same list until one changes", async () => {
+    const machine = await connected((it) => { it.pipelines = runs(); });
+    expect(ids()).toEqual(["ready", "working", "checks", "merged"]);
+    expect(store.getMachinePipelines()[0]).toMatchObject({ author: { sessionId: `machine:${BOX.machineId}:P1:s7` } });
+    const before = store.getMachinePipelines();
+    expect(store.getMachinePipelines()).toBe(before);
+    machine.tell("pipeline.changed", { pipeline: wirePipeline("working", "merged", "2026-12-24T02:00:00Z") });
+    expect(store.getMachinePipelines()).not.toBe(before);
+  });
+
+  it("does not claim that one still works on a machine that is away, but keeps what waits for a person", async () => {
+    const machine = await connected((it) => { it.pipelines = runs(); });
+    machine.connect("reconnecting");
+    expect(ids()).toEqual(["ready", "merged"]);
+    machine.connect();
+    await settle();
+    expect(ids()).toEqual(["ready", "working", "checks", "merged"]);
+  });
+
+  it("leaves out one of which only the state was saved, after the app starts again", async () => {
+    await connected((it) => { it.pipelines = runs(); });
+    store.resetMachineAutomationsForTests();
+    pair(null);
+    store.bootMachineAutomations();
+    expect(entry()!.pipelines).toHaveLength(4);
+    expect(ids()).toEqual([]);
+  });
+});

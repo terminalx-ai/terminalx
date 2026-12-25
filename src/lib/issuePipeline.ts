@@ -1,9 +1,10 @@
 import { inTrial, pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { issuePipelines as pipelinesApi, type PrCheck } from "@/lib/api";
 import { checkBucket, requiredCheckCounts } from "@/lib/checks";
 import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeCloudPipelines } from "@/lib/cloudPipelines";
+import { getMachinePipelines, subscribeMachinePipelines } from "@/lib/machineAutomations";
 import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import type { CiFixAction, CiFixRound, CiFixStop, IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
@@ -46,7 +47,7 @@ export async function bootIssuePipelines() {
   booted = true;
   const since = announcements;
   const countWaiting = () => notePipelinesWaiting(new Set([...getSessionPipelines()].flatMap(([id, { group }]) => (group === "needs" ? [id] : []))));
-  subscribeIssuePipelines(countWaiting);
+  subscribeSessionPipelines(countWaiting);
   countWaiting();
   try {
     await listen<IssuePipeline>("issue_pipeline", (event) => upsertPipeline(event.payload));
@@ -564,13 +565,34 @@ export function withPipelines<T extends { id: string }>(sessions: readonly T[], 
   });
 }
 
+let everywhere: { here: readonly IssuePipeline[]; machines: readonly IssuePipeline[]; all: readonly IssuePipeline[] } | null = null;
+
+/**
+ * Where the run of each session stands, on this computer, in the cloud and on
+ * paired machines. A machine's runs are only shown here: `useIssuePipelines`
+ * leaves them out, since what acts on that list acts on this computer. The
+ * same map until one of them changes.
+ */
 export function getSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
-  return sessionPipelines(getIssuePipelines());
+  const here = getIssuePipelines();
+  const machines = getMachinePipelines();
+  if (everywhere?.here !== here || everywhere.machines !== machines) {
+    everywhere = { here, machines, all: machines.length ? [...here, ...machines] : here };
+  }
+  return sessionPipelines(everywhere.all);
+}
+
+function subscribeSessionPipelines(listener: () => void) {
+  const stopHere = subscribeIssuePipelines(listener);
+  const stopMachines = subscribeMachinePipelines(listener);
+  return () => {
+    stopHere();
+    stopMachines();
+  };
 }
 
 export function useSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
-  const pipelines = useIssuePipelines();
-  return useMemo(() => sessionPipelines(pipelines), [pipelines]);
+  return useSyncExternalStore(subscribeSessionPipelines, getSessionPipelines, getSessionPipelines);
 }
 
 /**
