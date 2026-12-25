@@ -961,28 +961,24 @@ impl Step<'_> {
         Ok(true)
     }
 
-    /// Nobody asked for this run by name, so what the project and the session
-    /// say now goes before what they said when it started: it can only lose a
-    /// switch by it. Why it does not go ahead at all, if so.
+    /// Whether a waiting run may go ahead, held to what the project and the
+    /// session say now ([`hold_to_now`]). Why it may not, if so.
     fn still_on(&mut self) -> Option<&'static str> {
         if self.settings_error.is_some() { return Some("The project's Autopilot settings could not be read, so nothing is opened."); }
         if !self.settings.enabled { return Some("Autopilot is off for this project, so nothing is opened."); }
-        let now = super::auto_pr::launch(self.author.as_ref()?, &self.settings);
-        if !now.on { return Some("Auto PR is off here now, so nothing is opened."); }
-        let off = |has: bool, now: bool| has && !now;
-        if (now.trial && !in_trial(&self.p)) || off(self.p.auto_merge, now.auto_merge) || off(self.p.resolve_conflicts, now.resolve_conflicts) {
-            // Switches are the store's: what is set on this copy alone would be gone with the next save.
-            let stored = store::set_switches(&self.p.id, |pipeline| {
-                if now.trial { enter_trial(self.host, pipeline, &SwitchActor::Person); }
-                pipeline.auto_merge &= now.auto_merge;
-                pipeline.resolve_conflicts &= now.resolve_conflicts;
-            });
-            // Not written: going ahead would merge what the person has said not to.
-            let Ok(stored) = stored else { return Some("The run's switches could not be saved, so nothing is opened."); };
-            (self.p.auto_merge, self.p.resolve_conflicts) = (stored.auto_merge, stored.resolve_conflicts);
-            self.p.trial = stored.trial;
-        }
-        None
+        if !super::auto_pr::launch(self.author.as_ref()?, &self.settings).on { return Some("Auto PR is off here now, so nothing is opened."); }
+        // Not written: going ahead would merge what the person has said not to.
+        self.held_to_now().is_err().then_some("The run's switches could not be saved, so nothing is opened.")
+    }
+
+    /// [`hold_to_now`], for the run in hand.
+    fn held_to_now(&mut self) -> Result<()> {
+        if let Some(error) = &self.settings_error { bail!("The project's Autopilot settings could not be read: {error}"); }
+        let Some(author) = &self.author else { return Ok(()) };
+        // Switches are the store's: what is set on this copy alone would be gone with the next save.
+        let held = hold_to_now(self.host, &self.p, author, &self.settings)?;
+        (self.p.auto_merge, self.p.resolve_conflicts, self.p.trial) = (held.auto_merge, held.resolve_conflicts, held.trial);
+        Ok(())
     }
 
     /// Ask a session once more for the block its reply lacked; a second
@@ -2781,6 +2777,7 @@ impl Step<'_> {
     fn advance(&mut self, person: bool) -> Result<()> {
         match self.p.stage {
             Stage::Work => {
+                if self.p.standby { self.held_to_now()?; }
                 self.record("workDone", "Taken as done by a person.");
                 self.open_pull_request()
             }
@@ -2981,6 +2978,42 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
     Ok(Some(pipeline))
 }
 
+/// Nobody asked for a waiting run by name, so what the project and the session
+/// say when it goes ahead goes before what they said when it started, whoever
+/// has it go ahead: it can only lose a switch by it. What someone names in
+/// asking for it is applied after this ([`asked_for`]).
+fn hold_to_now(host: &dyn Host, run: &Pipeline, author: &SessionEntry, settings: &IssuePipelineSettings) -> Result<Pipeline> {
+    let now = super::auto_pr::launch(author, settings);
+    // A person took this run out of Trial, and the project being in it does not put it back.
+    let left = run.trial.is_some() && !in_trial(run);
+    let trial = now.trial && !left;
+    let merge = settings.enabled && if left { !settings.require_person && author.auto_pr.auto_merge != Some(false) } else { now.auto_merge };
+    let off = |has: bool, now: bool| has && !now;
+    if !(trial && !in_trial(run)) && !off(run.auto_merge, merge) && !off(run.resolve_conflicts, now.resolve_conflicts) { return Ok(run.clone()); }
+    store::set_switches(&run.id, |pipeline| {
+        if trial { enter_trial(host, pipeline, &SwitchActor::System); }
+        pipeline.auto_merge &= merge;
+        pipeline.resolve_conflicts &= now.resolve_conflicts;
+    })
+}
+
+/// Someone asks by name for a run that waits, stopped or not: it is held to
+/// what holds now, and then has the switches they named. An agent may name
+/// merging only where that is still on.
+fn asked_for(host: &dyn Host, run: &Pipeline, named: Switches, actor: &SwitchActor) -> Result<Pipeline> {
+    let settings = host.settings(&run.project_path).context("The project's Autopilot settings could not be read.")?;
+    if !settings.enabled { bail!("Autopilot is turned off for this project."); }
+    let held = hold_to_now(host, run, &host.session(&run.author.session_id)?, &settings)?;
+    if named.auto_merge == Some(true) { may_turn_on(host, &held, actor)?; }
+    if named.auto_merge.is_none() && named.resolve_conflicts.is_none() && named.fix_checks.is_none() { return Ok(held); }
+    store::set_switches(&run.id, |pipeline| {
+        let here = !pipeline.cloud && !host.cloud();
+        if let Some(value) = named.auto_merge { pipeline.auto_merge = value && here && !settings.require_person; }
+        if let Some(value) = named.resolve_conflicts { pipeline.resolve_conflicts = value; }
+        if let Some(value) = named.fix_checks { pipeline.fix_checks = value && here; }
+    })
+}
+
 /// Put a run in Trial, or back in it with the decisions it has. A run of a
 /// cloud workspace never merges by itself, so it has no Trial.
 fn enter_trial(host: &dyn Host, pipeline: &mut Pipeline, actor: &SwitchActor) {
@@ -3048,12 +3081,8 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
         if existing.standby {
             // Asked for now: it goes on as a run someone started, with what they chose.
             if switches.auto_merge == Some(true) { may_turn_on(host, &existing, actor)?; }
-            existing = store::set_switches(&existing.id, |pipeline| {
-                pipeline.stand_up();
-                if let Some(value) = switches.auto_merge { pipeline.auto_merge = value && !pipeline.cloud && !host.cloud(); }
-                if let Some(value) = switches.resolve_conflicts { pipeline.resolve_conflicts = value; }
-                if let Some(value) = switches.fix_checks { pipeline.fix_checks = value && !pipeline.cloud && !host.cloud(); }
-            })?;
+            asked_for(host, &existing, switches, actor)?;
+            existing = store::set_switches(&existing.id, Pipeline::stand_up)?;
             host.changed(&existing);
         }
         if existing.author.tab_id == tab_id { return Ok(existing); }
@@ -3239,6 +3268,10 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
             existing = Some(take_over(host, found, tab_id, &actor)?);
         }
     }
+    // Also where it adopts a pull request, which is reviewed and may be merged next.
+    if let Some(found) = existing.as_ref().filter(|found| found.standby && found.author.session_id == session_id && found.author.tab_id == tab_id) {
+        existing = Some(asked_for(host, found, switches, &actor)?);
+    }
     if let Some(existing) = &existing {
         if existing.author.session_id != session_id {
             bail!("This session already participates in a pipeline. Use its author tab.");
@@ -3249,11 +3282,7 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         if !adopt_pr && existing.standby {
             // Asked for by name: no longer only on by default.
             let owed = !existing.told.contains(&existing.author.tab_id);
-            let mut woken = store::set_switches(&existing.id, |pipeline| {
-                pipeline.stand_up();
-                if let Some(value) = auto_merge { pipeline.auto_merge = value && !pipeline.cloud && !host.cloud(); }
-                if let Some(value) = resolve_conflicts { pipeline.resolve_conflicts = value; }
-            })?;
+            let mut woken = store::set_switches(&existing.id, Pipeline::stand_up)?;
             record_attachment(&mut woken, &stamp(host.now()), &actor);
             store::commit(&mut woken)?;
             host.changed(&woken);

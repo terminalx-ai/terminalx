@@ -1516,7 +1516,9 @@ fn history_larger_than_an_ipc_frame_loads_including_a_single_oversized_event() {
     while (snapshot.len() as u64) < opened["size"].as_u64().unwrap() {
         let chunk: serde_json::Value = client.call("runtime.session.eventsChunk",json!({"sessionId":session,"tabId":tab,"token":opened["token"],"offset":snapshot.len()})).unwrap();
         assert_eq!(chunk["offset"].as_u64().unwrap(),snapshot.len() as u64);
-        assert!(serde_json::to_vec(&chunk).unwrap().len()<512*1024);
+        // Two megabytes of history in base64: a long chat takes tens of answers, not hundreds, and each stays far
+        // from the 32 megabytes a client reads.
+        assert!(serde_json::to_vec(&chunk).unwrap().len()<4*1024*1024);
         let data = base64::engine::general_purpose::STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap();
         assert!(!data.is_empty());
         snapshot.extend(data);
