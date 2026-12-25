@@ -13,9 +13,8 @@ unsafe extern "C" {}
 
 #[cfg(feature = "desktop")]
 mod account;
-#[cfg(feature = "desktop")]
+// In both builds: a cloud VM or a server answers these for its own sessions (`ai-assist/1`).
 mod ai_edit;
-#[cfg(feature = "desktop")]
 mod side_question;
 #[cfg(feature = "desktop")]
 mod composer_drafts;
