@@ -304,13 +304,6 @@ function historyReadToken(log: StoredLog) {
   return { incarnation: log.admission, generation: log.admission.generation };
 }
 
-function highestCommittedSeq(events: AgentEvent[]): number | undefined {
-  for (let i = events.length - 1; i >= 0; i--) {
-    if (!transient(events[i])) return events[i].seq;
-  }
-  return undefined;
-}
-
 function admitHistoryRead(
   sessionId: string,
   tabId: string,
@@ -322,17 +315,26 @@ function admitHistoryRead(
   current.compactionContinuityKnown = true;
   current.loadError = undefined;
   const existingOldest = current.oldestLoadedSeq ?? current.events[0]?.seq;
-  const existingNewest = highestCommittedSeq(current.events);
-  const pageOldest = page.oldestSeq ?? page.events[0]?.seq;
+  const pageFirst = page.events[0];
+  const pageOldest = page.oldestSeq ?? pageFirst?.seq;
+  const hasOlderExisting = pageOldest !== undefined
+    && current.events.some((ev) => !transient(ev) && ev.seq < pageOldest);
+  const overlapsPageStart = pageFirst !== undefined
+    && current.events.some((ev) => !transient(ev) && ev.id === pageFirst.id);
   // If more than one tail page elapsed while detached/suspended, the new tail
-  // does not overlap our previously loaded window. Replace with the fresh
-  // contiguous tail rather than stitching a permanent gap into the middle.
-  if (page.hasMoreOlder && existingNewest !== undefined && pageOldest !== undefined && pageOldest > existingNewest) {
+  // does not overlap our previously loaded window (even if newer live events
+  // already arrived via applyEvent). Replace the stale pre-gap prefix with the
+  // fresh contiguous tail plus any live events newer than the tail, rather than
+  // stitching a permanent gap into the middle.
+  if (page.hasMoreOlder && pageOldest !== undefined && hasOlderExisting && !overlapsPageStart) {
+    const pageNewest = page.events[page.events.length - 1]?.seq;
+    const newerLive = pageNewest !== undefined ? current.events.filter((ev) => ev.seq > pageNewest) : [];
     current.hasMoreOlder = true;
     current.oldestLoadedSeq = pageOldest;
     current.leadingConversation = page.leadingConversation ?? null;
+    current.loadingOlder = false;
     current.olderLoadError = undefined;
-    replaceTabEvents(sessionId, tabId, page.events);
+    replaceTabEvents(sessionId, tabId, [...page.events, ...newerLive]);
     return;
   }
   if (existingOldest === undefined) {
@@ -870,6 +872,7 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
     .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
     .sort((a, b) => a.seq - b.seq);
   log.stream = [];
+  log.loadingOlder = false;
   log.firstMessage = undefined;
   log.firstTurnStartedAt = undefined;
   log.lastProgressSeq = undefined;
@@ -1015,6 +1018,9 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
   reconciling = true;
   for (const [k, log] of logs) {
     log.admission.generation++;
+    // Any in-flight older-page read from the prior generation will be dropped
+    // on settle, so clear its spinner immediately rather than stranding it.
+    log.loadingOlder = false;
     // A cloud tab's feed follows its own connection, which this read cannot restore.
     if (!log.fed) {
       log.compactionContinuityKnown = false;

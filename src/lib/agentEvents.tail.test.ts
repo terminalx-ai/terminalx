@@ -329,3 +329,87 @@ it("loadFullTab fetches the tail and drains every older page even when the tail 
   expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 3, 5]);
   expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(false);
 });
+
+it("clears loadingOlder when reconcileAgentEvents invalidates an in-flight older-page read", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(5, "latest")],
+    hasMoreOlder: true,
+    oldestSeq: 5,
+  });
+  await store.loadTab("s1", "t1");
+
+  let resolveStaleOlder!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail
+    .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { resolveStaleOlder = resolve; }))
+    .mockResolvedValueOnce({ events: [msg(5, "latest"), msg(6, "newer")], hasMoreOlder: true, oldestSeq: 5 });
+
+  const staleOlder = store.loadOlderTabEvents("s1", "t1");
+  expect(store.getTabLog("s1", "t1").loadingOlder).toBe(true);
+
+  await store.reconcileAgentEvents();
+  expect(store.getTabLog("s1", "t1").loadingOlder).toBe(false);
+
+  // When the invalidated older-page read later settles, loadingOlder stays false and a fresh older read works.
+  resolveStaleOlder({ events: [msg(1, "stale")], hasMoreOlder: false, oldestSeq: 1 });
+  expect(await staleOlder).toBe(0);
+  expect(store.getTabLog("s1", "t1").loadingOlder).toBe(false);
+
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(1, "recovered")],
+    hasMoreOlder: false,
+    oldestSeq: 1,
+  });
+  expect(await store.loadOlderTabEvents("s1", "t1")).toBe(1);
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([1, 5, 6]);
+  expect(store.getTabLog("s1", "t1").loadingOlder).toBe(false);
+  unsubscribe();
+});
+
+it("detects a non-overlapping reconcile gap even when a live event arrives before the tail resolves", async () => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(1, "turn 1"), msg(2, "turn 2")],
+    hasMoreOlder: false,
+    oldestSeq: 1,
+  });
+  await store.loadTab("s1", "t1");
+
+  let resolveReconcileTail: ((page: EventsTailPage) => void) | undefined;
+  mocks.loadEventsTail.mockImplementationOnce(
+    () => new Promise<EventsTailPage>((resolve) => { resolveReconcileTail = resolve; }),
+  );
+  const reconciling = store.reconcileAgentEvents();
+
+  // A live event (seq 22) arrives on wake/reattach before the reconcile tail (seq 10..21) resolves.
+  store.applyEvent(msg(22, "live on wake"));
+  await vi.waitFor(() => expect(resolveReconcileTail).toBeDefined());
+
+  resolveReconcileTail!({
+    events: [msg(10, "turn 10"), msg(21, "turn 21")],
+    hasMoreOlder: true,
+    oldestSeq: 10,
+  });
+  await reconciling;
+
+  // Stale pre-gap [1, 2] are dropped, live seq 22 is kept, and older seqs 3..9 remain recoverable.
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([10, 21, 22]);
+  expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(true);
+  expect(store.getTabLog("s1", "t1").oldestLoadedSeq).toBe(10);
+
+  mocks.loadEventsTail.mockResolvedValueOnce({
+    events: [msg(3, "turn 3"), msg(9, "turn 9")],
+    hasMoreOlder: true,
+    oldestSeq: 3,
+  });
+  await store.loadOlderTabEvents("s1", "t1");
+  expect(mocks.loadEventsTail).toHaveBeenLastCalledWith("s1", "t1", { before: 10 });
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([3, 9, 10, 21, 22]);
+  unsubscribe();
+});
