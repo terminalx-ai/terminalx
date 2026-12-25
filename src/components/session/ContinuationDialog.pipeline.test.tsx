@@ -25,6 +25,8 @@ vi.mock("@/lib/sessions", () => ({
   addTab: mocks.add,
   upsertSession: vi.fn(),
   selectSession: vi.fn(),
+  getSessions: () => ({ sessions: [] }),
+  patchSession: vi.fn(),
 }));
 vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn() }));
 // The app's pipeline list holds none of these pipelines, so the switches start
@@ -119,6 +121,8 @@ it.each(["absent", "merged", "cleaned"])("starts a real new session in the same 
   expect(created?.[1].req).toMatchObject({ projectPath: "/repo", cwd: launchSession.cwd, useWorktree: false, title: "Work (fork)" });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_start")).toBe(false);
+  // Kept with the new session, or its first message would start what was switched off here.
+  expect(mocks.invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "fresh", choice: { autoMerge: false, resolveConflicts: false, on: false } });
   expect(mocks.add).not.toHaveBeenCalled();
   expect(mocks.send).not.toHaveBeenCalled();
   const held = pendingHandoff("next")!;
@@ -138,21 +142,33 @@ it("continues in place when this session reviews a pipeline", async () => {
   expect(mocks.invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
 });
 
-it("starts the automation switched on for the new session, never the old one", async () => {
+it("starts nothing for the new session before the reader writes there, with everything on by default", async () => {
   mocks.invoke.mockImplementation(async (command, args) => {
     if (command === "issue_pipelines_list") return [];
     if (command === "create_session") return { id: "fresh", projectPath: "/repo", cwd: args.req.cwd, title: args.req.title, tabs: [{ ...source, id: "next" }] };
-    if (command === "issue_pipeline_start") return { pipeline: { ...prior, id: "fresh-pipeline", author: { sessionId: args.sessionId, tabId: args.tabId } }, authorBrief: "NEW PIPELINE" };
-    if (command === "issue_pipeline_set_resolve_conflicts") return { ...prior, id: "fresh-pipeline", author: { sessionId: "fresh", tabId: "next" }, resolveConflicts: true };
     return null;
   });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
-  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
-  const started = mocks.invoke.mock.calls.find(([command]) => command === "issue_pipeline_start");
-  expect(started?.[1]).toMatchObject({ sessionId: "fresh", tabId: "next" });
-  expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
-  expect(mocks.send.mock.calls[0][2]).toContain("NEW PIPELINE");
+  await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
+  releaseHandoff("next");
+  expect(mocks.send).not.toHaveBeenCalled();
+  // Nor is a choice nobody made written down as one.
+  for (const name of ["issue_pipeline_start", "issue_pipeline_continue", "set_session_auto_pr"]) expect(mocks.invoke.mock.calls.some(([command]) => command === name), name).toBe(false);
+});
+
+it("does not take a run that only stands by for one that is bound here", async () => {
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "issue_pipelines_list") return [{ ...prior, state: "working", standby: true }];
+    if (command === "create_session") return { id: "fresh", projectPath: "/repo", cwd: args.req.cwd, title: args.req.title, tabs: [{ ...source, id: "next" }] };
+    return null;
+  });
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
+  releaseHandoff("next");
+  expect(mocks.add).not.toHaveBeenCalled();
 });
 

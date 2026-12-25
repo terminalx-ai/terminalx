@@ -504,6 +504,7 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
         choices.checkoutPr ?? null,
         choices.title,
         choices.text,
+        autoPrView && !autoPrView.unavailable ? autoPrChoice : null,
       ]),
       attachedItems.map((item) => item.id),
     );

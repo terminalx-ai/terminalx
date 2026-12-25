@@ -45,10 +45,10 @@ import type { HarnessInfo, Project, SessionEntry, TabEntry } from "@/types/sessi
  * does take it, even after the dialog said it could not confirm it, the
  * dialog closes as it would have on success (#662).
  */
-/** An automation pipeline still bound to this session (as its author or reviewer): one that has not merged. */
+/** An automation pipeline still bound to this session (as its author or reviewer): one that has not merged, and that carries something. */
 function pipelineBound(pipelines: readonly IssuePipeline[], sessionId: string): boolean {
   const found = pipelineForSession([...pipelines], sessionId);
-  return !!found && found.pipeline.state !== "merged";
+  return !!found && found.pipeline.state !== "merged" && !found.pipeline.standby;
 }
 
 /** Where "Continue in New Session" starts in the chat's own place: its project and checkout, or (for a quick chat) none. */
@@ -73,7 +73,8 @@ function hereQuickCwd(session: SessionEntry, context: ContinuationContext): stri
  */
 function withoutPipeline(settings: LaunchSettings): LaunchSettings {
   const { pipeline, ...rest } = settings;
-  return automates(pipeline) ? { ...rest, pipeline } : rest;
+  // Auto PR switched off is carried too: the session's own messages follow it.
+  return pipeline?.standby || automates(pipeline) ? { ...rest, pipeline } : rest;
 }
 
 /** Every message can be handed over: the source's transcript, the conversation written out, or its record in the history. */
@@ -181,7 +182,8 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   // history and is not handed on; with none, they start at the project's
   // defaults for a session, as automation is not what is being started here.
   const held = sameSession ? pipelineForSession(pipelines, session.id) : null;
-  const carried = held?.role === "author" && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false, ...(inTrial(held.pipeline) ? { trial: true } : {}) } : "session";
+  // One on standby is nobody's yet: this session goes on with its own Auto PR.
+  const carried = held?.role === "author" && !held.pipeline.standby && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false, ...(inTrial(held.pipeline) ? { trial: true } : {}) } : "session";
   // Continuing in this chat's own project starts a real new session beside it, in the same
   // workspace, so this chat stays its own row. Only the runtime knows for sure whether an
   // automation pipeline is bound to this session; when one is (or that cannot be told), the
@@ -206,12 +208,12 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const newSessionHere = checkBound && bound === false && !pipelineBound(pipelines, session.id);
   // Start waits until the runtime has said whether a pipeline is bound here.
   const startReady = destinationReady && (!checkBound || bound !== null);
-  const pipelineLaunch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !project || (!sameSession && (matchingWorkspace ? matchingWorkspace.isMain : !worktree)) ? "Choose a worktree branch to automate this session." : undefined, undefined, carried);
+  const pipelineLaunch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !project || (!sameSession && (matchingWorkspace ? matchingWorkspace.isMain : !worktree)) ? "Choose a worktree branch to automate this session." : undefined, undefined, carried, sameSession ? session.autoPr : undefined);
   // The destination's own default account applies (#980) unless the source conversation ran on one, which carries over.
   const accountProject = sameSession ? (session.kind === "quick" ? null : session.projectPath ?? null) : project?.path ?? null;
   const selection = useSessionAgent(providers, true, null, value ? { value, onChange: setChosen } : undefined, undefined, accountProject);
   const settings = value && selection.harness
-    ? { harness: selection.harness.id, model: selection.modelId, effort: selection.effort, permissionMode: selection.mode, ...(selection.accountId ? { account: selection.accountId } : {}), ...(!hasPrompt && (sameSession || automates(pipelineLaunch.value)) ? { pipeline: pipelineLaunch.value } : {}) }
+    ? { harness: selection.harness.id, model: selection.modelId, effort: selection.effort, permissionMode: selection.mode, ...(selection.accountId ? { account: selection.accountId } : {}), ...(!hasPrompt && (sameSession || pipelineLaunch.value.standby || automates(pipelineLaunch.value)) ? { pipeline: pipelineLaunch.value } : {}) }
     : null;
 
   useEffect(() => {

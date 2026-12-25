@@ -207,7 +207,7 @@ describe("new session in a cloud project", () => {
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
-    expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true, pipeline: { autoMerge: false, resolveConflicts: true, standby: true }, pipelineSettings: expect.objectContaining({ enabled: true, autoMerge: false }) }, { signal: expect.any(AbortSignal), onConnected: expect.any(Function), select: expect.any(Function) });
+    expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true }, { signal: expect.any(AbortSignal), onConnected: expect.any(Function), select: expect.any(Function) });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
     // No workspace command runs on this computer. The app's own plugin list is read app-wide (and read again after
     // a failed read), which is not a command for the draft.

@@ -142,6 +142,7 @@ beforeEach(() => {
     retryConnection: vi.fn(),
     api: {
       features: async () => ({}),
+      onSessionsChanged: () => () => {},
       onFeaturesChanged: (listener: () => void) => { mocks.featureListeners.add(listener); return () => { mocks.featureListeners.delete(listener); }; },
       // An older Mac: no session controls; `session-controls.test.tsx` covers them.
       sessionControls: async () => false,

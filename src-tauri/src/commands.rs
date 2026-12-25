@@ -3723,7 +3723,6 @@ pub async fn set_session_pinned(app: AppHandle, session_id: String, pinned: bool
 #[tauri::command]
 pub async fn set_session_auto_pr(app: AppHandle, session_id: String, choice: crate::issue_pipeline::auto_pr::Choice) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::issue_pipeline::auto_pr::try_again(&session_id);
         patch_session(&app, &session_id, crate::session_ops::SessionPatch { auto_pr: Some(choice), ..Default::default() })
     })
     .await

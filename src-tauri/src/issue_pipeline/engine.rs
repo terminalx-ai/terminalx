@@ -656,6 +656,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
     if let Err(error) = action(&mut step) {
         match on_error {
             OnError::Report | OnError::Background => return Err(error),
+            OnError::NeedsYou if step.p.standby => log::warn!("issue pipeline {id}, on standby: {error:#}"),
             OnError::NeedsYou => {
                 let reason = StopReason::Failed { step: step.doing.to_string(), message: format!("{error:#}") };
                 step.needs_you(reason);
@@ -731,6 +732,7 @@ impl Step<'_> {
 
     fn enter(&mut self, stage: Stage, note: impl Into<String>) {
         self.p.stage = stage;
+        if stage != Stage::Work { self.p.stand_up(); }
         self.p.checks = None;
         // A stage at work is past any wait on a moving branch (#1018).
         self.p.head_wait = None;
@@ -876,7 +878,7 @@ impl Step<'_> {
         if !matches!(self.p.stage, Stage::Work | Stage::Address) || !matches!(self.p.state, State::Working | State::NeedsYou) {
             return Ok(());
         }
-        if self.standing_by(&report)? { return Ok(()); }
+        if self.standing_by(&report, message) { return Ok(()); }
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -908,21 +910,27 @@ impl Step<'_> {
     /// Whether a run that is only on by default has nothing to carry yet, so
     /// the turn that ended is the reply to a question or a step on the way:
     /// it goes on waiting, and says what for. It goes ahead once the author
-    /// says the work is done and the branch has a commit to open a pull
-    /// request for, and is a run like any other from then on.
-    fn standing_by(&mut self, report: &AuthorReport) -> Result<bool> {
-        if !self.p.standby || self.p.stage != Stage::Work { return Ok(false); }
-        let workspace = self.host.workspace(&self.cwd)?;
+    /// says the work is done and the branch has a commit it did not have when
+    /// the run started, or the person asked for a pull request of those that
+    /// were there; it is a run like any other from then on.
+    fn standing_by(&mut self, report: &AuthorReport, message: &str) -> bool {
+        if !self.p.standby { return false; }
+        // A reply in words that does not end as the instructions ask: the author does not have them.
+        if *report == AuthorReport::Missing && !message.trim().is_empty() { self.p.brief_due = true; }
+        // Nobody is told that a checkout nobody waits for cannot be read; the next turn looks again.
+        let Ok(workspace) = self.host.workspace(&self.cwd) else { return true };
+        let fresh = self.p.standby_from.as_deref().is_none_or(|from| !same_commit(from, &workspace.head));
         let done = matches!(report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
-        if done && workspace.ahead_of_base > 0 && workspace.branch.as_deref() == Some(self.p.branch.as_str()) {
-            self.p.standby = false;
-            return Ok(false);
+        if done && workspace.ahead_of_base > 0 && workspace.branch.as_deref() == Some(self.p.branch.as_str()) && (fresh || verdict::asks_for_pull_request(message)) {
+            self.p.stand_up();
+            return false;
         }
-        let note = if workspace.ahead_of_base > 0 { "The branch has commits. The pull request opens when the agent says the work is done." }
-            else if workspace.dirty.is_empty() { "Waiting for the first commit on this branch." }
-            else { "Changes are not committed yet. The pull request opens after the first commit." };
+        let note = if !workspace.dirty.is_empty() { "Changes are not committed yet. The pull request opens once they are and the agent says the work is done." }
+            else if workspace.ahead_of_base == 0 { "Waiting for the first commit on this branch." }
+            else if fresh { "The branch has new commits. The pull request opens when the agent says the work is done." }
+            else { "The branch has commits from before. The pull request opens after the next one, or when you ask for it." };
         self.settle(State::Working, None, note);
-        Ok(true)
+        true
     }
 
     /// Ask a session once more for the block its reply lacked; a second
@@ -1471,6 +1479,8 @@ impl Step<'_> {
             if self.p.pr.is_some() { self.notice_outcome()?; }
             return Ok(true);
         }
+        // Nobody has said that there is work to carry: the branch is the person's.
+        if self.p.standby { return Ok(false); }
         let enabled = store::get(&self.p.id)?.resolve_conflicts;
         if !enabled || self.p.stopped || self.p.state == State::Merged || self.settings_error.is_some() { return Ok(false); }
         if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind)) { return Ok(false); }
@@ -2981,7 +2991,19 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
     if session.tab(tab_id).is_none() {
         bail!("tab {tab_id} not found in session {session_id}");
     }
-    if let Some(existing) = store::for_session(session_id)?.filter(|pipeline| pipeline.author.session_id == session_id) {
+    if let Some(mut existing) = store::for_session(session_id)?.filter(|pipeline| pipeline.author.session_id == session_id) {
+        if switches.standby { return stand_by_with(host, existing, tab_id); }
+        if existing.standby {
+            // Asked for now: it goes on as a run someone started, with what they chose.
+            if switches.auto_merge == Some(true) { may_turn_on(host, &existing, actor)?; }
+            existing = store::set_switches(&existing.id, |pipeline| {
+                pipeline.stand_up();
+                if let Some(value) = switches.auto_merge { pipeline.auto_merge = value && !pipeline.cloud && !host.cloud(); }
+                if let Some(value) = switches.resolve_conflicts { pipeline.resolve_conflicts = value; }
+                if let Some(value) = switches.fix_checks { pipeline.fix_checks = value && !pipeline.cloud && !host.cloud(); }
+            })?;
+            host.changed(&existing);
+        }
         if existing.author.tab_id == tab_id { return Ok(existing); }
         if switches.auto_merge == Some(true) { may_turn_on(host, &existing, actor)?; }
         if existing.stopped { bail!("Resume this pipeline before handing it to a new author conversation."); }
@@ -3014,10 +3036,26 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
             Ok(())
         });
     }
+    if switches.standby { if let Some(reason) = super::auto_pr::reports_elsewhere(&session) { bail!(reason); } }
     let pipeline = new_pipeline(host, &session, tab_id, switches, issue_body, actor)?;
     store::insert(&pipeline)?;
     host.changed(&pipeline);
     Ok(pipeline)
+}
+
+/// A message asked for a run on standby in a session that has a run. One on
+/// standby is told to the tab the message is for: that is where the work is
+/// now, unless its author is still at it. Any other run is left as it is.
+fn stand_by_with(host: &dyn Host, existing: Pipeline, tab_id: &str) -> Result<Pipeline> {
+    if !existing.standby || existing.stopped { return Ok(existing); }
+    if existing.author.tab_id == tab_id && !existing.brief_due { return Ok(existing); }
+    run(host, &existing.id, false, OnError::Report, |step| {
+        if !step.p.standby || (step.p.author.tab_id != tab_id && host.agent_busy(&step.p.author)) { return Ok(()); }
+        step.p.author.tab_id = tab_id.into();
+        step.p.author_followed = false;
+        step.p.brief_due = false;
+        Ok(())
+    })
 }
 
 /// Construct privately: callers must finish initialization before publishing.
@@ -3041,6 +3079,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // Left to the project, a session started from an issue starts with both
     // switches on unless the project turned them off (#700).
     let from_issue = issue.is_some();
+    let standby = switches.standby && !from_issue;
     // A cloud workspace's pipeline has no switch to turn on: it never merges.
     if !cloud { may_start_merging(&settings, from_issue, switches.auto_merge, actor)?; }
     // A project in Trial starts its runs in it, whoever starts them and
@@ -3067,7 +3106,9 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         trial: starts_in_trial.then(trial::Trial::default),
         fix_checks: !cloud && switches.fix_checks.unwrap_or(settings.fix_checks().enabled),
         ci_fix: None,
-        standby: switches.standby && !from_issue,
+        standby,
+        standby_from: standby.then(|| workspace.head.clone()),
+        brief_due: false,
         resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,
         resolver: None,
@@ -3152,6 +3193,20 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         }
         if existing.author.tab_id != tab_id {
             bail!("This session already participates in a pipeline. Use its author tab, {}.", existing.author.tab_id);
+        }
+        if !adopt_pr && existing.standby {
+            // Asked for by name: no longer only on by default.
+            let owed = existing.brief_due;
+            let mut woken = store::set_switches(&existing.id, |pipeline| {
+                pipeline.stand_up();
+                if let Some(value) = auto_merge { pipeline.auto_merge = value && !pipeline.cloud && !host.cloud(); }
+                if let Some(value) = resolve_conflicts { pipeline.resolve_conflicts = value; }
+            })?;
+            record_attachment(&mut woken, &stamp(host.now()), &actor);
+            store::commit(&mut woken)?;
+            host.changed(&woken);
+            if owed { host.send(&woken.author, &prompts::author_brief())?; }
+            return Ok(woken);
         }
         if !adopt_pr || existing.pr.is_some() { return Ok(existing.clone()); }
         if existing.stopped || existing.stage != Stage::Work {
@@ -3265,6 +3320,7 @@ fn initialize_adoption(pipeline: &mut Pipeline, now: &str, pr: &PrSnapshot, acto
     pipeline.pr = Some(PrLink { number: pr.number, url: pr.url.clone(), base: pr.base.clone() });
     if pipeline.ci_fix.is_none() { pipeline.ci_fix = ci_fix_steps::earlier(&pr.url, &pipeline.id, 0); }
     pipeline.stage = Stage::Merge;
+    pipeline.stand_up();
     if pipeline.state != State::Waiting || pipeline.reason.is_some() {
         pipeline.record(now, "waiting", note);
     }
@@ -3412,7 +3468,7 @@ pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) 
             Role::Resolver => false,
         };
         // Sent already, by the time this step has the pipeline: nothing waits.
-        if waiting_on_it && step.p.role_of(session_id, tab_id) == Some(role) && step.p.state == State::Working && step.host.holds_message(&who) {
+        if waiting_on_it && !step.p.standby && step.p.role_of(session_id, tab_id) == Some(role) && step.p.state == State::Working && step.host.holds_message(&who) {
             step.message_held(role, why);
         }
         Ok(())
@@ -3477,7 +3533,8 @@ pub fn turn_failed(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str
                 step.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: detail.to_string() });
             }
             step.unfinished_merge(&resolution, !interrupted);
-        } else if waiting_on_it && step.p.state == State::Working {
+        // A turn that a run on standby waits for nothing from: a person who stops their own chat is not asked about it.
+        } else if waiting_on_it && !step.p.standby && step.p.state == State::Working {
             step.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: detail.to_string() });
         }
         Ok(())
@@ -3805,6 +3862,8 @@ pub fn poll(host: &dyn Host) {
     let Ok(pipelines) = store::list() else {
         return;
     };
+    // One on standby has no pull request, no conflicts to resolve and nobody waiting for it.
+    let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
     let now = host.now();
     let mut parked = 0;
     // This pass also visits author work with no PR and takes no dependency on
@@ -3935,7 +3994,8 @@ pub fn recover(host: &dyn Host) {
     };
     recover_reservations(host, &pipelines, true);
 
-    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
+    // One on standby was in the middle of nothing.
+    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && !pipeline.standby && pipeline.state == State::Working && (pipeline.stage != Stage::Merge || pipeline.answered.is_some()) && pipeline.resolution.is_none() && !pipeline.checking_locally) {
         let result = run(host, &pipeline.id, false, OnError::NeedsYou, |step| {
             let closed = "TerminalX was closed before it finished.";
             let reason = match step.p.stage {
@@ -4014,6 +4074,7 @@ pub fn resume(host: &dyn Host, interrupted: &[(String, String)]) {
         }
         let reason = match pipeline.stage {
             _ if answered && ended(&pipeline.author) => StopReason::SessionStopped { role: Role::Author.label().into(), detail: restarted.into() },
+            Stage::Work if pipeline.standby => continue,
             Stage::Work | Stage::Address if ended(&pipeline.author) => StopReason::SessionStopped { role: Role::Author.label().into(), detail: restarted.into() },
             Stage::Review if pipeline.reviewer.as_ref().is_some_and(ended) => StopReason::SessionStopped { role: Role::Reviewer.label().into(), detail: restarted.into() },
             Stage::Resolve => StopReason::SessionStopped { role: Role::Resolver.label().into(), detail: restarted.into() },

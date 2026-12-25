@@ -4419,7 +4419,7 @@ impl WorkspaceRpc {
             });
             match started {
                 Ok(started) => {
-                    let brief = crate::issue_pipeline::prompts::author_brief();
+                    let brief = if started.standby { crate::issue_pipeline::prompts::standby_brief() } else { crate::issue_pipeline::prompts::author_brief() };
                     prompt = Some(match prompt {
                         Some(prompt) => format!("{prompt}\n\n{brief}"),
                         None => brief,

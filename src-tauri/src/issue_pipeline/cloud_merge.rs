@@ -188,6 +188,8 @@ mod tests {
             preserve_resolution_edits: false,
             author_followed: false,
             standby: false,
+            standby_from: None,
+            brief_due: false,
             resolutions: 0,
             resolve_conflicts: false,
             cloud: true,

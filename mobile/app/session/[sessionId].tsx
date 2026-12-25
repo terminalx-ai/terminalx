@@ -2001,7 +2001,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   const sendDisabled = !available || isViewer || (!draft.trim() && !attachments.length) || sending || held;
   // The model, effort and mode stay in place while not connected, dimmed (#983).
   const dimmed = connected ? undefined : styles.dimmed;
-  const autoPrView = sendToAgent ? autoPr.view : null;
+  const autoPrView = sendToAgent && offersAutoPr ? autoPr.view : null;
   const openAutoPr = () => { Keyboard.dismiss(); setAutoPrOpen(true); autoPr.refresh(); };
 
   return <SessionControls sessionId={sessionId} tabId={tabId} events={events} asks={asks} connected={connected} deviceScope={hasComposerExtras ? deviceScope : undefined} onOpenTab={onOpenTab}>{(controls) => {
@@ -2133,7 +2133,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         </View> : <View style={styles.toolbar}>
           {sendToAgent ? <IconButton label="Add attachment" icon={<Plus size={20} color={palette.ink} strokeWidth={2} />} disabled={!available || sending || isViewer} onPress={chooseAttachment} /> : null}
           {hasComposerExtras && sendToAgent ? <IconButton label="Prompt snippets" icon={<Bookmark size={18} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => setSnippetsOpen(true)} /> : null}
-          <ChipStrip last={autoPrView && ((named) => <AutoPrChip view={autoPrView} named={named} onPress={openAutoPr} />)}>
+          <ChipStrip last={autoPrView && ((named) => <AutoPrChip view={autoPrView} named={named} dimmed={!connected} onPress={openAutoPr} />)}>
             {controls ? <>
               {/* The model and its effort in one line, the model bold; each opens its own picker. */}
               <View style={[styles.model, dimmed]}>

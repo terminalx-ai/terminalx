@@ -794,7 +794,8 @@ export function NewSessionView({
     projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the workspace starts." : undefined,
     cloud ? "Cloud workspaces require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
-    issue ? "issue" : "session");
+    // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
+    issue ? "issue" : cloud ? "unattended" : "session");
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.

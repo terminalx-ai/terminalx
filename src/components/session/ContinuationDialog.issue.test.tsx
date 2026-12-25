@@ -106,7 +106,7 @@ it("leaves a merged pipeline as history: nothing to hand on, so it continues as 
   const { shown, target, settings } = await continueAsNewSession(session);
   expect(shown).toEqual(["true", "true"]);
   expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
-  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true });
+  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true, on: true });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();
 });
@@ -116,7 +116,7 @@ it("hands nothing on from a session that has no pipeline: the new session starts
   const { shown, target, settings } = await continueAsNewSession(session);
   expect(shown).toEqual(["true", "true"]);
   expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
-  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true });
+  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true, on: true });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue" || command === "issue_pipeline_start")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();
 });

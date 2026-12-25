@@ -292,13 +292,15 @@ const AUTHOR_BRIEF_START = "---\n\nTerminalX carries this work on from here.";
 const AUTHOR_BRIEF_END = "when the project has nothing to run.";
 
 export function withoutAuthorBrief(text: string): string {
-  const start = text.indexOf(AUTHOR_BRIEF_START);
-  if (start < 0) return text;
-  const end = text.indexOf(AUTHOR_BRIEF_END, start);
-  if (end < 0) return text;
-  const rest = [text.slice(0, start).trimEnd(), text.slice(end + AUTHOR_BRIEF_END.length).trim()].filter(Boolean).join("\n\n");
-  // Sent by itself, it is the whole message.
-  return rest || text;
+  let rest = text;
+  // More than one: a handed over chat quotes the one it had.
+  for (;;) {
+    const start = rest.indexOf(AUTHOR_BRIEF_START);
+    const end = start < 0 ? -1 : rest.indexOf(AUTHOR_BRIEF_END, start);
+    // Sent by itself, it is the whole message.
+    if (end < 0) return rest || text;
+    rest = [rest.slice(0, start).trimEnd(), rest.slice(end + AUTHOR_BRIEF_END.length).trim()].filter(Boolean).join("\n\n");
+  }
 }
 
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";

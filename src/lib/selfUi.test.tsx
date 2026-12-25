@@ -3,17 +3,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project, SessionEntry } from "@/types/session";
 import { bootSelfUi, operateSelfUi, registerSelfUiFold, type SelfUiRequest } from "./selfUi";
 import { pipelineSettings } from "@/lib/pipelineLaunch";
-import { SessionPipelineControls } from "@/components/session/SessionPipelineControls";
+import { useState } from "react";
+import { SessionPipelineControls as Controls } from "@/components/session/SessionPipelineControls";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), selected: "s", open: vi.fn(), panel: vi.fn(), listen: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), selected: "s", open: vi.fn(), panel: vi.fn(), listen: vi.fn(), stored: {} as { id?: string; autoPr?: object }, patch: (_: object) => {} }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
-vi.mock("@/lib/sessions", () => ({ getSessionStore: () => ({ selectedSessionId: mocks.selected }), openTarget: mocks.open }));
+vi.mock("@/lib/sessions", () => ({ getSessionStore: () => ({ selectedSessionId: mocks.selected }), openTarget: mocks.open, getSessions: () => ({ sessions: [mocks.stored] }), patchSession: (_: string, patch: object) => mocks.patch(patch) }));
 vi.mock("@/lib/panelTab", () => ({ showPanelTab: mocks.panel }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
 const session = { id: "s", projectPath: "/repo", cwd: "/repo/worktree", tabs: [{ id: "t" }], issue: { id: "871" } } as SessionEntry;
 const project = { path: "/repo", issuePipeline: { enabled: true } } as Project;
+/** As the Branch tab has it: over the session in the store, where a choice is kept. */
+function SessionPipelineControls(props: Parameters<typeof Controls>[0]) {
+  const [autoPr, keep] = useState(props.session.autoPr);
+  mocks.stored = { id: props.session.id, autoPr };
+  mocks.patch = (patch) => { if ("autoPr" in patch) keep(patch.autoPr as typeof autoPr); };
+  return <Controls {...props} session={{ ...props.session, autoPr }} />;
+}
 /** One whose switches start off. */
 const offProject = { path: "/repo", issuePipeline: { enabled: true, autoMerge: false, resolveConflicts: false } } as Project;
 function request(action: SelfUiRequest["action"]): SelfUiRequest {
@@ -119,6 +127,9 @@ it("starts an agent's run without merge where the switch is only on by default, 
   expect(await started(plain, project)).toBe(false);
   expect(await started(session, project)).toBe(true);
   expect(await started(plain, { path: "/repo", issuePipeline: { enabled: true, autoMerge: true } } as Project)).toBe(true);
+  expect(await started({ ...plain, autoPr: { autoMerge: true } }, project)).toBe(true);
+  // What the agent switched itself is not a person's choice of merging.
+  expect(await started({ ...plain, autoPr: { resolveConflicts: false } }, project)).toBe(false);
 });
 it("tells the native side which refusal it was, and nothing of any other failure", async () => {
   render(<SessionPipelineControls session={plain} project={offProject} tabId="t" />);

@@ -26,7 +26,7 @@ fn settings(patch: serde_json::Value) -> IssuePipelineSettings { serde_json::fro
 
 #[test]
 fn a_session_nobody_set_up_has_all_of_it_and_a_project_or_a_person_can_say_otherwise() {
-    let start = |choice, of: serde_json::Value| { let l = launch(choice, &settings(of)); (l.on, l.resolve_conflicts, l.auto_merge, l.trial) };
+    let start = |choice, of: serde_json::Value| { let l = launch_with(choice, &settings(of), true); (l.on, l.resolve_conflicts, l.auto_merge, l.trial) };
     let none = Choice::default();
     assert_eq!(start(none, json!({})), (true, true, true, false));
     assert_eq!(start(none, json!({ "autoMerge": false, "resolveConflicts": false })), (false, false, false, false));
@@ -36,6 +36,50 @@ fn a_session_nobody_set_up_has_all_of_it_and_a_project_or_a_person_can_say_other
     assert_eq!(start(mine, json!({ "requirePerson": true })), (true, true, false, false));
     assert_eq!(start(mine, json!({ "trial": true, "autoMerge": false })), (true, true, false, true));
     assert_eq!(start(Choice { on: Some(false), ..none }, json!({})), (false, true, true, false));
+    // In the project's own folder, which other work shares, only a person turns it on.
+    let shared = |choice| { let l = launch(&session(json!({ "cwd": "/repo", "autoPr": serde_json::to_value::<Choice>(choice).unwrap() })), &settings(json!({}))); (l.on, l.auto_merge) };
+    assert_eq!((shared(none), shared(Choice { on: Some(true), ..none })), ((false, true), (true, true)));
+}
+
+#[test]
+fn work_that_goes_to_someone_else_has_no_run() {
+    let rig = rig(json!({}));
+    let why = || view("s").unwrap().unavailable;
+    assert_eq!(why(), None);
+    // A session a bot started, which is not its chat.
+    let mut entry = index::get("s").unwrap();
+    entry.unknown.insert(crate::bots::chat::STARTED_KEY.into(), json!({ "id": "b1" }));
+    index::save(&[entry.clone()]).unwrap();
+    assert!(why().unwrap().contains("bot"));
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date");
+    entry.unknown.remove(crate::bots::chat::STARTED_KEY);
+    index::save(&[entry]).unwrap();
+    // A worker its lead waits for a report from. The window asks the runtime, which says the same.
+    crate::worker_report::expect("s", "t").unwrap();
+    assert!(why().unwrap().contains("reports to the one that started it"));
+    let started = rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t", "autoMerge": true, "standby": true }));
+    assert!(started.unwrap_err().to_string().contains("reports to the one"));
+    assert!(run_of("s").is_none());
+}
+
+#[test]
+fn a_run_that_could_not_start_says_why_and_is_tried_again_after_a_change() {
+    let rig = rig(json!({}));
+    let folder = index::get("s").unwrap().cwd;
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&folder).output().unwrap().status.success());
+    // The branch is the base branch, under a name nobody can tell it by.
+    git(&["update-ref", "refs/remotes/origin/raccoon/fix", "HEAD"]);
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/raccoon/fix"]);
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date");
+    let note = view("s").unwrap().note.unwrap();
+    assert!(note.starts_with("It could not start: ") && note.contains("no branch to open a pull request from"), "{note}");
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date", "not with every message");
+    // Changed in the window, which writes the session and does not come by here.
+    let patch = crate::session_ops::SessionPatch { auto_pr: Some(Choice { auto_merge: Some(false), ..Default::default() }), ..Default::default() };
+    crate::session_ops::update_session_meta("s", &patch).unwrap();
+    assert_eq!(view("s").unwrap().note, None);
+    assert!(prompt(&rig.manager, "s", "t", "Fix the date".into()).contains("TerminalX carries"));
 }
 
 #[test]
@@ -95,10 +139,11 @@ fn rig(settings: serde_json::Value) -> Rig {
     git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
     git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-    git(&["checkout", "-q", "-b", "raccoon/fix"]);
+    let own = root.join(".raccoon/worktrees/fix");
+    git(&["worktree", "add", "-q", "-b", "raccoon/fix", own.to_str().unwrap()]);
     let path = root.to_str().unwrap();
     std::fs::write(crate::store::root().unwrap().join("projects.json"), json!({ "version": 1, "projects": [{ "path": path, "name": "App", "kind": "git", "issuePipeline": settings }] }).to_string()).unwrap();
-    let entry = session(json!({ "projectPath": path, "cwd": path, "activeTab": "t",
+    let entry = session(json!({ "projectPath": path, "cwd": own, "activeTab": "t",
         "tabs": [{ "id": "t", "harness": "claude", "model": "opus", "created": "2026-12-25T00:00:00Z", "status": "idle" }] }));
     index::save(&[entry]).unwrap();
     let manager = SessionManager::new(
@@ -121,8 +166,15 @@ fn a_phones_message_starts_the_run_and_only_the_agent_is_told() {
     let run = run_of("s").expect("a run");
     assert!(run.standby && run.auto_merge && run.resolve_conflicts);
     assert!(!crate::issue_pipeline::engine::waits_on_pull_request(&run));
-    // The next message finds it there, and a command is never the agent's to read as work.
+    assert!(sent.contains("may only be asking something"));
+    // The next message finds it there.
     assert_eq!(prompt(&rig.manager, "s", "t", "And the time".into()), "And the time");
+    // A reply without the block the instructions ask for: they did not arrive, and go with the next message.
+    let mut due = run_of("s").unwrap();
+    due.brief_due = true;
+    store::commit(&mut due).unwrap();
+    assert!(prompt(&rig.manager, "s", "t", "And the zone".into()).starts_with("And the zone\n\n---\n\nTerminalX carries"));
+    assert_eq!(prompt(&rig.manager, "s", "t", "And the year".into()), "And the year");
     let shown = view("s").unwrap();
     assert_eq!((shown.running, shown.on, shown.unavailable), (true, true, None));
 }

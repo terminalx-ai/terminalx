@@ -3008,7 +3008,7 @@ impl ControlService {
     /// What `tab`'s last turn reported, as `sessions report` returns it.
     fn report_of(&self, session_id: &str, tab_id: &str, events: &[crate::events::AgentEvent]) -> Value {
         // Held to a report, and so reminded of one: asked for it at its start, and no pipeline's tab.
-        let owed = crate::worker_report::expected(session_id, tab_id) && !crate::issue_pipeline::store::takes_part(session_id, tab_id);
+        let owed = crate::worker_report::expected(session_id, tab_id) && !crate::issue_pipeline::store::is_waited_on(session_id, tab_id);
         let mut report = crate::worker_report::of_tab(events, open_turn(&self.manager.wait_view(session_id, tab_id)), owed);
         report["sessionId"] = json!(session_id);
         report["tabId"] = json!(tab_id);

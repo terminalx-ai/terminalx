@@ -5908,10 +5908,16 @@ impl SessionManager {
         let host = LocalHost::new(self.sink.clone(),self.clone());
         let string = |key: &str| params[key].as_str().with_context(|| format!("{key} is required"));
         let started = |pipeline| serde_json::json!({"pipeline":pipeline,"authorBrief":crate::issue_pipeline::prompts::author_brief()});
+        // On standby only the tab the run is told to gets instructions, and those say that it may just be asked something.
+        let standing = |pipeline: crate::issue_pipeline::Pipeline, tab: &str| {
+            let brief = (pipeline.standby && !pipeline.stopped && !pipeline.brief_due && pipeline.author.tab_id == tab).then(crate::issue_pipeline::prompts::standby_brief);
+            serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
+        };
         Ok(match method {
             "attach" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?),
             "startAgent" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false), crate::issue_pipeline::SwitchActor::SelfUi { session_id: params["caller"]["session"].as_str().map(str::to_owned), tab_id: params["caller"]["tab"].as_str().map(str::to_owned) })?),
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: params["standby"].as_bool() == Some(true) },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            "start" if params["standby"].as_bool() == Some(true) => standing(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: true },None,&crate::issue_pipeline::SwitchActor::Person)?, string("tabId")?),
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
             "autoMerge" => serde_json::to_value(engine::set_auto_merge(&host,string("id")?,params["value"].as_bool().context("value is required")?)?)?,
             "resolveConflicts" => serde_json::to_value(engine::set_resolve_conflicts_by(&host,string("id")?,params["value"].as_bool().context("value is required")?,crate::issue_pipeline::SwitchActor::Person)?)?,

@@ -94,13 +94,13 @@ export function sealLocalStringWithKey(key: Uint8Array, plaintext: string, purpo
 /** Shorter than this, going to the phone's own module and back takes longer than doing it here. */
 const NATIVE_FROM = 4_096;
 
-/** As `sealLocalStringWithKey`, off the JavaScript thread where the value is long. Its `ct` may be plain base64. */
+/** As `sealLocalStringWithKey`, off the JavaScript thread where the value is long, and written the same: an older build reads it. */
 export async function sealLongStringWithKey(key: Uint8Array, plaintext: string, purpose: string): Promise<string> {
   if (plaintext.length < NATIVE_FROM) return sealLocalStringWithKey(key, plaintext, purpose);
   const iv = secureRandom.bytes(IV_LEN);
   const ct = await nativeSeal(key, iv, encoder.encode(plaintext), aadFor(purpose));
   if (ct === null) return sealLocalStringWithKey(key, plaintext, purpose);
-  const envelope: SealedEnvelope = { v: 1, enc: "aes-256-gcm", iv: b64(iv), ct };
+  const envelope: SealedEnvelope = { v: 1, enc: "aes-256-gcm", iv: b64(iv), ct: ct.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
   return JSON.stringify(envelope);
 }
 
@@ -113,7 +113,7 @@ export async function openLongStringWithKey(key: Uint8Array, raw: string, purpos
   return opened ? decoder.decode(opened) : openLocalStringWithKey(key, raw, purpose);
 }
 
-/** The module takes base64 as it is commonly written; what this app wrote before is the URL's kind, without its padding. */
+/** The module takes base64 as it is commonly written; what this app saves is the URL's kind, without its padding. */
 function standardBase64(text: string): string {
   const standard = /[-_]/.test(text) ? text.replace(/-/g, "+").replace(/_/g, "/") : text;
   return standard.length % 4 ? standard + "=".repeat(4 - (standard.length % 4)) : standard;
@@ -142,9 +142,7 @@ export function openLocalStringWithKey(key: Uint8Array, raw: string, purpose: st
   const envelope = sealedEnvelope(raw);
   if (!envelope) return null;
   try {
-    // One sealed by the phone's own module (`native-seal.ts`) is in common base64.
-    const ct = /[+/]/.test(envelope.ct) ? envelope.ct.replace(/\+/g, "-").replace(/\//g, "_") : envelope.ct;
-    const decrypted = open(key, envelope.iv, ct, aadFor(purpose));
+    const decrypted = open(key, envelope.iv, envelope.ct, aadFor(purpose));
     return decoder.decode(decrypted);
   } catch {
     return null;

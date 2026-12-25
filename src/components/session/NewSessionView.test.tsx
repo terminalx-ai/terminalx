@@ -487,7 +487,7 @@ it("launches a non-issue branch with project automation defaults and the handoff
     if (command === "preview_workspace_name") return "quiet-fox";
     if (command === "work_status") return { isRepo: true, branch: "main", defaultBranch: "main" };
     if (command === "create_session") return created;
-    if (command === "issue_pipeline_start") return { pipeline: { id: "p1", resolveConflicts: true }, authorBrief: "HANDOFF BRIEF" };
+    if (command === "issue_pipeline_start") return { pipeline: { id: "p1", resolveConflicts: true, standby: true }, authorBrief: "HANDOFF BRIEF" };
     if (command === "issue_pipeline_set_resolve_conflicts") return { id: "p1", resolveConflicts: true };
     throw new Error(`Unexpected command ${command}`);
   });

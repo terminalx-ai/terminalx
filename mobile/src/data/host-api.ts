@@ -1070,6 +1070,11 @@ export class HostApi {
       typeof target?.sessionId === "string" && typeof target.tabId === "string").map(({ sessionId, tabId }) => ({ sessionId, tabId }));
   }
 
+  /** Some session changed on the Mac: it does not say which. */
+  onSessionsChanged(listener: () => void): () => void {
+    return this.connection.onEvent((event) => { if (event.method === "sessions.changed") listener(); });
+  }
+
   /** Each conversation a prefetch sends, as the page `session.sync` would have read from `after` (#1283). */
   onPrefetched(listener: (prefetched: Prefetched) => void): () => void {
     return this.connection.onEvent((event) => {
@@ -1235,7 +1240,8 @@ export class HostApi {
       text,
       ...(attachments.length ? { attachments } : {}),
       ...await this.messageId(messageId),
-      ...(autoPr ? { autoPr: true } : {}),
+      // Asked of the Mac that takes it: a message held while offline can meet an older one, which refuses what it does not know.
+      ...(autoPr && (await this.features()).autoPr === 1 ? { autoPr: true } : {}),
     });
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value.status === "sent" && typeof result.value.queued === "boolean") return { sent: true, queued: result.value.queued };

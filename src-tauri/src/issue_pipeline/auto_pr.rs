@@ -3,9 +3,9 @@
 //! to it. The window decides this in `src/lib/autoPr.ts`; here is the same
 //! rule for a phone, whose messages come through this process. What a person
 //! chose is kept with the session, so the Mac and every phone follow one switch.
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -42,13 +42,19 @@ impl Choice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Launch { on: bool, resolve_conflicts: bool, auto_merge: bool, trial: bool }
 
-fn launch(choice: Choice, settings: &IssuePipelineSettings) -> Launch {
+fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
+    launch_with(session.auto_pr, settings, session.cwd != session.project_path)
+}
+
+/// `own_branch`: the session works in a worktree. The project's own folder is
+/// shared with whatever else is done there, so only a person turns it on.
+fn launch_with(choice: Choice, settings: &IssuePipelineSettings, own_branch: bool) -> Launch {
     let trial = settings.in_trial();
     // As a session started from an issue starts, which is one a person started too.
     let auto_merge = !settings.require_person && !trial && choice.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(true));
     let resolve_conflicts = choice.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(true));
     // A project that turned both off, and nobody turned one on here.
-    let on = choice.on.unwrap_or(auto_merge || resolve_conflicts || trial || settings.require_person);
+    let on = choice.on.unwrap_or(own_branch && (auto_merge || resolve_conflicts || trial || settings.require_person));
     Launch { on, resolve_conflicts, auto_merge, trial }
 }
 
@@ -65,11 +71,17 @@ fn project_refuses(project: Option<&projects::Project>, settings: &IssuePipeline
     (!settings.enabled).then(|| "Autopilot is off for this project.".into())
 }
 
+/// Why the work of a session goes somewhere else than to a run that is only on by default, in a sentence.
+pub(super) fn reports_elsewhere(session: &SessionEntry) -> Option<&'static str> {
+    if crate::orchestration::guard::limited(session) { return Some("This session works for a run, which collects its branch."); }
+    if crate::bots::chat::acting_bot(session).is_some() || crate::bots::builtins::of_session(session).is_some() { return Some("A bot's own rules say what happens to its work."); }
+    session.tabs.iter().any(|tab| crate::worker_report::expected(&session.id, &tab.id)).then_some("This session reports to the one that started it, which decides what happens to its work.")
+}
+
 fn refuses(session: &SessionEntry, project: Option<&projects::Project>, settings: &IssuePipelineSettings) -> Option<String> {
     if session.is_quick() { return Some("This chat has no Git branch to open a pull request from.".into()); }
     if session.worktree_removed { return Some("This session's worktree was removed.".into()); }
-    if crate::orchestration::guard::limited(session) { return Some("This session works for a run, which collects its branch.".into()); }
-    if crate::bots::chat::session_bot(session).is_some() || crate::bots::builtins::of_session(session).is_some() { return Some("A bot's own rules say what happens to its work.".into()); }
+    if let Some(reason) = reports_elsewhere(session) { return Some(reason.into()); }
     if session.issue.as_ref().is_some_and(|issue| issue.provider == "jira") { return Some("Autopilot does not carry Jira issues.".into()); }
     if let Some(reason) = project_refuses(project, settings) { return Some(reason); }
     let branch = session.branch.as_deref();
@@ -126,9 +138,10 @@ fn view_of(session: &SessionEntry, project: Option<&projects::Project>, run: Opt
             merge_locked: merge_locked(&settings, super::trial::in_trial(run)), running: true, note: run.note.clone(),
         };
     }
-    let next = launch(session.auto_pr, &settings);
+    let next = launch(session, &settings);
     View { unavailable: refuses(session, project, &settings), on: next.on, resolve_conflicts: next.resolve_conflicts, auto_merge: next.auto_merge,
-        merge_locked: merge_locked(&settings, next.trial), running: false, note: None }
+        merge_locked: merge_locked(&settings, next.trial), running: false,
+        note: refusal(session).filter(|_| next.on).map(|why| format!("It could not start: {why}")) }
 }
 
 pub fn view(session_id: &str) -> anyhow::Result<View> {
@@ -139,14 +152,15 @@ pub fn view(session_id: &str) -> anyhow::Result<View> {
 /// What a session not started yet would have, in `project` on a branch of its own or on the checkout's.
 pub fn view_for_new(project: &projects::Project, worktree: bool) -> View {
     let settings = settings_of(Some(project));
-    let next = launch(Choice::default(), &settings);
+    let next = launch_with(Choice::default(), &settings, true);
     let unavailable = project_refuses(Some(project), &settings)
         .or_else(|| (!worktree).then(|| "Start on a new worktree to use Auto PR.".into()));
     View { unavailable, on: next.on, resolve_conflicts: next.resolve_conflicts, auto_merge: next.auto_merge, merge_locked: merge_locked(&settings, next.trial), running: false, note: None }
 }
 
 /// A person changed something in the menu: on the run where there is one, and
-/// kept for the session either way.
+/// kept for the session either way. Resuming a run can push and send, which
+/// take locks of their own: call it holding none.
 pub fn choose(manager: &SessionManager, session_id: &str, patch: Choice) -> anyhow::Result<View> {
     let updated = crate::session_ops::update_session_meta(session_id, &crate::session_ops::SessionPatch { auto_pr: Some(patch), ..Default::default() }).map_err(anyhow::Error::msg)?;
     try_again(session_id);
@@ -162,51 +176,60 @@ pub fn choose(manager: &SessionManager, session_id: &str, patch: Choice) -> anyh
 /// How long a message waits for a run nobody asked for (`STANDBY_WAIT_MS` in the window).
 const WAIT: Duration = Duration::from_millis(1_500);
 
-/// Sessions whose run started after its message had gone: the next one carries the instructions.
-static OWED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-/// Sessions a run could not start for, until a person changes something or the runtime starts again.
-static REFUSED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// A run that could not start for a session: not tried with every message.
+struct Refusal { choice: Choice, at: Instant, why: String }
+/// How long until it is tried again by itself. A change in the menu, here or on the Mac, tries at once.
+const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
+static REFUSED: Mutex<BTreeMap<String, Refusal>> = Mutex::new(BTreeMap::new());
 
-fn note(set: &Mutex<Option<HashSet<String>>>, session_id: &str) {
-    set.lock().unwrap_or_else(|error| error.into_inner()).get_or_insert_default().insert(session_id.into());
+fn refusal(session: &SessionEntry) -> Option<String> {
+    let mut refused = REFUSED.lock().unwrap_or_else(|error| error.into_inner());
+    refused.retain(|_, refusal| refusal.at.elapsed() < TRY_AGAIN);
+    refused.get(&session.id).filter(|refusal| refusal.choice == session.auto_pr).map(|refusal| refusal.why.clone())
 }
 
-fn take(set: &Mutex<Option<HashSet<String>>>, session_id: &str) -> bool {
-    set.lock().unwrap_or_else(|error| error.into_inner()).get_or_insert_default().remove(session_id)
+fn try_again(session_id: &str) {
+    REFUSED.lock().unwrap_or_else(|error| error.into_inner()).remove(session_id);
 }
-
-fn with_brief(prompt: String) -> String { format!("{prompt}\n\n{}", super::prompts::author_brief()) }
 
 /// The prompt as the agent gets it, with a run started for its session where
-/// Auto PR is on and there is none. Never in the way of the message: where a
-/// run cannot start, or not soon, it goes as it was written.
+/// Auto PR is on and there is none, and with its instructions where the agent
+/// does not have them. Never in the way of the message: where a run cannot
+/// start, or not soon, it goes as it was written, and the reply then shows
+/// that the instructions are still due (`Pipeline::brief_due`).
 pub fn prompt(manager: &SessionManager, session_id: &str, tab_id: &str, prompt: String) -> String {
     if prompt.trim().is_empty() || prompt.trim_start().starts_with(['/', '!']) { return prompt; }
     // Into a running turn, or held for its end: the next message of its own starts it.
     if manager.status_of(session_id, tab_id) == TabStatus::InProgress { return prompt; }
-    if run_of(session_id).is_some() { return if take(&OWED, session_id) { with_brief(prompt) } else { prompt }; }
+    let run = run_of(session_id);
+    // One at work already, or that knows this tab.
+    if run.as_ref().is_some_and(|run| !run.standby || run.stopped || (run.author.tab_id == tab_id && !run.brief_due)) { return prompt; }
     let Ok(session) = index::get(session_id) else { return prompt };
     let project = project_at(&session.project_path);
     let settings = settings_of(project.as_ref());
-    let next = launch(session.auto_pr, &settings);
-    if !next.on || refuses(&session, project.as_ref(), &settings).is_some() { return prompt; }
-    if REFUSED.lock().unwrap_or_else(|error| error.into_inner()).as_ref().is_some_and(|refused| refused.contains(session_id)) { return prompt; }
+    let next = launch(&session, &settings);
+    if run.is_none() && (!next.on || refuses(&session, project.as_ref(), &settings).is_some() || refusal(&session).is_some()) { return prompt; }
     let (told, started) = mpsc::channel();
-    let (runner, session, tab) = (manager.clone(), session_id.to_string(), tab_id.to_string());
+    let (runner, tab) = (manager.clone(), tab_id.to_string());
     std::thread::spawn(move || {
-        let mut params = json!({ "sessionId": session, "tabId": tab, "autoMerge": next.auto_merge, "resolveConflicts": next.resolve_conflicts, "standby": true });
+        let mut params = json!({ "sessionId": session.id, "tabId": tab, "autoMerge": next.auto_merge, "resolveConflicts": next.resolve_conflicts, "standby": true });
         if next.trial { params["trial"] = json!(true); }
-        let result = runner.pipeline("start", params);
-        if let Err(error) = &result { log::info!("Auto PR did not start for {session}: {error:#}"); note(&REFUSED, &session); }
-        // The message has gone without it: the next one says it.
-        if told.send(result.is_ok()).is_err() && result.is_ok() { note(&OWED, &session); }
+        let brief = match runner.pipeline("start", params) {
+            Ok(started) => started["authorBrief"].as_str().map(str::to_owned),
+            Err(error) => {
+                log::info!("Auto PR did not start for {}: {error:#}", session.id);
+                let refusal = Refusal { choice: session.auto_pr, at: Instant::now(), why: format!("{error:#}") };
+                REFUSED.lock().unwrap_or_else(|error| error.into_inner()).insert(session.id.clone(), refusal);
+                None
+            }
+        };
+        let _ = told.send(brief);
     });
-    let ready = started.recv_timeout(WAIT).or_else(|_| started.try_recv()).unwrap_or(false);
-    if ready { with_brief(prompt) } else { prompt }
+    match started.recv_timeout(WAIT).ok().flatten() {
+        Some(brief) => format!("{prompt}\n\n{brief}"),
+        None => prompt,
+    }
 }
-
-/// A change in the menu lets a run that could not start be tried again.
-pub fn try_again(session_id: &str) { take(&REFUSED, session_id); }
 
 #[cfg(test)]
 #[path = "auto_pr_tests.rs"]

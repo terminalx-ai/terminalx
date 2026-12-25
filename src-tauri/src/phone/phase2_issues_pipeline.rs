@@ -163,13 +163,18 @@ pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: 
     if let Some(fix) = &pipeline.ci_fix { summary["ciFix"] = json!({ "round": fix.round, "maxRounds": fix.max_rounds, "phase": fix.phase }); }
     if let Some(pr) = &pipeline.pr { summary["pr"] = json!({ "number": pr.number, "url": pr.url }); }
     if let Some(note) = pipeline.note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
-        let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
-        let text = phone_text(note, &[cwd, &pipeline.project_path], home.as_deref());
-        let mut short: String = text.chars().take(SUMMARY_NOTE_CHARS).collect();
-        if short.len() < text.len() { short.push('…'); }
-        summary["note"] = json!(short);
+        summary["note"] = json!(phone_note(note, &[cwd, &pipeline.project_path]));
     }
     summary
+}
+
+/// A pipeline's words as a phone shows them: short, and by [`phone_text`].
+pub(super) fn phone_note(note: &str, roots: &[&str]) -> String {
+    let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
+    let text = phone_text(note, roots, home.as_deref());
+    let mut short: String = text.chars().take(SUMMARY_NOTE_CHARS).collect();
+    if short.len() < text.len() { short.push('…'); }
+    short
 }
 
 fn sanitize_pipeline_value(mut val: Value) -> Value {

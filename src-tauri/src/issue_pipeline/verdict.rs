@@ -215,6 +215,12 @@ pub fn author_report(message: &str) -> AuthorReport {
     AuthorReport::Done { checks, summary: text_field(&value, &["summary"]) }
 }
 
+/// Whether the author says that the person asked for a pull request of the
+/// commits that are there, for a run on standby (`prompts::standby_brief`).
+pub fn asks_for_pull_request(message: &str) -> bool {
+    last_block(message, STATUS_FENCE).and_then(|block| serde_json::from_str::<Value>(&block).ok()).is_some_and(|value| value["pullRequest"] == Value::Bool(true))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewError {
     /// No review block in the reply.

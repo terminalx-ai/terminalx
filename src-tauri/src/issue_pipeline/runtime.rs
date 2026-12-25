@@ -76,18 +76,19 @@ impl SessionObserver for RuntimeObserver {
             crate::automations::complete_from_turn(host, session_id, tab_id, final_message.clone(), generation);
         }
         let (session, tab) = (session_id.to_string(), tab_id.to_string());
-        if !store::takes_part(session_id, tab_id) {
-            // Not a pipeline's tab: a worker that owes its lead a report is held to that instead.
+        if !store::is_waited_on(session_id, tab_id) {
+            // No pipeline waits for it: a worker that owes its lead a report is held to that instead.
             if let Some(host) = self.host.get().cloned() {
                 if crate::worker_report::expected(session_id, tab_id) {
-                    let spawned = std::thread::Builder::new().name("worker-report".into()).spawn(move || host.worker_turn_completed(&session, &tab, final_message.as_deref()));
+                    let (session, tab, message) = (session.clone(), tab.clone(), final_message.clone());
+                    let spawned = std::thread::Builder::new().name("worker-report".into()).spawn(move || host.worker_turn_completed(&session, &tab, message.as_deref()));
                     self.started(spawned);
                 } else {
                     host.turn_ended_unowed(session_id, final_message.as_deref());
                 }
             }
-            return;
         }
+        // One on standby hears of it as well.
         self.off_thread(session_id, tab_id, move |host| engine::turn_completed(host, &session, &tab, final_message.as_deref()));
     }
 
@@ -177,6 +178,8 @@ mod tests {
             preserve_resolution_edits: false,
             author_followed: false,
             standby: false,
+            standby_from: None,
+            brief_due: false,
             resolutions: 0,
             resolve_conflicts: false,
             auto_merge: false,

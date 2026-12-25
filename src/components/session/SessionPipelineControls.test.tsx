@@ -6,11 +6,19 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
-const { SessionPipelineControls } = await import("./SessionPipelineControls");
+const { SessionPipelineControls: Controls } = await import("./SessionPipelineControls");
+const { getSessions, upsertSession, useSessionStore } = await import("@/lib/sessions");
+/** As the Branch tab has it: over the session in the store, where a choice is kept. */
+function SessionPipelineControls(props: Parameters<typeof Controls>[0]) {
+  if (!getSessions().sessions.some((entry) => entry.id === props.session.id)) upsertSession(props.session);
+  const stored = useSessionStore().sessions.find((entry) => entry.id === props.session.id);
+  return <Controls {...props} session={{ ...props.session, autoPr: stored?.autoPr }} />;
+}
 
 // A project that chose nothing for the launch switches.
 const project = { path: "/repo", name: "Raccoon", kind: "git", issuePipeline: { enabled: true } } as Project;
 const issue = { provider: "linear", id: "lin-700", identifier: "ENG-700", title: "Merge issue sessions when green", url: "https://example.test/linear/ENG-700" };
+beforeEach(() => { const kept = getSessions().sessions.find((entry) => entry.id === "session-1"); if (kept) upsertSession({ ...kept, autoPr: undefined }); });
 const session = (patch: Partial<SessionEntry>) => ({ id: "session-1", projectPath: "/repo", cwd: "/repo/.raccoon/worktrees/eng-700", title: "Work", tabs: [{ id: "tab-1" }], ...patch }) as SessionEntry;
 const switches = () => ["Resolve conflicts automatically", "Merge when green"].map((name) => screen.getByRole("switch", { name }).getAttribute("aria-checked"));
 
@@ -47,6 +55,18 @@ it("in the Branch tab's plain form, offers nothing to press until a switch is on
   expect(screen.queryByRole("button", { name: "Turn on autopilot" })).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "Merge when green" }));
   expect(screen.getByRole("button", { name: "Turn on autopilot" })).toBeTruthy();
+  // Kept with the session: the chat box and the next message follow it.
+  expect(invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "session-1", choice: { autoMerge: true } });
+});
+
+it("says why autopilot could not be turned on, and sends the agent nothing", async () => {
+  invoke.mockImplementation(async (command: string) => { if (command === "issue_pipeline_start") throw new Error("This session runs on develop itself."); return null; });
+  render(<SessionPipelineControls session={session({})} project={project} tabId="tab-1" />);
+  fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("runs on develop itself");
+  // Asked for, so not on standby.
+  expect(invoke.mock.calls.find(([command]) => command === "issue_pipeline_start")![1]).not.toHaveProperty("standby");
+  expect(invoke.mock.calls.some(([command]) => command === "send_message")).toBe(false);
 });
 
 const trialProject = { ...project, issuePipeline: { enabled: true, trial: true, autoMerge: false, resolveConflicts: false } } as Project;

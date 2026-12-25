@@ -10,6 +10,7 @@ vi.mock("react-native", () => {
   return {
     useColorScheme: () => "dark", StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 }, Platform: { OS: "ios", select: ({ ios }: any) => ios },
     View: Box, Text: Box, Modal: ({ visible, children }: any) => (visible ? <div role="dialog">{children}</div> : null),
+    ScrollView: Box,
     Pressable: ({ children, onPress, accessibilityLabel }: any) => <button type="button" aria-label={accessibilityLabel} onClick={onPress}>{children}</button>,
     Switch: ({ value, onValueChange, disabled, accessibilityLabel }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={() => onValueChange?.(!value)} />,
   };

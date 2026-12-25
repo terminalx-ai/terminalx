@@ -122,3 +122,42 @@ fn mixed_lease_child() {
     assert!(!permit.valid());
     assert!(manager.terminals().panes().is_empty(),"lock regression must not launch a provider");
 }
+
+/// What a change in the Auto PR menu starts can push, and send to an agent:
+/// both take locks that a phone's message takes before its grant.
+#[test]
+fn a_change_to_auto_pr_does_not_hold_the_phones_grant() {
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    let entry: store::index::SessionEntry = serde_json::from_value(json!({
+        "id":"chat","projectPath":root,"cwd":root,"title":"fixture","created":store::index::now(),"modified":store::index::now(),
+        "tabs":[{"id":"tab","harness":"claude","permissionMode":"manual","created":store::index::now()}]
+    })).unwrap();
+    store::index::save(&[entry]).unwrap();
+    store::write_json(&root.join("devices.json"), &json!({"devices":[{
+        "id":"driver","label":"Fixture","platform":"test","token":"fixture-hash",
+        "scope":"driver","provenance":"explicit","bindingGeneration":0,"createdAt":store::index::now()
+    }]})).unwrap();
+    let events = Arc::new(sink::BroadcastSink::new(256));
+    let manager = SessionManager::new(events.clone(),Arc::new(sink::NoObserver),
+        Arc::new(Host::new()),Arc::new(pty::Terminals::new()),Arc::new(Default::default()),
+        Arc::new(Default::default()),crate::hooks::prepare_control().unwrap());
+    let lifetime = Lifetime::new(Duration::from_secs(60));
+    let lease = lifetime.command("runtime.attach",json!({"protocol":1})).unwrap();
+    let who = json!({"epoch":lease["epoch"],"lease":lease["lease"],"generation":1,"userId":null});
+    let actor: Actor = serde_json::from_value(who.clone()).unwrap();
+    manager.mobile.register(&lifetime,actor.clone(),"connection","driver").unwrap();
+    let (told, heard) = mpsc::channel();
+    let probed = manager.clone();
+    sink::EventSink::listen(&*events, "session_updated", Box::new(move |_| {
+        let (entered, free) = mpsc::channel();
+        let (manager, actor) = (probed.clone(), actor.clone());
+        std::thread::spawn(move || { let _ = entered.send(manager.mobile.grant(&actor,"connection").and_then(|grant| grant.enter().map(|_|())).is_ok()); });
+        let _ = told.send(free.recv_timeout(WAIT).unwrap_or(false));
+    }));
+    let set = json!({"actor":who,"connection":"connection","sessionId":"chat","set":{"autoMerge":false}});
+    let view = execute(&manager,&lifetime,"autoPr",set).unwrap();
+    assert_eq!(view["autoMerge"], false);
+    assert!(heard.recv_timeout(WAIT).unwrap(), "another request of the phone's got in meanwhile");
+    manager.closing();
+}

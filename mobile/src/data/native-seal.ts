@@ -41,7 +41,11 @@ export async function nativeSeal(key: Uint8Array, iv: Uint8Array, plaintext: Uin
 export async function nativeOpen(key: Uint8Array, iv: Uint8Array, ciphertext: string, additional: Uint8Array): Promise<Uint8Array | null> {
   try {
     const sealed = ExpoCrypto.AESSealedData.fromParts(iv, ciphertext, TAG_BYTES);
-    return await ExpoCrypto.aesDecryptAsync(sealed, await imported(key), { additionalData: additional });
+    const opened = await ExpoCrypto.aesDecryptAsync(sealed, await imported(key), { additionalData: additional });
+    // Android 7 to 9 answer with room for the tag behind the text, filled with zeros.
+    const padding = ciphertext.endsWith("==") ? 2 : ciphertext.endsWith("=") ? 1 : 0;
+    const length = (ciphertext.length / 4) * 3 - padding - TAG_BYTES;
+    return opened.length < length ? null : opened.subarray(0, length);
   } catch {
     keys.delete(key);
     return null;
