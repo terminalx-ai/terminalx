@@ -4,6 +4,7 @@ import { CircleAlert, ExternalLink, GitMerge } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage } from "@/lib/api";
+import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { actOnAnyPipeline, pipelineActions, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
@@ -24,23 +25,32 @@ const TONE_ICON: Record<PipelineAttention["tone"], string> = {
 
 /**
  * Surfaces why a session's Auto PR pipeline needs attention directly inside
- * the chat view, with the primary action and a shortcut to the Branch panel.
+ * the chat view. Mutating pipeline actions are gated on `canAct` so read-only
+ * viewers and non-manager cloud collaborators see an informational notice only.
  */
-export function PipelineAttentionBanner({ pipeline }: { pipeline: IssuePipeline }) {
+export function PipelineAttentionBanner({ pipeline, canAct = false }: { pipeline: IssuePipeline; canAct?: boolean }) {
   const attention = pipelineAttention(pipeline);
+  const stateKey = `${pipeline.id}:${pipeline.state}:${pipeline.stage}:${pipeline.modified}`;
   const [busy, setBusy] = useState<PipelineAction | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
   if (!attention) return null;
 
-  const { primary, secondary } = pipelineActions(pipeline);
+  const error = errorState?.key === stateKey ? errorState.message : null;
+  const { primary, secondary } = canAct ? pipelineActions(pipeline) : { primary: null, secondary: [] };
   const Icon = attention.tone === "add" ? GitMerge : CircleAlert;
 
   const runAction = (action: PipelineAction) => {
+    if (!canAct) return;
     setBusy(action);
-    setError(null);
+    setErrorState(null);
     void actOnAnyPipeline(pipeline, action)
-      .catch((cause) => setError(errorMessage(cause)))
+      .catch((cause) => setErrorState({ key: stateKey, message: errorMessage(cause) }))
       .finally(() => setBusy(null));
+  };
+
+  const openPr = (url: string) => {
+    setErrorState(null);
+    void openExternalWebUrl(url).catch((cause) => setErrorState({ key: stateKey, message: errorMessage(cause) }));
   };
 
   return (
@@ -58,7 +68,7 @@ export function PipelineAttentionBanner({ pipeline }: { pipeline: IssuePipeline 
               {attention.pr && (
                 <button
                   type="button"
-                  onClick={() => void openExternalWebUrl(attention.pr!.url)}
+                  onClick={() => openPr(attention.pr!.url)}
                   className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
                 >
                   PR #{attention.pr.number}
@@ -105,7 +115,15 @@ export function PipelineAttentionBanner({ pipeline }: { pipeline: IssuePipeline 
 }
 
 /** Subscribes to the session's pipeline so `TabView` only re-renders this banner on pipeline changes. */
-export function SessionPipelineAttentionBanner({ sessionId }: { sessionId: string }) {
+export function SessionPipelineAttentionBanner({ sessionId, canAct = false }: { sessionId: string; canAct?: boolean }) {
   const pipeline = pipelineForSession(useIssuePipelines(), sessionId)?.pipeline;
-  return pipeline ? <PipelineAttentionBanner pipeline={pipeline} /> : null;
+  const catalog = useCloudCatalog();
+  if (!pipeline || !pipelineAttention(pipeline)) return null;
+  let effectiveCanAct = canAct;
+  if (effectiveCanAct && pipeline.place) {
+    const ws = findCloudWorkspace(catalog, pipeline.place.orgId, pipeline.place.workspaceId)?.workspace;
+    const roleAllowed = !ws?.you || ws.you.role === "manager";
+    effectiveCanAct = ws?.authority === "manage" && roleAllowed;
+  }
+  return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} />;
 }

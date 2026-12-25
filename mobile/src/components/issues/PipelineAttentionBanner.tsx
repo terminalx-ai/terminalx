@@ -14,6 +14,20 @@ export interface PipelineAttentionBannerProps {
 }
 
 /**
+ * Prefer the live `summary.pipeline` pushed over `sessions.changed` over the
+ * one-shot `useIssuePipeline` snapshot; fall back to the fetched snapshot only
+ * when the host summary has not provided a `pipeline` field (e.g. older Macs
+ * or before the session list loads).
+ */
+export function selectMobileAttentionPipeline(
+  summaryPipeline: PipelineAttentionInput | null | undefined,
+  fetchedPipeline: PipelineAttentionInput | null | undefined,
+): PipelineAttentionInput | null {
+  if (summaryPipeline !== undefined) return summaryPipeline;
+  return fetchedPipeline ?? null;
+}
+
+/**
  * Displays why a session's Auto PR pipeline needs attention directly inside
  * the mobile chat view, matching desktop's `PipelineAttentionBanner`.
  */

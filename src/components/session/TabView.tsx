@@ -2108,6 +2108,13 @@ export function TabView({
     !backend.readOnlyReason &&
     (!shared?.you || shared.you.listed === false || shared.you.role === "manager"),
   );
+  const cloudWorkspace = cloudParsed ? findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace : undefined;
+  const cloudAuthority = backend.modelClient?.connection.state === "connected"
+    ? backend.modelClient.connection.authority
+    : (cloudWorkspace?.authority ?? null);
+  const canActOnPipeline = local
+    ? Boolean(!readOnly && backend.caps.write && !backend.readOnlyReason)
+    : Boolean(!readOnly && canManageCloudWorkspace && cloudAuthority === "manage");
   const cloudAntigravitySignIn =
     !local && cloudParsed && tab.harness === "antigravity"
       ? canManageCloudWorkspace
@@ -2684,7 +2691,7 @@ export function TabView({
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
-        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} />}
+        {!optimistic && session.kind !== "quick" && <SessionPipelineAttentionBanner sessionId={session.id} canAct={canActOnPipeline} />}
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.

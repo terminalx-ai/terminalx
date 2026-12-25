@@ -46,7 +46,7 @@ vi.mock("react-native", () => {
   };
 });
 
-import { PipelineAttentionBanner } from "./PipelineAttentionBanner";
+import { PipelineAttentionBanner, selectMobileAttentionPipeline } from "./PipelineAttentionBanner";
 
 describe("mobile PipelineAttentionBanner", () => {
   let container: HTMLDivElement;
@@ -111,5 +111,21 @@ describe("mobile PipelineAttentionBanner", () => {
       );
     });
     expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).toBeNull();
+  });
+
+  it("prefers live summary.pipeline over a stale fetched pipeline snapshot", () => {
+    const staleWorking = { state: "working", stage: "review", note: "Review 1 of 3 running." };
+    const staleNeedsYou = { state: "needsYou", stage: "merge", note: "Checks stalled." };
+    const liveNeedsYou = { state: "needsYou", stage: "merge", reason: { kind: "checksStalled" }, note: "Checks have not finished after 60 minutes." };
+    const liveMerged = { state: "merged", stage: "merge", note: "Merged." };
+
+    // Live summary transition to needsYou is not shadowed by an older fetched working snapshot.
+    expect(selectMobileAttentionPipeline(liveNeedsYou, staleWorking)).toBe(liveNeedsYou);
+    // Live summary resolution/merge or null clears a stale fetched needsYou snapshot.
+    expect(selectMobileAttentionPipeline(liveMerged, staleNeedsYou)).toBe(liveMerged);
+    expect(selectMobileAttentionPipeline(null, staleNeedsYou)).toBeNull();
+    // Older host without summary.pipeline falls back to the fetched snapshot.
+    expect(selectMobileAttentionPipeline(undefined, staleNeedsYou)).toBe(staleNeedsYou);
+    expect(selectMobileAttentionPipeline(undefined, null)).toBeNull();
   });
 });

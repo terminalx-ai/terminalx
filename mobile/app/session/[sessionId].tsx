@@ -67,7 +67,7 @@ import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
-import { PipelineAttentionBanner } from "@mobile/components/issues/PipelineAttentionBanner";
+import { PipelineAttentionBanner, selectMobileAttentionPipeline } from "@mobile/components/issues/PipelineAttentionBanner";
 import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
 import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
 import { PreviewsSnapshotsSheet } from "@mobile/components/stats-previews/PreviewsSnapshotsSheet";
@@ -799,9 +799,10 @@ export function SessionDetailView({
     {!available && !activeShellTab ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
     {!activeShellTab && !terminal ? (
       <PipelineAttentionBanner
-        pipeline={issuePipeline.pipeline ?? summary?.pipeline ?? null}
-        onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline) ? () => {
+        pipeline={selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline)}
+        onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
           issuePipeline.clearError();
+          void issuePipeline.refresh();
           setPipelineDrawerOpen(true);
         } : undefined}
       />
