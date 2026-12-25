@@ -1,0 +1,122 @@
+name: Library tests of the server program
+
+# terminalx-serve is built without the desktop, and ci.yml runs the library's
+# tests with it. This builds them the way the server program is built and runs
+# a selection by name, each test in a process of its own and one at a time.
+#
+# It follows ci.yml's rules for a public repository: actions pinned by commit,
+# no credentials kept, a read-only token, and no cache.
+
+on:
+  push:
+    branches: ["ci/server-library-tests"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # The commit whose program is tested: this file's commit adds only this file.
+  TESTED: b116e03d6efdc62e9a6346ef4a1d3b06acd86ae3
+
+jobs:
+  server-library-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: The program is the tested commit's
+        run: |
+          test "$(git rev-parse HEAD^)" = "$TESTED"
+          test "$(git diff --name-only "$TESTED" HEAD)" = .github/workflows/server-library-tests.yml
+      # The server program needs no window libraries; the library's tests do,
+      # through their own dependency on Tauri's test support.
+      - name: Install Linux build dependencies
+        run: sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120 install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang lld cmake zsh ripgrep
+      - name: Stand in for the frontend build
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+      - name: Show the Rust toolchain
+        run: rustup show && cargo --version && command -v rg && command -v zsh
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: "0.9.152"
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/nextest.tar.gz" "https://get.nexte.st/$NEXTEST_VERSION/x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Build the library's tests without the desktop
+        working-directory: src-tauri
+        run: cargo nextest run --locked --lib --no-default-features --no-run
+      - name: The tests, one at a time
+        working-directory: src-tauri
+        run: |
+          # Three times each, all green.
+          green=(
+            control::tests::default_deny_blocks_window_local_vm_and_mutating_commands_for_bots_and_unplaced_s16
+            control::tests::a_bots_process_is_refused_as_a_bots_in_a_terminalx_pane_too
+            control::tests::a_bots_session_reads_its_own_duties_and_changes_none
+            control::tests::a_process_in_any_terminalx_pane_is_placed_by_it
+            control::tests::an_unpinned_runtime_says_so_when_the_window_registers
+            control::tests::an_unproven_window_gives_way_to_the_proven_one_and_unseats_a_handed_over_one
+            control::tests::on_a_keyed_runtime_a_bots_session_reads_its_own_duties_and_week_only
+            control::tests::on_a_keyed_runtime_only_the_proven_window_writes_through_the_runtime
+            session::codex_stdio::tests::owned_stdio_lifecycle_is_process_bounded
+          )
+          # Orchestration runs are the desktop's, or a computer's with an owner.
+          # These tests set up neither, so in this build they end at the refusal.
+          # linux-rust-tests runs them to their end.
+          # Each with the answer it wants, and whether it prints the refusal.
+          sentence="Orchestration runs need projects on this computer: this runtime serves one cloud workspace."
+          refused=(
+            "control::bot_runs_tests::a_run_its_owner_starts_from_the_run_view_settles_the_item_and_the_lead_steers_it_on awaits_owner silent"
+            "control::bot_runs_tests::start_but_ask_before_merging_holds_the_bots_merge_until_its_owner_says_merge awaits_owner says"
+            "control::review::tests::only_the_leads_own_tab_proved_by_its_secret_takes_a_piece_of_an_approved_plan_over person_only silent"
+            "control::tests::a_bots_session_leads_and_steers_only_its_own_runs forbidden says"
+            "control::tests::a_gone_caller_steers_no_run_through_the_dispatch person_required says"
+          )
+          log="$RUNNER_TEMP/one.log"
+          wrong=0
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          # One test by its whole name. Whether it ran and how it ended is read
+          # from nextest's own two lines, not from the exit code alone.
+          one() {
+            code=0
+            cargo nextest run --locked --lib --no-default-features --profile ci -j 1 --retries 0 --no-tests=fail --status-level all --final-status-level none --failure-output immediate -E "test(=$1)" > "$log" 2>&1 || code=$?
+          }
+          ended() { # <PASS|FAIL> <name> <passed|failed>
+            [ "$(grep -cE "^ +$1 \\[ *[0-9.]+s\\] .*raccoon $2\$" "$log")" = 1 ] && grep -qE "^ +Summary \\[ *[0-9.]+s\\] 1 test run: .*\b1 $3" "$log"
+          }
+          for run in 1 2 3; do
+            for name in "${green[@]}"; do
+              one "$name"
+              if [ "$code" = 0 ] && ended PASS "$name" passed; then
+                say "- $run/3 passed, load $(cut -d' ' -f1 /proc/loadavg): \`$name\`"
+              else
+                wrong=1; say "- **$run/3 NOT passed ($code): \`$name\`**"; cat "$log"
+              fi
+            done
+          done
+          for line in "${refused[@]}"; do
+            read -r name wants prints <<< "$line"
+            one "$name"
+            if [ "$code" = 100 ] && ended FAIL "$name" failed && [ "$(grep -c 'panicked at' "$log")" = 1 ] \
+              && grep -qxE ' *left: "unsupported"' "$log" && grep -qxE " *right: \"$wants\"" "$log" \
+              && { [ "$prints" = silent ] || grep -qF "$sentence" "$log"; }; then
+              say "- refused as expected: \`$name\`"; grep -A3 'panicked at' "$log"
+            else
+              wrong=1; say "- **not the expected refusal ($code): \`$name\`**"; cat "$log"
+            fi
+          done
+          exit "$wrong"
