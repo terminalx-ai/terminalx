@@ -587,7 +587,8 @@ mod tests {
         assert!(!queue.set_paused("t1", true).unwrap(), "nothing is held");
         assert!(!queue.is_paused("t1"));
 
-        let empty: [(&str, fn(&FollowUps)); 3] = [
+        type Empty = fn(&FollowUps);
+        let empty: [(&str, Empty); 3] = [
             ("stopped", |queue| assert_eq!(queue.clear("t1").unwrap().len(), 2)),
             ("withdrawn", |queue| for id in ["a", "b"] {
                 assert!(queue.is_paused("t1"), "one is still held");
