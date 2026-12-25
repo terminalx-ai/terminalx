@@ -49,7 +49,7 @@ import { useAccount } from "@/lib/account";
 import { refreshCloudWorkspaces } from "@/lib/cloudCatalog";
 import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { connectedCloudClient, useCloudConnection } from "@/lib/cloudConnections";
-import { getCloudAgents, stopCloudAgent } from "@/lib/cloudAgents";
+import { getCloudAgents, markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
 import { cloudSessionMark, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
 import { offerCustomArchiveUndo } from "@/lib/archiveNotices";
 import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
@@ -765,6 +765,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const conn = useCloudConnection(node.key);
   const client = conn.state === "connected" ? connectedCloudClient(node.key) : null;
   const scope = useMemo(() => ({ organizationId: row.orgId, workspaceId: row.workspaceId }), [row.orgId, row.workspaceId]);
+  const canToggleUnread = !!client?.hasCapability("session/6") && !!frontTabId;
+  const toggleUnread = () => {
+    if (!frontTabId || !client) return;
+    void act(() => (unread ? markCloudAgentRead(scope, frontTabId, client) : markCloudAgentUnread(scope, frontTabId, client)));
+  };
   const runningTabIds = useMemo(() => {
     const active = row.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting").map((tab) => tab.tabId);
     if (active.length) return active;
@@ -989,6 +994,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
                   <Square /> Stop
                 </DropdownMenuItem>
               )}
+              {canToggleUnread && (
+                <DropdownMenuItem onSelect={toggleUnread}>
+                  <Check /> {unread ? "Mark read" : "Mark unread"}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => void copyText(row.title)}>
                 <Copy /> Copy name
@@ -1034,6 +1044,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             {runningTabIds.length > 0 && (
               <ContextMenuItem onSelect={stopSession}>
                 <Square /> Stop
+              </ContextMenuItem>
+            )}
+            {canToggleUnread && (
+              <ContextMenuItem onSelect={toggleUnread}>
+                <Check /> {unread ? "Mark read" : "Mark unread"}
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />

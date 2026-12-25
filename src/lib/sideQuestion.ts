@@ -5,6 +5,7 @@
  * mutating or polluting the active session's transcript, history, or files.
  */
 import { invoke } from "@tauri-apps/api/core";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type {
   SideQuestionContextSnapshot,
   SideQuestionMessage,
@@ -192,6 +193,56 @@ export function createSideQuestionResponder(
         requestId,
       });
       return response.answer;
+    } finally {
+      options.onActiveRequestChange?.(null, requestId);
+    }
+  };
+}
+
+/** Best-effort cancel for an in-flight VM side question (`ai-assist/1`, C7). Never calls local Tauri invoke. */
+export async function cancelRemoteSideQuestion(client: WorkspaceRpcClient, requestId: string): Promise<void> {
+  const trimmed = requestId.trim();
+  if (!trimmed) return;
+  await client.cancelSideQuestion(trimmed).catch(() => undefined);
+}
+
+/**
+ * Create a `SideQuestionResponder` backed strictly by the remote runtime's `ai-assist/1` RPC
+ * (`session.askSideQuestion`). Cloud session text is NEVER sent to local Tauri commands.
+ */
+export function createRemoteSideQuestionResponder(
+  client: WorkspaceRpcClient,
+  options: {
+    sessionId: string;
+    tabId: string;
+    model?: string;
+    maxContextChars?: number;
+    onActiveRequestChange?: (requestId: string | null, settledRequestId?: string) => void;
+  },
+): SideQuestionResponder {
+  return async ({ question, snapshot, thread }) => {
+    const trimmed = question.trim();
+    if (!trimmed) throw new Error("Type a side question first.");
+    const requestId = nextRequestId();
+    options.onActiveRequestChange?.(requestId);
+    try {
+      const contextSummary = buildSideQuestionContextSummary(
+        snapshot,
+        thread.messages,
+        trimmed,
+        options.maxContextChars,
+      );
+      const response = await client.askSideQuestion({
+        sessionId: options.sessionId,
+        tabId: options.tabId,
+        question: trimmed,
+        contextSummary,
+        model: cleanOptional(options.model),
+        requestId,
+      });
+      const answer = response?.answer?.trim() ?? "";
+      if (!answer) throw new Error("No answer was returned. Try again.");
+      return answer;
     } finally {
       options.onActiveRequestChange?.(null, requestId);
     }

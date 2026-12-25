@@ -187,6 +187,18 @@ fn project(tab: &super::AgentTabInfo, session: Option<&super::SessionSummary>, e
     if let Some(mode) = &tab.requested_permission_mode {
         projection["requestedPermissionMode"] = json!(mode);
     }
+    if let Some(fast_mode) = tab.fast_mode {
+        projection["fastMode"] = json!(fast_mode);
+    }
+    if let Some(requested_fast_mode) = tab.requested_fast_mode {
+        projection["requestedFastMode"] = json!(requested_fast_mode);
+    }
+    if let Some(notice) = &tab.fast_mode_notice {
+        projection["fastModeNotice"] = json!(notice);
+    }
+    if tab.follow_ups_paused {
+        projection["followUpsPaused"] = json!(true);
+    }
     // A reset rewrote the history these events are of (#1326): a reader whose
     // copy is of another drops it before taking these. Absent before the first.
     if let Some(history) = &tab.history {

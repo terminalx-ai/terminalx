@@ -415,4 +415,58 @@ describe("held follow-ups on a cloud or machine session (#1328)", () => {
     expect(new TextEncoder().encode(cloudSends[0]!.text).length).toBeLessThanOrEqual(48 * 1024);
     expect(cloudSends[0]!.text).toContain("Please continue");
   });
+
+  it("uses session.resendMessage (including attachments) and enables Fast mode on session/5, falling back on older runtimes (C1, C2)", async () => {
+    const resendAgentMessage = vi.fn(async () => undefined);
+    const setAgentFastMode = vi.fn(async () => ({ sessionId: "s-cloud", tabId: "t-cloud", fastMode: true }));
+    const dismissAgentFastModeNotice = vi.fn(async () => ({ sessionId: "s-cloud", tabId: "t-cloud" }));
+    const made = connected(["session/1", "session/5"]);
+    Object.assign(made.client, { resendAgentMessage, setAgentFastMode, dismissAgentFastModeNotice });
+
+    const b = backend(made);
+    await expect(b.resendMessage!("t-cloud", 99)).resolves.toEqual({ events: [], queued: true });
+    expect(resendAgentMessage).toHaveBeenCalledWith("s-cloud", "t-cloud", 99);
+
+    expect(b.setFastMode).toBeTypeOf("function");
+    expect(b.dismissFastModeNotice).toBeTypeOf("function");
+    await b.setFastMode!("t-cloud", true);
+    expect(setAgentFastMode).toHaveBeenCalledWith("s-cloud", "t-cloud", true);
+    await b.dismissFastModeNotice!("t-cloud");
+    expect(dismissAgentFastModeNotice).toHaveBeenCalledWith("s-cloud", "t-cloud");
+
+    // Older runtime without session/5 omits Fast mode controls.
+    const older = backend(connected(["session/1", "session/4"]));
+    expect(older.setFastMode).toBeUndefined();
+    expect(older.dismissFastModeNotice).toBeUndefined();
+  });
+
+  it("enables move and pause on follow-ups/2 and clears moveHeld/pauseHeld from unavailable (C4)", async () => {
+    const heldV2 = backend(connected(["session/1", "follow-ups/1", "follow-ups/2"]));
+    await expect(heldV2.changeHeldQueue!("t-cloud", { type: "move", id: "cmd-7", beforeId: "cmd-6" })).resolves.toEqual({ events: [], queued: true });
+    await expect(heldV2.changeHeldQueue!("t-cloud", { type: "pause", paused: true })).resolves.toEqual({ events: [], queued: true });
+    expect(followUpChanges).toEqual([
+      { tabId: "t-cloud", change: { op: "move", followUpId: "cmd-7", beforeId: "cmd-6" } },
+      { tabId: "t-cloud", change: { op: "pause", paused: true } },
+    ]);
+    expect(heldV2.unavailable?.moveHeld).toBeUndefined();
+    expect(heldV2.unavailable?.pauseHeld).toBeUndefined();
+  });
+
+  it("gates answerTerminalPrompt and markUnread on session/6 (C3, C6)", async () => {
+    const answerTerminalPrompt = vi.fn(async () => ({ ok: true }));
+    const setAgentTabUnread = vi.fn(async () => ({ ok: true, unread: true }));
+    const made = connected(["session/1", "session/6"]);
+    Object.assign(made.client, { answerTerminalPrompt, setAgentTabUnread });
+
+    const b = backend(made);
+    expect(b.answerTerminalPrompt).toBeTypeOf("function");
+    expect(b.markUnread).toBeTypeOf("function");
+    await b.answerTerminalPrompt!("t-cloud", "prompt-1", 1);
+    expect(answerTerminalPrompt).toHaveBeenCalledWith("s-cloud", "t-cloud", "prompt-1", 1);
+
+    // Older runtime without session/6 omits both.
+    const older = backend(connected(["session/1", "session/5"]));
+    expect(older.answerTerminalPrompt).toBeUndefined();
+    expect(older.markUnread).toBeUndefined();
+  });
 });

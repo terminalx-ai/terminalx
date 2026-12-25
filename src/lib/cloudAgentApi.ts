@@ -77,7 +77,9 @@ export type OutboxPayload =
 export type FollowUpChange =
   | { op: "edit"; followUpId: string; text: string }
   | { op: "withdraw"; followUpId: string }
-  | { op: "release"; followUpId: string };
+  | { op: "release"; followUpId: string }
+  | { op: "move"; followUpId: string; beforeId: string | null }
+  | { op: "pause"; paused: boolean };
 
 export interface CheckpointMeta {
   tabId: string;

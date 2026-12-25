@@ -10,7 +10,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const {
   buildSideQuestionContextSummary,
+  cancelRemoteSideQuestion,
   cancelSideQuestion,
+  createRemoteSideQuestionResponder,
   createSideQuestionResponder,
   invokeAskSideQuestion,
 } = await import("./sideQuestion");
@@ -227,5 +229,40 @@ describe("sideQuestion IPC wrapper", () => {
     const replyB = await secondPromise;
     expect(replyB?.text).toBe("Answer B");
     expect(activeRef).toBeNull();
+  });
+
+  it("executes remote cloud side questions strictly on the VM via RPC and never calls local Tauri invoke (C7 security invariant)", async () => {
+    const askSideQuestionRpc = vi.fn(async () => ({
+      answer: "Answered on the VM",
+      harness: "claude",
+      model: "haiku",
+      durationMs: 18,
+    }));
+    const cancelSideQuestionRpc = vi.fn(async () => ({ ok: true }));
+    const fakeClient = {
+      askSideQuestion: askSideQuestionRpc,
+      cancelSideQuestion: cancelSideQuestionRpc,
+    } as never;
+
+    const responder = createRemoteSideQuestionResponder(fakeClient, {
+      sessionId: "s-cloud",
+      tabId: "t-cloud",
+      model: "sonnet",
+    });
+
+    const reply = await askSideQuestion("t-cloud", "What did the VM change?", responder, sampleTurns);
+    expect(reply?.text).toBe("Answered on the VM");
+    expect(askSideQuestionRpc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "s-cloud",
+        tabId: "t-cloud",
+        question: "What did the VM change?",
+        model: "sonnet",
+      }),
+    );
+    await cancelRemoteSideQuestion(fakeClient, "sq-remote-1");
+    expect(cancelSideQuestionRpc).toHaveBeenCalledWith("sq-remote-1");
+    // SECURITY INVARIANT: cloud chat text MUST NEVER be routed to local Tauri invoke.
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

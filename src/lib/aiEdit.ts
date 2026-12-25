@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { getPrefs } from "@/lib/prefs";
 
 export type AiEditStyle = "clear" | "formal" | "short" | "friendly" | "detailed" | "improve";
@@ -97,6 +98,51 @@ export function draftAiEditor(cwd?: string | null): AiEditorBackend {
     },
     cancel: (requestId) => {
       void invoke("ai_edit_cancel", { requestId }).catch(() => undefined);
+    },
+  };
+}
+
+/**
+ * Remote cloud/machine AI Editor (`ai-assist/1`, C7): executes strictly on the
+ * remote runtime over WorkspaceRpcClient and NEVER invokes local Tauri commands.
+ */
+export function remoteAiEditor(
+  client: WorkspaceRpcClient,
+  sessionId: string,
+  tabId: string,
+  harness: string,
+): AiEditorBackend {
+  return {
+    get modelLabel() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).label;
+    },
+    get providerName() {
+      return aiEditorModelInfo(getPrefs().aiEditorModel).providerName;
+    },
+    run: async (edit, text, requestId) => {
+      const { model, englishVariant } = currentEditOptions();
+      const result = harness === "claude"
+        ? await client.aiEdit({
+            sessionId,
+            tabId,
+            requestId,
+            edit: edit as unknown as Record<string, unknown>,
+            text,
+            model,
+            englishVariant,
+          })
+        : await client.aiEditDraft({
+            sessionId,
+            requestId,
+            edit: edit as unknown as Record<string, unknown>,
+            text,
+            model,
+            englishVariant,
+          });
+      return result.text;
+    },
+    cancel: (requestId) => {
+      void client.aiEditCancel(requestId).catch(() => undefined);
     },
   };
 }

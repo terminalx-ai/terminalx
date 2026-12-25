@@ -62,10 +62,14 @@ impl AgentOps for Ops {
             requested_effort: None,
             requested_permission_mode: None,
             permission_mode: "default".into(),
+            fast_mode: None,
+            requested_fast_mode: None,
+            fast_mode_notice: None,
             status: crate::store::index::TabStatus::Idle,
             process: "running",
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
+            follow_ups_paused: false,
             lease: None,
             sign_in: None,
             login: None,
@@ -821,4 +825,53 @@ async fn workspace_transfer_reauthorizes_each_replayed_chunk() {
     assert_eq!(code(call(&f.rpc, &admin, "transfer.read", read).await), "forbidden");
     assert_eq!(code(call(&f.rpc, &admin, "transfer.open", scope).await), "forbidden");
     assert_eq!(code(call(&f.rpc, &admin, "transfer.preview", preview_scope).await), "forbidden");
+}
+
+#[tokio::test]
+async fn live_session_follow_up_supports_move_and_pause() {
+    let _home = crate::store::temp_home();
+    let m = machine();
+    m.agent.busy.store(true, Ordering::SeqCst);
+
+    let (peer, _ev) = Peer::new("mac-dev".into(), Authority::Manage);
+    let hello = call(&m.rpc, &peer, "rpc.hello", json!({
+        "protocol": PROTOCOL,
+        "want": ["session/1", protocol::AGENT_COMMANDS, protocol::FOLLOW_UPS, protocol::FOLLOW_UPS_2],
+    }))
+    .await
+    .unwrap();
+    let caps: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(caps.contains(&protocol::FOLLOW_UPS_2));
+
+    call(&m.rpc, &peer, "session.send", json!({ "sessionId": m.session_id, "tabId": m.tab_id, "text": "one", "clientRequestId": "send-one-1" })).await.unwrap();
+    call(&m.rpc, &peer, "session.send", json!({ "sessionId": m.session_id, "tabId": m.tab_id, "text": "two", "clientRequestId": "send-two-2" })).await.unwrap();
+
+    let moved = call(&m.rpc, &peer, protocol::FOLLOW_UP_METHOD, json!({
+        "sessionId": m.session_id,
+        "tabId": m.tab_id,
+        "op": "move",
+        "followUpId": "send-two-2",
+        "beforeId": "send-one-1",
+        "clientRequestId": "move-req-1",
+    }))
+    .await
+    .unwrap();
+    assert_eq!(moved["followUpId"], "send-two-2");
+    assert_eq!(
+        m.agents.tab(&m.tab_id).unwrap().follow_ups.iter().map(|f| f.client_command_id.as_str()).collect::<Vec<_>>(),
+        vec!["send-two-2", "send-one-1"]
+    );
+
+    // Pause does not require followUpId.
+    let paused = call(&m.rpc, &peer, protocol::FOLLOW_UP_METHOD, json!({
+        "sessionId": m.session_id,
+        "tabId": m.tab_id,
+        "op": "pause",
+        "paused": true,
+        "clientRequestId": "pause-req-1",
+    }))
+    .await
+    .unwrap();
+    assert_eq!(paused["paused"], true);
+    assert!(m.agents.tab(&m.tab_id).unwrap().follow_ups_paused);
 }

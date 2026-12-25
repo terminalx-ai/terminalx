@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
-import { AI_EDITOR_MODELS, aiEditorModelInfo, draftAiEditor, localAiEditor, resolveEnglishVariant } from "./aiEdit";
+import { AI_EDITOR_MODELS, aiEditorModelInfo, draftAiEditor, localAiEditor, remoteAiEditor, resolveEnglishVariant } from "./aiEdit";
 import { setPrefs } from "./prefs";
 
 describe("aiEdit", () => {
@@ -48,5 +48,39 @@ describe("aiEdit", () => {
       model: "claude:sonnet",
       englishVariant: "en-GB",
     }));
+  });
+
+  it("executes remote cloud AI Editor strictly on the VM via RPC and never calls local Tauri invoke (C7 security invariant)", async () => {
+    invokeMock.mockClear();
+    const aiEditRpc = vi.fn(async () => ({ text: "Fixed on VM" }));
+    const aiEditDraftRpc = vi.fn(async () => ({ text: "Draft fixed on VM" }));
+    const aiEditCancelRpc = vi.fn(async () => ({ ok: true }));
+    const fakeClient = {
+      aiEdit: aiEditRpc,
+      aiEditDraft: aiEditDraftRpc,
+      aiEditCancel: aiEditCancelRpc,
+    } as never;
+
+    const claudeEditor = remoteAiEditor(fakeClient, "s-cloud", "t-cloud", "claude");
+    await expect(claudeEditor.run({ kind: "fix" }, "teh bug", "req-r1")).resolves.toBe("Fixed on VM");
+    expect(aiEditRpc).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "s-cloud",
+      tabId: "t-cloud",
+      requestId: "req-r1",
+      text: "teh bug",
+    }));
+    claudeEditor.cancel("req-r1");
+    expect(aiEditCancelRpc).toHaveBeenCalledWith("req-r1");
+
+    const codexEditor = remoteAiEditor(fakeClient, "s-cloud", "t-codex", "codex");
+    await expect(codexEditor.run({ kind: "fix" }, "teh draft", "req-r2")).resolves.toBe("Draft fixed on VM");
+    expect(aiEditDraftRpc).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "s-cloud",
+      requestId: "req-r2",
+      text: "teh draft",
+    }));
+
+    // SECURITY INVARIANT: cloud draft text MUST NEVER be sent to local Tauri invoke.
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 });

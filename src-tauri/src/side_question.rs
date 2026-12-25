@@ -541,6 +541,21 @@ fn execute_side_question(
     )
 }
 
+/// Blocking entrypoint for remote workspace RPCs (`ai-assist/1`) that run
+/// strictly on the workspace host rather than routing through a local client.
+pub fn ask_side_question_blocking(
+    request: &SideQuestionRequest,
+) -> Result<SideQuestionResponse, String> {
+    validate_request(request)?;
+    let request_id = request
+        .request_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelGuard::register(request_id, cancel.clone());
+    execute_side_question(request, &cancel)
+}
+
 #[tauri::command]
 pub async fn ask_side_question(
     request: SideQuestionRequest,

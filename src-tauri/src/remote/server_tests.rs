@@ -703,10 +703,12 @@ impl crate::cloud_agents::AgentOps for OneTab {
             model: String::new(),
             effort: None, requested_model: None, requested_effort: None, requested_permission_mode: None,
             permission_mode: "default".into(),
+            fast_mode: None, requested_fast_mode: None, fast_mode_notice: None,
             status: crate::store::index::TabStatus::Idle,
             process: "running",
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
+            follow_ups_paused: false,
             lease: None,
             sign_in: None,
             login: None,
@@ -4070,10 +4072,12 @@ impl crate::cloud_agents::AgentOps for StoredTabs {
             model: tab.model.clone(),
             effort: None, requested_model: None, requested_effort: None, requested_permission_mode: None,
             permission_mode: "default".into(),
+            fast_mode: None, requested_fast_mode: None, fast_mode_notice: None,
             status: crate::store::index::TabStatus::Idle,
             process: "exited",
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
+            follow_ups_paused: false,
             lease: None,
             sign_in: None,
             login: None,
@@ -4570,10 +4574,14 @@ async fn phone_participate_session_controls_enforce_role_lease_and_bypass_refusa
                 requested_effort: None,
                 permission_mode: "manual".into(),
                 requested_permission_mode: None,
+                fast_mode: None,
+                requested_fast_mode: None,
+                fast_mode_notice: None,
                 status: crate::store::index::TabStatus::Idle,
                 process: "running",
                 pending_permissions: Vec::new(),
                 follow_ups: Vec::new(),
+                follow_ups_paused: false,
                 lease: None,
                 sign_in: None,
                 login: None,
@@ -4838,4 +4846,208 @@ async fn phone_participate_pty_and_image_attachments_enforce_role_lease_and_read
     assert_eq!(code(attach(&viewer, "phone-img-viewer", "req-img-4").await), "forbidden");
     assert!(agents.attachments.load("owner", &["phone-img-owner".into()]).is_ok());
     assert!(agents.attachments.load("viewer", &["phone-img-viewer".into()]).is_err());
+}
+
+/// Phase 1A (C1, C2, C5): one-root cloud workspace serves `session.usage`
+/// under `session-usage/1`, and `session.setFastMode` /
+/// `session.dismissFastModeNotice` / `session.resendMessage` under `session/5`.
+#[tokio::test]
+async fn phase1a_session_usage_fast_mode_and_resend_over_rpc() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager.clone())).unwrap();
+    let session = seed_session(&f.root, "Phase1A", None);
+    let tab_id = session.tabs[0].id.clone();
+
+    // Seed usage data for C5.
+    let row = crate::session_usage::ModelUsage {
+        model: "claude-opus-4-5".into(),
+        input_tokens: 1000,
+        output_tokens: 250,
+        cache_read_tokens: 4000,
+        cache_write_tokens: 0,
+        cost_usd: Some(0.35),
+    };
+    crate::store::index::update(|sessions| {
+        let s = sessions.iter_mut().find(|s| s.id == session.id).unwrap();
+        s.tab_mut(&tab_id).unwrap().usage = Some(crate::session_usage::TabUsage {
+            models: vec![row.clone()],
+            updated: crate::store::index::now(),
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    let ops = crate::cloud_agents::ManagerOps { manager: manager.clone(), root: Some(f.root.to_string_lossy().into_owned()) };
+    let agents = crate::cloud_agents::CloudAgents::open(
+        &f._dir.path().join("agents"),
+        Arc::new(ops),
+        None,
+        None,
+        7,
+    )
+    .unwrap();
+    f.rpc.set_agents(agents);
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "plain", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    let (owner, _oe) = Peer::for_user("owner-dev".into(), Authority::Manage, Some("owner".into()));
+    let (plain, _pe) = Peer::for_user("plain-dev".into(), Authority::Participate, Some("plain".into()));
+    let (viewer, _ve) = Peer::for_user("viewer-dev".into(), Authority::Participate, Some("viewer".into()));
+    let (legacy, _le) = Peer::for_user("legacy-dev".into(), Authority::Manage, Some("owner".into()));
+
+    let hello = call(&f.rpc, &owner, "rpc.hello", json!({
+        "protocol": PROTOCOL,
+        "want": ["session/1", "session/5", protocol::SESSION_USAGE, "collab/1"],
+    }))
+    .await
+    .unwrap();
+    let caps: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(caps.contains(&"session/5"));
+    assert!(caps.contains(&protocol::SESSION_USAGE));
+    call(&f.rpc, &plain, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "session/5", protocol::SESSION_USAGE] })).await.unwrap();
+    call(&f.rpc, &viewer, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "session/5", protocol::SESSION_USAGE] })).await.unwrap();
+    call(&f.rpc, &legacy, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "machine/8"] })).await.unwrap();
+
+    // C5: session.usage works on cloud workspace when session-usage/1 is granted (including viewer),
+    // and is refused when client only asked for machine/8.
+    let usage = call(&f.rpc, &owner, "session.usage", json!({ "sessionId": session.id })).await.unwrap();
+    assert!(usage["usage"].is_object());
+    assert!(call(&f.rpc, &viewer, "session.usage", json!({ "sessionId": session.id })).await.is_ok());
+    assert_eq!(code(call(&f.rpc, &legacy, "session.usage", json!({ "sessionId": session.id })).await), "capability_not_granted");
+
+    // C2: session.setFastMode & session.dismissFastModeNotice require configure rights; owner succeeds.
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.setFastMode", json!({ "sessionId": session.id, "tabId": tab_id, "enabled": true, "clientRequestId": "fast-viewer-1" })).await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &plain, "session.setFastMode", json!({ "sessionId": session.id, "tabId": tab_id, "enabled": true, "clientRequestId": "fast-plain-1" })).await),
+        "forbidden"
+    );
+    let enabled = call(&f.rpc, &owner, "session.setFastMode", json!({ "sessionId": session.id, "tabId": tab_id, "enabled": true, "clientRequestId": "fast-owner-1" })).await.unwrap();
+    assert_eq!(enabled["tab"]["fastMode"], true);
+    let dismissed = call(&f.rpc, &owner, "session.dismissFastModeNotice", json!({ "sessionId": session.id, "tabId": tab_id, "clientRequestId": "fast-dismiss-1" })).await.unwrap();
+    assert!(dismissed["tab"]["fastModeNotice"].is_null());
+
+    // C1: session.resendMessage enforces capability, driver authority, and returns not_found for missing seq.
+    assert_eq!(
+        code(call(&f.rpc, &legacy, "session.resendMessage", json!({ "sessionId": session.id, "tabId": tab_id, "seq": 1, "clientRequestId": "resend-legacy-1" })).await),
+        "capability_not_granted"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.resendMessage", json!({ "sessionId": session.id, "tabId": tab_id, "seq": 1, "clientRequestId": "resend-viewer-1" })).await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &owner, "session.resendMessage", json!({ "sessionId": session.id, "tabId": tab_id, "seq": 999, "clientRequestId": "resend-missing-1" })).await),
+        "not_found"
+    );
+}
+
+/// Phase 1B (C3, C6, C7, C8): `session.answerTerminalPrompt`, `session.setUnread`,
+/// `ai-assist/1`, and `mcp-status/1` on a one-root cloud workspace.
+#[tokio::test]
+async fn phase1b_terminal_prompt_unread_ai_assist_and_mcp_status_over_rpc() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager.clone())).unwrap();
+    let session = seed_session(&f.root, "Phase1B", None);
+    let tab_id = session.tabs[0].id.clone();
+
+    let ops = crate::cloud_agents::ManagerOps { manager: manager.clone(), root: Some(f.root.to_string_lossy().into_owned()) };
+    let agents = crate::cloud_agents::CloudAgents::open(
+        &f._dir.path().join("agents"),
+        Arc::new(ops),
+        None,
+        None,
+        7,
+    )
+    .unwrap();
+    f.rpc.set_agents(agents);
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "plain", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    let (owner, _oe) = Peer::for_user("owner-1b".into(), Authority::Manage, Some("owner".into()));
+    let (plain, _pe) = Peer::for_user("plain-1b".into(), Authority::Participate, Some("plain".into()));
+    let (viewer, _ve) = Peer::for_user("viewer-1b".into(), Authority::Participate, Some("viewer".into()));
+    let (legacy, _le) = Peer::for_user("legacy-1b".into(), Authority::Manage, Some("owner".into()));
+
+    let want = json!({
+        "protocol": PROTOCOL,
+        "want": ["session/1", "session/6", protocol::AI_ASSIST, protocol::MCP_STATUS, "collab/1"],
+    });
+    let hello = call(&f.rpc, &owner, "rpc.hello", want.clone()).await.unwrap();
+    let caps: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(caps.contains(&"session/6"));
+    assert!(caps.contains(&protocol::AI_ASSIST));
+    assert!(caps.contains(&protocol::MCP_STATUS));
+    call(&f.rpc, &plain, "rpc.hello", want.clone()).await.unwrap();
+    call(&f.rpc, &viewer, "rpc.hello", want).await.unwrap();
+    call(&f.rpc, &legacy, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "session/5"] })).await.unwrap();
+
+    // C6: session.setUnread toggles marked_unread on the VM session index.
+    assert_eq!(code(call(&f.rpc, &legacy, "session.setUnread", json!({ "sessionId": session.id, "tabId": tab_id, "unread": true })).await), "capability_not_granted");
+    let marked = call(&f.rpc, &viewer, "session.setUnread", json!({ "sessionId": session.id, "tabId": tab_id, "unread": true })).await.unwrap();
+    assert_eq!(marked["unread"], true);
+    assert!(crate::store::index::get(&session.id).unwrap().tab(&tab_id).unwrap().marked_unread);
+    let cleared = call(&f.rpc, &owner, "session.setUnread", json!({ "sessionId": session.id, "tabId": tab_id, "unread": false })).await.unwrap();
+    assert_eq!(cleared["unread"], false);
+    assert!(!crate::store::index::get(&session.id).unwrap().tab(&tab_id).unwrap().marked_unread);
+
+    // C3: session.answerTerminalPrompt enforces capability + configure/approval rights.
+    assert_eq!(
+        code(call(&f.rpc, &legacy, "session.answerTerminalPrompt", json!({ "sessionId": session.id, "tabId": tab_id, "promptId": "p1", "choice": 0 })).await),
+        "capability_not_granted"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.answerTerminalPrompt", json!({ "sessionId": session.id, "tabId": tab_id, "promptId": "p1", "choice": 0 })).await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &plain, "session.answerTerminalPrompt", json!({ "sessionId": session.id, "tabId": tab_id, "promptId": "p1", "choice": 0 })).await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &owner, "session.answerTerminalPrompt", json!({ "sessionId": session.id, "tabId": tab_id, "promptId": "p1", "choice": 0 })).await),
+        "conflict"
+    );
+
+    // C7: ai-assist/1 enforces capability, driver role for AI Editor, input validation, and cancel.
+    assert_eq!(
+        code(call(&f.rpc, &legacy, "session.askSideQuestion", json!({ "sessionId": session.id, "tabId": tab_id, "question": "hi" })).await),
+        "capability_not_granted"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &owner, "session.askSideQuestion", json!({ "sessionId": session.id, "tabId": tab_id, "question": "   " })).await),
+        "invalid_params"
+    );
+    assert_eq!(
+        code(call(&f.rpc, &viewer, "session.aiEdit", json!({ "sessionId": session.id, "tabId": tab_id, "requestId": "req-edit-1", "edit": { "kind": "fix" }, "text": "helo" })).await),
+        "forbidden"
+    );
+    assert_eq!(call(&f.rpc, &owner, "session.cancelSideQuestion", json!({ "requestId": "sq-1" })).await.unwrap()["ok"], true);
+    assert_eq!(call(&f.rpc, &owner, "session.aiEditCancel", json!({ "requestId": "ae-1" })).await.unwrap()["ok"], true);
+
+    // C8: mcp-status/1 returns VM MCP status snapshot for viewer & owner, refused without capability.
+    assert_eq!(
+        code(call(&f.rpc, &legacy, "session.mcpStatus", json!({ "sessionId": session.id, "tabId": tab_id })).await),
+        "capability_not_granted"
+    );
+    let mcp = call(&f.rpc, &viewer, "session.mcpStatus", json!({ "sessionId": session.id, "tabId": tab_id })).await.unwrap();
+    assert!(mcp["servers"].is_array());
 }
