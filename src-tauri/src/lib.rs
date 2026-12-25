@@ -310,6 +310,7 @@ mod session;
 mod sidebar_activity;
 mod session_archive;
 mod session_usage;
+mod session_issue;
 mod session_names;
 mod session_title;
 mod session_fork;
