@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 
 use super::*;
+use crate::issue_pipeline::ticket::MergeWait;
 use crate::issue_pipeline::{Stage, State, StopReason};
 
 pub(crate) const PIPELINE: &str = "pipeline-1";
@@ -532,6 +533,62 @@ fn a_step_under_way_is_never_told_as_waiting() {
     watched.at(1);
     let needs: Vec<_> = watched.server.told.lock().unwrap().iter().map(|status| status.needs).collect();
     assert_eq!(needs, [Needs::Nothing, Needs::Person]);
+}
+
+/// A named check that never comes: the server is asked again every minute, and
+/// has to see one wait all the same, or the workspace is never stopped.
+#[test]
+fn asking_again_for_the_merge_does_not_begin_the_wait_anew() {
+    let watched = Watched::new();
+    let ask = |commit: &str| {
+        watched.pipelines.set(|pipeline| {
+            (pipeline.stage, pipeline.state, pipeline.note) = (Stage::Merge, State::Working, Some("Asking for the merge.".into()));
+            pipeline.ticket_run.as_mut().unwrap().merge_asked = Some(commit.into());
+        });
+    };
+    let wait = |commit: &str| {
+        watched.pipelines.set(|pipeline| {
+            (pipeline.state, pipeline.note) = (State::Waiting, Some("Waiting for checks.".into()));
+            let ticket = pipeline.ticket_run.as_mut().unwrap();
+            ticket.merge_asked = None;
+            ticket.merge_wait = Some(MergeWait { commit: commit.into(), what: "checks".into(), until: chrono::Utc::now() });
+        });
+    };
+    let needs = || watched.server.told.lock().unwrap().iter().map(|status| status.needs).collect::<Vec<_>>();
+    ask(HEAD);
+    watched.at(0);
+    wait(HEAD);
+    watched.at(1);
+    assert_eq!(needs(), [Needs::Nothing, Needs::Checks], "the first time is news");
+    for minute in 1..4 {
+        ask(HEAD);
+        watched.at(minute * 60);
+        wait(HEAD);
+        watched.at(minute * 60 + 1);
+    }
+    assert_eq!(needs().len(), 2, "{:?}", needs());
+
+    // One that hangs is told of when the next word is due.
+    ask(HEAD);
+    watched.at(240);
+    watched.at(300);
+    assert_eq!(needs().len(), 2);
+    watched.at(301);
+    assert_eq!(needs()[2..], [Needs::Nothing]);
+    wait(HEAD);
+    watched.at(302);
+    // Another commit is another question.
+    ask(&"b".repeat(40));
+    watched.at(303);
+    assert_eq!(needs()[3..], [Needs::Checks, Needs::Nothing]);
+    // And how it ends is told at once.
+    wait(HEAD);
+    watched.at(304);
+    ask(HEAD);
+    watched.at(305);
+    watched.pipelines.set(|pipeline| pipeline.state = State::Merged);
+    watched.at(306);
+    assert_eq!(needs()[5..], [Needs::Checks, Needs::Over]);
 }
 
 #[test]

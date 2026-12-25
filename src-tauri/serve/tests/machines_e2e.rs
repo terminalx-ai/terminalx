@@ -543,6 +543,20 @@ async fn a_machines_automations_are_set_up_and_run_from_another_computer() {
     let runs = link.ok("automations.runs", json!({ "automationId": saved["id"] })).await["runs"].clone();
     assert_eq!((runs.as_array().map(Vec::len), &runs[0]["runId"]), (Some(1), &started["runId"]));
 
+    // Carried to a pull request, the owner's prompt is kept for its reviewer. That an issue's text never
+    // gets into it is shown where one starts the run (`an_issues_words_are_never_kept_as_the_owners`).
+    let carried = input(json!({ "name": "Carried", "prompt": "echo:done {{title}}", "pipeline": { "autoMerge": false, "resolveConflicts": true } }));
+    let carried = link.ok("automations.save", json!({ "input": carried, "clientRequestId": id() })).await["automation"].clone();
+    let started = link.ok("automations.runNow", json!({ "automationId": carried["id"], "clientRequestId": id() })).await["run"].clone();
+    link.notified("automations.run", |params| params["run"]["runId"] == started["runId"] && params["run"]["sessionId"].is_string()).await;
+    let store = mini.world.data.join("issue-pipelines.json");
+    let task = common::agent::wait_until("the pipeline with its task", || {
+        let kept: Value = serde_json::from_slice(&std::fs::read(&store).ok()?).ok()?;
+        kept["pipelines"][0]["task"].as_str().map(String::from)
+    });
+    assert_eq!(task, "echo:done {{title}}");
+    link.ok("automations.delete", json!({ "automationId": carried["id"], "clientRequestId": id() })).await;
+
     link.ok("automations.delete", json!({ "automationId": saved["id"], "clientRequestId": id() })).await;
     assert_eq!(link.ok("automations.list", json!({})).await["automations"], json!([]));
     let kinds: Vec<String> = std::fs::read_to_string(mini.world.data.join("machine-host/activity.jsonl")).unwrap_or_default().lines()

@@ -7639,6 +7639,7 @@ fn params_project(project_id: &Option<String>) -> Value {
 fn pipeline_on_the_wire(mut pipeline: Value) -> Value {
     if let Some(fields) = pipeline.as_object_mut() {
         fields.remove("issueBody");
+        fields.remove("task");
     }
     pipeline
 }

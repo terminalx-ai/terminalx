@@ -423,6 +423,7 @@ fn two_looks_at_once_ask_for_one_merge() {
         let p = run.pipeline();
         assert_eq!((p.state, p.ticket_run.unwrap().merge_asked.as_deref()), (State::Working, Some(C1)));
         assert_eq!(run.needs(), Needs::Nothing);
+        assert!(super::super::ticket::asks_again(&run.pipeline()), "the wait it was told of goes on until there is an answer");
         // The poller passes a pipeline that is busy; a person's look waits for it.
         poll(&run.host);
         let second = scope.spawn(|| act(&run.host, &run.id, Action::Refresh));
@@ -432,6 +433,120 @@ fn two_looks_at_once_ask_for_one_merge() {
         second.join().unwrap().unwrap();
     });
     assert_eq!((run.pipeline().state, run.asks()), (State::Merged, 2), "one before the wait, one after");
+}
+
+/// A person wakes the machine and asks for a change. The author makes and
+/// pushes it, and GitHub shows the push a moment after the turn's end. The
+/// machine sleeps again in two minutes, with nobody to look after five.
+#[test]
+fn a_commit_github_shows_after_the_turn_is_reviewed_before_the_machine_sleeps() {
+    let run = ticket(verified(), 5);
+    run.answers(vec![a_person_for("protected-files")]);
+    assert_eq!((run.to_gate().state, run.needs()), (State::ReadyToMerge, Needs::Person));
+    run.poll_soon(30);
+    run.host.commit(C2);
+    let now = run.host.world().now;
+    run.host.world().replies.insert("author".into(), (now, done("Four digits.")));
+    assert_eq!(run.author(&done("Four digits.")).state, State::ReadyToMerge, "GitHub still shows the commit before");
+    assert_eq!(run.poll_soon(30).state, State::ReadyToMerge);
+    run.host.world().pr.as_mut().unwrap().head_sha = C2.into();
+    let p = run.poll_soon(30);
+    assert_eq!((p.stage, p.state, p.review_commit.as_deref()), (Stage::Review, State::Working, Some(C2)), "{:?}", p.note);
+    assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::Merged);
+}
+
+/// What brings the machine to its sleep is that nothing changes.
+#[test]
+fn a_look_that_finds_nothing_new_asks_nobody_and_changes_nothing() {
+    for ran_out in [false, true] {
+        let run = ticket(verified(), 3);
+        if ran_out {
+            run.answers((0..200).map(|_| wait("mergeability", 10)).collect());
+            run.to_gate();
+            run.poll_soon(11 * 60);
+        } else {
+            run.answers(vec![a_person_for("protected-files")]);
+            run.to_gate();
+            run.poll_soon(30);
+        }
+        let (before, asks) = (run.pipeline(), run.asks());
+        assert_eq!(run.needs(), Needs::Person, "{:?}", before.note);
+        for _ in 0..8 { assert_eq!(run.poll_soon(30), before, "ran out: {ran_out}"); }
+        assert_eq!(run.asks(), asks, "ran out: {ran_out}");
+    }
+}
+
+#[test]
+fn a_ticket_is_looked_at_however_many_others_stand_at_a_person() {
+    let run = ticket(verified(), 3);
+    run.answers(vec![a_person_for("protected-files")]);
+    run.to_gate();
+    let p = run.pipeline();
+    store::set_switches(&run.id, |pipeline| pipeline.stopped = true).unwrap();
+    for n in 0..4 { store::insert(&Pipeline { id: format!("other-{n}"), ticket_run: None, ..p.clone() }).unwrap(); }
+    store::insert(&Pipeline { id: "last".into(), ..p }).unwrap();
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    run.poll_soon(30);
+    assert_eq!(store::get("last").unwrap().state, State::Merged);
+    assert_eq!((0..4).filter(|n| store::get(&format!("other-{n}")).unwrap().state == State::Merged).count(), 3, "what a pass looks at besides");
+}
+
+fn a_person_for(reason: &str) -> std::result::Result<MergeAnswer, String> {
+    Ok(MergeAnswer::Person { reason: reason.into(), text: "The branch no longer merges with its base.".into() })
+}
+
+/// Two tickets change the same lines and are done together. The server reads
+/// GitHub a moment after the machine did, and sees the conflict first.
+#[test]
+fn a_conflict_the_server_sees_first_is_resolved_and_no_person_is_asked() {
+    for reason in ["conflicts", "behind"] {
+        let run = ticket(verified(), 5);
+        run.answers(vec![a_person_for(reason)]);
+        let p = run.to_gate();
+        assert_eq!((p.state, run.needs(), run.asks()), (State::Waiting, Needs::Nothing, 1), "its machine must not sleep on it: {:?}", p.note);
+        run.host.world().pr.as_mut().unwrap().mergeable = "UNKNOWN".into();
+        assert_eq!((run.poll_soon(30).state, run.asks()), (State::Waiting, 1));
+        conflict(&run);
+        let p = run.poll_soon(30);
+        assert_eq!((p.stage, p.state), (Stage::Resolve, State::Working), "{:?}", p.note);
+        {
+            let mut world = run.host.world();
+            let pr = world.pr.as_mut().unwrap();
+            (pr.mergeable, pr.merge_state) = ("MERGEABLE".into(), "CLEAN".into());
+        }
+        run.host.commit(C2);
+        turn_completed(&run.host, "resolver", "t1", Some(&done("Merged the base.")));
+        assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::Merged);
+        let asks = serde_json::to_value(run.host.world().server.asks.clone()).unwrap();
+        assert_eq!((asks[0]["headSha"].as_str(), asks[1]["headSha"].as_str(), run.asks()), (Some(C1), Some(C2), 2));
+    }
+}
+
+#[test]
+fn a_conflict_only_the_server_sees_is_a_persons_after_ten_minutes_in_its_words() {
+    let run = ticket(verified(), 3);
+    run.answers((0..200).map(|_| a_person_for("conflicts")).collect());
+    run.to_gate();
+    for _ in 0..19 { assert_eq!(run.poll_soon(30).state, State::Waiting); }
+    let p = run.poll_soon(30);
+    assert_eq!((p.state, p.note.as_deref(), run.needs()), (State::ReadyToMerge, Some("The branch no longer merges with its base."), Needs::Person));
+    let asks = run.asks();
+    run.poll();
+    assert_eq!(run.asks(), asks, "and it is not asked again by itself");
+}
+
+#[test]
+fn a_conflict_the_server_sees_is_a_persons_at_once_where_none_are_resolved() {
+    let run = ticket(verified(), 3);
+    set_resolve_conflicts(&run.host, &run.id, false).unwrap();
+    run.answers(vec![a_person_for("conflicts")]);
+    let p = run.to_gate();
+    assert_eq!((p.state, run.needs()), (State::ReadyToMerge, Needs::Person));
+    drop(run);
+    // Any other reason is a person's as it was.
+    let run = ticket(verified(), 3);
+    run.answers(vec![a_person_for("protected-files")]);
+    assert_eq!((run.to_gate().state, run.needs()), (State::ReadyToMerge, Needs::Person));
 }
 
 #[test]

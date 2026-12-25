@@ -31,6 +31,8 @@ pub const FOR_CHECKS: &str = "checks";
 pub const FOR_MERGEABILITY: &str = "mergeability";
 /// The automation is paused, or at a limit: the server suspends the workspace.
 pub const FOR_AUTOMATION: &str = "automation";
+/// This runtime's own: the server saw a conflict before this workspace did.
+pub const FOR_CONFLICT: &str = "conflict";
 /// This runtime's own: the server gave no answer it can use.
 pub const FOR_SERVER: &str = "server";
 
@@ -85,7 +87,7 @@ pub struct Head {
 #[serde(rename_all = "camelCase")]
 pub struct MergeWait {
     pub commit: String,
-    /// `checks`, `mergeability`, `automation` or `server`. Text, so that a
+    /// `checks`, `mergeability`, `automation`, `conflict` or `server`. Text, so that a
     /// newer server's word is kept and is no error.
     pub what: String,
     /// The server is not asked again before this.
@@ -161,6 +163,15 @@ pub fn waits_on_checks(pipeline: &Pipeline) -> bool {
     }
     pipeline.checks.as_ref().is_some_and(|checks| checks.since.is_some() && checks.until.is_none())
         || pipeline.ci_fix.as_ref().is_some_and(|fix| fix.is(ci_fix::RERUN) || fix.is(ci_fix::SETTLING))
+}
+
+/// Whether a ticket is only asking the server again about a commit it was told
+/// to wait for checks with. Most often the answer is the same.
+pub fn asks_again(pipeline: &Pipeline) -> bool {
+    let Some(ticket) = &pipeline.ticket_run else { return false };
+    pipeline.state == State::Working
+        && pipeline.stage == Stage::Merge
+        && ticket.merge_asked.as_ref().zip(ticket.merge_wait.as_ref()).is_some_and(|(asked, wait)| wait.what == FOR_CHECKS && same_commit(asked, &wait.commit))
 }
 
 /// Whether a ticket waits for something its workspace may sleep through: the

@@ -3429,6 +3429,124 @@ fn only_githubs_own_words_for_a_lost_race_have_a_merge_tried_again() {
     }
 }
 
+/// GitHub's words, and `gh`'s own where it looked first, as they came for two
+/// tickets that had changed the same lines as one merged seconds before.
+const CONFLICT_REFUSALS: [&str; 2] = [
+    "GraphQL: Pull Request has merge conflicts (mergePullRequest)",
+    "X Pull request acme/widgets#7 is not mergeable: the merge commit cannot be cleanly created.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\nRun the following to resolve the merge conflicts locally:\n  gh pr checkout 7 && git fetch origin main && git merge origin/main",
+];
+
+fn refused_with(words: &str) -> (Run, Pipeline) {
+    reviewed_beside(Vec::new(), None, |world| world.merge_answer = Some(PinnedMerge::Refused(words.into())))
+}
+
+fn github_says(run: &Run, mergeable: &str, state: &str) {
+    let mut world = run.host.world();
+    let pr = world.pr.as_mut().unwrap();
+    (pr.mergeable, pr.merge_state) = (mergeable.into(), state.into());
+}
+
+/// The conflict is resolved, reviewed again and merged, with nobody asked.
+fn resolved_and_merged(run: &Run) {
+    let p = run.pipeline();
+    assert_eq!((p.stage, p.state), (Stage::Resolve, State::Working), "{:?}", p.note);
+    github_says(run, "MERGEABLE", "CLEAN");
+    run.host.commit(C2);
+    turn_completed(&run.host, "resolver", "t1", Some(&done("Merged the base.")));
+    let p = run.pipeline();
+    assert_eq!((p.stage, p.review_commit.as_deref()), (Stage::Review, Some(C2)), "{:?}", p.note);
+    assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::Merged);
+}
+
+#[test]
+fn a_merge_that_meets_a_conflict_another_one_left_has_it_resolved() {
+    for words in CONFLICT_REFUSALS {
+        let (run, end) = refused_with(words);
+        assert_eq!((end.state, end.reason), (State::Waiting, None), "nobody is called for it: {words}");
+        // GitHub still works it out, and then says so.
+        github_says(&run, "UNKNOWN", "UNKNOWN");
+        assert_eq!((run.look_after(1).state, run.merges().len()), (State::Waiting, 1));
+        conflict(&run);
+        run.look_after(1);
+        resolved_and_merged(&run);
+        assert_eq!(run.merges().len(), 2);
+        assert!(!run.kinds().contains(&"needsYou".to_string()), "{:?}", run.kinds());
+    }
+}
+
+#[test]
+fn a_conflict_at_the_merge_is_a_persons_where_none_are_resolved() {
+    let (run, _) = refused_with(CONFLICT_REFUSALS[0]);
+    set_resolve_conflicts(&run.host, &run.id, false).unwrap();
+    conflict(&run);
+    assert_eq!(run.look_after(1).reason, Some(StopReason::Conflicts));
+    drop(run);
+
+    // Refused for one all the time, and GitHub never shows it.
+    let (run, _) = refused_with(CONFLICT_REFUSALS[1]);
+    for _ in 0..10 {
+        run.host.world().merge_answer = Some(PinnedMerge::Refused(CONFLICT_REFUSALS[1].into()));
+        run.look_after(1);
+    }
+    assert!(matches!(run.pipeline().reason, Some(StopReason::MergeRefused { .. })));
+}
+
+/// Stopped by a build that did not know better, or with other words: what
+/// GitHub shows now is what counts.
+#[test]
+fn a_run_that_stands_at_a_refused_merge_is_taken_up_when_it_was_a_conflict() {
+    let (run, end) = refused_with("The merge could not be made.");
+    assert!(matches!(end.reason, Some(StopReason::MergeRefused { .. })));
+    conflict(&run);
+    run.poll();
+    resolved_and_merged(&run);
+}
+
+#[test]
+fn a_refusal_that_is_no_conflict_stays_a_persons_whatever_github_works_out() {
+    let (run, _) = refused_with("Merge commits are not allowed on this repository.");
+    for (mergeable, state) in [("UNKNOWN", "UNKNOWN"), ("MERGEABLE", "CLEAN"), ("UNKNOWN", "UNKNOWN")] {
+        github_says(&run, mergeable, state);
+        let p = run.poll();
+        assert!(p.stage == Stage::Merge && p.state == State::NeedsYou && matches!(p.reason, Some(StopReason::MergeRefused { .. })), "{state}: {:?}", p.note);
+    }
+    assert_eq!(run.merges().len(), 1);
+}
+
+/// Somebody sits at a computer: what stands at them is not looked at in every pass.
+#[test]
+fn a_run_at_a_person_on_a_computer_keeps_its_five_minutes() {
+    let run = Run::start(&github_issue(), false);
+    assert_eq!(run.to_gate().state, State::ReadyToMerge);
+    run.look_after(1);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    assert_eq!(run.look_after(4).state, State::ReadyToMerge);
+    assert_eq!(run.look_after(1).state, State::Merged);
+}
+
+/// `gh` puts a rule's refusal in the same form as a conflict's.
+#[test]
+fn a_refusal_by_a_rule_calls_a_person_at_once() {
+    for words in ["X Pull request acme/widgets#7 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.", "GraphQL: Pull Request is not mergeable (mergePullRequest)"] {
+        let (run, end) = refused_with(words);
+        assert!(end.state == State::NeedsYou && matches!(end.reason, Some(StopReason::MergeRefused { .. })), "{words}");
+        assert_eq!(run.merges().len(), 1);
+    }
+}
+
+/// Checks that ran again since are a new question. Not asked, it would be
+/// shown as waiting for ever.
+#[test]
+fn a_refused_merge_whose_checks_ran_again_is_asked_for_once_more() {
+    let (run, _) = refused_with("Merge commits are not allowed on this repository.");
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "in_progress")];
+    assert_eq!(run.poll().state, State::Waiting);
+    run.host.world().pr.as_mut().unwrap().checks = vec![check("build", "success")];
+    run.host.world().merge_answer = Some(PinnedMerge::Refused("Merge commits are not allowed on this repository.".into()));
+    assert!(matches!(run.poll().reason, Some(StopReason::MergeRefused { .. })));
+    assert_eq!(run.merges().len(), 2);
+}
+
 /// "Use local checks instead of optional hosted checks", from what `gh` says
 /// to the merge. A hosted check is red all the while.
 fn local_checks_merge_past_a_red_check_only_where_nothing_requires_one() {

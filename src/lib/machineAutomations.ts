@@ -168,7 +168,7 @@ function runFromWire(machineId: string, run: AutomationRun): AutomationRun {
 function pipelineFromWire(machineId: string, raw: RuntimeIssuePipeline): IssuePipeline | null {
   const projectId = typeof raw.projectId === "string" ? raw.projectId : null;
   if (!projectId) return null;
-  const { issueBody: _issueBody, ...rest } = raw;
+  const { issueBody: _issueBody, task: _task, ...rest } = raw;
   const pipeline = rest as unknown as IssuePipeline;
   const session = (id: string) => machineSessionKey(machineId, projectId, id);
   return {

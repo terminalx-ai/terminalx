@@ -254,6 +254,7 @@ mod tests {
             ticket_run: None,
             continued: 0,
             issue_body: None,
+            task: None,
             stopped: false,
             stage: Stage::Work,
             state: State::Working,

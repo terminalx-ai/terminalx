@@ -4,7 +4,7 @@
 
 use chrono::TimeDelta;
 
-use super::super::ticket::{short_text, slept_since, Head, MergePerson, MergeWait, TicketRun, FOR_AUTOMATION, FOR_CHECKS, FOR_MERGEABILITY, FOR_SERVER, MERGEABILITY_MINUTES};
+use super::super::ticket::{short_text, slept_since, Head, MergePerson, MergeWait, TicketRun, FOR_AUTOMATION, FOR_CHECKS, FOR_CONFLICT, FOR_MERGEABILITY, FOR_SERVER, MERGEABILITY_MINUTES};
 use super::*;
 
 /// How often in a row a turn cut off by a sleep is taken up again before a
@@ -13,6 +13,8 @@ use super::*;
 const CONTINUES: u32 = 3;
 /// How long the server is left alone after it gave no usable answer.
 const SERVER_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// The same after it saw a conflict that GitHub does not show here yet.
+const CONFLICT_RETRY: TimeDelta = TimeDelta::seconds(15);
 /// What the server's own waiting time is held to.
 const RETRY_AFTER: std::ops::RangeInclusive<u64> = 10..=900;
 
@@ -337,9 +339,10 @@ impl Step<'_> {
         let since = waited_since.unwrap_or_else(|| self.stamp());
         let last = ticket.merge_wait.filter(|wait| same_commit(&wait.commit, &commit));
         if let Some(wait) = &last {
-            // A paused automation is waited for as long as it is paused.
+            // A paused automation is waited for as long as it is paused, and a
+            // conflict until the server's answer to the next question says so.
             let (limit, over) = match wait.what.as_str() {
-                FOR_AUTOMATION => (0, false),
+                FOR_AUTOMATION | FOR_CONFLICT => (0, false),
                 FOR_MERGEABILITY => (MERGEABILITY_MINUTES, self.mergeable(false)),
                 _ => (CHECKS_WAIT_MINUTES, self.seconds_since(&since).unwrap_or(0) >= i64::from(CHECKS_WAIT_MINUTES) * 60),
             };
@@ -370,6 +373,13 @@ impl Step<'_> {
         self.p.note = Some(format!("Asking for the merge of {}.", short(&commit)));
         self.save()?;
         let answer = self.host.ask_to_merge(&ask);
+        // Another merge brought a conflict in, and the server read GitHub after
+        // this workspace did. The next look here sees it too and has it
+        // resolved: left to a person, the machine would sleep on it. For as
+        // long as GitHub is given to work out whether the branch merges.
+        let conflict = matches!(&answer, Ok(MergeAnswer::Person { reason, .. }) if matches!(reason.as_str(), "conflicts" | "behind"))
+            && store::get(&self.p.id).is_ok_and(|stored| stored.resolve_conflicts)
+            && !self.mergeable(false);
         let ticket = self.p.ticket_run.get_or_insert_default();
         if answer.is_ok() { ticket.merge_asked = None; }
         ticket.merge_wait = None;
@@ -377,6 +387,10 @@ impl Step<'_> {
             Ok(MergeAnswer::Merged) => {
                 self.p.waiting_since = None;
                 self.merged(link, &commit, MergedBy::Pipeline);
+            }
+            Ok(MergeAnswer::Person { .. }) if conflict => {
+                let until = self.host.now() + CONFLICT_RETRY;
+                self.wait_for_server(pr, checks, since, MergeWait { commit, what: FOR_CONFLICT.into(), until });
             }
             Ok(MergeAnswer::Person { reason, text }) => {
                 let text = Some(short_text(&text)).filter(|text| !text.is_empty()).unwrap_or_else(|| StopReason::CloudWorkspace.describe());
@@ -432,6 +446,7 @@ fn wait_line(what: &str) -> &'static str {
     match what {
         FOR_CHECKS => "Waiting for checks on GitHub that have not finished",
         FOR_MERGEABILITY => "Waiting for GitHub to work out whether the branch merges",
+        FOR_CONFLICT => "Waiting for GitHub to show what another merge left between the branch and its base",
         FOR_AUTOMATION => "Waiting for the automation, which is paused or at a limit",
         _ => "Waiting for TerminalX's server to answer",
     }

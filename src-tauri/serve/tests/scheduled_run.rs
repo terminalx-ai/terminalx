@@ -254,6 +254,9 @@ fn a_ticket_is_handed_over_to_a_pipeline_that_reports_and_survives_a_restart() {
     let prompts = texts(&serve.events(&tab), "user_message");
     assert!(prompts[0].contains("Fix this ticket, with a test.") && prompts[0].contains(&format!("> {TICKET_BODY}")) && prompts[0].contains("<untrusted-issue-body>"), "{}", prompts[0]);
     assert_eq!(serve.control("sessions.list", json!({}))["sessions"][0]["issue"]["identifier"], "#12");
+    // Kept for the reviewer: the automation's own words, and none of the ticket's.
+    let kept: Value = serde_json::from_slice(&std::fs::read(world.world.data.join("issue-pipelines.json")).unwrap()).unwrap();
+    assert_eq!((kept["pipelines"][0]["task"].as_str(), kept["pipelines"][0]["issueBody"].as_str()), (Some("Fix this ticket, with a test."), Some(TICKET_BODY)));
     // The fake agent committed nothing, so there is nothing to open a pull request for.
     wait_until("the ticket to need a person", || world.statuses("csr_ticket").iter().any(|status| status["needs"] == "person").then_some(()));
     let told = world.statuses("csr_ticket");

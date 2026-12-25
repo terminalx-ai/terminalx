@@ -288,6 +288,15 @@ fn lost_the_race(refusal: &str) -> bool {
     words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Base branch was modified")
 }
 
+/// Whether GitHub refused a merge for a conflict. The look before it saw none,
+/// so another merge brought it in, and GitHub had not worked that out yet.
+/// The second is `gh`'s own sentence, with its advice in the lines below.
+fn met_a_conflict(refusal: &str) -> bool {
+    let words = refusal.trim_start();
+    words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Pull Request has merge conflicts")
+        || words.lines().next().is_some_and(|line| line.contains(" is not mergeable: the merge commit cannot be cleanly created"))
+}
+
 fn short(commit: &str) -> &str {
     &commit[..commit.len().min(10)]
 }
@@ -1538,7 +1547,8 @@ impl Step<'_> {
         }
         let enabled = store::get(&self.p.id)?.resolve_conflicts;
         if !enabled || self.p.stopped || self.p.state == State::Merged || self.settings_error.is_some() { return Ok(false); }
-        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind)) { return Ok(false); }
+        // A merge that was refused may have met a conflict nobody saw before.
+        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind | StopReason::MergeRefused { .. })) { return Ok(false); }
         let workspace = self.host.workspace(&self.cwd)?;
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) || workspace.ahead_of_base == 0 { return Ok(false); }
         // `required`: whether a merge of the base is due whatever git finds here.
@@ -2117,6 +2127,11 @@ impl Step<'_> {
             },
         };
 
+        // As with the issue's text: whoever has read it once still knows it.
+        let prompt = match self.p.task.as_deref().filter(|_| first || cut_off) {
+            Some(task) => format!("{prompt}\n\n{}", prompts::automation_task(task)),
+            None => prompt,
+        };
         let prompt = match &ci_fix {
             Some((_, checks)) => format!("{prompt}\n\n{}", super::ci_fix_prompt::reviewer_note(checks)),
             None => prompt,
@@ -2143,6 +2158,8 @@ impl Step<'_> {
         self.p.waiting_since = None;
         self.p.merge_requested = None;
         self.p.merge_refused = None;
+        // GitHub is given its time anew for each commit.
+        if let Some(ticket) = self.p.ticket_run.as_mut() { ticket.mergeability_since = None; }
         let note = match &checked {
             Some(reviewed) => format!(
                 "The branch only merged {} since review {} of {} passed {}: the reviewer conversation is checking what the {} changed at {}. This is not a review round.",
@@ -2683,6 +2700,9 @@ impl Step<'_> {
                         let note = self.waiting_note(&pr.head_sha, &names).unwrap_or_else(|| format!("Waiting for checks on {}: {}.", short(&pr.head_sha), list(&names)));
                         self.settle(State::Waiting, None, note);
                     }
+                    // GitHub works it out anew after every merge into the base.
+                    // That answers nothing it refused.
+                    Wait::Mergeability if self.refused(&pr.head_sha) => self.p.waiting_since = None,
                     Wait::Mergeability if if self.p.ticket_run.is_some() { self.mergeable(false) } else { waited >= i64::from(CHECKS_WAIT_MINUTES) } => {
                         self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: "GitHub has not said whether the branch can be merged.".into() });
                     }
@@ -2782,10 +2802,10 @@ impl Step<'_> {
             return Ok(());
         }
         // A commit GitHub refused is not offered to it again every few
-        // minutes. A person asking, or a new head, is a new question.
-        if merger == Merger::Pipeline && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit)) {
-            return Ok(());
-        }
+        // minutes. A person asking, or a new head, is a new question, and so
+        // is one that waited for something since: left alone, it would be
+        // shown as waiting for ever.
+        if merger == Merger::Pipeline && self.refused(commit) { return Ok(()); }
         let by = if merger == Merger::Person { MergedBy::Person } else { MergedBy::Pipeline };
         self.doing = "Merging the pull request";
         // Noted before the call: if the answer is lost on the way back, the
@@ -2811,6 +2831,12 @@ impl Step<'_> {
                 self.p.merge_requested = None;
                 self.settle(State::Waiting, None, format!("Another change was merged into {} at the same moment. The merge of {} is tried again.", link.base, short(commit)));
             }
+            // The same, but it left a conflict: the next look sees that as well,
+            // and has it resolved.
+            Ok(PinnedMerge::Refused(message)) if merger != Merger::Person && met_a_conflict(&message) && self.may_try_again(commit) => {
+                self.p.merge_requested = None;
+                self.settle(State::Waiting, None, format!("Another change was merged into {} first, and GitHub finds a conflict with it. {} is looked at again.", link.base, short(commit)));
+            }
             Ok(PinnedMerge::Refused(message)) => {
                 self.p.merge_requested = None;
                 self.p.merge_refused = Some(commit.to_string());
@@ -2833,6 +2859,13 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// Whether the pipeline stands at GitHub's refusal to merge `commit`.
+    fn refused(&self, commit: &str) -> bool {
+        self.p.state == State::NeedsYou
+            && matches!(self.p.reason, Some(StopReason::MergeRefused { .. }))
+            && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit))
+    }
+
     /// Whether the merge of `commit` may lose the race once more: for a while
     /// from the first time it did.
     fn may_try_again(&mut self, commit: &str) -> bool {
@@ -2840,6 +2873,23 @@ impl Step<'_> {
         let again = self.seconds_since(&since).is_some_and(|since| since < MERGE_AGAIN_FOR);
         self.p.base_moved = Some(super::BaseMoved { commit: commit.to_string(), since });
         again
+    }
+
+    /// A ticket stands at a person, and its machine is still awake: whether
+    /// its pull request was merged or closed, moved to another commit (GitHub
+    /// shows a push a while after the turn that made it), or has a conflict.
+    /// Nothing is asked again about the commit the person has. The server
+    /// would be told that the ticket waits for something else, and the machine
+    /// would not come to its sleep.
+    fn look_for_news(&mut self) -> Result<()> {
+        let Some(link) = self.p.pr.clone() else { return Ok(()) };
+        self.doing = "Reading the pull request";
+        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        if pr.state != "OPEN" { return self.notice_outcome(); }
+        if self.p.stage == Stage::Merge && self.p.verdict.as_ref().is_some_and(|verdict| !same_commit(&verdict.commit, &pr.head_sha)) {
+            return self.evaluate_snapshot(pr, Merger::Pipeline);
+        }
+        self.watch_conflicts().map(drop)
     }
 
     /// For a pipeline that is not at the merge stage: has its pull request
@@ -3180,6 +3230,27 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
     Ok(pipeline)
 }
 
+/// A text kept for the reviewer, cut to what a prompt can carry.
+fn kept_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut end = text.len().min(ISSUE_BODY_LIMIT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = if end < text.len() { format!("{}\n\n[…]", &text[..end]) } else { text.to_string() };
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// Keep what the automation behind a pipeline asks for, before its author
+/// hears of it. `prompt` is the automation's as saved, never the one the
+/// author is sent: that has the issue's text filled in.
+pub fn keep_task(host: &dyn Host, id: &str, prompt: &str) -> Result<Pipeline> {
+    run(host, id, false, OnError::Report, |step| {
+        step.p.task = kept_text(prompt);
+        Ok(())
+    })
+}
+
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
@@ -3209,13 +3280,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // and not merging either starts one outside it.
     let starts_in_trial = !cloud && (switches.trial == Some(true) || (settings.in_trial() && (switches.trial.is_none() || switches.auto_merge == Some(true))));
     let auto_merge = !cloud && !starts_in_trial && switches.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(from_issue));
-    let issue_body = issue_body.map(str::trim).filter(|body| !body.is_empty()).map(|body| {
-        let mut end = body.len().min(ISSUE_BODY_LIMIT);
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end < body.len() { format!("{}\n\n[…]", &body[..end]) } else { body.to_string() }
-    });
+    let issue_body = issue_body.and_then(kept_text);
     let mut pipeline = Pipeline {
         id: uuid::Uuid::now_v7().to_string(),
         project_path: session.project_path.clone(),
@@ -3238,6 +3303,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         ticket_run: None,
         continued: 0,
         issue_body,
+        task: None,
         stopped: false,
         stage: Stage::Work,
         state: State::Working,
@@ -4039,6 +4105,8 @@ pub fn poll(host: &dyn Host) {
         let at_gate = pipeline.stage == Stage::Merge;
         // Left alone for so long that only its end is looked for.
         let mut left = false;
+        // A ticket at a person between its looks: only what is new is looked for.
+        let mut between = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
@@ -4056,14 +4124,17 @@ pub fn poll(host: &dyn Host) {
                 let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
                 left = !recent && !resolving;
-                due
+                // Its machine sleeps two minutes after it came to a person, or
+                // after that person left again: the next look would never come.
+                between = !due && recent && pipeline.ticket_run.is_some();
+                due || between
             }
             State::Merged | State::Stopped => false,
         };
         if !due {
             continue;
         }
-        LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now);
+        if !between { LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now); }
         // GitHub being unreachable for a pass changes nothing and is tried again.
         let look = |step: &mut Step<'_>| {
             // Checks someone reran weeks later must not merge it, nor a branch
@@ -4079,6 +4150,7 @@ pub fn poll(host: &dyn Host) {
             if step.p.answered.is_some() && step.look_waits() {
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
+            if between { return step.look_for_news(); }
             if step.watch_conflicts()? {
                 // A resolver whose pull request is still open, and that has
                 // waited on its own work for as long as it is given.
