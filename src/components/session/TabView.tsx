@@ -14,7 +14,7 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
 import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -2572,6 +2572,13 @@ export function TabView({
     tab.permissionMode,
   ]);
 
+  const handleLoadOlder = useCallback(() => {
+    void loadOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+  const handleEnsureAllLoaded = useCallback(() => {
+    void loadAllOlderTabEvents(backend.logSessionId, tab.id);
+  }, [backend.logSessionId, tab.id]);
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <Chat
@@ -2599,6 +2606,11 @@ export function TabView({
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly ? (local ? () => void retryLoadTab(backend.logSessionId, tab.id) : backend.retryLoad ? () => void backend.retryLoad!(tab.id) : undefined) : undefined}
+      hasMoreOlder={local && !readOnly && Boolean(log.hasMoreOlder)}
+      loadingOlder={local && !readOnly && Boolean(log.loadingOlder)}
+      olderLoadError={local && !readOnly ? (log.olderLoadError ?? null) : null}
+      onLoadOlder={local && !readOnly ? handleLoadOlder : undefined}
+      onEnsureAllLoaded={local && !readOnly ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
@@ -2656,7 +2668,7 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? transcript.turns[0]?.prompt?.text}
+          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? (local && log.hasMoreOlder ? undefined : transcript.turns[0]?.prompt?.text)}
           cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
           remote={!local}
           fileSourceKey={fileSourceKey}

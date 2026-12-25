@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { agent, api } from "@/lib/api";
+import { agent, api, type EventsTailPage } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
@@ -47,6 +47,14 @@ export interface TabLog {
   loaded: boolean;
   /** Why the last history read failed; cleared when a read succeeds or the log is read again from scratch. */
   loadError?: string;
+  /** Whether older saved turns exist before `oldestLoadedSeq`. */
+  hasMoreOlder?: boolean;
+  /** Exclusive `seq` cursor for loading the next older page. */
+  oldestLoadedSeq?: number;
+  /** True while an older page is currently being read. */
+  loadingOlder?: boolean;
+  /** Why the last older-page fetch failed; cleared on retry or success. */
+  olderLoadError?: string;
   /**
    * True only after a manager history read reconciled current ownership, or,
    * for a cloud tab, while a live feed that caught up from its runtime's own
@@ -78,11 +86,68 @@ interface StoredLog extends TabLog {
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
+/** Cap simultaneous local history IPC reads so startup bursts never exhaust runtime slots. */
+export const MAX_CONCURRENT_HISTORY_READS = 3;
 const logs = new Map<string, StoredLog>();
 const historyGenerations = new Map<string, string | undefined>();
 const listeners = new Map<string, Set<() => void>>();
 const dirty = new Set<string>();
+const inflightLoads = new Map<string, { incarnation: StoredLog["admission"]; generation: number; promise: Promise<void> }>();
+let activeHistoryReads = 0;
+const historyReadQueue: { priority: boolean; start: () => void }[] = [];
 let frame: number | null = null;
+
+function drainHistoryReadQueue() {
+  while (activeHistoryReads < MAX_CONCURRENT_HISTORY_READS && historyReadQueue.length > 0) {
+    const next = historyReadQueue.shift()!;
+    activeHistoryReads++;
+    next.start();
+  }
+}
+
+function runHistoryRead<T>(priority: boolean, run: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      run().then(resolve, reject).finally(() => {
+        activeHistoryReads--;
+        drainHistoryReadQueue();
+      });
+    };
+    const entry = { priority, start };
+    if (priority) {
+      // Place visible-tab reads ahead of background reconciles while keeping FIFO among visible tabs.
+      const insertAt = historyReadQueue.findIndex((item) => !item.priority);
+      if (insertAt >= 0) historyReadQueue.splice(insertAt, 0, entry);
+      else historyReadQueue.push(entry);
+    } else {
+      historyReadQueue.push(entry);
+    }
+    drainHistoryReadQueue();
+  });
+}
+
+async function fetchHistoryPage(
+  sessionId: string,
+  tabId: string,
+  options?: { before?: number; limit?: number },
+): Promise<EventsTailPage> {
+  if (typeof agent.loadEventsTail === "function") {
+    try {
+      const page = await agent.loadEventsTail(sessionId, tabId, options);
+      if (page && Array.isArray(page.events)) return page;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (options?.before !== undefined || !/unsupported|unknown command|not found/i.test(message)) {
+        throw error;
+      }
+    }
+  }
+  if (options?.before !== undefined) {
+    return { events: [], hasMoreOlder: false, oldestSeq: null };
+  }
+  const events = await agent.loadEvents(sessionId, tabId);
+  return { events, hasMoreOlder: false, oldestSeq: events[0]?.seq ?? null };
+}
 
 function key(sessionId: string, tabId: string) {
   return `${sessionId}/${tabId}`;
@@ -235,12 +300,29 @@ function historyReadToken(log: StoredLog) {
   return { incarnation: log.admission, generation: log.admission.generation };
 }
 
-function admitHistoryRead(sessionId: string, tabId: string, token: ReturnType<typeof historyReadToken>, events: AgentEvent[]) {
+function admitHistoryRead(
+  sessionId: string,
+  tabId: string,
+  token: ReturnType<typeof historyReadToken>,
+  page: EventsTailPage,
+) {
   const current = logs.get(key(sessionId, tabId));
   if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return;
   current.compactionContinuityKnown = true;
   current.loadError = undefined;
-  mergeTabEvents(sessionId, tabId, events);
+  const existingOldest = current.oldestLoadedSeq ?? current.events[0]?.seq;
+  const pageOldest = page.oldestSeq ?? page.events[0]?.seq;
+  if (existingOldest === undefined) {
+    current.hasMoreOlder = page.hasMoreOlder;
+    current.oldestLoadedSeq = pageOldest;
+  } else if (pageOldest !== undefined && pageOldest <= existingOldest) {
+    current.oldestLoadedSeq = pageOldest;
+    current.hasMoreOlder = page.hasMoreOlder;
+  } else if (!page.hasMoreOlder) {
+    // Tail page reached the very beginning of the log, so nothing older remains.
+    current.hasMoreOlder = false;
+  }
+  mergeTabEvents(sessionId, tabId, page.events);
 }
 
 function sameBlock(a: BlockRef, b: BlockRef) {
@@ -502,22 +584,103 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
   const log = getLog(k);
   if (log.loaded && log.compactionContinuityKnown) return;
   const token = historyReadToken(log);
-  let events: AgentEvent[];
+  const existing = inflightLoads.get(k);
+  if (existing && existing.incarnation === token.incarnation && existing.generation === token.generation) {
+    return existing.promise;
+  }
+  const priority = Boolean(listeners.get(k)?.size);
+  const promise = (async () => {
+    let page: EventsTailPage;
+    try {
+      page = await runHistoryRead(priority, () => fetchHistoryPage(sessionId, tabId));
+    } catch (error) {
+      // Unreadable history is shown as none, not as a load that never ends.
+      const fresh = logs.get(k);
+      if (fresh && fresh.admission === token.incarnation && fresh.admission.generation === token.generation) {
+        fresh.loaded = true;
+        fresh.loadError = error instanceof Error ? error.message : String(error);
+        touch(k, true);
+      }
+      throw error;
+    }
+    // A pre-gap response is history, not a current ownership attestation. Drop
+    // it rather than re-admitting it into an invalidated/recreated reader.
+    admitHistoryRead(sessionId, tabId, token, page);
+  })();
+  const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+  inflightLoads.set(k, entry);
   try {
-    events = await agent.loadEvents(sessionId, tabId);
-  } catch (error) {
-    // Unreadable history is shown as none, not as a load that never ends.
-    const fresh = logs.get(k);
-    if (fresh && fresh.admission === token.incarnation && fresh.admission.generation === token.generation) {
-      fresh.loaded = true;
-      fresh.loadError = error instanceof Error ? error.message : String(error);
+    await promise;
+  } finally {
+    if (inflightLoads.get(k) === entry) inflightLoads.delete(k);
+  }
+}
+
+/**
+ * Load the next older page of saved history before `oldestLoadedSeq` for a
+ * tail-loaded local tab. Returns how many events were added.
+ */
+export async function loadOlderTabEvents(sessionId: string, tabId: string): Promise<number> {
+  const k = key(sessionId, tabId);
+  const log = logs.get(k);
+  if (!log || !log.hasMoreOlder || log.loadingOlder || log.oldestLoadedSeq == null) return 0;
+  const token = historyReadToken(log);
+  const before = log.oldestLoadedSeq;
+  log.loadingOlder = true;
+  log.olderLoadError = undefined;
+  touch(k, true);
+  try {
+    const page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before }));
+    const current = logs.get(k);
+    if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return 0;
+    current.loadingOlder = false;
+    current.olderLoadError = undefined;
+    current.hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
+    if (page.oldestSeq != null) {
+      current.oldestLoadedSeq = current.oldestLoadedSeq != null
+        ? Math.min(current.oldestLoadedSeq, page.oldestSeq)
+        : page.oldestSeq;
+    }
+    if (page.events.length > 0) {
+      mergeTabEvents(sessionId, tabId, page.events);
+    } else {
       touch(k, true);
     }
-    throw error;
+    return page.events.length;
+  } catch (error) {
+    const current = logs.get(k);
+    if (current && current.admission === token.incarnation && current.admission.generation === token.generation) {
+      current.loadingOlder = false;
+      current.olderLoadError = error instanceof Error ? error.message : String(error);
+      touch(k, true);
+    }
+    return 0;
   }
-  // A pre-gap response is history, not a current ownership attestation. Drop
-  // it rather than re-admitting it into an invalidated/recreated reader.
-  admitHistoryRead(sessionId, tabId, token, events);
+}
+
+/**
+ * Page backwards until all remaining older events are loaded (used on demand
+ * by Find in chat so search covers the full conversation).
+ */
+export async function loadAllOlderTabEvents(sessionId: string, tabId: string): Promise<void> {
+  const k = key(sessionId, tabId);
+  const initial = logs.get(k);
+  if (!initial || !initial.hasMoreOlder) return;
+  const token = historyReadToken(initial);
+  for (let pages = 0; pages < 500; pages++) {
+    const current = logs.get(k);
+    if (
+      !current
+      || current.admission !== token.incarnation
+      || current.admission.generation !== token.generation
+      || !current.hasMoreOlder
+      || current.olderLoadError
+    ) {
+      return;
+    }
+    const added = await loadOlderTabEvents(sessionId, tabId);
+    if (added === 0) return;
+  }
 }
 
 /** The tab's log as it stands, outside React. */
@@ -835,8 +998,8 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
     await Promise.all(
       reloads.map(async ({ sessionId, tabId, token }) => {
         try {
-          const events = await agent.loadEvents(sessionId, tabId);
-          admitHistoryRead(sessionId, tabId, token, events);
+          const page = await runHistoryRead(false, () => fetchHistoryPage(sessionId, tabId));
+          admitHistoryRead(sessionId, tabId, token, page);
         } catch {
           // Keep the existing conversation; a later resume retries the read.
         }

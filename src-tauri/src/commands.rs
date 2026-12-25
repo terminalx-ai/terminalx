@@ -4217,6 +4217,18 @@ pub async fn load_tab_events(state: State<'_, AppState>, session_id: String, tab
 }
 
 #[tauri::command]
+pub async fn load_tab_events_tail(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    before: Option<u64>,
+    limit: Option<usize>,
+) -> CmdResult<crate::session::EventsTailPage> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.load_events_tail(&session_id, &tab_id, before, limit).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn session_share_create(state: State<'_, AppState>, session_id: String, settings: crate::local_sharing::LinkSettings, direct_only: bool) -> CmdResult<serde_json::Value> {
     state.pairing.create_share(session_id, settings, direct_only).await.map_err(err)
 }

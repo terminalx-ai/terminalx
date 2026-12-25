@@ -1049,6 +1049,78 @@ describe("an empty chat", () => {
       expect(onRetryLoad).toHaveBeenCalledOnce();
     });
 
+    it("offers Load earlier messages, loading status, error retry, and loads full history when Find opens", () => {
+      const onLoadOlder = vi.fn();
+      const onEnsureAllLoaded = vi.fn();
+      const transcript = buildTranscript([
+        { id: "u1", sessionId: "s", tabId: "t", harness: "claude", seq: 10, ts: "2026-12-25T00:00:00Z", payload: { type: "user_message", text: "Latest question", queued: false } },
+      ], false);
+      const { rerender } = render(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      const control = screen.getByTestId("chat-load-earlier");
+      fireEvent.click(within(control).getByRole("button", { name: "Load earlier messages" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          loadingOlder
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      expect(screen.getByTestId("chat-load-earlier-loading").textContent).toContain("Loading earlier messages…");
+
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          olderLoadError="disk busy"
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      const olderError = screen.getByTestId("chat-load-earlier-error");
+      expect(olderError.textContent).toContain("Couldn't load earlier messages. Try again.");
+      fireEvent.click(within(olderError).getByRole("button", { name: "Retry" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+
+      // Opening Find in chat while older turns remain triggers loading full history on demand.
+      const chatRegion = screen.getByTestId("chat-load-earlier-error").closest("[data-find-scope='chat']") as HTMLElement;
+      chatRegion.focus();
+      fireEvent.keyDown(chatRegion, { key: "f", ctrlKey: true });
+      expect(screen.getByTestId("chat-find")).toBeTruthy();
+      expect(onEnsureAllLoaded).toHaveBeenCalledTimes(1);
+    });
+
     it("shows Loading the conversation… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
       vi.useFakeTimers();
       const onRetryLoad = vi.fn();

@@ -178,6 +178,226 @@ static COLLABORATION_PTY_CAPACITY: Mutex<Option<std::sync::mpsc::Sender<()>>> = 
 pub mod follow;
 #[path = "session_account_switch.rs"]
 pub(crate) mod account_switch;
+
+/// Default number of newest user turns returned on an initial tail read.
+pub const DEFAULT_TAIL_TURNS: usize = 15;
+/// Upper bound on turns requested in a single tail page.
+pub const MAX_TAIL_TURNS: usize = 50;
+/// Maximum events per tail page so one verbose turn cannot flood IPC.
+pub const DEFAULT_TAIL_MAX_EVENTS: usize = 600;
+/// Soft byte budget for a tail page (kept well below the 32 MiB IPC frame limit).
+pub const DEFAULT_TAIL_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Hard single-event cap for direct IPC tail replies before falling back to chunked download.
+pub const MAX_DIRECT_TAIL_BYTES: usize = 16 * 1024 * 1024;
+/// Sentinel error message signaling that a single tail event requires chunked download.
+pub const TAIL_OVERSIZED_ERROR: &str = "tail event exceeds direct response limit";
+
+/// One bounded page of saved tab history in ascending `seq` order, fetched newest-first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsTailPage {
+    pub events: Vec<AgentEvent>,
+    pub has_more_older: bool,
+    pub oldest_seq: Option<u64>,
+}
+
+/// Select a contiguous newest-first suffix of events (strictly before `before` when set)
+/// bounded by `turn_limit`, `max_events`, and `max_bytes`, and return it in ascending order.
+pub fn select_events_tail(
+    source: impl IntoIterator<Item = Result<(AgentEvent, usize)>>,
+    before: Option<u64>,
+    turn_limit: usize,
+    max_events: usize,
+    max_bytes: usize,
+    max_single_bytes: Option<usize>,
+) -> Result<EventsTailPage> {
+    let mut events = Vec::new();
+    let mut turns = 0usize;
+    let mut has_more_older = false;
+    let mut bytes = 0usize;
+    for item in source {
+        let (mut event, event_bytes) = item?;
+        if before.is_some_and(|cursor| event.seq >= cursor) {
+            continue;
+        }
+        if turns >= turn_limit || events.len() >= max_events {
+            has_more_older = true;
+            break;
+        }
+        if events.is_empty() {
+            if max_single_bytes.is_some_and(|cap| event_bytes > cap) {
+                bail!("{TAIL_OVERSIZED_ERROR}");
+            }
+        } else if bytes.saturating_add(event_bytes) > max_bytes {
+            has_more_older = true;
+            break;
+        }
+        recovery::sanitize(&mut event.payload);
+        bytes = bytes.saturating_add(event_bytes);
+        let is_prompt = event.subagent.is_none()
+            && matches!(event.payload, Payload::UserMessage { queued: false, .. });
+        events.push(event);
+        if is_prompt {
+            turns += 1;
+        }
+    }
+    events.reverse();
+    let oldest_seq = events.first().map(|event| event.seq);
+    Ok(EventsTailPage { events, has_more_older, oldest_seq })
+}
+
+fn read_tail_page_from_disk(
+    path: &Path,
+    before: Option<u64>,
+    turn_limit: usize,
+    max_bytes: usize,
+    max_single_bytes: Option<usize>,
+) -> Result<EventsTailPage> {
+    let mut lines = match crate::summaries::TailLines::open_unbounded(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(EventsTailPage { events: Vec::new(), has_more_older: false, oldest_seq: None });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
+    let source = std::iter::from_fn(move || loop {
+        match lines.next_line() {
+            Ok(Some(line)) => {
+                let len = line.len();
+                match serde_json::from_str::<AgentEvent>(&line) {
+                    Ok(event) => return Some(Ok((event, len))),
+                    Err(error) => {
+                        log::warn!("skipping unreadable log line in {name}: {error}");
+                    }
+                }
+            }
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error.into())),
+        }
+    });
+    select_events_tail(source, before, turn_limit, DEFAULT_TAIL_MAX_EVENTS, max_bytes, max_single_bytes)
+}
+
+#[cfg(test)]
+mod events_tail_tests {
+    use super::*;
+
+    fn user_event(seq: u64, text: &str) -> AgentEvent {
+        AgentEvent {
+            id: format!("u-{seq}"),
+            session_id: "s".into(),
+            tab_id: "t".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-12-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::UserMessage {
+                author: None,
+                bot: None,
+                text: text.into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                baseline: None,
+                queued: false,
+                cwd: None,
+            },
+        }
+    }
+
+    fn text_event(seq: u64, text: &str) -> AgentEvent {
+        AgentEvent {
+            id: format!("a-{seq}"),
+            session_id: "s".into(),
+            tab_id: "t".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-12-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::AssistantText { block: None, text: text.into() },
+        }
+    }
+
+    #[test]
+    fn select_events_tail_pages_backwards_without_gaps_or_duplicates() {
+        let all = vec![
+            user_event(1, "turn 1"),
+            text_event(2, "reply 1"),
+            user_event(3, "turn 2"),
+            text_event(4, "reply 2"),
+            user_event(5, "turn 3"),
+            text_event(6, "reply 3"),
+        ];
+        let to_source = |items: &[AgentEvent]| {
+            items.iter().rev().cloned().map(|e| Ok((e, 64))).collect::<Vec<_>>()
+        };
+
+        let first = select_events_tail(to_source(&all), None, 2, 100, 10_000, Some(10_000)).unwrap();
+        assert_eq!(first.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4, 5, 6]);
+        assert!(first.has_more_older);
+        assert_eq!(first.oldest_seq, Some(3));
+
+        let second = select_events_tail(to_source(&all), first.oldest_seq, 2, 100, 10_000, Some(10_000)).unwrap();
+        assert_eq!(second.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(!second.has_more_older);
+        assert_eq!(second.oldest_seq, Some(1));
+    }
+
+    #[test]
+    fn select_events_tail_respects_byte_budget_and_flags_oversized_single_event() {
+        let all = [user_event(1, "old"), text_event(2, "mid"), text_event(3, "new")];
+        let page = select_events_tail(
+            vec![Ok((all[2].clone(), 100)), Ok((all[1].clone(), 100)), Ok((all[0].clone(), 100))],
+            None,
+            10,
+            100,
+            150,
+            Some(500),
+        )
+        .unwrap();
+        assert_eq!(page.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
+        assert!(page.has_more_older);
+        assert_eq!(page.oldest_seq, Some(3));
+
+        let oversized = select_events_tail(
+            vec![Ok((all[2].clone(), 600))],
+            None,
+            10,
+            100,
+            150,
+            Some(500),
+        );
+        assert!(oversized.unwrap_err().to_string().contains(TAIL_OVERSIZED_ERROR));
+    }
+
+    #[test]
+    fn read_tail_page_from_disk_reads_backwards_and_skips_corrupt_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab.jsonl");
+        let lines = [
+            serde_json::to_string(&user_event(1, "first")).unwrap(),
+            "not valid json".to_string(),
+            serde_json::to_string(&text_event(2, "reply one")).unwrap(),
+            serde_json::to_string(&user_event(3, "second")).unwrap(),
+            serde_json::to_string(&text_event(4, "reply two")).unwrap(),
+        ];
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let page1 = read_tail_page_from_disk(&path, None, 1, 1024 * 1024, Some(1024 * 1024)).unwrap();
+        assert_eq!(page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
+        assert!(page1.has_more_older);
+        assert_eq!(page1.oldest_seq, Some(3));
+
+        let page2 = read_tail_page_from_disk(&path, page1.oldest_seq, 5, 1024 * 1024, Some(1024 * 1024)).unwrap();
+        assert_eq!(page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(!page2.has_more_older);
+        assert_eq!(page2.oldest_seq, Some(1));
+    }
+}
 #[path = "session_agent_failover.rs"]
 pub(crate) mod agent_failover;
 #[path = "session_row_status.rs"]
@@ -1764,6 +1984,9 @@ pub struct TabRuntime {
     prepared_baseline: Option<PreparedBaseline>,
     /// Whether a person or an agent asked for the tab's turn.
     asker: Asker,
+    /// True once `load_events` has reconciled this tab's current log file,
+    /// allowing warm tail reads to scan only the newest suffix from disk.
+    pub(crate) history_reconciled: bool,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -6194,6 +6417,7 @@ impl SessionManager {
             left_at: None,
             prepared_baseline: None,
             asker: Asker::default(),
+            history_reconciled: false,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -6833,7 +7057,85 @@ impl SessionManager {
                 self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
             }
         }
+        rt.history_reconciled = true;
         Ok(events)
+    }
+
+    /// Read a bounded tail page of a tab's saved conversation, newest turns
+    /// first, returning events in ascending `seq` order. On cold open
+    /// (`before: None` before reconciliation), runs the same canonical
+    /// reconciliation as [`Self::load_events`] once and slices only the newest
+    /// window; warm opens and older-page fetches (`before: Some(seq)`) read
+    /// backwards directly from the JSONL file without loading the full log.
+    pub fn load_events_tail(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<EventsTailPage> {
+        let turn_limit = limit.unwrap_or(DEFAULT_TAIL_TURNS).clamp(1, MAX_TAIL_TURNS);
+        let path = store::log_path(session_id, tab_id)?;
+        let key = key_of(session_id, tab_id);
+        if before.is_some() {
+            let exists = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key)
+                || index::get(session_id).ok().is_some_and(|entry| entry.tab(tab_id).is_some())
+                || index::tab_state().ok().is_some_and(|state| {
+                    state.closed.iter().any(|c| c.session_id == session_id && c.tab.id == tab_id)
+                });
+            if !exists {
+                bail!("tab {tab_id} not found");
+            }
+            return read_tail_page_from_disk(
+                &path,
+                before,
+                turn_limit,
+                DEFAULT_TAIL_MAX_BYTES,
+                Some(MAX_DIRECT_TAIL_BYTES),
+            );
+        }
+        if let Some(rt_arc) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.history_reconciled {
+                let mut page = read_tail_page_from_disk(
+                    &rt.log_path,
+                    None,
+                    turn_limit,
+                    DEFAULT_TAIL_MAX_BYTES,
+                    Some(MAX_DIRECT_TAIL_BYTES),
+                )?;
+                self.reconcile_lapsed_under_rt(&mut rt, &mut page.events);
+                page.oldest_seq = page.events.first().map(|event| event.seq);
+                return Ok(page);
+            }
+        }
+        let is_live_in_index = index::get(session_id).ok().is_some_and(|entry| entry.tab(tab_id).is_some());
+        if !is_live_in_index
+            && index::tab_state().ok().is_some_and(|state| {
+                state.closed.iter().any(|c| c.session_id == session_id && c.tab.id == tab_id)
+            })
+        {
+            return read_tail_page_from_disk(
+                &path,
+                None,
+                turn_limit,
+                DEFAULT_TAIL_MAX_BYTES,
+                Some(MAX_DIRECT_TAIL_BYTES),
+            );
+        }
+        let events = self.load_events(session_id, tab_id)?;
+        let source = events.into_iter().rev().map(|event| {
+            let bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(0);
+            Ok((event, bytes))
+        });
+        select_events_tail(
+            source,
+            None,
+            turn_limit,
+            DEFAULT_TAIL_MAX_EVENTS,
+            DEFAULT_TAIL_MAX_BYTES,
+            Some(MAX_DIRECT_TAIL_BYTES),
+        )
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {
