@@ -1338,7 +1338,7 @@ export function Composer({
             },
             remoteSwarmClient ?? undefined,
           );
-          notifySwarmLaunched(snapshot);
+          notifySwarmLaunched(snapshot, launchRawSessionId ?? sessionId);
           commitSwarmTaskLaunchToStickyConfig(
             launchScopeKey,
             parsedSwarm,

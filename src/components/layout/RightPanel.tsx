@@ -55,7 +55,7 @@ import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import {
   refreshSessionSwarms,
   resolveEffectiveSwarmId,
-  useActiveSwarmId,
+  useActiveSwarmSelection,
   useSessionSwarmInfo,
 } from "@/lib/swarmCommand";
 import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from "@/lib/swarmClient";
@@ -120,7 +120,7 @@ import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
 import { LocalArtifactsTab } from "@/components/artifacts/LocalArtifactsTab";
 import { useAccount } from "@/lib/account";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { isOptimisticSessionId, stableSessionKey } from "@/lib/optimisticSession";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { teamArtifactOrg } from "@/lib/teamArtifacts";
 
@@ -413,16 +413,21 @@ export const RightPanel = memo(function RightPanel({
   onClose?: () => void;
 }) {
   const prefs = usePrefs();
+  const optimistic = isOptimisticSessionId(sessionId);
+  const stableId = sessionId ? stableSessionKey(sessionId) : undefined;
   const isRemote = Boolean(fileSource || gitSource?.cloud || cloudDesktop);
   const hasRemoteSwarm = Boolean(isRemote && swarmRpcClient?.hasCapability("swarm/1"));
   const swarmTarget = useMemo<SwarmTransportTarget | undefined>(
     () => (hasRemoteSwarm && swarmRpcClient ? { client: swarmRpcClient } : undefined),
     [hasRemoteSwarm, swarmRpcClient],
   );
-  const activeSwarmId = useActiveSwarmId();
-  const swarmLookupSessionId = !isRemote || hasRemoteSwarm ? sessionId : undefined;
+  const { swarmId: activeSwarmId } = useActiveSwarmSelection();
+  const swarmEligible = Boolean(sessionId && !optimistic && (!isRemote || hasRemoteSwarm));
+  const swarmLookupSessionId = swarmEligible ? sessionId : undefined;
   const sessionSwarm = useSessionSwarmInfo(swarmLookupSessionId, undefined, swarmTarget);
-  const effectiveSwarmId = !isRemote || hasRemoteSwarm ? resolveEffectiveSwarmId(activeSwarmId, swarmLookupSessionId, sessionSwarm.swarmId) : null;
+  const effectiveSwarmId = swarmEligible
+    ? resolveEffectiveSwarmId(activeSwarmId, swarmLookupSessionId, sessionSwarm.swarmId)
+    : null;
   const editorsState = useEditors();
   const terminalsState = useTerminals();
   const resolvedSendCommentsToChat = useMemo(
@@ -667,7 +672,6 @@ export const RightPanel = memo(function RightPanel({
     [sessionId],
   );
   const [refreshTick, setRefreshTick] = useState(0);
-  const optimistic = isOptimisticSessionId(sessionId);
   const [status, setStatus] = useState<WorkStatus | null>(() => (!optimistic && isGit && !gitSource ? peekWorkStatus(cwd) : null));
   const branchPicture = !gitSource?.cloud;
 
@@ -676,10 +680,11 @@ export const RightPanel = memo(function RightPanel({
     initialCoreTab ? [initialCoreTab] : [],
   );
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
+  const prevStableId = prevSessionIdRef.current ? stableSessionKey(prevSessionIdRef.current) : undefined;
   const isSwitchingSession =
     prevSessionIdRef.current !== undefined &&
-    sessionId !== undefined &&
-    prevSessionIdRef.current !== sessionId;
+    prevSessionIdRef.current !== sessionId &&
+    !(prevStableId !== undefined && stableId !== undefined && prevStableId === stableId);
   const picked = isSwitchingSession ? null : choice.tab;
 
   // Keep openCoreTabs synchronized when availability changes or a new core tab is activated.
@@ -696,31 +701,65 @@ export const RightPanel = memo(function RightPanel({
   useEffect(() => {
     const prevId = prevSessionIdRef.current;
     prevSessionIdRef.current = sessionId;
-    if (!prevId || !sessionId || prevId === sessionId) {
+    if (!prevId || prevId === sessionId) {
       setChoice((prev) => (prev.sessionId === sessionId ? prev : { sessionId, tab: prev.tab }));
       return;
     }
-    openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
-    const prevActive =
-      choice.sessionId === prevId && choice.tab && openCoreTabs.includes(choice.tab)
-        ? choice.tab
-        : openCoreTabs.at(-1) ?? null;
-    activeCoreTabBySessionRef.current.set(prevId, prevActive);
-    savePersistedTerminalIds(prevId, openTerminalIds);
-    persistedActiveAuxTabBySession.set(prevId, activeAuxTab);
+    // Reconciling an optimistic session ID into its real ID is the same session: preserve open tabs and migrate persisted keys.
+    if (prevId && sessionId && stableSessionKey(prevId) === stableSessionKey(sessionId)) {
+      const prevCore = openCoreTabsBySessionRef.current.get(prevId);
+      if (prevCore) {
+        openCoreTabsBySessionRef.current.set(sessionId, prevCore);
+        openCoreTabsBySessionRef.current.delete(prevId);
+      }
+      const prevCoreActive = activeCoreTabBySessionRef.current.get(prevId);
+      if (prevCoreActive !== undefined) {
+        activeCoreTabBySessionRef.current.set(sessionId, prevCoreActive);
+        activeCoreTabBySessionRef.current.delete(prevId);
+      }
+      const prevTerms = persistedPanelTerminalIdsBySession.get(prevId);
+      if (prevTerms) {
+        savePersistedTerminalIds(sessionId, prevTerms);
+        persistedPanelTerminalIdsBySession.delete(prevId);
+      }
+      const prevAux = persistedActiveAuxTabBySession.get(prevId);
+      if (prevAux !== undefined) {
+        persistedActiveAuxTabBySession.set(sessionId, prevAux);
+        persistedActiveAuxTabBySession.delete(prevId);
+      }
+      setChoice((prev) => ({ sessionId, tab: prev.tab }));
+      return;
+    }
+    if (prevId) {
+      openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
+      const prevActive =
+        choice.sessionId === prevId && choice.tab && openCoreTabs.includes(choice.tab)
+          ? choice.tab
+          : openCoreTabs.at(-1) ?? null;
+      activeCoreTabBySessionRef.current.set(prevId, prevActive);
+      savePersistedTerminalIds(prevId, openTerminalIds);
+      persistedActiveAuxTabBySession.set(prevId, activeAuxTab);
+    }
 
-    const restoredCore = (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
-      isCoreTabAvailable(id),
-    );
-    const nextDockIds = new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id));
-    const restoredTermIds = (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) =>
-      nextDockIds.has(id),
-    );
-    savePersistedTerminalIds(sessionId, restoredTermIds);
+    const restoredCore = sessionId
+      ? (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
+          isCoreTabAvailable(id),
+        )
+      : [];
+    const nextDockIds = sessionId
+      ? new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id))
+      : new Set<string>();
+    const restoredTermIds = sessionId
+      ? (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) =>
+          nextDockIds.has(id),
+        )
+      : [];
+    if (sessionId) savePersistedTerminalIds(sessionId, restoredTermIds);
+    const nextScopeId = sessionId ?? `checkout:${cwd}`;
     const restoredFiles = editorsState.editors.filter(
-      (entry): entry is PanelTabEntry => entry.sessionId === sessionId && isPanelTabEntry(entry),
+      (entry): entry is PanelTabEntry => entry.sessionId === nextScopeId && isPanelTabEntry(entry),
     );
-    const savedAux = persistedActiveAuxTabBySession.get(sessionId) ?? null;
+    const savedAux = persistedActiveAuxTabBySession.get(nextScopeId) ?? null;
     const savedAuxValid =
       savedAux !== null &&
       ((savedAux.startsWith("file:") &&
@@ -728,7 +767,7 @@ export const RightPanel = memo(function RightPanel({
         (savedAux.startsWith("terminal:") &&
           (restoredTermIds.includes(savedAux.slice("terminal:".length)) ||
             shellPanes.some((pane) => pane.id === savedAux.slice("terminal:".length)))));
-    const savedCoreActive = activeCoreTabBySessionRef.current.get(sessionId);
+    const savedCoreActive = sessionId ? activeCoreTabBySessionRef.current.get(sessionId) : null;
     const nextCoreTab =
       savedCoreActive && restoredCore.includes(savedCoreActive)
         ? savedCoreActive
@@ -737,6 +776,13 @@ export const RightPanel = memo(function RightPanel({
     setOpenHubTabs([]);
     setOpenSubagents([]);
     setOpenBackgroundTasks([]);
+    setSwarmWorkers([]);
+    setModifiedFiles([]);
+    setSelectedDiffRequest(null);
+    setPendingArtifactUrl(null);
+    setAskedFile(null);
+    setArtifactsScope("session");
+    setStatus(!isOptimisticSessionId(sessionId) && isGit && !gitSource ? peekWorkStatus(cwd) : null);
     setOpenCoreTabs(restoredCore);
     setOpenTerminalIds(restoredTermIds);
     lastNonHubTabRef.current = null;
@@ -1304,10 +1350,8 @@ export const RightPanel = memo(function RightPanel({
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
-    if (optimistic || !changesSource || !wantsChangesSummary) {
-      if (optimistic || !changesSource) setModifiedFiles([]);
-      return;
-    }
+    setModifiedFiles([]);
+    if (optimistic || !changesSource || !wantsChangesSummary) return;
     let cancelled = false;
     const id = window.setTimeout(() => {
       changesSource
@@ -1333,13 +1377,11 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
 
   useEffect(() => {
-    if (activeAuxTab !== "hub" || !effectiveSwarmId) {
-      if (!effectiveSwarmId) setSwarmWorkers([]);
-      return;
-    }
+    setSwarmWorkers([]);
+    if (activeAuxTab !== "hub" || !effectiveSwarmId) return;
     let cancelled = false;
     void getSwarmSnapshot(effectiveSwarmId, swarmTarget)
       .then((snapshot) => {
@@ -1351,7 +1393,7 @@ export const RightPanel = memo(function RightPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeAuxTab, effectiveSwarmId, refreshTick, swarmTarget]);
+  }, [sessionId, activeAuxTab, effectiveSwarmId, refreshTick, swarmTarget]);
 
   useEffect(() => {
     if (optimistic || !isGit || (branch !== undefined && !labelMode)) return;
@@ -2520,6 +2562,7 @@ export const RightPanel = memo(function RightPanel({
         <div className="min-h-0 flex-1">
           {activeAuxTab === "hub" && (
             <RightPanelNewTabHub
+              key={stableId ?? cwd}
               isGit={isGit}
               changesCount={changesCount}
               checksFailing={checksMark === "failed"}
@@ -2750,7 +2793,7 @@ export const RightPanel = memo(function RightPanel({
                     onSendCommentsToChat={resolvedSendCommentsToChat}
                     onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
-                    key={refreshTick}
+                    key={`${stableId ?? cwd}:${refreshTick}`}
                     cwd={cwd}
                     source={gitSource}
                     selectedFileRequest={selectedDiffRequest}
@@ -2842,6 +2885,7 @@ export const RightPanel = memo(function RightPanel({
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (
             <div className={cn("h-full", effectiveCoreTab !== "browser" && "hidden")}>
               <BrowserPanel
+                key={stableId ?? cwd}
                 sessionId={sessionId}
                 cwd={cwd}
                 active={effectiveCoreTab === "browser"}
@@ -2872,7 +2916,7 @@ export const RightPanel = memo(function RightPanel({
           )}
           <div className={cn("h-full", effectiveCoreTab !== "files" && "hidden")}>
             <FileTree
-              key={refreshTick}
+              key={`${stableId ?? cwd}:${refreshTick}`}
               sessionId={sessionId ?? `checkout:${cwd}`}
               root={cwd}
               isGit={isGit}

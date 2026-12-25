@@ -27,10 +27,12 @@ import {
   type GateDecisionOverride,
 } from "@/lib/runViewBridge";
 import type { SwarmMessage, SwarmWorker } from "@/lib/swarmBoard";
+import type { SwarmSnapshot } from "@/lib/swarmClient";
 import {
   SWARM_LAUNCHED_EVENT,
   consumePendingSwarmOpen,
-  useActiveSwarmId,
+  swarmEventTargetsSession,
+  useResolvedSwarmId,
 } from "@/lib/swarmCommand";
 import {
   AUTO_STEP_LABEL, blockedSubtitle, budgetText, goesToLead, waitsForReset, capAt, checksFrom, dollarsText, donePieces, mergeButton, pointsText, checkText, conflictReasons, conflictsWith, costText, currentMerge, durationText, estimateText, fellShort, GATE_LABEL, GATE_ORDER, gaveUp, holdText, mainWindow, MERGE_STATE_LABEL, mergeNote, mergeRows, mergeSubtitle, noteRun, numberList, openDependencies, pieceCheck, pieceMode, pieceNumbers, shownPieceState, skippedWith,
@@ -116,8 +118,7 @@ export function RunView({
   initialMode?: RunViewMode;
 }) {
   const run = useRun(session.id);
-  const activeSwarmId = useActiveSwarmId();
-  const effectiveSwarmId = swarmId ?? activeSwarmId;
+  const { swarmId: effectiveSwarmId } = useResolvedSwarmId(swarmId ?? null, session.id);
   const [mode, setMode] = useState<RunViewMode>(() =>
     consumePendingSwarmOpen() ? "swarm" : initialMode,
   );
@@ -125,13 +126,15 @@ export function RunView({
   const wide = useWideBeside(view, pieceColumn);
 
   useEffect(() => {
-    const onSwarmLaunched = () => {
+    const onSwarmLaunched = (event: Event) => {
+      const detail = (event as CustomEvent<SwarmSnapshot>).detail;
+      if (!swarmEventTargetsSession(detail, session.id)) return;
       consumePendingSwarmOpen();
       setMode("swarm");
     };
     window.addEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
     return () => window.removeEventListener(SWARM_LAUNCHED_EVENT, onSwarmLaunched);
-  }, []);
+  }, [session.id]);
 
   if (run === undefined) return <div role="status" aria-label="Reading the run" className="flex min-h-0 flex-1" data-testid="run-view" />;
 

@@ -28,6 +28,7 @@ import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
   getSessionSwarmInfo,
+  notifySwarmLaunched,
   parseMachineTargetToken,
   parseSwarmCommand,
   refreshSessionSwarms,
@@ -38,6 +39,7 @@ import {
   setActiveSwarmId,
   subscribeSessionSwarms,
   swarmCommandProblem,
+  swarmEventTargetsSession,
   toggleSwarmSlashPrefix,
 } from "@/lib/swarmCommand";
 import type { SwarmSnapshot } from "@/lib/swarmClient";
@@ -376,6 +378,53 @@ describe("resolveEffectiveSwarmId", () => {
     registerSwarmSnapshot(t3);
     setActiveSwarmId("t1");
     expect(resolveEffectiveSwarmId("t1", "sess-1", "t3")).toBe("t3");
+  });
+
+  it("never leaks an explicitly activated swarm from one session into another session even before snapshot hydration", () => {
+    setActiveSwarmId("swarm-unhydrated", { explicit: true, sessionId: "sess-a" });
+    expect(resolveEffectiveSwarmId("swarm-unhydrated", "sess-a", null)).toBe("swarm-unhydrated");
+    expect(resolveEffectiveSwarmId("swarm-unhydrated", "sess-b", null)).toBeNull();
+    expect(resolveEffectiveSwarmId("swarm-unhydrated", "sess-b", "swarm-b")).toBe("swarm-b");
+  });
+
+  it("scopes notifySwarmLaunched activeSwarmId to the launching session so other sessions never inherit it", () => {
+    const remoteOrNoWorkerSidSnap = {
+      swarmId: "swarm-launch-a",
+      title: "Launch A",
+      goal: "Goal A",
+      rootDir: "/repo",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      tasks: [],
+      messages: [],
+      workers: [{ name: "coordinator", state: "working" }],
+    } as unknown as SwarmSnapshot;
+    notifySwarmLaunched(remoteOrNoWorkerSidSnap, "sess-a");
+    expect(resolveEffectiveSwarmId("swarm-launch-a", "sess-a", null)).toBe("swarm-launch-a");
+    expect(resolveEffectiveSwarmId("swarm-launch-a", "sess-b", null)).toBeNull();
+  });
+
+  it("prevents cross-host remote and local-vs-remote session ID collisions", () => {
+    setActiveSwarmId("swarm-cloud-a", { explicit: true, sessionId: "cloud:org-1:ws-1:sess-1" });
+    expect(resolveEffectiveSwarmId("swarm-cloud-a", "cloud:org-1:ws-1:sess-1", null)).toBe("swarm-cloud-a");
+    expect(resolveEffectiveSwarmId("swarm-cloud-a", "cloud:org-2:ws-2:sess-1", null)).toBeNull();
+    expect(resolveEffectiveSwarmId("swarm-cloud-a", "sess-1", null)).toBeNull();
+
+    const launched = {
+      swarmId: "swarm-evt-1",
+      title: "Event",
+      goal: "Goal",
+      rootDir: "/repo",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      tasks: [],
+      messages: [],
+      workers: [],
+      launchedSessionId: "cloud:org-1:ws-1:sess-1",
+    } as unknown as SwarmSnapshot;
+    expect(swarmEventTargetsSession(launched, "cloud:org-1:ws-1:sess-1")).toBe(true);
+    expect(swarmEventTargetsSession(launched, "cloud:org-2:ws-2:sess-1")).toBe(false);
+    expect(swarmEventTargetsSession(launched, "sess-1")).toBe(false);
   });
 });
 
