@@ -70,6 +70,11 @@ pub fn config_file() -> Option<PathBuf> {
     config_paths().map(|(config, _)| config)
 }
 
+/// The user's own `settings.json`, in the folder the CLI keeps its backups in.
+pub(super) fn settings_file() -> Option<PathBuf> {
+    config_paths().map(|(_, backups)| backups.with_file_name("settings.json"))
+}
+
 /// Whether the CLI has a backup it would offer to restore a missing config
 /// from. It looks for `<name>.backup.<stamp>` in its backups directory and
 /// beside the config, and for a plain `<name>.backup` (read out of 2.1.285).
