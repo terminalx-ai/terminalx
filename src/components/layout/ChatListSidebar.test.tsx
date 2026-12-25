@@ -342,17 +342,23 @@ describe("a bot's chats (PRO-468)", () => {
     fireEvent.click(within(botsSection).getByRole("button", { name: "Talk slack-run, Slack" }));
     expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
 
-    // Next/Previous session navigation includes sessions listed under Bots in status layout too.
-    const { adjacentSession } = await import("@/lib/sessionNavigation");
-    const destinations = store.getSessionStore().sessions.map((entry) => ({
-      id: entry.id,
-      archived: entry.archived,
-      pinned: entry.pinned,
-      created: entry.created,
-      modified: entry.modified,
-      lastMessageAt: entry.lastMessageAt,
-    }));
-    expect(adjacentSession(destinations, "gh-ask", 1)).toBe("slack-run");
+    // Next/Previous session navigation uses the mounted sidebar's published list and steps through
+    // bot sessions and into the status-grouped sessions in both directions.
+    const { stepVisibleSession } = await import("@/lib/sessionNavigation");
+    const step = (direction: 1 | -1) => {
+      act(() => {
+        stepVisibleSession(direction);
+      });
+      return store.getSessionStore().selectedSessionId;
+    };
+    expect(step(-1)).toBe("gh-ask");
+    expect(step(1)).toBe("slack-run");
+    expect(step(1)).toBe("duty-unread");
+    expect(step(1)).toBe("home");
+    expect(step(1)).toBe("plain");
+    expect(step(1)).toBe("orphan");
+    expect(step(-1)).toBe("plain");
+    expect(step(-1)).toBe("home");
   });
 });
 
