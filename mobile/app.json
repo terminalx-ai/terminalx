@@ -2,7 +2,7 @@
   "expo": {
     "name": "TerminalX",
     "slug": "terminalx-mobile",
-    "version": "0.1.16",
+    "version": "0.1.17",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "terminalx",
@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.terminalx.next.mobile",
-      "buildNumber": "20",
+      "buildNumber": "21",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
@@ -56,7 +56,7 @@
     },
     "android": {
       "package": "com.terminalx.next.mobile",
-      "versionCode": 20,
+      "versionCode": 21,
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
