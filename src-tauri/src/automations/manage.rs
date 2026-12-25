@@ -106,6 +106,7 @@ fn input_of(automation: Automation) -> AutomationInput {
         issue_trigger: automation.issue_trigger,
         event_trigger: Some(automation.event_trigger),
         pipeline: automation.pipeline,
+        tickets: Some(automation.tickets),
     }
 }
 

@@ -111,6 +111,9 @@ struct World {
     association_error: bool,
     edited: Vec<String>,
     comments: Vec<String>,
+    /// Issues opened: beside which one, title and body.
+    issues: Vec<(Option<String>, String, String)>,
+    issue_error: Option<String>,
     merges: Vec<(String, String)>,
     moved_to_review: Vec<String>,
     reviewers: u32,
@@ -231,6 +234,8 @@ impl FakeHost {
             association_error: false,
             edited: Vec::new(),
             comments: Vec::new(),
+            issues: Vec::new(),
+            issue_error: None,
             merges: Vec::new(),
             moved_to_review: Vec::new(),
             reviewers: 0,
@@ -745,6 +750,15 @@ impl Host for FakeHost {
         self.world().issue_body.clone()
     }
 
+    fn open_issue(&self, _cwd: &Path, pr_url: &str, beside: Option<&IssueRef>, title: &str, body: &str) -> Result<(String, String)> {
+        let mut world = self.world();
+        assert_eq!(pr_url, "https://github.com/acme/widgets/pull/7");
+        if let Some(error) = &world.issue_error { bail!("{error}"); }
+        world.issues.push((beside.map(|issue| issue.identifier.clone()), title.into(), body.into()));
+        let number = 500 + world.issues.len();
+        Ok((format!("#{number}"), format!("https://github.com/acme/widgets/issues/{number}")))
+    }
+
     fn move_to_review(&self, issue: &IssueRef) -> Result<Option<String>> {
         if issue.provider != "linear" {
             return Ok(None);
@@ -903,6 +917,7 @@ fn with_the_switch_off_an_issue_session_ends_reviewed_and_ready_and_nothing_merg
     assert_eq!((reviewing.round, reviewing.review_commit.as_deref()), (1, Some(C1)));
 
     // A clean verdict on that commit: posted on the pull request, and left for a person.
+    run.host.world().settings.small_findings = Some("leave".into());
     let ready = run.reviewer(&reviewed(C1, "merge", LOW));
     assert_eq!((ready.stage, ready.state), (Stage::Merge, State::ReadyToMerge));
     assert_eq!(ready.reason, Some(StopReason::AutoMergeOff));
@@ -1257,6 +1272,7 @@ fn anything_the_security_pass_flagged_is_left_for_a_person() {
     let reviewer = reviewing.reviewer.unwrap();
     assert!(run.host.prompts_to(&reviewer.session_id)[0].contains("touches authorization, so a security pass is required"));
     // A low finding does not block the merge, but it was raised by the security pass.
+    run.host.world().settings.small_findings = Some("leave".into());
     let ready = run.reviewer(&reviewed_with(C1, "merge", r#"[{"severity": "low", "title": "Token lifetime is long", "security": true}]"#, "flagged"));
     assert_eq!(ready.state, State::ReadyToMerge);
     assert!(matches!(&ready.reason, Some(StopReason::ProtectedCategory { hits }) if hits[0].category == "security" && hits[0].evidence == ["Token lifetime is long"]));
@@ -6256,6 +6272,8 @@ fn a_jira_issues_session_never_gets_a_pipeline() {
     assert!(start(&github, "author", "t1", Some(false), None).is_ok());
 }
 
+#[path = "small_findings_tests.rs"]
+mod small_findings;
 #[path = "waiting_tests.rs"]
 mod waiting;
 #[path = "trial_tests.rs"]

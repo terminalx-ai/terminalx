@@ -316,6 +316,8 @@ impl PhoneAutomationInput {
             issue_trigger: self.issue_trigger,
             event_trigger: self.event_trigger,
             pipeline: self.pipeline.flatten(),
+            // The phone does not offer them, and changes nothing about them.
+            tickets: None,
         }
     }
 }
@@ -680,6 +682,7 @@ mod tests {
         let now = Utc::now();
         let automation = automations::definition_from_input(
             AutomationInput {
+                tickets: None,
                 name: "Nightly check".into(),
                 enabled: true,
                 project_path: "/Users/secret/my-repo".into(),

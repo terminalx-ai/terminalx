@@ -108,11 +108,12 @@ async fn another_computer_sets_only_some_agents_to_work_on_a_machines_tickets() 
     // A clock starts it with any agent, as before.
     let clock = input(&id, json!({ "harness": "opencode", "enabled": true, "issueTrigger": null }));
     assert_eq!(call(&m.rpc, &peer, "automations.save", write(json!({ "input": clock }))).await.unwrap()["automation"]["enabled"], true);
-    // And whoever sits at the machine is not asked.
+    // Whoever sits at the machine hears it too: each of its runs would end at once.
     let mut own = of("opencode", true);
     own.as_object_mut().unwrap().remove("projectId");
     own["projectPath"] = json!(path);
-    assert!(crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(own).unwrap())).ready);
+    let here = crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(own).unwrap()));
+    assert!(!here.ready && here.missing().contains("Claude Code, Codex and Gemini"), "{}", here.missing());
 }
 
 #[tokio::test(flavor = "multi_thread")]

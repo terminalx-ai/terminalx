@@ -100,6 +100,27 @@ impl Restarted {
 }
 
 #[test]
+fn a_ticket_on_a_computer_goes_on_over_small_findings_unless_a_person_wrote_to_its_author() {
+    let ticket = Restarted::new();
+    ticket.run.to_review();
+    ticket.run.reviewer(&reviewed(C1, "merge", LOW));
+    let p = ticket.restart(&[("author", "in_progress")]);
+    assert_eq!((p.stage, p.state), (Stage::Address, State::Working), "{:?}", p.note);
+    let merged = ticket.run.author(&done("Left as it is."));
+    assert_eq!(merged.state, State::Merged, "{:?}", merged.note);
+    assert_eq!(ticket.run.merges(), [("merge".to_string(), C1.to_string())]);
+    drop(ticket);
+
+    let ticket = Restarted::new();
+    ticket.run.to_review();
+    ticket.run.reviewer(&reviewed(C1, "merge", LOW));
+    answered(&ticket.run.host, "author", "t1");
+    ticket.restart(&[("author", "in_progress")]);
+    assert_eq!(ticket.run.author("I will wait then.").state, State::NeedsYou);
+    assert!(ticket.run.merges().is_empty());
+}
+
+#[test]
 fn an_author_cut_off_at_work_is_asked_to_go_on() {
     let ticket = Restarted::new();
     let p = ticket.restart(&[("author", "in_progress")]);

@@ -3,11 +3,15 @@
 use super::*;
 
 #[derive(Default)]
-struct Answers(Mutex<usize>);
+struct Answers(Mutex<usize>, Mutex<usize>);
 
 impl SessionObserver for Answers {
     fn answered(&self, _session: &str, _tab: &str) {
         *self.0.lock().unwrap() += 1;
+    }
+
+    fn person_sent(&self, _session: &str, _tab: &str) {
+        *self.1.lock().unwrap() += 1;
     }
 }
 
@@ -26,6 +30,11 @@ impl Asked {
 
     fn answers(&self) -> usize {
         *self.heard.0.lock().unwrap()
+    }
+
+    /// Messages a person was heard to send, delivered or not.
+    fn sent(&self) -> usize {
+        *self.heard.1.lock().unwrap()
     }
 
     fn by_person(&self) -> bool {
@@ -104,6 +113,55 @@ fn only_a_message_known_to_be_a_persons_is_an_answer() {
             assert_eq!((asked.answers() > 0, asked.by_person()), (person, person), "{who}, once taken");
         }
     }
+}
+
+/// Said when it is sent and not when the agent has it, in both kinds of chat:
+/// an Autopilot run must not take the turn that ends meanwhile for silence.
+#[test]
+fn a_persons_message_is_heard_as_it_is_sent_into_a_running_turn() {
+    const RUN: &str = "run-1";
+    let write = |asked: &Asked| asked.rig.manager.send_from_person(SESSION, TAB, "Wait, do not merge this yet.".into(), Vec::new(), None, Vec::new(), None);
+    // An agent in a terminal.
+    let asked = Asked::new();
+    asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), RUN).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert_eq!(asked.sent(), 0, "the run's own request");
+    write(&asked).unwrap();
+    assert_eq!(asked.sent(), 1);
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+    asked.rig.manager.send_from_agent(SESSION, TAB, "Also bump the version.".into()).unwrap();
+    assert_eq!(asked.sent(), 1, "an agent's");
+    drop(asked);
+
+    // A structured chat, whose agent does not take it: it was sent all the same.
+    let asked = Asked::new();
+    {
+        let rt = asked.rig.rt();
+        let mut rt = rt.lock().unwrap();
+        rt.engine = Engine::OpenCode(opencode::OpenCode::new(1, "/unused", None, None, "manual"));
+        rt.turn_open = true;
+        rt.asker.pipeline = Some(RUN.into());
+    }
+    let _ = write(&asked);
+    assert_eq!(asked.sent(), 1);
+}
+
+/// An agent stopped for good says nothing more, which must not be taken for
+/// having nothing to say either. One that ends with the whole runtime was not
+/// stopped for what it did.
+#[test]
+fn an_agent_that_is_stopped_is_heard_of_as_a_message_is() {
+    let asked = Asked::new();
+    asked.rig.manager.send_from_pipeline(SESSION, TAB, TEXT.into(), "run-1").unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    assert_eq!(asked.sent(), 0);
+    asked.call("stop", json!({})).unwrap();
+    assert_eq!(asked.sent(), 1, "as the app and a paired computer do it");
+    asked.rig.manager.begin_shutdown();
+    let _ = asked.rig.manager.stop(SESSION, TAB);
+    assert_eq!(asked.sent(), 1);
 }
 
 /// A phone's message and a share's are known by where they came in.

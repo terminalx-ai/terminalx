@@ -4761,9 +4761,14 @@ impl SessionManager {
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
                 TurnStatus::Aborted => {
-                    let message = detail
-                        .or(final_text)
-                        .unwrap_or_else(|| "The automation turn was interrupted.".to_string());
+                    // A detail says how its process ended. Without one a person stopped it, and
+                    // that is said before the agent's own last words: a pipeline goes on after a
+                    // turn that broke, not after one a person stopped.
+                    let message = match (detail, final_text) {
+                        (Some(detail), _) => detail,
+                        (None, Some(text)) => format!("The automation turn was interrupted. {text}"),
+                        (None, None) => "The automation turn was interrupted.".to_string(),
+                    };
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
             }
@@ -9236,6 +9241,8 @@ impl SessionManager {
         let found = found_and_rev.map(|(open, pending, _)| (open, pending));
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
         let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
+        // Before the delivery: the turn it is sent into may end meanwhile.
+        if by_person { self.observer.person_sent(session_id, tab_id); }
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -11287,6 +11294,9 @@ impl SessionManager {
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.auto_resume.on_session_stopped(session_id, tab_id);
+        // Before it ends, as with a message: from then on it only looks quiet.
+        // Ending the whole runtime is no word about any one agent.
+        if !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { self.observer.person_sent(session_id, tab_id); }
         // Stop the agent and detach transcript tails BEFORE revoking tab secret
         // handles so in-flight transcript readers still scrub lent OAuth tokens.
         let res = self.stop_with(session_id, tab_id, false);

@@ -20,7 +20,9 @@ export interface ReadinessState {
 
 /** Asks the computer the automation runs on again whenever what it needs changes. */
 export function useAutomationReadiness(input: AutomationInput, open: boolean): ReadinessState {
-  const [report, setReport] = useState<AutomationReadiness | null>(null);
+  // With the project it is about: until the next one is in, another project has none.
+  const [answer, setAnswer] = useState<{ projectPath: string; report: AutomationReadiness } | null>(null);
+  const report = answer?.projectPath === input.projectPath ? answer.report : null;
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(input);
@@ -33,11 +35,12 @@ export function useAutomationReadiness(input: AutomationInput, open: boolean): R
     !!input.issueTrigger,
     input.eventTrigger?.source.kind ?? null,
     !!(input.pipeline?.autoMerge || input.pipeline?.resolveConflicts || input.pipeline?.trial),
+    !!input.tickets,
   ]);
   const check = useCallback(async () => {
     const mine = ++asked.current;
     if (!latest.current.projectPath || !latest.current.harness) {
-      setReport(null);
+      setAnswer(null);
       return;
     }
     setChecking(true);
@@ -45,10 +48,10 @@ export function useAutomationReadiness(input: AutomationInput, open: boolean): R
     try {
       const asking = latest.current;
       const next = await (isMachineKey(asking.projectPath) ? machineAutomationReadiness(asking) : automationsApi.readiness(asking));
-      if (mine === asked.current) setReport(next);
+      if (mine === asked.current) setAnswer({ projectPath: asking.projectPath, report: next });
     } catch (cause) {
       if (mine === asked.current) {
-        setReport(null);
+        setAnswer(null);
         setError(errorMessage(cause));
       }
     } finally {
@@ -57,7 +60,7 @@ export function useAutomationReadiness(input: AutomationInput, open: boolean): R
   }, []);
   useEffect(() => {
     if (!open) return;
-    setReport(null);
+    setAnswer(null);
     const timer = window.setTimeout(() => void check(), 250);
     return () => {
       asked.current++;

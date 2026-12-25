@@ -43,10 +43,10 @@ impl Rig {
     }
 }
 
-fn ready(_: &Need) -> Report { Report { ready: true, repository: None, items: Vec::new() } }
+fn ready(_: &Need) -> Report { Report { ready: true, repository: None, tickets: true, items: Vec::new() } }
 
 fn signed_out(_: &Need) -> Report {
-    Report { ready: false, repository: None, items: vec![Item { id: "gh", standing: Standing::Missing, text: "The GitHub CLI is not signed in.".into(), commands: Vec::new() }] }
+    Report { ready: false, repository: None, tickets: true, items: vec![Item { id: "gh", standing: Standing::Missing, text: "The GitHub CLI is not signed in.".into(), commands: Vec::new() }] }
 }
 
 fn never(_: &Need) -> Report { panic!("nothing is switched on, so nothing is looked at") }

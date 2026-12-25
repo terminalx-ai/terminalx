@@ -262,6 +262,19 @@ describe("a project's issue pipeline settings", () => {
   });
 });
 
+it("offers what becomes of small findings where the engine can do it, and says what each choice does", async () => {
+  const { rerender } = render(<IssuePipelineSettingsDialog project={project({ ...defaults })} open onOpenChange={() => {}} />);
+  expect(screen.queryByRole("radiogroup", { name: "Small findings" }) ?? screen.queryByLabelText("Small findings")).toBeNull();
+  rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, smallFindings: "mend" })} open onOpenChange={() => {}} />);
+  expect(screen.getByText(/The author fixes them once before the merge/)).toBeTruthy();
+  fireEvent.click(within(screen.getByLabelText("Small findings")).getByText("Open a ticket"));
+  await waitFor(() => expect(saved()?.smallFindings).toBe("ticket"));
+  rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, smallFindings: "leave" })} open onOpenChange={() => {}} />);
+  expect(screen.getByText(/They stay in the review on the pull request/)).toBeTruthy();
+  rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, smallFindings: "mend", maxRounds: 2 })} open onOpenChange={() => {}} />);
+  expect(screen.getByText(/It needs 3 review rounds/)).toBeTruthy();
+});
+
 it("fixes failed checks only once the project says so, and keeps the rest of that choice with each change", async () => {
   const { rerender } = render(<IssuePipelineSettingsDialog project={project({ ...defaults, fixChecks: { enabled: false, maxRounds: 3, rerunFirst: true } })} open onOpenChange={() => {}} />);
   const fix = () => screen.getByRole("switch", { name: "Fix failed checks" });

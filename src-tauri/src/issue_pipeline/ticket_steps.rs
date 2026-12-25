@@ -266,6 +266,11 @@ impl Step<'_> {
         *count += 1;
         let continued = *count;
         if continued > CONTINUES {
+            // Over small findings nobody has to be asked for that.
+            if self.p.answered.is_none() && !self.p.person_spoke && self.left_as_reviewed() {
+                self.merge_as_reviewed_later("The author session was cut off too often over the small findings.");
+                return Ok(());
+            }
             let role = at_work.and_then(|who| self.p.role_of(&who.session_id, &who.tab_id)).unwrap_or(Role::Author);
             self.needs_you(StopReason::SessionStopped { role: role.label().into(), detail: format!("{} {continued} times in a row before it could finish.", if self.host.cloud() { "The workspace was stopped" } else { "TerminalX was closed or the computer slept" }) });
             return Ok(());
@@ -322,8 +327,9 @@ impl Step<'_> {
         // Written first: the answer may come before this step ends.
         self.save()?;
         let prompt = prompts::author_cut_off(self.p.issue.as_ref());
-        // Only a turn known to be for a CI fix has its commit pushed.
-        if self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::super::ci_fix::FIXING)) { self.host.send_fix(&author, &prompt, &self.p.id) } else { self.host.send(&author, &prompt) }
+        // Only a turn known to be for a CI fix has its commit pushed, and only
+        // one for the small findings answers them.
+        if self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::super::ci_fix::FIXING)) || self.mending().is_some() { self.host.send_fix(&author, &prompt, &self.p.id) } else { self.host.send(&author, &prompt) }
     }
 
     /// Every rule here holds for the pull request's head. Ask the server,

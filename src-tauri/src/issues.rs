@@ -589,6 +589,16 @@ pub fn github_poll_issues(cwd: &Path, repo: &str, state: &str, query: &str, limi
     Ok(parse_github_issues(&value))
 }
 
+/// The issues with a label, open and closed, newest first. A list and not a
+/// search, whose index is behind by a while.
+pub fn github_labelled_issues(cwd: &Path, repo: &str, label: &str, limit: usize) -> Result<Vec<Issue>> {
+    let _request = crate::github_process::scope();
+    let limit = limit.clamp(1, 200).to_string();
+    let out = run_gh(cwd, &["issue", "list", "--repo", repo, "--state", "all", "--label", label, "--json", GH_POLL_FIELDS, "--limit", &limit])?;
+    let value: Value = serde_json::from_str(&out).context("parse gh issue list")?;
+    Ok(parse_github_issues(&value))
+}
+
 /// Batched existence check for previously seen GitHub issue numbers using a
 /// single aliased GraphQL query per 50 issues (avoiding N REST calls and
 /// starvation past 20 issues). Returns the subset of `numbers` that still exist.

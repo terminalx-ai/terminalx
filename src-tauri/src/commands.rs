@@ -6416,6 +6416,19 @@ pub async fn issue_create(project_path: String, provider: crate::issue_ops::Prov
     issue_op(project_path, provider, move |target| crate::issue_ops::create(target, &input)).await
 }
 
+/// Make sure a repository has these labels, with this computer's own `gh`:
+/// also for a project on another machine, whose folder is not here.
+#[tauri::command]
+pub async fn issue_labels_ensure(project_path: String, repo: String, labels: Vec<String>) -> IssueOpResult<()> {
+    github_work(move || {
+        let path = Path::new(&project_path);
+        let cwd = if path.is_dir() { path.to_path_buf() } else { std::env::temp_dir() };
+        crate::issue_ops::github::ensure_labels(&cwd, &repo, &labels)
+    })
+    .await
+    .map_err(|_| crate::issue_ops::IssueOpError::new(crate::issue_ops::IssueOpErrorKind::Other, crate::issue_ops::Provider::Github))?
+}
+
 /// The project's Markdown issue templates (`.github/ISSUE_TEMPLATE/*.md`), from its checkout or cloud repository.
 #[tauri::command]
 pub async fn issue_templates(project_path: String) -> IssueOpResult<Vec<crate::issue_ops::templates::IssueTemplate>> {
