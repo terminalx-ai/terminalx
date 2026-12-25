@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
   openTarget: vi.fn(),
   setActiveTab: vi.fn(async () => undefined),
   showRunView: vi.fn(),
+  activeSwarmId: null as string | null,
+  sessionSwarmBySession: new Map<string, string | null>(),
+  getSwarmSnapshot: vi.fn(async () => null as unknown),
+  listSwarms: vi.fn(async () => [] as unknown[]),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -66,19 +70,19 @@ vi.mock("@/lib/agentEvents", () => ({
   useTabLogEvents: () => ({ events: [], version: 0 }),
 }));
 vi.mock("@/lib/swarmCommand", () => ({
-  useActiveSwarmId: () => null,
-  useSessionSwarmInfo: () => ({
-    swarmId: null,
+  useActiveSwarmId: () => mocks.activeSwarmId,
+  useSessionSwarmInfo: (sessionId?: string) => ({
+    swarmId: sessionId ? (mocks.sessionSwarmBySession.get(sessionId) ?? null) : null,
     coordinatorTabIds: new Set(),
     workerTabIds: new Set(),
     resolving: false,
   }),
   resolveEffectiveSwarmId: (active: string | null, _sid?: string, resolved?: string | null) =>
-    active ?? resolved ?? null,
+    resolved ?? active ?? null,
 }));
 vi.mock("@/lib/swarmClient", () => ({
-  getSwarmSnapshot: vi.fn(async () => null),
-  listSwarms: vi.fn(async () => []),
+  getSwarmSnapshot: mocks.getSwarmSnapshot,
+  listSwarms: mocks.listSwarms,
 }));
 
 const {
@@ -178,6 +182,10 @@ function renderMenu(props: Partial<React.ComponentProps<typeof SessionOverviewMe
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.activeSwarmId = null;
+  mocks.sessionSwarmBySession.clear();
+  mocks.getSwarmSnapshot.mockResolvedValue(null);
+  mocks.listSwarms.mockResolvedValue([]);
   clearNewSessionOverview();
   resetOptimisticSessionsForTests();
   setPrefs({ panelOpen: false });
@@ -745,5 +753,158 @@ describe("SessionOverviewMenu data extractors", () => {
 
     colRectSpy.mockRestore();
     triggerRectSpy.mockRestore();
+  });
+
+  it("never pulls swarms from other sessions in the same repo/project or leaks global activeSwarmId into optimistic/cloud sessions", async () => {
+    mocks.listSwarms.mockResolvedValue([
+      {
+        swarmId: "swarm-other-session",
+        title: "Other session swarm",
+        goal: "Goal from another session",
+        rootDir: "/repo",
+        workerCount: 2,
+        activeWorkerCount: 1,
+        messageCount: 1,
+        latestSeq: 1,
+        createdAt: "2026-12-05T09:00:00Z",
+        updatedAt: "2026-12-05T10:00:00Z",
+      },
+    ]);
+    mocks.getSwarmSnapshot.mockResolvedValue({
+      swarmId: "swarm-other-session",
+      title: "Other session swarm",
+      goal: "Goal from another session",
+      rootDir: "/repo",
+      workers: [
+        {
+          id: "m-coord",
+          name: "coordinator",
+          role: "Coordinator",
+          model: "sonnet",
+          state: "working",
+          ownedSlice: "Coordinate",
+          workspaceMode: "inherit",
+          machineTarget: { kind: "local", hostId: "local" },
+          sessionId: "sess-other",
+          tabId: "tab-other",
+          lastPostSeq: 1,
+        },
+      ],
+      threads: [],
+      tasks: [],
+      messages: [],
+      lastReadSeq: 0,
+      createdAt: "2026-12-05T09:00:00Z",
+      updatedAt: "2026-12-05T10:00:00Z",
+    });
+
+    // 1. Fresh local session in the same repo has no swarm of its own: must NEVER fall back to listSwarms by projectPath/cwd.
+    const view = render(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "sess-fresh", projectPath: "/repo", cwd: "/repo/worktree-fresh" })}
+          isGit={false}
+          local
+          defaultOpen
+        />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("session-overview-menu")).toBeTruthy());
+    expect(mocks.listSwarms).not.toHaveBeenCalled();
+    expect(mocks.getSwarmSnapshot).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("overview-section-subagents")).toBeNull();
+    expect(screen.queryByTestId("overview-section-goals")).toBeNull();
+
+    // 2. Optimistic new session (right after send) must never inherit another session's global activeSwarmId.
+    mocks.activeSwarmId = "swarm-other-session";
+    view.rerender(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "optimistic:new-42", projectPath: "/repo", cwd: "/repo/worktree-new" })}
+          isGit={false}
+          local
+          defaultOpen
+        />
+      </TooltipProvider>,
+    );
+    expect(mocks.getSwarmSnapshot).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("overview-section-subagents")).toBeNull();
+
+    // 3. Cloud session must never inherit local activeSwarmId.
+    view.rerender(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "cloud:org:ws:sess-1", projectPath: "/repo", cwd: "/repo" })}
+          isGit={false}
+          local={false}
+          cloud
+          defaultOpen
+        />
+      </TooltipProvider>,
+    );
+    expect(mocks.getSwarmSnapshot).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("overview-section-subagents")).toBeNull();
+  });
+
+  it("clears previous session's swarm subagents and goals immediately when switching to another session", async () => {
+    mocks.sessionSwarmBySession.set("sess-with-swarm", "swarm-a");
+    mocks.getSwarmSnapshot.mockResolvedValue({
+      swarmId: "swarm-a",
+      title: "Session A Swarm",
+      goal: "Session A goal",
+      rootDir: "/repo",
+      workers: [
+        {
+          id: "w-a",
+          name: "builder-a",
+          role: "Builder",
+          model: "sonnet",
+          state: "working",
+          ownedSlice: "A",
+          workspaceMode: "inherit",
+          machineTarget: { kind: "local", hostId: "local" },
+          sessionId: "sess-with-swarm",
+          tabId: "tab-a",
+          lastPostSeq: 1,
+        },
+      ],
+      threads: [],
+      tasks: [],
+      messages: [],
+      lastReadSeq: 0,
+      createdAt: "2026-12-05T09:00:00Z",
+      updatedAt: "2026-12-05T10:00:00Z",
+    });
+
+    const view = render(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "sess-with-swarm" })}
+          isGit={false}
+          local
+          open
+        />
+      </TooltipProvider>,
+    );
+
+    expect(await screen.findByTestId("overview-subagent-builder-a")).toBeTruthy();
+    expect(screen.getByTestId("overview-section-goals")).toBeTruthy();
+
+    // Switch in-place to a session without a swarm: previous swarm data clears immediately.
+    view.rerender(
+      <TooltipProvider>
+        <SessionOverviewMenu
+          session={makeSession({ id: "sess-without-swarm" })}
+          isGit={false}
+          local
+          open
+        />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("overview-subagent-builder-a")).toBeNull();
+      expect(screen.queryByTestId("overview-section-goals")).toBeNull();
+    });
   });
 });

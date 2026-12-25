@@ -42,7 +42,6 @@ import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab }
 import { setActiveTab } from "@/lib/sessions";
 import { appendToDraftAndFocus } from "@/lib/drafts";
 import { openBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
-import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import type { SessionEntry } from "@/types/session";
@@ -541,9 +540,7 @@ function SplitPreviewPaneBody({
 }
 
 function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId?: string }) {
-  const activeSwarmId = useActiveSwarmId();
   const boundSwarmId = typeof leaf.payload?.swarmId === "string" ? leaf.payload.swarmId : null;
-  const effectiveSwarmId = boundSwarmId ?? activeSwarmId;
 
   return (
     <div
@@ -551,7 +548,7 @@ function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
       <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading swarm board…</div>}>
-        <LiveSwarmBoard swarmId={effectiveSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
+        <LiveSwarmBoard swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>
   );

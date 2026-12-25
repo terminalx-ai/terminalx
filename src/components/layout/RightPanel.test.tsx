@@ -1522,3 +1522,60 @@ it("gives tabs a size-5 close target, rings the whole pill on keyboard focus, an
   expect(tablist.getAttribute("data-overflow-start")).toBe("true");
   expect(tablist.hasAttribute("data-overflow-end")).toBe(false);
 });
+
+it("scopes right-panel swarm indicator and hub subagents strictly to the running session", async () => {
+  setActiveSwarmId("swarm-sess-a", { explicit: true, sessionId: "sess-a" });
+  tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-sess-a") {
+      return {
+        swarmId: "swarm-sess-a",
+        title: "Session A Swarm",
+        goal: "Work in A",
+        rootDir: "/repo",
+        lastReadSeq: 0,
+        createdAt: "2026-12-05T09:00:00Z",
+        updatedAt: "2026-12-05T10:00:00Z",
+        workers: [
+          {
+            id: "m-a1",
+            name: "worker-only-in-a",
+            role: "Builder",
+            model: "sonnet",
+            state: "working",
+            ownedSlice: "A",
+            workspaceMode: "inherit",
+            machineTarget: { kind: "local", hostId: "local" },
+            sessionId: "sess-a",
+            tabId: "tab-a1",
+            lastPostSeq: 1,
+          },
+        ],
+        threads: [],
+        tasks: [],
+        messages: [],
+      };
+    }
+    return [];
+  });
+
+  // Session A sees its own swarm worker in the Hub.
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-a" />);
+  await waitFor(() => {
+    expect(screen.getByTestId("hub-section-subagents").textContent).toContain("worker-only-in-a");
+  });
+  expect(screen.getByTestId("hub-dot-swarm")).toBeTruthy();
+
+  // Switching in-place to Session B clears Session A's swarm workers and indicator immediately.
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-b" />);
+  await waitFor(() => {
+    expect(screen.getByTestId("hub-section-subagents").textContent).not.toContain("worker-only-in-a");
+  });
+  expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
+
+  // Optimistic new session or pre-session checkout (no sessionId) never inherits global activeSwarmId.
+  setActiveSwarmId("swarm-global-unscoped");
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="optimistic:new-1" />);
+  expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" />);
+  expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
+});

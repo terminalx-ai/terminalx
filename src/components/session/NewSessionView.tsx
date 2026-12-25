@@ -289,7 +289,7 @@ async function bootstrapNewSessionSwarm(
     },
     remoteClient ?? undefined,
   );
-  notifySwarmLaunched(snapshot);
+  notifySwarmLaunched(snapshot, sessionId);
   if (sessionId) {
     promoteSessionStickyToNewSession(fromScopeKey, sessionId, remoteClient ?? undefined);
   }

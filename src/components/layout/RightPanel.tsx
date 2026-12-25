@@ -413,6 +413,7 @@ export const RightPanel = memo(function RightPanel({
   onClose?: () => void;
 }) {
   const prefs = usePrefs();
+  const optimistic = isOptimisticSessionId(sessionId);
   const isRemote = Boolean(fileSource || gitSource?.cloud || cloudDesktop);
   const hasRemoteSwarm = Boolean(isRemote && swarmRpcClient?.hasCapability("swarm/1"));
   const swarmTarget = useMemo<SwarmTransportTarget | undefined>(
@@ -420,9 +421,12 @@ export const RightPanel = memo(function RightPanel({
     [hasRemoteSwarm, swarmRpcClient],
   );
   const activeSwarmId = useActiveSwarmId();
-  const swarmLookupSessionId = !isRemote || hasRemoteSwarm ? sessionId : undefined;
+  const swarmEligible = Boolean(sessionId && !optimistic && (!isRemote || hasRemoteSwarm));
+  const swarmLookupSessionId = swarmEligible ? sessionId : undefined;
   const sessionSwarm = useSessionSwarmInfo(swarmLookupSessionId, undefined, swarmTarget);
-  const effectiveSwarmId = !isRemote || hasRemoteSwarm ? resolveEffectiveSwarmId(activeSwarmId, swarmLookupSessionId, sessionSwarm.swarmId) : null;
+  const effectiveSwarmId = swarmEligible
+    ? resolveEffectiveSwarmId(activeSwarmId, swarmLookupSessionId, sessionSwarm.swarmId)
+    : null;
   const editorsState = useEditors();
   const terminalsState = useTerminals();
   const resolvedSendCommentsToChat = useMemo(
@@ -667,7 +671,6 @@ export const RightPanel = memo(function RightPanel({
     [sessionId],
   );
   const [refreshTick, setRefreshTick] = useState(0);
-  const optimistic = isOptimisticSessionId(sessionId);
   const [status, setStatus] = useState<WorkStatus | null>(() => (!optimistic && isGit && !gitSource ? peekWorkStatus(cwd) : null));
   const branchPicture = !gitSource?.cloud;
 
@@ -737,6 +740,13 @@ export const RightPanel = memo(function RightPanel({
     setOpenHubTabs([]);
     setOpenSubagents([]);
     setOpenBackgroundTasks([]);
+    setSwarmWorkers([]);
+    setModifiedFiles([]);
+    setSelectedDiffRequest(null);
+    setPendingArtifactUrl(null);
+    setAskedFile(null);
+    setArtifactsScope("session");
+    setStatus(!isOptimisticSessionId(sessionId) && isGit && !gitSource ? peekWorkStatus(cwd) : null);
     setOpenCoreTabs(restoredCore);
     setOpenTerminalIds(restoredTermIds);
     lastNonHubTabRef.current = null;
@@ -1304,6 +1314,10 @@ export const RightPanel = memo(function RightPanel({
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
+    setModifiedFiles([]);
+  }, [sessionId, changesSource?.key]);
+
+  useEffect(() => {
     if (optimistic || !changesSource || !wantsChangesSummary) {
       if (optimistic || !changesSource) setModifiedFiles([]);
       return;
@@ -1334,6 +1348,10 @@ export const RightPanel = memo(function RightPanel({
       window.clearTimeout(id);
     };
   }, [optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+
+  useEffect(() => {
+    setSwarmWorkers([]);
+  }, [sessionId, effectiveSwarmId]);
 
   useEffect(() => {
     if (activeAuxTab !== "hub" || !effectiveSwarmId) {
@@ -2750,7 +2768,7 @@ export const RightPanel = memo(function RightPanel({
                     onSendCommentsToChat={resolvedSendCommentsToChat}
                     onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
-                    key={refreshTick}
+                    key={`${sessionId ?? cwd}:${refreshTick}`}
                     cwd={cwd}
                     source={gitSource}
                     selectedFileRequest={selectedDiffRequest}
@@ -2872,7 +2890,7 @@ export const RightPanel = memo(function RightPanel({
           )}
           <div className={cn("h-full", effectiveCoreTab !== "files" && "hidden")}>
             <FileTree
-              key={refreshTick}
+              key={`${sessionId ?? cwd}:${refreshTick}`}
               sessionId={sessionId ?? `checkout:${cwd}`}
               root={cwd}
               isGit={isGit}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@/lib/api";
 import { getDraft, setDraft } from "@/lib/drafts";
@@ -198,22 +198,36 @@ export function useLocalArtifacts(sessionId: string, active: boolean) {
   const [artifacts, setArtifacts] = useState<LocalArtifactRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const currentSessionRef = useRef(sessionId);
+  currentSessionRef.current = sessionId;
 
   const reload = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId) {
+      setArtifacts([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     try {
       const next = await localArtifactsApi.list(sessionId);
+      if (currentSessionRef.current !== sessionId) return;
       setArtifacts(next);
       setError(null);
     } catch (err) {
+      if (currentSessionRef.current !== sessionId) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (currentSessionRef.current === sessionId) setLoading(false);
     }
   }, [sessionId]);
 
   useEffect(() => {
-    if (!active || !sessionId) return;
+    setArtifacts([]);
+    setError(null);
+    if (!active || !sessionId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     void reload();
   }, [active, sessionId, reload]);
