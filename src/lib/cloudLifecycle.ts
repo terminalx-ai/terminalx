@@ -57,6 +57,12 @@ export function resumeFailed(item: Pick<CloudWorkspaceListItem, "latestOperation
   return operation?.action === "resume" && (operation.state === "failed" || operation.state === "canceled");
 }
 
+/** Which resume that was, null when the last one did not fail. A retry can keep the operation's id: its time tells the two apart. */
+export function failedStart(item: Pick<CloudWorkspaceListItem, "latestOperation">): string | null {
+  const operation = item.latestOperation;
+  return operation && resumeFailed(item) ? `${operation.id}@${operation.updatedAt}` : null;
+}
+
 /**
  * The machine is on its way up as far as the list knows: being provisioned, or
  * resumed. Not running yet, and not a sign that a connection to it went stale.

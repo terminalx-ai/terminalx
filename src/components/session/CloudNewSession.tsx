@@ -1,3 +1,4 @@
+import { CloudStartFailed } from "@/lib/cloudConnections";
 import { useEffect, useMemo, useState } from "react";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { errorMessage, type CloudWorkspaceQuote } from "@/lib/api";
@@ -76,6 +77,7 @@ export function useCloudDraft(): { project: CloudProject | null; orgName: string
 }
 
 export function cloudStartError(error: unknown, orgId: string | null = null): string {
+  if (error instanceof CloudStartFailed) return error.refused ? createErrorMessage(error.refused) : error.message;
   // Refused for lack of role (the server's code, or the runtime's `forbidden`
   // for a session this connection may not start): the form was offered on a
   // role that has changed since.

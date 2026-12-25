@@ -292,6 +292,27 @@ describe("new session in a cloud project", () => {
       expect(screen.getByTestId("cloud-start-status").textContent?.trim()).toBe("Starting the session…");
     });
 
+    it("says at once why the workspace did not start, with the message kept", async () => {
+      const held = wait();
+      await start(12_000);
+      const { CloudStartFailed } = await import("@/lib/cloudConnections");
+      await act(async () => held.reject(new CloudStartFailed()));
+      const alert = (await screen.findByRole("alert")).textContent;
+      expect(alert).toContain("fix-login did not start.");
+      expect(alert).toContain("Your message is kept here.");
+      expect(screen.queryByTestId("cloud-start-status")).toBeNull();
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Fix the login redirect");
+    });
+
+    it("says why the start was refused, with the message kept", async () => {
+      const held = wait();
+      await start(12_000);
+      const { CloudStartFailed } = await import("@/lib/cloudConnections");
+      await act(async () => held.reject(new CloudStartFailed("COMPUTE_QUOTA_EXCEEDED")));
+      expect((await screen.findByRole("alert")).textContent).toContain("reached its included TerminalX compute quota");
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Fix the login redirect");
+    });
+
     it("opens the session only while the form is still there: whoever left is not pulled back", async () => {
       const held = wait();
       await start(12_000);
