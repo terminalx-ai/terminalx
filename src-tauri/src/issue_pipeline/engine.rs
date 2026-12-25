@@ -443,7 +443,8 @@ pub fn waits_on_pull_request(pipeline: &Pipeline) -> bool {
     match ending_of(pipeline) {
         Some(Ending::Merged | Ending::Closed) => false,
         Some(Ending::Stopped) => pipeline.pr.is_some(),
-        None => true,
+        // One only on by default has no work of its own to wait for yet.
+        None => !pipeline.standby,
     }
 }
 
@@ -875,6 +876,7 @@ impl Step<'_> {
         if !matches!(self.p.stage, Stage::Work | Stage::Address) || !matches!(self.p.state, State::Working | State::NeedsYou) {
             return Ok(());
         }
+        if self.standing_by(&report)? { return Ok(()); }
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -901,6 +903,26 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a run that is only on by default has nothing to carry yet, so
+    /// the turn that ended is the reply to a question or a step on the way:
+    /// it goes on waiting, and says what for. It goes ahead once the author
+    /// says the work is done and the branch has a commit to open a pull
+    /// request for, and is a run like any other from then on.
+    fn standing_by(&mut self, report: &AuthorReport) -> Result<bool> {
+        if !self.p.standby || self.p.stage != Stage::Work { return Ok(false); }
+        let workspace = self.host.workspace(&self.cwd)?;
+        let done = matches!(report, AuthorReport::Done { checks, .. } if *checks != LocalChecks::Failed);
+        if done && workspace.ahead_of_base > 0 && workspace.branch.as_deref() == Some(self.p.branch.as_str()) {
+            self.p.standby = false;
+            return Ok(false);
+        }
+        let note = if workspace.ahead_of_base > 0 { "The branch has commits. The pull request opens when the agent says the work is done." }
+            else if workspace.dirty.is_empty() { "Waiting for the first commit on this branch." }
+            else { "Changes are not committed yet. The pull request opens after the first commit." };
+        self.settle(State::Working, None, note);
+        Ok(true)
     }
 
     /// Ask a session once more for the block its reply lacked; a second
@@ -2885,7 +2907,7 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
     } else if !options.automates() {
         return Ok(None);
     }
-    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks };
+    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false };
     let pipeline = start_with_switches(host, session_id, tab_id, switches, None, &SwitchActor::Person)?;
     let pipeline = store::set_switches(&pipeline.id, |pipeline| {
         if options.trial == Some(true) { enter_trial(host, pipeline, &SwitchActor::Person); }
@@ -3045,6 +3067,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         trial: starts_in_trial.then(trial::Trial::default),
         fix_checks: !cloud && switches.fix_checks.unwrap_or(settings.fix_checks().enabled),
         ci_fix: None,
+        standby: switches.standby && !from_issue,
         resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,
         resolver: None,

@@ -725,6 +725,7 @@ mod tests {
     /// The first tab is the active one, as a session's own tab strip has it.
     fn a_session(id: &str, tabs: Vec<TabEntry>) -> SessionEntry {
         SessionEntry {
+            auto_pr: Default::default(),
             id: id.into(),
             kind: crate::store::index::SessionKind::Project,
             project_path: "/p".into(),

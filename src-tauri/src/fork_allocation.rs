@@ -141,6 +141,7 @@ mod tests {
         let existing = state.path().join("existing");
         std::fs::write(&existing, "keep").unwrap();
         let source = crate::store::index::SessionEntry {
+            auto_pr: Default::default(),
             id: "source".into(), kind: crate::store::index::SessionKind::Project,
             project_path: repo.path().to_string_lossy().into_owned(), cwd: repo.path().to_string_lossy().into_owned(),
             worktree_name: None, branch: Some("main".into()), base_ref: None, worktree_base: None,

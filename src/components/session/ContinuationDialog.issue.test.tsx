@@ -104,19 +104,19 @@ async function continueAsNewSession(session: SessionEntry) {
 it("leaves a merged pipeline as history: nothing to hand on, so it continues as a new session", async () => {
   const session = issueSession({ state: "merged", stage: "merge" });
   const { shown, target, settings } = await continueAsNewSession(session);
-  expect(shown).toEqual(["false", "false"]);
+  expect(shown).toEqual(["true", "true"]);
   expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
-  expect(settings).not.toHaveProperty("pipeline");
+  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();
 });
 
-it("starts no automation for an issue's session that has no pipeline, in a new session", async () => {
+it("hands nothing on from a session that has no pipeline: the new session starts with Auto PR as any session does", async () => {
   const session = issueSession(null);
   const { shown, target, settings } = await continueAsNewSession(session);
-  expect(shown).toEqual(["false", "false"]);
+  expect(shown).toEqual(["true", "true"]);
   expect(target).toEqual({ projectPath: "/repo", worktree: false, cwd: session.cwd });
-  expect(settings).not.toHaveProperty("pipeline");
+  expect(settings.pipeline).toEqual({ autoMerge: true, resolveConflicts: true, standby: true });
   expect(mocks.invoke.mock.calls.some(([command]) => command === "issue_pipeline_continue" || command === "issue_pipeline_start")).toBe(false);
   expect(mocks.add).not.toHaveBeenCalled();
 });

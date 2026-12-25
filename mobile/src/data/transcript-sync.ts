@@ -43,6 +43,9 @@ export function retryHaltedTranscript(host: string, session: string, tab: string
   if (loss) loss.count = Math.min(loss.count, haltAfter(loss.code) - 1);
 }
 
+/** While a turn runs, its events are read together this often at most. */
+const READ_GAP_MS = 100;
+
 /** Subscribe before reading; live delivery is an invalidation, never a checkpoint.
  * A single worker drains every forward page and persists each contiguous page.
  * Duplicate/out-of-order live notifications only request another conditional read.
@@ -182,9 +185,12 @@ export function watchTranscript(
       // The last persisted page stays valid. Retry without jumping to a tail.
     } finally { running = false; legacyDuringRead = null; }
   };
+  let readAt = 0;
   const invalidate = () => {
     dirty = true;
-    if (!timer) timer = setTimeout(() => { timer = undefined; void drain(); }, 100);
+    // The first news after a quiet moment is read at once: it is the reply someone waits for. What follows it closely
+    // is read together, `READ_GAP_MS` after the read before.
+    if (!timer) timer = setTimeout(() => { timer = undefined; readAt = Date.now(); void drain(); }, Math.max(0, readAt + READ_GAP_MS - Date.now()));
   };
 
   const watched = lossKey(host, session, tab);

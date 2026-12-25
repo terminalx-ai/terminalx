@@ -82,6 +82,8 @@ import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
 import { addTab, removeTab, useSessionStore } from "@/lib/sessions";
+import { withAutoPr } from "@/lib/autoPr";
+import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
@@ -256,6 +258,7 @@ export function TabView({
   const setup = useWorkspaceSetup(local && !optimistic ? session.id : null);
   const isGit = useSessionIsGit(session, local && !optimistic);
   const forge = useProjectForge(local && isGit && !optimistic ? session.projectPath || session.cwd : null);
+  const autoPrPlace = useMemo(() => ({ isGit, forge }), [isGit, forge]);
   const log = useTabLog(backend.logSessionId, tab.id);
   const attachmentDraft = useAttachmentDraft(true, tab.id);
   const { moveTo: moveAttachments } = attachmentDraft;
@@ -339,7 +342,8 @@ export function TabView({
   // was started in the terminal by hand, and the chat is that CLI's conversation, followed.
   const terminalTab = local && isTerminalTab(tab);
   const byHand = local && isByHand(tab);
-  const harnesses = useSessionStore().harnesses;
+  const { harnesses, projects } = useSessionStore();
+  const autoPrProject = useMemo(() => projects.find((candidate) => candidate.path === session.projectPath), [projects, session.projectPath]);
   const agentName = useCallback((harness: string) => harnesses.find((candidate) => candidate.id === harness)?.name ?? harness, [harnesses]);
   const agentLabel = agentName(tab.harness);
   // An earlier conversation of this tab that is being read, in place of the one it holds now.
@@ -719,6 +723,11 @@ export function TabView({
       const carried = carryHandoff(text, images.length > 0 || !!files?.length);
       const carriesHandoff = carried.carried;
       text = carried.text;
+      // A message into a running turn, or held for its end, starts no run: the next one of its own does.
+      if (local && !optimistic && tab.status !== "in_progress") {
+        const automated = withAutoPr({ session, tabId: tab.id, project: autoPrProject, place: autoPrPlace, text });
+        text = typeof automated === "string" ? automated : await automated;
+      }
       // Each local send is timed, by this window's clock: Send pressed, the
       // message first on screen as sending, the runtime's answer here, and the
       // message on screen as sent. The runtime notes when it received the
@@ -771,7 +780,7 @@ export function TabView({
         throw e;
       }
     },
-    [backend, local, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff],
+    [backend, local, optimistic, ptyFirst, session, tab, followUps, sendScope, setError, carryHandoff, autoPrProject, autoPrPlace],
   );
 
   // Explicit mid-turn dispatch from `TurnTrackPill` (`Queue` | `Steer` | `Interrupt`, PRO-611).
@@ -2729,6 +2738,7 @@ export function TabView({
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
+            autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local
               ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd))

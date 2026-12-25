@@ -3,7 +3,7 @@ import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { shellCommandInput } from "@/lib/shellCommand";
 import { prIdentity } from "@/lib/sessionPrs";
-import { backgroundTaskReport, buildTranscript, type ToolCall, type Transcript, type WorkItem } from "@/lib/transcript";
+import { backgroundTaskReport, buildTranscript, type ToolCall, type Transcript, type Turn, type WorkItem } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import type {
   RightPanelArtifactSummary,
@@ -358,6 +358,66 @@ function formatScheduleLabel(input: Record<string, unknown>, cronExpr: string | 
  * `run_command`, `Bash`), and scheduled/cron watchers (`schedule`, `Run schedule`,
  * `CronCreate`), respecting later `manage_task(kill)` / `CronDelete` calls.
  */
+interface TaskWork {
+  cancelled: Extract<WorkItem, { kind: "background_task_cancelled" }>[];
+  /** Calls that stop a task or read its output. */
+  about: ToolCall[];
+  /** Calls that start one: a schedule, or a shell command left running. */
+  starts: ToolCall[];
+}
+
+const inputOf = (call: ToolCall) => (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+
+const structuredTaskId = (call: ToolCall): string | null => {
+  const s = call.result?.structured && typeof call.result.structured === "object" ? (call.result.structured as Record<string, unknown>) : null;
+  return (typeof s?.backgroundTaskId === "string" && s.backgroundTaskId.trim()) || (typeof s?.taskId === "string" && s.taskId.trim()) || null;
+};
+
+const cronOf = (input: Record<string, unknown>) =>
+  (typeof input.CronExpression === "string" && input.CronExpression.trim()) ||
+  (typeof input.cronExpression === "string" && input.cronExpression.trim()) ||
+  (typeof input.cron === "string" && input.cron.trim()) ||
+  null;
+
+const durationOf = (input: Record<string, unknown>) =>
+  typeof input.DurationSeconds === "number" ? input.DurationSeconds : typeof input.durationSeconds === "number" ? input.durationSeconds : null;
+
+const isDaemonCall = (input: Record<string, unknown>) => input.IsDaemon === true || input.isDaemon === true;
+
+const schedules = (toolLower: string, input: Record<string, unknown>) =>
+  toolLower === "schedule" || toolLower === "croncreate" || Boolean(cronOf(input)) || durationOf(input) != null;
+
+/** A call's tool is about a background task by its name alone. */
+const ABOUT_TASKS = new Set(["taskstop", "killshell", "killbash", "crondelete", "delete_schedule", "bashoutput", "taskoutput"]);
+
+/**
+ * The few calls of a turn that have to do with background tasks. A long chat
+ * has thousands that do not, and this is asked again with every step of a
+ * running turn. A turn that changed is another object (`TranscriptReducer`),
+ * so what was found in one holds for as long as it is shown.
+ */
+const taskWork = new WeakMap<Turn, TaskWork>();
+
+function taskWorkOf(turn: Turn): TaskWork {
+  const known = taskWork.get(turn);
+  if (known) return known;
+  const found: TaskWork = { cancelled: [], about: [], starts: [] };
+  for (const item of turn.work) if (item.kind === "background_task_cancelled") found.cancelled.push(item);
+  for (const call of iterWorkToolCalls(turn.work)) {
+    const tool = normalizeToolName(call.name);
+    const toolLower = tool.toLowerCase();
+    if (ABOUT_TASKS.has(toolLower) || toolLower.includes("manage_task")) found.about.push(call);
+    const input = inputOf(call);
+    if (schedules(toolLower, input)) {
+      found.starts.push(call);
+    } else if (SHELL_TOOL_NAMES.has(tool) || SHELL_TOOL_NAMES.has(toolLower)) {
+      if (isDaemonCall(input) || input.run_in_background === true || input.background === true || structuredTaskId(call) || backgroundTaskReport(call)) found.starts.push(call);
+    }
+  }
+  taskWork.set(turn, found);
+  return found;
+}
+
 export function extractBackgroundTasksFromTranscript(
   transcript: Pick<Transcript, "turns"> & { tasks?: Transcript["tasks"] },
   terminalTasks: readonly RightPanelBackgroundTask[],
@@ -372,26 +432,23 @@ export function extractBackgroundTasksFromTranscript(
   // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, CronDelete,
   // or a persisted UI `background_task_cancelled` event, and collect latest polled outputs.
   for (const turn of transcript.turns) {
-    for (const item of turn.work) {
-      if (item.kind === "background_task_cancelled") {
-        const rawId = item.taskId.trim();
-        if (rawId) {
-          const strippedId = rawId.startsWith("cmd:") ? rawId.slice(4) : rawId;
-          killedTaskIds.add(rawId);
-          killedTaskIds.add(strippedId);
-          if (item.output?.trim()) {
-            const trimmed = item.output.trim();
-            polledOutputs.set(rawId, trimmed);
-            polledOutputs.set(strippedId, trimmed);
-          }
+    const work = taskWorkOf(turn);
+    for (const item of work.cancelled) {
+      const rawId = item.taskId.trim();
+      if (rawId) {
+        const strippedId = rawId.startsWith("cmd:") ? rawId.slice(4) : rawId;
+        killedTaskIds.add(rawId);
+        killedTaskIds.add(strippedId);
+        if (item.output?.trim()) {
+          const trimmed = item.output.trim();
+          polledOutputs.set(rawId, trimmed);
+          polledOutputs.set(strippedId, trimmed);
         }
       }
     }
-    for (const call of iterWorkToolCalls(turn.work)) {
+    for (const call of work.about) {
       const toolLower = normalizeToolName(call.name).toLowerCase();
-      const input = (call.input && typeof call.input === "object"
-        ? call.input
-        : {}) as Record<string, unknown>;
+      const input = inputOf(call);
       if (toolLower.includes("manage_task")) {
         const action = String(input.Action ?? input.action ?? "").toLowerCase();
         const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
@@ -464,39 +521,20 @@ export function extractBackgroundTasksFromTranscript(
   };
 
   for (const turn of transcript.turns) {
-    for (const call of iterWorkToolCalls(turn.work)) {
-      const tool = normalizeToolName(call.name);
-      const toolLower = tool.toLowerCase();
-      const input = (call.input && typeof call.input === "object"
-        ? call.input
-        : {}) as Record<string, unknown>;
+    for (const call of taskWorkOf(turn).starts) {
+      const toolLower = normalizeToolName(call.name).toLowerCase();
+      const input = inputOf(call);
       const resultText = call.result?.text ?? "";
       const taskIdMatch = resultText.match(TASK_ID_RE);
       const matchedTaskId = taskIdMatch?.[1]?.trim() ?? null;
       const isKilled = Boolean(matchedTaskId && killedTaskIds.has(matchedTaskId));
-      const isDaemon = input.IsDaemon === true || input.isDaemon === true;
+      const isDaemon = isDaemonCall(input);
       const isRunningCall = !call.result && !call.abandoned;
       const isFailed = Boolean(call.result?.isError || hasNonZeroExit(call.result, resultText));
+      const cronExpr = cronOf(input);
+      const durationSecs = durationOf(input);
 
-      const cronExpr =
-        (typeof input.CronExpression === "string" && input.CronExpression.trim()) ||
-        (typeof input.cronExpression === "string" && input.cronExpression.trim()) ||
-        (typeof input.cron === "string" && input.cron.trim()) ||
-        null;
-      const durationSecs =
-        typeof input.DurationSeconds === "number"
-          ? input.DurationSeconds
-          : typeof input.durationSeconds === "number"
-            ? input.durationSeconds
-            : null;
-
-      const isScheduleTool =
-        toolLower === "schedule" ||
-        toolLower === "croncreate" ||
-        Boolean(cronExpr) ||
-        durationSecs != null;
-
-      if (isScheduleTool) {
+      if (schedules(toolLower, input)) {
         const id = matchedTaskId ?? `sched:${call.callId}`;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -517,26 +555,9 @@ export function extractBackgroundTasksFromTranscript(
         continue;
       }
 
-      if (!SHELL_TOOL_NAMES.has(tool) && !SHELL_TOOL_NAMES.has(toolLower)) continue;
-      const structuredBgId =
-        call.result?.structured && typeof call.result.structured === "object"
-          ? (() => {
-              const s = call.result.structured as Record<string, unknown>;
-              return (
-                (typeof s.backgroundTaskId === "string" && s.backgroundTaskId.trim()) ||
-                (typeof s.taskId === "string" && s.taskId.trim()) ||
-                null
-              );
-            })()
-          : null;
+      const structuredBgId = structuredTaskId(call);
       const report = backgroundTaskReport(call);
       const spawnedBg = Boolean(report || structuredBgId);
-      const isBg =
-        isDaemon ||
-        input.run_in_background === true ||
-        input.background === true ||
-        spawnedBg;
-      if (!isBg) continue;
 
       const id = structuredBgId ?? matchedTaskId ?? `cmd:${call.callId}`;
       const commandRaw =

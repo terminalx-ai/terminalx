@@ -7,8 +7,9 @@
 // The state to show comes from the launch, as `-fixtureScenario <name>`
 // (iOS puts launch arguments into NSUserDefaults, which `Settings` reads).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
-import { Settings } from "react-native";
+import { Settings, View } from "react-native";
 import * as Notifications from "expo-notifications";
+import { router, type Href } from "expo-router";
 import type { AgentEvent, Payload } from "@terminalx/portable/events";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { HostApi, type SessionSummary } from "../../src/data/host-api";
@@ -314,6 +315,71 @@ const DIGEST = "0".repeat(64);
 const never = new Promise<never>(() => undefined);
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// ---- A host outside the app ----
+
+/**
+ * With `-fixtureHost http://127.0.0.1:<port>` the Mac's side is a program on
+ * this computer (`bench-host.mjs`): it is asked each request first, and
+ * answers from here only what it leaves alone. What it sends arrives over
+ * `/events`: an event of a subscription, or something for the app to do
+ * (open a route, watch the frames).
+ */
+const outside: string | null = typeof Settings.get("fixtureHost") === "string" ? Settings.get("fixtureHost") : null;
+type FromOutside = { event?: { tabId?: string } & Record<string, unknown>; open?: string; press?: string; watch?: "start" | "stop" };
+const heard = new Set<{ tabId: unknown; listener: (result: unknown) => void }>();
+const post = (path: string, body: unknown) => fetch(`${outside}${path}`, { method: "POST", body: JSON.stringify(body) });
+let watching: number[] | null = null;
+/** Every frame the JavaScript thread takes, while it is watched. */
+function watchFrames() {
+  const gaps: number[] = (watching = []);
+  let last = performance.now();
+  const tick = () => {
+    if (watching !== gaps) return;
+    const at = performance.now();
+    gaps.push(at - last);
+    last = at;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+/** React's own record of what is on screen, reached from a view the fixture draws. */
+interface Drawn { child: Drawn | null; sibling: Drawn | null; return: Drawn | null; stateNode?: { current?: Drawn } | null; memoizedProps: Record<string, unknown> | null }
+let anchor: unknown = null;
+/** Presses what has this `testID` or accessibility label, or turns it over if it is a switch: the simulator has no tap to give. */
+function pressNamed(name: string) {
+  let root = (anchor as { __internalInstanceHandle?: Drawn } | null)?.__internalInstanceHandle ?? null;
+  while (root?.return) root = root.return;
+  // Of React's two copies of the tree, the one that is drawn.
+  root = root?.stateNode?.current ?? root;
+  const look = (at: Drawn | null): boolean => {
+    for (let node = at; node; node = node.sibling) {
+      const props = node.memoizedProps;
+      if (props && (props.testID === name || props.accessibilityLabel === name)) {
+        if (typeof props.onValueChange === "function" && !props.disabled) { props.onValueChange(!props.value); return true; }
+        if (typeof props.onPress === "function" && !props.disabled) { props.onPress({ nativeEvent: {} }); return true; }
+      }
+      if (look(node.child)) return true;
+    }
+    return false;
+  };
+  if (!look(root)) void post("/missing", name);
+}
+async function listenOutside() {
+  for (;;) {
+    try {
+      const sent = await (await fetch(`${outside}/events`)).json() as FromOutside[];
+      for (const { event, open, press, watch } of sent) {
+        if (open) router.push(open as Href);
+        if (press) pressNamed(press);
+        if (watch === "start") watchFrames();
+        if (watch === "stop") { const gaps = watching ?? []; watching = null; void post("/frames", gaps); }
+        if (event) for (const { tabId, listener } of heard) if (tabId === event.tabId) listener({ event });
+      }
+    } catch { await pause(200); }
+  }
+}
+if (outside) setTimeout(() => void listenOutside(), 0);
+
 /** The Mac's side of the protocol for the requests the screens make. */
 class FixtureConnection {
   private events = new Set<(event: { method: string; params?: unknown }) => void>();
@@ -322,6 +388,10 @@ class FixtureConnection {
     // As the real connection does (`src/transport/connection.ts`): no client, no request.
     if (!this.connected()) throw new Error("Host is disconnected");
     const reply = (value: unknown) => answer(value as T);
+    if (outside) {
+      const said = await (await post("/rpc", { method, params })).json() as { left?: boolean };
+      if (!said.left) return said as unknown as { ok: true; value: T };
+    }
     switch (method) {
       case "sync.capabilities": return reply(FEATURES);
       case "sessions.summaries": return reply({ sessions: SESSIONS });
@@ -343,11 +413,13 @@ class FixtureConnection {
       default: return reply({});
     }
   }
-  subscribe(_method: string, _params: unknown, listener: (result: unknown) => void): () => void {
+  subscribe(_method: string, params: unknown, listener: (result: unknown) => void): () => void {
     let live = this.connected();
+    const entry = { tabId: (params as { tabId?: unknown } | null)?.tabId, listener };
+    if (outside && live) heard.add(entry);
     // The Mac confirms a subscription, then sends nothing new.
     if (live) setTimeout(() => { if (live) listener({ subscriptionId: "fixture" }); }, 0);
-    return () => { live = false; };
+    return () => { live = false; heard.delete(entry); };
   }
   onEvent(listener: (event: { method: string; params?: unknown }) => void) { this.events.add(listener); return () => { this.events.delete(listener); }; }
   onStage() { return () => undefined; }
@@ -482,7 +554,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     hideAccountMachine: async (id: string, hidden: boolean) => setPrefs((current) => ({ ...current, [id]: { ...current[id], hidden } })),
     refreshSessions, clearError: () => undefined,
   };
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return <AppContext.Provider value={value}>{children}{outside ? <View ref={(view) => { anchor = view; }} collapsable={false} /> : null}</AppContext.Provider>;
 }
 
 // The fixture's state is fixed by its scenario; the production type is the screens' contract.

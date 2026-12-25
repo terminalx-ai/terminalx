@@ -5887,3 +5887,56 @@ mod one_run;
 
 #[path = "ci_fix_tests.rs"]
 mod ci_fix;
+
+// ---- on by default in the chat box -----------------------------------------
+
+/// A session with no issue, whose run is there because automation is on by default.
+fn standing_by() -> Run {
+    use super::{Switches, SwitchActor};
+    let host = FakeHost::new(&github_issue());
+    host.world().sessions.values_mut().for_each(|session| session.issue = None);
+    let home = crate::store::temp_home();
+    let switches = Switches { auto_merge: Some(true), resolve_conflicts: Some(true), standby: true, ..Default::default() };
+    let pipeline = engine::start_with_switches(&host, "author", "t1", switches, None, &SwitchActor::Person).unwrap();
+    assert!(pipeline.standby && pipeline.auto_merge && pipeline.resolve_conflicts);
+    host.world().workspace.ahead_of_base = 0;
+    Run { _home: home, host, id: pipeline.id }
+}
+
+#[test]
+fn a_run_on_by_default_lets_a_question_be_a_question() {
+    let run = standing_by();
+    let asked = run.host.prompts_to("author").len();
+    // With no status block, with one that says done, with one that says blocked, and with uncommitted files.
+    for message in ["It parses the time.", &done("Explained the parser."), "Which file?\n\n```terminalx-status\n{\"status\": \"blocked\", \"reason\": \"Which file do you mean?\"}\n```"] {
+        let pipeline = run.author(message);
+        assert_eq!((pipeline.stage, pipeline.state), (Stage::Work, State::Working), "{message}");
+        assert!(pipeline.standby && pipeline.reason.is_none());
+    }
+    run.host.world().workspace.dirty = vec!["src/time.rs".into()];
+    let pipeline = run.author(&done("Tried something."));
+    assert!(pipeline.standby && pipeline.state == State::Working && pipeline.note.unwrap().contains("not committed"));
+    assert_eq!(run.host.prompts_to("author").len(), asked, "it is not reminded of a status block");
+    assert!(!engine::waits_on_pull_request(&run.pipeline()), "nothing holds its session from being archived");
+}
+
+#[test]
+fn a_run_on_by_default_goes_ahead_with_the_first_finished_commit() {
+    let run = standing_by();
+    run.author("Reading the code first.");
+    run.host.world().workspace.ahead_of_base = 1;
+    // Committed, and not said to be done: the work goes on.
+    assert!(run.author("Half of it is committed.").standby);
+    let pipeline = run.author(&done("Pads the minutes."));
+    assert_eq!((pipeline.stage, pipeline.state, pipeline.standby), (Stage::Review, State::Working, false), "{:?}", pipeline.note);
+    assert!(pipeline.pr.is_some() && engine::waits_on_pull_request(&pipeline));
+}
+
+#[test]
+fn a_session_started_from_an_issue_never_stands_by() {
+    use super::{Switches, SwitchActor};
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    let switches = Switches { standby: true, ..Default::default() };
+    assert!(!engine::start_with_switches(&host, "author", "t1", switches, None, &SwitchActor::Person).unwrap().standby);
+}

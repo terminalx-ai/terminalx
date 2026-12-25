@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { nativeSha256 } from "./native-seal";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -11,7 +12,7 @@ import {
   type OfflineCacheStore,
   type OfflineSqliteDriver,
 } from "../storage/offlineCache";
-import { getLocalStorageKey, isSealedLocalEnvelope, openLocalString, openLocalStringWithKey, sealLocalString, sealLocalStringWithKey } from "./local-crypto";
+import { getLocalStorageKey, isSealedLocalEnvelope, openLocalString, openLocalStringWithKey, openLongStringWithKey, sealLocalString, sealLocalStringWithKey, sealLongStringWithKey } from "./local-crypto";
 
 export interface SyncCursor { offset: number; digest: string }
 export interface TranscriptCache { events: AgentEvent[]; cursor?: SyncCursor; hasEarlier: boolean }
@@ -19,6 +20,8 @@ export const emptyTranscript = (): TranscriptCache => ({ events: [], hasEarlier:
 const prefix = "terminalx:transcript:v2:";
 const key = (host: string, session: string, tab: string) => prefix + JSON.stringify([host, session, tab]);
 const checksum = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
+/** The same, off the JavaScript thread: for a chunk, which is up to megabytes. */
+const chunkChecksum = async (value: string) => (await nativeSha256(value)) ?? checksum(value);
 let cleanupCounter = 0;
 let allHostsEpoch = 0;
 const hostEpochs = new Map<string, number>();
@@ -433,8 +436,8 @@ export async function readCache(host: string, session: string, tab: string): Pro
       const chunks: AgentEvent[][] = [];
       for (const ref of index.chunks) {
         const raw = byRowId.get(chunkRowId(session, tab, ref.id));
-        if (typeof raw !== "string" || checksum(raw) !== ref.checksum || !isSealedLocalEnvelope(raw)) return emptyTranscript();
-        const plaintext = openLocalStringWithKey(localKey, raw, chunkKey(host, session, tab, ref.id));
+        if (typeof raw !== "string" || await chunkChecksum(raw) !== ref.checksum) return emptyTranscript();
+        const plaintext = await openLongStringWithKey(localKey, raw, chunkKey(host, session, tab, ref.id));
         if (plaintext === null) return emptyTranscript();
         const events: unknown = JSON.parse(plaintext);
         if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) return emptyTranscript();
@@ -453,9 +456,9 @@ export async function readCache(host: string, session: string, tab: string): Pro
     const chunks: AgentEvent[][] = [];
     for (const [i, ref] of index.chunks.entries()) {
       const raw = stored[i]?.[1];
-      if (typeof raw !== "string" || checksum(raw) !== ref.checksum) return emptyTranscript();
+      if (typeof raw !== "string" || await chunkChecksum(raw) !== ref.checksum) return emptyTranscript();
       const cKey = chunkKey(host, session, tab, ref.id);
-      const plaintext = localKey && isSealedLocalEnvelope(raw) ? openLocalStringWithKey(localKey, raw, cKey) : raw;
+      const plaintext = localKey && isSealedLocalEnvelope(raw) ? await openLongStringWithKey(localKey, raw, cKey) : raw;
       if (plaintext === null) return emptyTranscript();
       const events: unknown = JSON.parse(plaintext);
       if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) return emptyTranscript();
@@ -601,18 +604,18 @@ async function saveIndexOffline(
   layouts.set(k, { index, last, lastId });
 }
 
-function chunkOf(localKey: Uint8Array, events: AgentEvent[], written: [string, string][], host: string, session: string, tab: string): ChunkRef {
+async function chunkOf(localKey: Uint8Array, events: AgentEvent[], written: [string, string][], host: string, session: string, tab: string): Promise<ChunkRef> {
   const id = newChunkId();
   const cKey = chunkKey(host, session, tab, id);
-  const sealed = sealLocalStringWithKey(localKey, JSON.stringify(events), cKey);
+  const sealed = await sealLongStringWithKey(localKey, JSON.stringify(events), cKey);
   written.push([cKey, sealed]);
-  return { id, count: events.length, checksum: checksum(sealed) };
+  return { id, count: events.length, checksum: await chunkChecksum(sealed) };
 }
 
-function offlineChunkOf(localKey: Uint8Array, events: AgentEvent[], written: OfflineCacheRow[], host: string, session: string, tab: string, savedAt: number): ChunkRef {
+async function offlineChunkOf(localKey: Uint8Array, events: AgentEvent[], written: OfflineCacheRow[], host: string, session: string, tab: string, savedAt: number): Promise<ChunkRef> {
   const id = newChunkId();
   const cKey = chunkKey(host, session, tab, id);
-  const sealed = sealLocalStringWithKey(localKey, JSON.stringify(events), cKey);
+  const sealed = await sealLongStringWithKey(localKey, JSON.stringify(events), cKey);
   written.push({
     hostId: host,
     kind: "transcript",
@@ -620,7 +623,7 @@ function offlineChunkOf(localKey: Uint8Array, events: AgentEvent[], written: Off
     payload: sealed,
     updatedAtMs: savedAt,
   });
-  return { id, count: events.length, checksum: checksum(sealed) };
+  return { id, count: events.length, checksum: await chunkChecksum(sealed) };
 }
 
 async function appendChunks(host: string, session: string, tab: string, layout: Layout, added: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean): Promise<void> {
@@ -635,11 +638,11 @@ async function appendChunks(host: string, session: string, tab: string, layout: 
     last = [...last, ...rest.slice(0, CHUNK - last.length)];
     rest = rest.slice(CHUNK - layout.last.length);
     dropped.push(open.id);
-    chunks[chunks.length - 1] = chunkOf(localKey, last, written, host, session, tab);
+    chunks[chunks.length - 1] = await chunkOf(localKey, last, written, host, session, tab);
   }
   for (let at = 0; at < rest.length; at += CHUNK) {
     last = rest.slice(at, at + CHUNK);
-    chunks.push(chunkOf(localKey, last, written, host, session, tab));
+    chunks.push(await chunkOf(localKey, last, written, host, session, tab));
   }
   let total = chunks.reduce((sum, c) => sum + c.count, 0);
   while (chunks.length > 1 && total - chunks[0].count >= LIMIT) {
@@ -663,11 +666,11 @@ async function appendChunksOffline(store: OfflineCacheStore, host: string, sessi
     last = [...last, ...rest.slice(0, CHUNK - last.length)];
     rest = rest.slice(CHUNK - layout.last.length);
     dropped.push(open.id);
-    chunks[chunks.length - 1] = offlineChunkOf(localKey, last, written, host, session, tab, savedAt);
+    chunks[chunks.length - 1] = await offlineChunkOf(localKey, last, written, host, session, tab, savedAt);
   }
   for (let at = 0; at < rest.length; at += CHUNK) {
     last = rest.slice(at, at + CHUNK);
-    chunks.push(offlineChunkOf(localKey, last, written, host, session, tab, savedAt));
+    chunks.push(await offlineChunkOf(localKey, last, written, host, session, tab, savedAt));
   }
   let total = chunks.reduce((sum, c) => sum + c.count, 0);
   while (chunks.length > 1 && total - chunks[0].count >= LIMIT) {
@@ -694,7 +697,7 @@ async function replaceChunks(host: string, session: string, tab: string, events:
   const written: [string, string][] = [];
   const chunks: ChunkRef[] = [];
   if (localKey) {
-    for (let at = 0; at < events.length; at += CHUNK) chunks.push(chunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab));
+    for (let at = 0; at < events.length; at += CHUNK) chunks.push(await chunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab));
   }
   const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
   if (unreadable) {
@@ -727,7 +730,7 @@ async function replaceChunksOffline(store: OfflineCacheStore, host: string, sess
   const written: OfflineCacheRow[] = [];
   const chunks: ChunkRef[] = [];
   for (let at = 0; at < events.length; at += CHUNK) {
-    chunks.push(offlineChunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab, savedAt));
+    chunks.push(await offlineChunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab, savedAt));
   }
   const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
   if (unreadable) {

@@ -30,7 +30,7 @@ vi.mock("@react-native-async-storage/async-storage", () => ({ default: {
 } }));
 const event = (seq: number, text = `synthetic ${seq}`): AgentEvent => ({ id: `event-${seq}`, seq, sessionId: "session", tabId: "tab", harness: "codex", ts: "2026-01-01T00:00:00Z", payload: { type: "user_message", text } } as AgentEvent);
 const stops: (() => void)[] = [];
-const settle = async () => { for (let i = 0; i < 300; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 1200; i++) await Promise.resolve(); };
 
 function host(initial = 20, supported = true) {
   let events = Array.from({ length: initial }, (_, i) => event(i + 1));

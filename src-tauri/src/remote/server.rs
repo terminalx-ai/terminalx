@@ -4410,7 +4410,7 @@ impl WorkspaceRpc {
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
                 let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks) },
+                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby) },
                     p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
@@ -6896,15 +6896,15 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        if sub.record_live_seq(event.seq) {
-                            if !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq)
+                            && !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            ) {
-                                subs.remove(&subscription_id);
-                                lagged = true;
-                                break;
-                            }
+                            )
+                        {
+                            subs.remove(&subscription_id);
+                            lagged = true;
+                            break;
                         }
                     }
                 }
@@ -7727,13 +7727,13 @@ impl WorkspaceRpc {
                         }
                     }
                     None => {
-                        if sub.record_live_seq(event.seq) {
-                            if !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq)
+                            && !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            ) {
-                                lagged_peers.push(sub.peer.clone());
-                            }
+                            )
+                        {
+                            lagged_peers.push(sub.peer.clone());
                         }
                     }
                 }

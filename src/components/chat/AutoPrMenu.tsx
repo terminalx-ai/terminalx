@@ -1,0 +1,275 @@
+import { useState, type ReactNode } from "react";
+import { ChevronDown, GitMerge, GitPullRequestCreate, Eye, GitBranch } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/controls";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { useRowMenu } from "@/components/ui/useRowMenu";
+import { errorMessage } from "@/lib/api";
+import { autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
+import { chooseAutoPr } from "@/lib/autoPrChoices";
+import { cn } from "@/lib/cn";
+import { confirmInApp } from "@/lib/confirm";
+import { openExternalWebUrl } from "@/lib/externalUrl";
+import { autoPrPromise, needsPerson, pipelineHeadline } from "@terminalx/portable/pipelineSummary";
+import { actOnPipeline, pipelineForSession, pipelineModePatch, pipelineSettings, setPipelineAutoMerge, setPipelineResolveConflicts, useIssuePipelines } from "@/lib/issuePipeline";
+import { automates, type usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { showPanelTab } from "@/lib/panelRequests";
+import { leaveProjectTrial, updateProject } from "@/lib/sessions";
+import type { IssuePipeline } from "@/types/issuePipeline";
+import type { Project, SessionEntry } from "@/types/session";
+
+/** One of the four steps, as the menu lists it. */
+interface Step {
+  on: boolean;
+  /** Absent: the step has no switch of its own and comes with the mode. */
+  onChange?: (on: boolean) => void;
+  /** Why its switch cannot be changed. */
+  locked?: string | null;
+}
+
+export interface AutoPrMenuProps {
+  on: boolean;
+  onToggle: (on: boolean) => void;
+  resolve: Step;
+  merge: Step;
+  /** Why the mode cannot be used here; the menu then only says so. */
+  unavailable?: string | null;
+  /** What it is doing now, in a sentence. */
+  note?: string | null;
+  /** The words on the button; "Auto PR" until there is something to say. */
+  status?: { label: string; attention: boolean } | null;
+  busy?: boolean;
+  error?: string | null;
+  /** The button shows its icon alone. */
+  narrow?: boolean;
+  disabled?: boolean;
+  footer?: ReactNode;
+}
+
+const STEPS = {
+  create: { icon: GitPullRequestCreate, label: "Create pull request", about: "Opens it when the work is committed" },
+  review: { icon: Eye, label: "Review pull request", about: "A separate agent reviews, and findings get fixed" },
+  resolve: { icon: GitBranch, label: "Resolve conflicts", about: "Merges the base branch in when it conflicts" },
+  merge: { icon: GitMerge, label: "Merge pull request", about: "Once it is reviewed and its checks pass" },
+} as const;
+
+function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Step; modeOn: boolean; busy: boolean }) {
+  const { icon: Icon, label, about } = STEPS[id];
+  const on = modeOn && step.on;
+  const body = (
+    <>
+      <Icon aria-hidden className={cn("mt-0.5 size-3.5! shrink-0 self-start", on ? "text-accent!" : "text-faint!")} />
+      <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
+        <span className={on ? "text-foreground" : "text-muted-foreground"}>{label}</span>
+        <span className="text-2xs leading-snug text-faint">{step.locked ?? about}</span>
+      </span>
+    </>
+  );
+  if (!step.onChange) {
+    return (
+      <div className="flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-xs" data-testid={`auto-pr-${id}`} data-on={on}>
+        {body}
+        <span className="shrink-0 text-2xs text-faint">{on ? "Always" : "Off"}</span>
+      </div>
+    );
+  }
+  const change = step.onChange;
+  const disabled = !modeOn || busy || !!step.locked;
+  return (
+    <DropdownMenuItem
+      role="menuitemcheckbox"
+      aria-checked={on}
+      disabled={disabled}
+      // The menu stays open: more than one switch may be meant.
+      onSelect={(event) => { event.preventDefault(); change(!step.on); }}
+      className="items-center gap-3"
+      data-testid={`auto-pr-${id}`}
+      data-on={on}
+    >
+      {body}
+      {/* The row is the control; the switch only draws where it stands. */}
+      <Switch size="sm" checked={on} disabled={disabled} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
+    </DropdownMenuItem>
+  );
+}
+
+/** The chat box's Auto PR menu: the mode, and the four things it does for the reader. */
+export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, status, busy = false, error, narrow = false, disabled = false, footer }: AutoPrMenuProps) {
+  const menu = useRowMenu();
+  const live = on && !unavailable;
+  const merges = merge.on && !merge.locked;
+  const label = live && status ? status.label : "Auto PR";
+  return (
+    <DropdownMenu {...menu.root}>
+      <DropdownMenuTrigger asChild {...menu.trigger} disabled={disabled}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-label={`Auto PR: ${unavailable ? "not available here" : !on ? "off" : status ? status.label : "on"}`}
+          title={unavailable ?? (on ? note ?? autoPrPromise(merges, "button") : "Auto PR is off for this session")}
+          data-testid="auto-pr"
+          data-on={live}
+          className={cn(
+            "h-7 min-w-0 shrink gap-1.5 rounded-full border border-transparent px-2 text-xs transition-colors hover:bg-veil-raised hover:text-foreground",
+            live ? "text-foreground/90" : "text-faint",
+          )}
+        >
+          <GitPullRequestCreate aria-hidden className={cn("size-3.5 shrink-0", !live ? undefined : status?.attention ? "text-warning" : "text-accent")} />
+          {!narrow && <span className="max-w-36 truncate">{label}</span>}
+          {!narrow && !live && !unavailable && <span className="text-2xs text-faint">Off</span>}
+          {!narrow && <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-80 max-w-[calc(100vw-2rem)]" data-testid="auto-pr-menu">
+        <DropdownMenuItem
+          role="menuitemcheckbox"
+          aria-checked={live}
+          disabled={!!unavailable || busy}
+          onSelect={(event) => { event.preventDefault(); onToggle(!on); }}
+          className="items-center gap-3"
+          data-testid="auto-pr-mode"
+        >
+          <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
+            <span className="font-medium text-foreground">Auto PR</span>
+            <span className="text-2xs leading-snug text-muted-foreground">
+              {unavailable ?? (on ? note ?? autoPrPromise(merges) : "Off. The agent works, and the pull request is yours to open.")}
+            </span>
+          </span>
+          <Switch size="sm" checked={live} disabled={!!unavailable || busy} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
+        </DropdownMenuItem>
+        {error && <p role="alert" className="px-2.5 pb-1 text-2xs text-destructive">{error}</p>}
+        {!unavailable && (
+          <>
+            <DropdownMenuSeparator />
+            <StepRow id="create" step={{ on: true }} modeOn={on} busy={busy} />
+            <StepRow id="review" step={{ on: true }} modeOn={on} busy={busy} />
+            <StepRow id="resolve" step={resolve} modeOn={on} busy={busy} />
+            <StepRow id="merge" step={merge} modeOn={on} busy={busy} />
+          </>
+        )}
+        {footer && <><DropdownMenuSeparator />{footer}</>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const PERSON_MERGES = "This project has a person merge";
+const IN_TRIAL = "This project is in Trial: it says what it would merge, and does not";
+
+/** Leave Trial, asked for first: from then on the project merges by itself. */
+async function leaveTrial(project: Project): Promise<void> {
+  const sure = await confirmInApp({
+    title: `Let ${project.name} merge by itself?`,
+    body: "The project leaves Trial. From now on Auto PR merges its pull requests by itself, once they are reviewed and their checks pass.",
+    action: "Leave Trial",
+  });
+  if (!sure) return;
+  // As the project's Autopilot settings leave it: built on what the project holds after Trial.
+  const left = pipelineSettings(await leaveProjectTrial(project.path));
+  await updateProject(project.path, { issuePipeline: { ...left, ...pipelineModePatch(left, "auto") } });
+}
+
+function LeaveTrialItem({ project, onError }: { project: Project; onError: (message: string) => void }) {
+  return (
+    <DropdownMenuItem data-testid="auto-pr-leave-trial" onSelect={() => void leaveTrial(project).catch((cause) => onError(errorMessage(cause)))}>
+      Let this project merge by itself…
+    </DropdownMenuItem>
+  );
+}
+
+/** What a run says on the button: nothing while it has nothing to carry. */
+function statusOf(pipeline: IssuePipeline): AutoPrMenuProps["status"] {
+  if (pipeline.standby) return null;
+  const { label } = pipelineHeadline(pipeline);
+  return { label: pipeline.pr ? `#${pipeline.pr.number} ${label}` : label, attention: needsPerson(pipeline) };
+}
+
+/** The menu of a chat that is open: on its run where there is one, else on what its next message starts. */
+export function SessionAutoPrMenu({ session, project, place, narrow, disabled }: { session: SessionEntry; project: Project | undefined; place: AutoPrPlace; narrow?: boolean; disabled?: boolean }) {
+  const pipeline = pipelineForSession(useIssuePipelines(), session.id)?.pipeline;
+  const auto = useAutoPr(session, project);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const settings = pipelineSettings(project);
+  const run = (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    void work().catch((cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
+  };
+  const trial = pipeline ? !!pipeline.trial && !pipeline.trial.leftAt : !!settings.trial;
+  const mergeLocked = settings.requirePerson ? PERSON_MERGES : trial ? IN_TRIAL : null;
+  const footer = (
+    <>
+      {trial && !settings.requirePerson && project && !pipeline && <LeaveTrialItem project={project} onError={setError} />}
+      {pipeline?.pr && (
+        <DropdownMenuItem onSelect={() => void openExternalWebUrl(pipeline.pr!.url)}>
+          Open pull request #{pipeline.pr.number}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onSelect={() => showPanelTab("branch")}>Show progress in the Branch tab</DropdownMenuItem>
+    </>
+  );
+  if (pipeline) {
+    const over = pipeline.state === "merged";
+    return (
+      <AutoPrMenu
+        on={!pipeline.stopped}
+        onToggle={(on) => {
+          run(async () => {
+            await actOnPipeline(pipeline.id, on ? "resume" : "stop");
+            await chooseAutoPr(session.id, { on });
+          });
+        }}
+        unavailable={over ? "This branch's pull request was merged. Start new work in a new session." : null}
+        resolve={{ on: !!pipeline.resolveConflicts, onChange: (on) => run(() => setPipelineResolveConflicts(pipeline.id, on)) }}
+        merge={{ on: pipeline.autoMerge, onChange: (on) => run(() => setPipelineAutoMerge(pipeline.id, on)), locked: mergeLocked }}
+        note={pipeline.note}
+        status={statusOf(pipeline)}
+        busy={busy}
+        error={error}
+        narrow={narrow}
+        disabled={disabled}
+        footer={footer}
+      />
+    );
+  }
+  const unavailable = autoPrUnavailable(session, project, place);
+  return (
+    <AutoPrMenu
+      on={auto.on}
+      onToggle={(on) => run(() => chooseAutoPr(session.id, { on }))}
+      unavailable={unavailable}
+      resolve={{ on: auto.resolveConflicts, onChange: (resolveConflicts) => run(() => chooseAutoPr(session.id, { resolveConflicts })) }}
+      merge={{ on: auto.autoMerge, onChange: (autoMerge) => run(() => chooseAutoPr(session.id, { autoMerge })), locked: mergeLocked }}
+      error={error ?? (auto.on && auto.refused ? `It could not start: ${auto.refused}` : null)}
+      narrow={narrow}
+      disabled={disabled}
+      footer={unavailable ? undefined : footer}
+    />
+  );
+}
+
+/** The same menu in the New Session box, over the launch the session starts with. */
+export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch: ReturnType<typeof usePipelineLaunch>; project: Project | undefined; disabled?: boolean; narrow?: boolean }) {
+  const [error, setError] = useState<string | null>(null);
+  const { value, settings } = launch;
+  const on = automates(value);
+  const unavailable = launch.unavailable ?? (!settings.enabled ? "Autopilot is off for this project." : null);
+  const mergeLocked = launch.mergeUnavailable ?? (settings.requirePerson ? PERSON_MERGES : launch.trial ? IN_TRIAL : null);
+  return (
+    <AutoPrMenu
+      on={on}
+      onToggle={(next) => launch.change({ autoMerge: next, resolveConflicts: next, ...(launch.trial ? { trial: next } : {}) })}
+      unavailable={unavailable}
+      resolve={{ on: value.resolveConflicts, onChange: (resolveConflicts) => launch.change({ resolveConflicts }) }}
+      merge={{ on: value.autoMerge, onChange: (autoMerge) => launch.change({ autoMerge }), locked: mergeLocked }}
+      note={on ? autoPrPromise(value.autoMerge && !mergeLocked, "firstCommit") : null}
+      error={error}
+      disabled={disabled}
+      narrow={narrow}
+      footer={launch.trial === "choice" && !settings.requirePerson && !unavailable && project ? <LeaveTrialItem project={project} onError={setError} /> : undefined}
+    />
+  );
+}

@@ -400,7 +400,10 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "ensureStarted" if params["opened"].as_bool() == Some(true) => { manager.start_on_open(session, tab)?; Value::Null }
         "ensureStarted" => { manager.ensure_started(session, tab)?; Value::Null }
         "events" => serde_json::to_value(manager.load_events(session, tab)?)?,
-        "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || manager.load_events(session, tab))?)?,
+        "eventsOpen" => serde_json::to_value(manager.history_downloads.open(session, tab, || {
+            let events = manager.load_events(session, tab)?;
+            Ok(if params["shown"].as_bool() == Some(true) { super::history::without_copies(events) } else { events })
+        })?)?,
         "eventsChunk" => serde_json::to_value(manager.history_downloads.chunk(session, tab, string(&params, "token")?, params["offset"].as_u64().context("offset is required")?)?)?,
         "eventsClose" => { manager.history_downloads.close(session, tab, string(&params, "token")?)?; Value::Null }
         "status" => serde_json::to_value(manager.status_of(session, tab))?,

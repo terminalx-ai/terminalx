@@ -1,3 +1,4 @@
+import { withoutAuthorBrief } from "@terminalx/portable/transcript";
 import { useCallback, useSyncExternalStore } from "react";
 import { getDraft, setDraft } from "./drafts";
 import { requestRefusalNotice } from "./recovery";
@@ -176,7 +177,10 @@ export function hasArrived(events: readonly AgentEvent[], message: Pick<SendingM
   for (let index = events.length - 1; index >= 0 && events[index].seq > message.afterSeq; index--) {
     const payload = events[index].payload;
     // A shared tab's message carries who it is from ahead of the text.
-    if (payload.type === "user_message" && (payload.text === message.text || payload.text.endsWith(message.text))) return true;
+    if (payload.type !== "user_message") continue;
+    // Autopilot's instructions go after it.
+    const text = withoutAuthorBrief(payload.text);
+    if (text === message.text || text.endsWith(message.text)) return true;
   }
   return false;
 }

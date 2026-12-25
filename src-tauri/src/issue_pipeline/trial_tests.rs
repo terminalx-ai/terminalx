@@ -109,7 +109,7 @@ fn nothing_but_a_person_pressing_merge_merges_a_run_in_trial() {
         ("a merge by the CLI", |run| { assert_eq!(refusal(act_from_agent(&run.host, &run.id, Action::Merge, &cli_actor())), RUN_HELD); }),
         ("a start that asks for merging", |run| { store::set_switches(&run.id, |_| {}).unwrap(); assert_eq!(refusal(start_existing(&run.host, "author", "t1", Some(true), None, false, self_ui())), RUN_HELD); }),
         ("a continuation that asks for merging", |run| {
-            let on = LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: None, fix_checks: None };
+            let on = LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: None, fix_checks: None, standby: false };
             assert_eq!(continue_launch(&run.host, "author", "t1", &on).unwrap_err().to_string(), RUN_HELD);
         }),
     ];
@@ -287,17 +287,17 @@ fn a_run_put_back_in_trial_keeps_its_decisions_and_loses_automatic_merge() {
     let decided = run.pipeline().trial.unwrap().decisions;
     // Left out, or false: a run stays as it is.
     for trial in [None, Some(false)] {
-        let options = LaunchOptions { auto_merge: false, resolve_conflicts: true, trial, fix_checks: None };
+        let options = LaunchOptions { auto_merge: false, resolve_conflicts: true, trial, fix_checks: None, standby: false };
         assert!(!in_trial(&continue_launch(&run.host, "author", "t1", &options).unwrap().unwrap()), "{trial:?}");
     }
-    let on = LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: Some(true), fix_checks: None };
+    let on = LaunchOptions { auto_merge: true, resolve_conflicts: true, trial: Some(true), fix_checks: None, standby: false };
     let back = continue_launch(&run.host, "author", "t1", &on).unwrap().unwrap();
     assert!(in_trial(&back) && !back.auto_merge && back.resolve_conflicts);
     let trial = back.trial.unwrap();
     assert_eq!((trial.decisions, trial.left_at), (decided, None));
     // In it already, neither leaving it out nor false takes the run out: that is Leave Trial alone.
     for trial in [None, Some(false), Some(true)] {
-        let options = LaunchOptions { auto_merge: false, resolve_conflicts: false, trial, fix_checks: None };
+        let options = LaunchOptions { auto_merge: false, resolve_conflicts: false, trial, fix_checks: None, standby: false };
         assert!(in_trial(&continue_launch(&run.host, "author", "t1", &options).unwrap().unwrap()), "{trial:?}");
     }
     run.poll();
@@ -372,7 +372,7 @@ fn every_start_in_a_trial_project_starts_in_trial_whoever_asks() {
     let host = trial_host();
     // The project decides, also for one that asks for merging: an automation saved before.
     for (auto_merge, trial, expected) in [(None, None, true), (Some(false), None, true), (Some(true), None, true), (Some(true), Some(false), true), (Some(false), Some(true), true), (Some(false), Some(false), false), (None, Some(false), false)] {
-        let p = start(&host, Switches { auto_merge, resolve_conflicts: None, trial, fix_checks: None }, &SwitchActor::Person).unwrap();
+        let p = start(&host, Switches { auto_merge, resolve_conflicts: None, trial, fix_checks: None, standby: false }, &SwitchActor::Person).unwrap();
         assert_eq!((in_trial(&p), p.auto_merge), (expected, false), "{auto_merge:?} {trial:?}");
         assert_eq!(p.events.iter().any(|event| event.message.contains("in Trial")), expected);
     }

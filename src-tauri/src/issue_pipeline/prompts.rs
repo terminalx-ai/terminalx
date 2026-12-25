@@ -339,6 +339,22 @@ pub fn links_issue(body: &str, issue: &IssueRef) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window hides the brief from the reader's own message by its first
+    /// and last words (`withoutAuthorBrief`), so those have to be the brief's.
+    #[test]
+    fn the_brief_starts_and_ends_as_the_window_looks_for_it() {
+        let window = include_str!("../../../packages/portable/src/transcript.ts");
+        let word = |name: &str| {
+            let line = window.lines().find(|line| line.starts_with(&format!("const {name} = "))).unwrap();
+            serde_json::from_str::<String>(line.split_once(" = ").unwrap().1.trim_end_matches(';')).unwrap()
+        };
+        let brief = author_brief();
+        assert!(brief.starts_with(&word("AUTHOR_BRIEF_START")));
+        assert!(brief.ends_with(&word("AUTHOR_BRIEF_END")));
+        assert_eq!(brief.matches(&word("AUTHOR_BRIEF_END")).count(), 1);
+    }
+
     use crate::issue_pipeline::verdict::{author_report, review as read_review, AuthorReport, Decision, LocalChecks, ReviewChecks, Severity};
 
     fn github() -> IssueRef {
