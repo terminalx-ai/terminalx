@@ -2997,12 +2997,14 @@ fn hold_to_now(host: &dyn Host, run: &Pipeline, author: &SessionEntry, settings:
     })
 }
 
-/// Someone asks by name for a run that waits: it is held to what holds now,
-/// and then has the switches they named.
-fn asked_for(host: &dyn Host, run: &Pipeline, named: Switches) -> Result<Pipeline> {
+/// Someone asks by name for a run that waits, stopped or not: it is held to
+/// what holds now, and then has the switches they named. An agent may name
+/// merging only where that is still on.
+fn asked_for(host: &dyn Host, run: &Pipeline, named: Switches, actor: &SwitchActor) -> Result<Pipeline> {
     let settings = host.settings(&run.project_path).context("The project's Autopilot settings could not be read.")?;
     if !settings.enabled { bail!("Autopilot is turned off for this project."); }
     let held = hold_to_now(host, run, &host.session(&run.author.session_id)?, &settings)?;
+    if named.auto_merge == Some(true) { may_turn_on(host, &held, actor)?; }
     if named.auto_merge.is_none() && named.resolve_conflicts.is_none() && named.fix_checks.is_none() { return Ok(held); }
     store::set_switches(&run.id, |pipeline| {
         let here = !pipeline.cloud && !host.cloud();
@@ -3079,7 +3081,7 @@ fn start_locked(host: &dyn Host, session_id: &str, tab_id: &str, switches: Switc
         if existing.standby {
             // Asked for now: it goes on as a run someone started, with what they chose.
             if switches.auto_merge == Some(true) { may_turn_on(host, &existing, actor)?; }
-            asked_for(host, &existing, switches)?;
+            asked_for(host, &existing, switches, actor)?;
             existing = store::set_switches(&existing.id, Pipeline::stand_up)?;
             host.changed(&existing);
         }
@@ -3267,8 +3269,8 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
         }
     }
     // Also where it adopts a pull request, which is reviewed and may be merged next.
-    if let Some(found) = existing.as_ref().filter(|found| found.standby && !found.stopped && found.author.session_id == session_id && found.author.tab_id == tab_id) {
-        existing = Some(asked_for(host, found, switches)?);
+    if let Some(found) = existing.as_ref().filter(|found| found.standby && found.author.session_id == session_id && found.author.tab_id == tab_id) {
+        existing = Some(asked_for(host, found, switches, &actor)?);
     }
     if let Some(existing) = &existing {
         if existing.author.session_id != session_id {

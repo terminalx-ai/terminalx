@@ -6149,6 +6149,18 @@ fn a_waiting_run_is_held_to_what_holds_now_whoever_has_it_go_ahead() {
     let named = Switches { auto_merge: Some(true), ..Default::default() };
     assert!(engine::start_with_switches(&run.host, "author", "t1", named, None, &SwitchActor::Person).unwrap().auto_merge);
     drop(run);
+    // A person's word, that is: merging was on when the run started, and an agent cannot name it once it is off.
+    let run = standing_by_with_commits();
+    run.host.world().settings.auto_merge = Some(false);
+    assert!(engine::start_existing(&run.host, "author", "t1", Some(true), None, false, agent()).is_err());
+    assert!(!run.pipeline().auto_merge);
+    drop(run);
+    // Stopped while it waited, as when Auto PR is turned off: what is named counts once it is resumed.
+    let run = standing_by_with_commits();
+    engine::act(&run.host, &run.id, engine::Action::Stop).unwrap();
+    engine::start_existing(&run.host, "author", "t1", Some(false), None, false, agent()).unwrap();
+    assert!(!engine::act(&run.host, &run.id, engine::Action::Resume).unwrap().auto_merge);
+    drop(run);
     let run = standing_by_with_commits();
     run.host.world().settings.enabled = false;
     assert!(engine::start_existing(&run.host, "author", "t1", None, None, false, agent()).unwrap_err().to_string().contains("turned off for this project"));
