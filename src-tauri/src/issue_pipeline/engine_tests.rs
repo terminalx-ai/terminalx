@@ -6400,6 +6400,78 @@ fn by_default(host: &FakeHost, session: &str, tab: &str) -> Result<Pipeline> {
     engine::start_with_switches(host, session, tab, Switches { auto_merge: Some(true), resolve_conflicts: Some(true), standby: true, ..Default::default() }, None, &SwitchActor::Person)
 }
 
+/// A second session in the author's checkout, as a copy of its chat is. Both
+/// are on record: a waiting run whose session is not is cleared away.
+fn beside_the_author(host: &FakeHost) {
+    let mut world = host.world();
+    let mut beside = world.sessions["author"].clone();
+    beside.id = "beside".into();
+    world.sessions.insert("beside".into(), beside);
+    let both: Vec<SessionEntry> = world.sessions.values().cloned().collect();
+    crate::store::index::update(|sessions| { *sessions = both; Ok(()) }).unwrap();
+}
+
+#[test]
+fn a_run_on_by_default_does_not_start_on_a_branch_another_run_carries() {
+    use super::{Switches, SwitchActor};
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    beside_the_author(&host);
+    let asked_for = engine::start_with_switches(&host, "author", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    let refused = by_default(&host, "beside", "t1").unwrap_err().to_string();
+    assert!(refused.contains("Another Autopilot run"), "{refused}");
+    assert_eq!(super::store::list().unwrap(), std::slice::from_ref(&asked_for));
+    // Nobody carries it any more: stopped, its pull request closed, or its session deleted.
+    let free = |what: &str| {
+        let next = SessionEntry { id: what.into(), ..host.world().sessions["beside"].clone() };
+        host.world().sessions.insert(what.into(), next);
+        assert!(by_default(&host, what, "t1").unwrap_or_else(|error| panic!("{what}: {error:#}")).standby);
+    };
+    store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = true).unwrap();
+    free("stopped");
+    store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = false).unwrap();
+    let mut held = store::get(&asked_for.id).unwrap();
+    (held.state, held.reason) = (State::NeedsYou, Some(StopReason::PullRequestClosed));
+    store::commit(&mut held).unwrap();
+    free("closed");
+    (held.state, held.reason) = (State::Working, None);
+    store::commit(&mut held).unwrap();
+    assert!(by_default(&host, "beside", "t1").is_err());
+    host.world().sessions.remove("author");
+    free("deleted");
+}
+
+/// The other one started while this one waited, and is not held up by it.
+#[test]
+fn a_run_on_by_default_does_not_go_ahead_on_a_branch_another_run_carries_by_now() {
+    use super::{Switches, SwitchActor};
+    let run = standing_by();
+    beside_the_author(&run.host);
+    let asked_for = engine::start_with_switches(&run.host, "beside", "t1", Switches::default(), None, &SwitchActor::Person).unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    let waits = run.author(&done("Pads the minutes."));
+    assert!(waits.standby && waits.state == State::Working && run.host.world().pushes.is_empty());
+    assert!(waits.note.as_ref().unwrap().contains("Another Autopilot run"), "{:?}", waits.note);
+    // It is over: the next report goes ahead.
+    super::store::set_switches(&asked_for.id, |pipeline| pipeline.stopped = true).unwrap();
+    assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+}
+
+/// Two that nobody asked for wait side by side. The first with finished work goes ahead.
+#[test]
+fn of_two_runs_on_by_default_the_first_with_finished_work_takes_the_branch() {
+    let run = standing_by();
+    beside_the_author(&run.host);
+    let other = by_default(&run.host, "beside", "t1").unwrap();
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.world().workspace.head = C2.into();
+    assert_eq!(run.author(&done("Pads the minutes.")).stage, Stage::Review);
+    engine::turn_completed(&run.host, "beside", "t1", Some(&done("Pads them too.")));
+    let other = super::store::get(&other.id).unwrap();
+    assert!(other.standby && other.pr.is_none(), "{:?}", other.note);
+}
+
 /// An automation with Autopilot off opens no pull request, and a message
 /// typed in its session changes nothing about that.
 #[test]

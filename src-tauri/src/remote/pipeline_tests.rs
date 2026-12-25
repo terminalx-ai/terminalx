@@ -292,6 +292,28 @@ async fn an_issue_session_in_the_workspace_repository_checkout_carries_its_pipel
     assert_eq!(crate::store::projects::issue_pipeline_settings(&f.root.to_string_lossy()).unwrap().max_rounds, crate::store::projects::IssuePipelineSettings::default().max_rounds);
 }
 
+/// A chat a person opens on a workspace whose agent is at work already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_on_a_branch_a_run_carries_starts_none_by_default() {
+    let f = fixture();
+    let (manager, _events) = peer(&f.rpc, "desktop", Authority::Manage, &["session/1", "session-cwd/1", "pipeline/1"]).await;
+    let carried = call(&f.rpc, &manager, "session.create", json!({ "clientRequestId": "request-carried-1", "agent": "claude", "useWorktree": true, "issue": issue() })).await.unwrap();
+    let run = carried["pipeline"]["id"].as_str().expect("the issue's own run");
+    let cwd = crate::store::index::get(carried["sessionId"].as_str().unwrap()).unwrap().cwd;
+    let beside = |request: &str, standby: bool| json!({
+        "clientRequestId": request, "agent": "claude", "cwd": cwd, "pipeline": true,
+        "pipelineOptions": { "autoMerge": false, "resolveConflicts": true, "standby": standby },
+    });
+    let opened = call(&f.rpc, &manager, "session.create", beside("request-beside-1", true)).await.unwrap();
+    assert!(opened["sessionId"].is_string() && opened["pipeline"].is_null(), "{}", opened["pipeline"]);
+    assert!(opened["pipelineNote"].as_str().unwrap().contains("Another Autopilot run"), "{}", opened["pipelineNote"]);
+    let runs: Vec<String> = crate::issue_pipeline::store::list().unwrap().into_iter().map(|run| run.id).collect();
+    assert_eq!(runs, [run]);
+    // One that a person asks for there is theirs to start.
+    let asked = call(&f.rpc, &manager, "session.create", beside("request-beside-2", false)).await.unwrap();
+    assert!(asked["pipeline"]["id"].is_string(), "{}", asked["pipelineNote"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_is_held_to_what_a_tracker_gives_and_one_on_the_root_gets_no_pipeline() {
     let f = fixture();

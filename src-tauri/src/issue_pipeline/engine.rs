@@ -1064,6 +1064,12 @@ impl Step<'_> {
         if self.settings_error.is_some() { return Some("The project's Autopilot settings could not be read, so nothing is opened."); }
         if !self.settings.enabled { return Some("Autopilot is off for this project, so nothing is opened."); }
         if !super::auto_pr::launch(self.author.as_ref()?, &self.settings).on { return Some("Auto PR is off here now, so nothing is opened."); }
+        // Asked again: it may have started while this one waited.
+        match carried_by_another(self.host, Some(&self.p.id), &self.p.project_path, &self.p.branch) {
+            Ok(false) => {}
+            Ok(true) => return Some("Another Autopilot run carries this branch, so nothing is opened here."),
+            Err(_) => return Some("The other Autopilot runs could not be read, so nothing is opened."),
+        }
         // Not written: going ahead would merge what the person has said not to.
         self.held_to_now().is_err().then_some("The run's switches could not be saved, so nothing is opened.")
     }
@@ -3397,6 +3403,16 @@ fn stand_by_with(host: &dyn Host, existing: Pipeline, tab_id: &str) -> Result<Pi
     })
 }
 
+/// Whether a run that somebody asked for, other than `own`, carries this
+/// branch, by the measure of [`refuse_taken`]. One that is only on by default
+/// leaves the branch to it: two would push over each other.
+fn carried_by_another(host: &dyn Host, own: Option<&str>, project_path: &str, branch: &str) -> Result<bool> {
+    Ok(store::list()?.iter().any(|held| {
+        Some(held.id.as_str()) != own && !held.standby && !held.stopped && ending_of(held).is_none()
+            && held.project_path == project_path && held.branch == branch && host.session(&held.author.session_id).is_ok()
+    }))
+}
+
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
@@ -3412,6 +3428,9 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     };
     if workspace.default_branch.as_deref() == Some(branch) {
         bail!("This session runs on {branch} itself, so there is no branch to open a pull request from. Start the issue in a worktree to have it carried to a pull request.");
+    }
+    if switches.standby && carried_by_another(host, None, &session.project_path, branch)? {
+        bail!("Another Autopilot run carries this branch.");
     }
     let now = stamp(host.now());
     let cloud = host.cloud();
