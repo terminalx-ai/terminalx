@@ -335,6 +335,19 @@ describe("what cannot be asked", () => {
     expect(store.getTickets()).toMatchObject({ cards: [], inUse: true, unread: [{ why: "away", asOf: NOW, blank: true }] });
   });
 
+  it("does not take half an answer for all of it: until a machine has told of its runs, nothing is kept and nothing is known", async () => {
+    m.account.value = signedIn() as never;
+    m.connections.value = { ...m.connections.value, machines: [{ machineId: "srv" }], connections: { srv: { client: { connection: { state: "connected" }, hasCapability: () => true } } } };
+    const half = { source: "live", runsRead: false, error: null, syncedAt: NOW, automations: [wireAutomation("A")], runs: {}, pipelines: [] };
+    m.machines.value = { machines: { srv: half } };
+    show();
+    await settle();
+    expect(localStorage.getItem("terminalx.machineTickets.v1")).toBeNull();
+    // The connection is lost before the rest came.
+    act(() => { m.connections.value = { ...m.connections.value, connections: {} }; m.machines.set({ machines: { srv: { ...half, source: "cache" } } }); });
+    expect(store.getTickets().unread).toEqual([{ place: { kind: "machine", id: "srv" }, why: "away", asOf: NOW, blank: true }]);
+  });
+
   it("asks this computer again after a failure, and after its live connection was down", async () => {
     m.account.value = signedIn() as never;
     m.automations.value = { loaded: true, automations: [{ id: "local", issueTrigger: {} }], runs: {} };
