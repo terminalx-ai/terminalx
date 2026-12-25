@@ -101,10 +101,16 @@ try {
       return false;
     }, 20_000);
     assert.ok(whole, `${colorScheme}: scrolling up loaded ${await dots.count()} of ${TOTAL} prompts`);
+    // Turns are measured as they come into view, so the bottom moves a few times: it has to hold still.
+    let still = 0;
     const settledBottom = await waitUntil(async () => {
-      if ((await dots.nth(TOTAL - 1).getAttribute("aria-current")) === "true") return true;
-      await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-      return false;
+      const atBottom = await scroller.evaluate((el) => {
+        const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (left > 1) el.scrollTop = el.scrollHeight;
+        return left <= 1;
+      });
+      still = atBottom && (await dots.nth(TOTAL - 1).getAttribute("aria-current")) === "true" ? still + 1 : 0;
+      return still >= 10;
     });
     assert.ok(settledBottom, `${colorScheme}: the bottom dot (#${TOTAL}) did not activate`);
 
