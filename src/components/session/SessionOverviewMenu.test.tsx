@@ -71,6 +71,7 @@ vi.mock("@/lib/agentEvents", () => ({
 }));
 vi.mock("@/lib/swarmCommand", () => ({
   useActiveSwarmId: () => mocks.activeSwarmId,
+  useActiveSwarmSelection: () => ({ swarmId: mocks.activeSwarmId, explicit: false, sessionId: null }),
   useSessionSwarmInfo: (sessionId?: string) => ({
     swarmId: sessionId ? (mocks.sessionSwarmBySession.get(sessionId) ?? null) : null,
     coordinatorTabIds: new Set(),

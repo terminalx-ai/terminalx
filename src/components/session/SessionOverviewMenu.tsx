@@ -55,7 +55,7 @@ import { sessionPrs } from "@/lib/sessionPrs";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { getSwarmSnapshot, type SwarmSnapshot } from "@/lib/swarmClient";
-import { resolveEffectiveSwarmId, useActiveSwarmId, useSessionSwarmInfo } from "@/lib/swarmCommand";
+import { resolveEffectiveSwarmId, useActiveSwarmSelection, useSessionSwarmInfo } from "@/lib/swarmCommand";
 import { useTerminals, type TerminalPane } from "@/lib/terminal";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, Goal } from "@/types/events";
@@ -752,7 +752,7 @@ export function SessionOverviewMenu({
   const effectiveTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id ?? "";
   const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
   const terminals = useTerminals();
-  const activeSwarmId = useActiveSwarmId();
+  const { swarmId: activeSwarmId } = useActiveSwarmSelection();
   const swarmEligible = local && !cloud && !optimistic;
   const wantsSwarmOverview =
     open && swarmEligible && !(subagentsProp !== undefined && goalsProp !== undefined);
@@ -786,16 +786,10 @@ export function SessionOverviewMenu({
   const [liveModifiedFiles, setLiveModifiedFiles] = useState<OverviewModifiedFile[]>([]);
   const [workingHead, setWorkingHead] = useState<string | null>(null);
   useEffect(() => {
-    setLiveModifiedFiles([]);
+    if (modifiedFilesProp !== undefined) return;
     setWorkingHead(null);
-  }, [session.id, effectiveGitSource]);
-  useEffect(() => {
-    if (!open || modifiedFilesProp !== undefined) return;
-    if (!effectiveGitSource || optimistic) {
-      setWorkingHead(null);
-      setLiveModifiedFiles([]);
-      return;
-    }
+    setLiveModifiedFiles([]);
+    if (!open || !effectiveGitSource || optimistic) return;
     let cancelled = false;
     void effectiveGitSource
       .workingChanges()
@@ -821,19 +815,14 @@ export function SessionOverviewMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, modifiedFilesProp, effectiveGitSource, optimistic, refreshTick]);
+  }, [session.id, open, modifiedFilesProp, effectiveGitSource, optimistic, refreshTick]);
 
   // Lazy-fetch session PRs when open (works across Local, Paired Machines, Cloud VMs & Dynamic Adapters).
   const [livePrs, setLivePrs] = useState<OverviewPullRequest[]>([]);
   useEffect(() => {
+    if (pullRequestsProp !== undefined) return;
     setLivePrs([]);
-  }, [session.id, effectiveGitSource]);
-  useEffect(() => {
-    if (!open || pullRequestsProp !== undefined) return;
-    if (!isGit || !effectiveGitSource || optimistic) {
-      setLivePrs([]);
-      return;
-    }
+    if (!open || !isGit || !effectiveGitSource || optimistic) return;
     let cancelled = false;
     const loadPrs = async () => {
       try {
@@ -897,14 +886,9 @@ export function SessionOverviewMenu({
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
   const swarmWorkerCount = sessionSwarm.workerTabIds.size;
   useEffect(() => {
+    if (subagentsProp !== undefined && goalsProp !== undefined) return;
     setSwarmSnapshot(null);
-  }, [session.id]);
-  useEffect(() => {
-    if (!open || (subagentsProp !== undefined && goalsProp !== undefined)) return;
-    if (!swarmEligible || !resolvedSessionSwarmId) {
-      setSwarmSnapshot(null);
-      return;
-    }
+    if (!open || !swarmEligible || !resolvedSessionSwarmId) return;
     let cancelled = false;
     const loadSwarm = async () => {
       try {

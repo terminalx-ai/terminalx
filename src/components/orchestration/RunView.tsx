@@ -31,6 +31,7 @@ import type { SwarmSnapshot } from "@/lib/swarmClient";
 import {
   SWARM_LAUNCHED_EVENT,
   consumePendingSwarmOpen,
+  swarmEventTargetsSession,
   useResolvedSwarmId,
 } from "@/lib/swarmCommand";
 import {
@@ -127,15 +128,7 @@ export function RunView({
   useEffect(() => {
     const onSwarmLaunched = (event: Event) => {
       const detail = (event as CustomEvent<SwarmSnapshot>).detail;
-      const members = Array.isArray(detail?.workers) ? detail.workers : [];
-      const targetSessions = new Set<string>();
-      const summarySid = (detail as unknown as { sessionId?: string } | undefined)?.sessionId?.trim();
-      if (summarySid) targetSessions.add(summarySid);
-      for (const member of members) {
-        const sid = member.sessionId?.trim();
-        if (sid) targetSessions.add(sid);
-      }
-      if (targetSessions.size > 0 && !targetSessions.has(session.id)) return;
+      if (!swarmEventTargetsSession(detail, session.id)) return;
       consumePendingSwarmOpen();
       setMode("swarm");
     };

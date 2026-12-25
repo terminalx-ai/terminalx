@@ -1579,3 +1579,19 @@ it("scopes right-panel swarm indicator and hub subagents strictly to the running
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" />);
   expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
 });
+
+it("preserves open right-panel tabs across optimistic-to-real session reconciliation", async () => {
+  const { registerReconciledSessionKey, resetOptimisticSessionsForTests } = await import("@/lib/optimisticSession");
+  resetOptimisticSessionsForTests();
+  try {
+    const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="optimistic:rec-1" />);
+    fireEvent.click(screen.getByTestId("hub-open-files"));
+    expect(screen.getByTestId("panel-core-tab-files").getAttribute("aria-selected")).toBe("true");
+
+    registerReconciledSessionKey("real-rec-1", "optimistic:rec-1");
+    view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="real-rec-1" />);
+    expect(screen.getByTestId("panel-core-tab-files").getAttribute("aria-selected")).toBe("true");
+  } finally {
+    resetOptimisticSessionsForTests();
+  }
+});
