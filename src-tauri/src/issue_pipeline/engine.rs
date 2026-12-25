@@ -2704,7 +2704,7 @@ impl Step<'_> {
                     // That answers nothing it refused.
                     Wait::Mergeability if self.refused(&pr.head_sha) => self.p.waiting_since = None,
                     Wait::Mergeability if if self.p.ticket_run.is_some() { self.mergeable(false) } else { waited >= i64::from(CHECKS_WAIT_MINUTES) } => {
-                        self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: "GitHub has not said whether the branch can be merged.".into() });
+                        self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: if self.p.ticket_run.is_some() { super::ticket::not_let_through() } else { "GitHub has not said whether the branch can be merged.".into() } });
                     }
                     Wait::Mergeability => self.settle(State::Waiting, None, "Waiting for GitHub to work out whether the branch merges."),
                 }

@@ -228,9 +228,18 @@ mod tests {
         crate::store::ensure_dir(directory.path().join(&id)).unwrap();
         reserve(&monitor, "validation", "pipeline", &id).unwrap();
         let read = || -> Snapshot { crate::store::read_json(&directory.path().join("incidents.json")).unwrap().unwrap() };
-        let boot = super::super::boot::id().expect("this machine says which boot it is in");
-        assert_eq!(read().launches[0].boot.as_ref(), Some(&boot));
-        let after = |boot: &str| { let mut state = read(); end_before(&mut state, boot); pending(&state, "pipeline") };
+        let named = super::super::boot::id();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(named.is_some(), "this machine says which boot it is in");
+        assert_eq!(read().launches[0].boot, named);
+        // The rule is the same where a machine has no name for its boot.
+        let boot = named.unwrap_or_else(|| "this-boot".into());
+        let after = |now: &str| {
+            let mut state = read();
+            state.launches[0].boot = Some(boot.clone());
+            end_before(&mut state, now);
+            pending(&state, "pipeline")
+        };
         assert!(after(&boot), "the same boot: what it started may still run");
         assert!(!after("another-boot"), "nothing outlives a reboot");
         // One an older build wrote does not say, and stays a person's.

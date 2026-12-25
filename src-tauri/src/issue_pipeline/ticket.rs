@@ -25,7 +25,14 @@ use crate::store::projects::{FixChecks, IssuePipelineSettings};
 const NOTE: usize = 300;
 /// How long GitHub may take to say whether a branch merges. It takes seconds
 /// when it works, and no check that finishes would wake a suspended workspace for it.
-pub const MERGEABILITY_MINUTES: u32 = 10;
+/// But it begins anew with every merge into the base, and one ticket of a full
+/// queue may lose to the others again and again: they are given time to get through.
+pub const MERGEABILITY_MINUTES: u32 = 30;
+
+/// What a person reads after that: true of silence and of a lost race alike.
+pub fn not_let_through() -> String {
+    format!("GitHub has not let the merge through for {MERGEABILITY_MINUTES} minutes.")
+}
 
 pub const FOR_CHECKS: &str = "checks";
 pub const FOR_MERGEABILITY: &str = "mergeability";

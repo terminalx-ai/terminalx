@@ -41,6 +41,13 @@ fn accepted(folder: &str) -> bool {
     config()["projects"][folder][ACCEPTED] == json!(true)
 }
 
+/// How many answers one folder takes: Windows has a second spelling of it.
+fn spellings(cwd: &str) -> usize {
+    let spellings = names(cwd).len();
+    assert_eq!(spellings, if cfg!(windows) { 2 } else { 1 });
+    spellings
+}
+
 fn written_down() -> usize {
     crate::store::read_json::<Answers>(&file().unwrap()).unwrap().unwrap_or_default().answers.len()
 }
@@ -163,7 +170,7 @@ fn one_asked_for_again_while_the_tabs_are_looked_at_stays() {
     })
     .unwrap();
     assert!(accepted(&worktree.cwd()));
-    assert_eq!(written_down(), 1);
+    assert_eq!(written_down(), spellings(&worktree.cwd()));
 }
 
 #[test]
@@ -208,7 +215,7 @@ fn a_config_the_cli_is_writing_is_waited_for_and_an_unreadable_one_left_alone() 
     std::fs::create_dir(&lock).unwrap();
     assert!(take_back(at(5), |_, _| false).is_err());
     assert!(accepted(&worktree.cwd()) && lock.exists());
-    assert_eq!(written_down(), 1, "the next look tries again");
+    assert_eq!(written_down(), spellings(&worktree.cwd()), "the next look tries again");
     std::fs::remove_dir(&lock).unwrap();
 
     let good = std::fs::read(&path).unwrap();
