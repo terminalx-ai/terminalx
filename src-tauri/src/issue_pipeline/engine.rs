@@ -2875,6 +2875,23 @@ impl Step<'_> {
         again
     }
 
+    /// A ticket stands at a person, and its machine is still awake: whether
+    /// its pull request was merged or closed, moved to another commit (GitHub
+    /// shows a push a while after the turn that made it), or has a conflict.
+    /// Nothing is asked again about the commit the person has. The server
+    /// would be told that the ticket waits for something else, and the machine
+    /// would not come to its sleep.
+    fn look_for_news(&mut self) -> Result<()> {
+        let Some(link) = self.p.pr.clone() else { return Ok(()) };
+        self.doing = "Reading the pull request";
+        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        if pr.state != "OPEN" { return self.notice_outcome(); }
+        if self.p.stage == Stage::Merge && self.p.verdict.as_ref().is_some_and(|verdict| !same_commit(&verdict.commit, &pr.head_sha)) {
+            return self.evaluate_snapshot(pr, Merger::Pipeline);
+        }
+        self.watch_conflicts().map(drop)
+    }
+
     /// For a pipeline that is not at the merge stage: has its pull request
     /// been merged or closed by someone meanwhile? Nothing else is looked at.
     fn notice_outcome(&mut self) -> Result<()> {
@@ -4088,6 +4105,8 @@ pub fn poll(host: &dyn Host) {
         let at_gate = pipeline.stage == Stage::Merge;
         // Left alone for so long that only its end is looked for.
         let mut left = false;
+        // A ticket at a person between its looks: only what is new is looked for.
+        let mut between = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
@@ -4105,14 +4124,17 @@ pub fn poll(host: &dyn Host) {
                 let due = resolving || (wanted && parked < PARKED_PER_PASS && looked.is_none_or(|looked| (now - looked).num_minutes() >= every));
                 parked += usize::from(due);
                 left = !recent && !resolving;
-                due
+                // Its machine sleeps two minutes after it came to a person, or
+                // after that person left again: the next look would never come.
+                between = !due && recent && pipeline.ticket_run.is_some();
+                due || between
             }
             State::Merged | State::Stopped => false,
         };
         if !due {
             continue;
         }
-        LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now);
+        if !between { LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(pipeline.id.clone(), now); }
         // GitHub being unreachable for a pass changes nothing and is tried again.
         let look = |step: &mut Step<'_>| {
             // Checks someone reran weeks later must not merge it, nor a branch
@@ -4128,6 +4150,7 @@ pub fn poll(host: &dyn Host) {
             if step.p.answered.is_some() && step.look_waits() {
                 return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) };
             }
+            if between { return step.look_for_news(); }
             if step.watch_conflicts()? {
                 // A resolver whose pull request is still open, and that has
                 // waited on its own work for as long as it is given.

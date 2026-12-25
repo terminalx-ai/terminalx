@@ -435,6 +435,62 @@ fn two_looks_at_once_ask_for_one_merge() {
     assert_eq!((run.pipeline().state, run.asks()), (State::Merged, 2), "one before the wait, one after");
 }
 
+/// A person wakes the machine and asks for a change. The author makes and
+/// pushes it, and GitHub shows the push a moment after the turn's end. The
+/// machine sleeps again in two minutes, with nobody to look after five.
+#[test]
+fn a_commit_github_shows_after_the_turn_is_reviewed_before_the_machine_sleeps() {
+    let run = ticket(verified(), 5);
+    run.answers(vec![a_person_for("protected-files")]);
+    assert_eq!((run.to_gate().state, run.needs()), (State::ReadyToMerge, Needs::Person));
+    run.poll_soon(30);
+    run.host.commit(C2);
+    let now = run.host.world().now;
+    run.host.world().replies.insert("author".into(), (now, done("Four digits.")));
+    assert_eq!(run.author(&done("Four digits.")).state, State::ReadyToMerge, "GitHub still shows the commit before");
+    assert_eq!(run.poll_soon(30).state, State::ReadyToMerge);
+    run.host.world().pr.as_mut().unwrap().head_sha = C2.into();
+    let p = run.poll_soon(30);
+    assert_eq!((p.stage, p.state, p.review_commit.as_deref()), (Stage::Review, State::Working, Some(C2)), "{:?}", p.note);
+    assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::Merged);
+}
+
+/// What brings the machine to its sleep is that nothing changes.
+#[test]
+fn a_look_that_finds_nothing_new_asks_nobody_and_changes_nothing() {
+    for ran_out in [false, true] {
+        let run = ticket(verified(), 3);
+        if ran_out {
+            run.answers((0..200).map(|_| wait("mergeability", 10)).collect());
+            run.to_gate();
+            run.poll_soon(11 * 60);
+        } else {
+            run.answers(vec![a_person_for("protected-files")]);
+            run.to_gate();
+            run.poll_soon(30);
+        }
+        let (before, asks) = (run.pipeline(), run.asks());
+        assert_eq!(run.needs(), Needs::Person, "{:?}", before.note);
+        for _ in 0..8 { assert_eq!(run.poll_soon(30), before, "ran out: {ran_out}"); }
+        assert_eq!(run.asks(), asks, "ran out: {ran_out}");
+    }
+}
+
+#[test]
+fn a_ticket_is_looked_at_however_many_others_stand_at_a_person() {
+    let run = ticket(verified(), 3);
+    run.answers(vec![a_person_for("protected-files")]);
+    run.to_gate();
+    let p = run.pipeline();
+    store::set_switches(&run.id, |pipeline| pipeline.stopped = true).unwrap();
+    for n in 0..4 { store::insert(&Pipeline { id: format!("other-{n}"), ticket_run: None, ..p.clone() }).unwrap(); }
+    store::insert(&Pipeline { id: "last".into(), ..p }).unwrap();
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    run.poll_soon(30);
+    assert_eq!(store::get("last").unwrap().state, State::Merged);
+    assert_eq!((0..4).filter(|n| store::get(&format!("other-{n}")).unwrap().state == State::Merged).count(), 3, "what a pass looks at besides");
+}
+
 fn a_person_for(reason: &str) -> std::result::Result<MergeAnswer, String> {
     Ok(MergeAnswer::Person { reason: reason.into(), text: "The branch no longer merges with its base.".into() })
 }

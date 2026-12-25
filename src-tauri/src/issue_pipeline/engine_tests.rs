@@ -3513,6 +3513,17 @@ fn a_refusal_that_is_no_conflict_stays_a_persons_whatever_github_works_out() {
     assert_eq!(run.merges().len(), 1);
 }
 
+/// Somebody sits at a computer: what stands at them is not looked at in every pass.
+#[test]
+fn a_run_at_a_person_on_a_computer_keeps_its_five_minutes() {
+    let run = Run::start(&github_issue(), false);
+    assert_eq!(run.to_gate().state, State::ReadyToMerge);
+    run.look_after(1);
+    run.host.world().pr.as_mut().unwrap().state = "MERGED".into();
+    assert_eq!(run.look_after(4).state, State::ReadyToMerge);
+    assert_eq!(run.look_after(1).state, State::Merged);
+}
+
 /// `gh` puts a rule's refusal in the same form as a conflict's.
 #[test]
 fn a_refusal_by_a_rule_calls_a_person_at_once() {
