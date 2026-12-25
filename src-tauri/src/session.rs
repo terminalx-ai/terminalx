@@ -3443,9 +3443,9 @@ impl SessionManager {
         }
         if provider == ProviderKind::Codex
             && entry.automation.is_some()
-            && entry.tabs.first().is_some_and(|first| first.id == tab.id)
             && !store::configuration::is_agent_trusted(Path::new(tab_cwd))
         {
+            // Every chat of the session, a ticket's reviewer among them.
             // With no explicit trust level, Codex can persist trust on thread/start.
             // Scope the restriction to this launch. A dotted -c key would split
             // worktree paths such as .raccoon/worktrees into multiple TOML keys.

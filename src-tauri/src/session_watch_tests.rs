@@ -6033,9 +6033,19 @@ fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
     let path = crate::paths::canonicalize(&cwd).unwrap();
     assert_eq!(settings["projects"][path.to_str().unwrap()]["trust_level"].as_str(), Some("untrusted"));
     assert!(!crate::store::configuration::is_agent_trusted(&cwd));
+    // A ticket's reviewer is a later chat of the same session.
+    let mut later = entry.clone();
+    let mut author = later.tabs[0].clone();
+    author.id = "the-author".into();
+    later.tabs.insert(0, author);
+    assert!(project_override(&later).is_some(), "every chat of an automation's session, not only its first");
+    let mut taken_up = later.clone();
+    taken_up.tabs[1].provider_session_id = Some("0199aaaa-0000-7000-8000-000000000000".into());
+    assert!(project_override(&taken_up).is_some(), "and one that is taken up again");
 
     crate::store::configuration::approve_agent_trust(&cwd).unwrap();
     assert!(project_override(&entry).is_none(), "honor existing hash-bound approval");
+    assert!(project_override(&later).is_none(), "in a later chat as well");
     std::fs::create_dir(cwd.join(".codex")).unwrap();
     std::fs::write(cwd.join(".codex/config.toml"), "model = 'changed'").unwrap();
     assert!(project_override(&entry).is_some(), "changed project config requires fresh approval");
