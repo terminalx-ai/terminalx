@@ -4,7 +4,7 @@
 
 use chrono::TimeDelta;
 
-use super::super::ticket::{short_text, slept_since, Head, MergePerson, MergeWait, TicketRun, FOR_AUTOMATION, FOR_CHECKS, FOR_CONFLICT, FOR_MERGEABILITY, FOR_SERVER, MERGEABILITY_MINUTES};
+use super::super::ticket::{not_let_through, short_text, slept_since, Head, MergePerson, MergeWait, TicketRun, FOR_AUTOMATION, FOR_CHECKS, FOR_CONFLICT, FOR_MERGEABILITY, FOR_SERVER, MERGEABILITY_MINUTES};
 use super::*;
 
 /// How often in a row a turn cut off by a sleep is taken up again before a
@@ -347,7 +347,8 @@ impl Step<'_> {
                 _ => (CHECKS_WAIT_MINUTES, self.seconds_since(&since).unwrap_or(0) >= i64::from(CHECKS_WAIT_MINUTES) * 60),
             };
             if over {
-                let message = format!("{} for {limit} minutes. Nothing was merged. Check again, or merge it yourself.", wait_line(&wait.what));
+                let waited = if wait.what == FOR_MERGEABILITY { not_let_through() } else { format!("{} for {limit} minutes.", wait_line(&wait.what)) };
+                let message = format!("{waited} Nothing was merged. Check again, or merge it yourself.");
                 if let Some(ticket) = self.p.ticket_run.as_mut() { (ticket.merge_wait, ticket.mergeability_since) = (None, None); }
                 self.needs_you(StopReason::Failed { step: "Merging the pull request".into(), message });
                 return Ok(());

@@ -463,7 +463,7 @@ fn a_look_that_finds_nothing_new_asks_nobody_and_changes_nothing() {
         if ran_out {
             run.answers((0..200).map(|_| wait("mergeability", 10)).collect());
             run.to_gate();
-            run.poll_soon(11 * 60);
+            run.poll_soon(31 * 60);
         } else {
             run.answers(vec![a_person_for("protected-files")]);
             run.to_gate();
@@ -523,11 +523,11 @@ fn a_conflict_the_server_sees_first_is_resolved_and_no_person_is_asked() {
 }
 
 #[test]
-fn a_conflict_only_the_server_sees_is_a_persons_after_ten_minutes_in_its_words() {
+fn a_conflict_only_the_server_sees_is_a_persons_after_half_an_hour_in_its_words() {
     let run = ticket(verified(), 3);
     run.answers((0..200).map(|_| a_person_for("conflicts")).collect());
     run.to_gate();
-    for _ in 0..19 { assert_eq!(run.poll_soon(30).state, State::Waiting); }
+    for _ in 0..59 { assert_eq!(run.poll_soon(30).state, State::Waiting); }
     let p = run.poll_soon(30);
     assert_eq!((p.state, p.note.as_deref(), run.needs()), (State::ReadyToMerge, Some("The branch no longer merges with its base."), Needs::Person));
     let asks = run.asks();
@@ -550,7 +550,7 @@ fn a_conflict_the_server_sees_is_a_persons_at_once_where_none_are_resolved() {
 }
 
 #[test]
-fn githubs_mergeability_becomes_a_persons_after_ten_minutes_awake() {
+fn githubs_mergeability_becomes_a_persons_after_half_an_hour_awake() {
     // As the workspace reads it, and as the server says it.
     for by_server in [false, true] {
         let run = ticket(verified(), 3);
@@ -563,11 +563,31 @@ fn githubs_mergeability_becomes_a_persons_after_ten_minutes_awake() {
         if by_server { run.to_gate(); } else { run.reviewer(&reviewed(C1, "merge", "[]")); }
         assert_eq!((run.pipeline().state, run.needs()), (State::Waiting, Needs::Nothing), "{by_server}");
         run.sleep(300);
-        run.poll_soon(8 * 60);
+        run.poll_soon(28 * 60);
         assert_eq!(run.pipeline().state, State::Waiting, "{by_server}: asleep does not count");
         run.poll_soon(3 * 60);
         assert_eq!((run.pipeline().state, run.needs()), (State::NeedsYou, Needs::Person), "{by_server}: {:?}", run.pipeline().note);
+        let note = run.pipeline().note.unwrap();
+        assert!(note.contains("GitHub has not let the merge through for 30 minutes."), "{by_server}: {note}");
     }
+}
+
+/// Twenty tickets are done together, and each merge has GitHub work out the
+/// others anew. One of them lost to the rest for longer than ten minutes.
+#[test]
+fn a_ticket_that_loses_to_the_others_of_a_full_queue_is_merged_after_them() {
+    let run = ticket(verified(), 3);
+    run.answers((0..12).map(|_| wait("mergeability", 15)).collect());
+    assert_eq!(run.to_gate().state, State::Waiting);
+    for look in 0..22 {
+        // As the workspace reads it, every other time, and as the server says it.
+        run.host.world().pr.as_mut().unwrap().mergeable = if look % 2 == 0 { "UNKNOWN" } else { "MERGEABLE" }.into();
+        let p = run.poll_soon(30);
+        assert_eq!((p.state, run.needs()), (State::Waiting, Needs::Nothing), "look {look}: {:?}", p.note);
+    }
+    assert_eq!(run.asks(), 12, "it asked whenever GitHub said yes");
+    run.host.world().pr.as_mut().unwrap().mergeable = "MERGEABLE".into();
+    assert_eq!((run.poll_soon(30).state, run.asks()), (State::Merged, 13));
 }
 
 #[test]
