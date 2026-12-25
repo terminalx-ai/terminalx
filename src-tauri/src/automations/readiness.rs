@@ -18,6 +18,9 @@ const PUSH_WITHIN: Duration = Duration::from_secs(20);
 /// A branch nobody has. It is never made: the push is only rehearsed.
 const REHEARSED: &str = "HEAD:refs/heads/terminalx-readiness-check";
 
+/// The agents that another computer may set to work on tickets here, so far.
+const TICKET_AGENTS: [&str; 3] = ["claude", "codex", "gemini"];
+
 /// What an automation asks of the computer it runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Need {
@@ -28,13 +31,22 @@ pub(crate) struct Need {
     pub github: bool,
     /// Autopilot carries its work on.
     pub autopilot: bool,
+    /// A ticket starts it, on whatever tracker.
+    pub tickets: bool,
 }
 
 impl Need {
     pub fn of(input: &AutomationInput) -> Self {
-        let event = input.event_trigger.as_ref().and_then(Option::as_ref).is_some_and(|trigger| matches!(trigger.source, AutomationEventSource::GithubIssue(_) | AutomationEventSource::GithubPullRequest(_)));
+        let source = input.event_trigger.as_ref().and_then(Option::as_ref).map(|trigger| &trigger.source);
+        let event = matches!(source, Some(AutomationEventSource::GithubIssue(_) | AutomationEventSource::GithubPullRequest(_)));
+        let tickets = input.issue_trigger.is_some() || matches!(source, Some(AutomationEventSource::GithubIssue(_) | AutomationEventSource::LinearIssue(_) | AutomationEventSource::JiraIssue(_)));
         let autopilot = input.pipeline.as_ref().is_some_and(|options| options.automates());
-        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: input.issue_trigger.is_some() || event || autopilot, autopilot }
+        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: input.issue_trigger.is_some() || event || autopilot, autopilot, tickets }
+    }
+
+    /// Whether tickets would start another agent than [`TICKET_AGENTS`].
+    pub fn starts_other_agents_from_tickets(&self) -> bool {
+        self.tickets && !TICKET_AGENTS.contains(&self.harness.as_str())
     }
 }
 
@@ -53,7 +65,7 @@ pub(crate) enum Standing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Item {
-    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `root`, `account`, `trial` or `personMerges`.
+    /// `gh`, `gitPush`, `gitIdentity`, `agent`, `ticketAgent`, `root`, `account`, `trial` or `personMerges`.
     pub id: &'static str,
     pub standing: Standing,
     /// For a person, one or two sentences.
@@ -119,6 +131,17 @@ pub(super) struct GithubFacts {
 pub(crate) fn report(need: &Need) -> Report {
     let repository = crate::git::remote_url(&need.project).as_deref().and_then(crate::issues::github_repo_from_url);
     Report { repository, ..judge(need, &look(need)) }
+}
+
+/// The same for an automation that another computer sets up here, where
+/// tickets start only [`TICKET_AGENTS`].
+pub(crate) fn report_from_elsewhere(need: &Need) -> Report {
+    let mut report = report(need);
+    if need.starts_other_agents_from_tickets() {
+        report.ready = false;
+        report.items.push(Item { id: "ticketAgent", standing: Standing::Missing, text: "On another machine only Claude Code, Codex and Gemini can work on tickets by themselves so far.".into(), commands: Vec::new() });
+    }
+    report
 }
 
 pub(super) fn judge(need: &Need, facts: &Facts) -> Report {

@@ -74,6 +74,47 @@ async fn a_machine_that_is_not_ready_says_what_is_missing_and_saves_it_switched_
     assert_eq!(call(&m.rpc, &peer, "automations.setEnabled", write(on)).await.unwrap()["automation"]["enabled"], true);
 }
 
+/// On every way there is to it from another computer; the machine's own window is asked nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_computer_sets_only_some_agents_to_work_on_a_machines_tickets() {
+    let m = machine_rpc();
+    let (path, id) = project(&m.path("code"), "api");
+    let (peer, _events, _) = computer(&m.rpc).await;
+    let of = |harness: &str, enabled: bool| input(&id, json!({ "harness": harness, "enabled": enabled }));
+    let ticket_agent = |report: &Value| report["readiness"]["items"].as_array().unwrap().iter().find(|item| item["id"] == "ticketAgent").map(|item| item["standing"].clone());
+
+    let report = call(&m.rpc, &peer, "automations.readiness", json!({ "input": of("opencode", false) })).await.unwrap();
+    assert_eq!((&report["readiness"]["ready"], ticket_agent(&report)), (&json!(false), Some(json!("missing"))));
+    for harness in ["claude", "codex", "gemini"] {
+        let report = call(&m.rpc, &peer, "automations.readiness", json!({ "input": of(harness, false) })).await.unwrap();
+        assert_eq!((&report["readiness"]["ready"], ticket_agent(&report)), (&json!(true), None), "{harness}");
+    }
+
+    // Switched on at once, switched on later, and run by hand.
+    assert_eq!(code(call(&m.rpc, &peer, "automations.save", write(json!({ "input": of("opencode", true) }))).await), "not_ready");
+    let off = call(&m.rpc, &peer, "automations.save", write(json!({ "input": of("opencode", false) }))).await.unwrap()["automation"].clone();
+    let named = json!({ "automationId": off["id"], "revision": off["revision"], "enabled": true });
+    assert_eq!(code(call(&m.rpc, &peer, "automations.setEnabled", write(named.clone())).await), "not_ready");
+    assert_eq!(code(call(&m.rpc, &peer, "automations.runNow", write(named)).await), "not_ready");
+
+    // One that is on is given another agent.
+    let on = call(&m.rpc, &peer, "automations.save", write(json!({ "input": of("claude", true) }))).await.unwrap()["automation"].clone();
+    let change = |harness: &str| write(json!({ "automationId": on["id"], "revision": on["revision"], "input": of(harness, true) }));
+    assert_eq!(code(call(&m.rpc, &peer, "automations.save", change("opencode")).await), "not_ready");
+    let kept = crate::store::automations::get(on["id"].as_str().unwrap()).unwrap();
+    assert_eq!((kept.harness.as_str(), kept.enabled), ("claude", true), "a refused change changes nothing");
+    assert_eq!(call(&m.rpc, &peer, "automations.save", change("codex")).await.unwrap()["automation"]["harness"], "codex");
+
+    // A clock starts it with any agent, as before.
+    let clock = input(&id, json!({ "harness": "opencode", "enabled": true, "issueTrigger": null }));
+    assert_eq!(call(&m.rpc, &peer, "automations.save", write(json!({ "input": clock }))).await.unwrap()["automation"]["enabled"], true);
+    // And whoever sits at the machine is not asked.
+    let mut own = of("opencode", true);
+    own.as_object_mut().unwrap().remove("projectId");
+    own["projectPath"] = json!(path);
+    assert!(crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(own).unwrap())).ready);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_who_manages_the_machine_may_and_only_in_its_projects() {
     let m = machine_rpc();

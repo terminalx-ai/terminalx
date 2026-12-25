@@ -133,20 +133,20 @@ impl WorkspaceRpc {
             }
             "automations.readiness" => {
                 let input = self.automation_input(peer, &params)?;
-                Ok(json!({ "readiness": readiness::report(&Need::of(&input)) }))
+                Ok(json!({ "readiness": readiness::report_from_elsewhere(&Need::of(&input)) }))
             }
             "automations.save" => {
                 let input = self.automation_input(peer, &params)?;
                 let existing = params.get("automationId").filter(|id| !id.is_null()).map(|_| self.machine_automation(&params)).transpose()?;
                 // Whoever changes one says what it was changed from.
                 let from = if existing.is_some() { Some(required(&params, "revision")?) } else { None };
-                let saved = manage::save(&self.automation_host()?, existing.as_ref().map(|automation| automation.id.as_str()), input, from).map_err(refused)?;
+                let saved = manage::save_from_elsewhere(&self.automation_host()?, existing.as_ref().map(|automation| automation.id.as_str()), input, from).map_err(refused)?;
                 Ok(json!({ "automation": wire(&saved)? }))
             }
             "automations.setEnabled" => {
                 let automation = self.machine_automation(&params)?;
                 let enabled = params.get("enabled").and_then(Value::as_bool).ok_or_else(|| RpcError::invalid("enabled must be a boolean"))?;
-                let saved = manage::set_enabled(&self.automation_host()?, &automation.id, enabled, text(&params, "revision")?).map_err(refused)?;
+                let saved = manage::set_enabled_from_elsewhere(&self.automation_host()?, &automation.id, enabled, text(&params, "revision")?).map_err(refused)?;
                 Ok(json!({ "automation": wire(&saved)? }))
             }
             "automations.delete" => {
@@ -156,6 +156,10 @@ impl WorkspaceRpc {
             }
             "automations.runNow" => {
                 let automation = self.machine_automation(&params)?;
+                let need = manage::need_of(&automation);
+                if need.starts_other_agents_from_tickets() {
+                    return Err(refused(Refused::NotReady(readiness::report_from_elsewhere(&need)).into()));
+                }
                 let run = manage::run_now(&self.automation_host()?, &automation.id).map_err(refused)?;
                 Ok(json!({ "run": run_wire(&run), "projectId": machine::project_id(&automation.project_path) }))
             }
