@@ -30,6 +30,7 @@
 //! a person merges from the issue page with their own `gh`, pinned the same way.
 
 pub mod admission;
+pub mod auto_pr;
 pub mod carry;
 pub mod categories;
 pub mod ci_fix;
@@ -191,6 +192,12 @@ pub struct Pipeline {
     /// "Fix failed checks", for this run. Never on in a cloud workspace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fix_checks: bool,
+    /// Started because automation is on by default in the chat box, not for a
+    /// piece of work: until the branch has a commit of its own, a turn that
+    /// ends is a reply and nothing more. It asks for no status block and stops
+    /// for nobody. Cleared by the first commit, from where it is any other run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standby: bool,
     /// The fixes this pull request's failed checks have had.
     #[serde(default, deserialize_with = "ci_fix::record", skip_serializing_if = "Option::is_none")]
     pub ci_fix: Option<ci_fix::CiFix>,
@@ -375,6 +382,9 @@ pub struct LaunchOptions {
     /// Fix failed checks. Left out, as `trial` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix_checks: Option<bool>,
+    /// On by default rather than asked for; see [`Pipeline::standby`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub standby: bool,
 }
 
 impl LaunchOptions {
@@ -392,6 +402,8 @@ pub struct Switches {
     pub resolve_conflicts: Option<bool>,
     pub trial: Option<bool>,
     pub fix_checks: Option<bool>,
+    /// See [`Pipeline::standby`].
+    pub standby: bool,
 }
 
 /// One verified push destination. Store a digest rather than a URL that may

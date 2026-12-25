@@ -58,8 +58,8 @@ describe("a project's issue pipeline settings", () => {
     expect(screen.getByRole("dialog", { name: "Autopilot · Widgets" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Open a pull request and review it" }).getAttribute("aria-checked")).toBe("true");
     expect(shown(MODE)).toBe("Auto");
-    expect(shown(SESSIONS)).toBe("From issues");
-    expect(shown("Resolve conflicts automatically")).toBe("From issues");
+    expect(shown(SESSIONS)).toBe("My sessions");
+    expect(shown("Resolve conflicts automatically")).toBe("My sessions");
     expect(within(screen.getByRole("radiogroup", { name: "Review rounds" })).getByRole("radio", { name: "3" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "Merge commit" }).getAttribute("aria-checked")).toBe("true");
 
@@ -145,7 +145,7 @@ describe("a project's issue pipeline settings", () => {
   it.each([
     ["Off", false],
     ["All sessions", true],
-  ] as const)("stores %s as the project's own choice, and From issues as none", async (label, choice) => {
+  ] as const)("stores %s as the project's own choice, and My sessions as none", async (label, choice) => {
     // As in the app: a save comes back as the project the dialog is then shown for.
     let show: (next: Project) => void = () => {};
     function Shown() {
@@ -171,7 +171,7 @@ describe("a project's issue pipeline settings", () => {
       expect(shown(MODE)).toBe("Off");
       expect(screen.getByRole("radiogroup", { name: SESSIONS }).getAttribute("aria-disabled")).toBe("true");
       await choose(MODE, "Auto");
-    } else await choose(SESSIONS, "From issues");
+    } else await choose(SESSIONS, "My sessions");
     expect(saved()?.autoMerge).toBeUndefined();
     expect(saved()?.resolveConflicts).toBe(choice);
   });
@@ -309,7 +309,7 @@ describe("Trial", () => {
     expect(option(MODE, "Auto").title).toBe("This project is in Trial. Leave Trial first.");
     fireEvent.click(option(MODE, "Auto"));
     expect(updateProject).not.toHaveBeenCalled();
-    expect(shown(SESSIONS)).toBe("From issues");
+    expect(shown(SESSIONS)).toBe("My sessions");
     fireEvent.click(option(SESSIONS, "All sessions"));
     await waitFor(() => expect(saved()).toEqual({ ...trial, trialSessions: "all" }));
   });
@@ -388,14 +388,14 @@ describe("a cloud project's issue pipeline settings", () => {
 
   it("starts issue sessions resolving conflicts until the project turns it off, and keeps that choice", async () => {
     render(<CloudIssuePipelineSettingsDialog project={cloud} open onOpenChange={() => {}} />);
-    expect(shown("Resolve conflicts automatically")).toBe("From issues");
+    expect(shown("Resolve conflicts automatically")).toBe("My sessions");
     // A cloud workspace never merges by itself: there is nothing to choose for that.
     expect(screen.queryByRole("radiogroup", { name: MODE })).toBeNull();
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "Off" }));
     await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("Off"));
     expect(getPrefs().cloudIssuePipelines[cloud.key].resolveConflicts).toBe(false);
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "From issues" }));
-    await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("From issues"));
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Resolve conflicts automatically" })).getByRole("radio", { name: "My sessions" }));
+    await waitFor(() => expect(shown("Resolve conflicts automatically")).toBe("My sessions"));
     expect(getPrefs().cloudIssuePipelines[cloud.key].resolveConflicts).toBeUndefined();
   });
 });

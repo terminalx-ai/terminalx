@@ -97,7 +97,6 @@ const agentReadinessMod = await import("@/lib/agentReadiness");
 const optimisticMod = await import("@/lib/optimisticSession");
 const startupCacheMod = await import("@/lib/startupCache");
 const preloadMod = await import("@/lib/preloadChunks");
-const draftsMod = await import("@/lib/drafts");
 const experimentalMod = await import("@/lib/experimentalSettings");
 const { DEFAULT_PIPELINE_SETTINGS } = await import("@/lib/issuePipeline");
 const { NewSessionView } = await import("./NewSessionView");
@@ -293,7 +292,7 @@ describe("a failed start goes only to its own form", () => {
 });
 
 describe("a failure after the session exists", () => {
-  it("keeps the real session and says on it that automation did not start, never orphaning it", async () => {
+  it("sends the first message all the same when automation that is on by default cannot start, and keeps why", async () => {
     act(() => sessionsMod.startSessionIn(automated.path, null));
     const real = realSession({ id: "real-auto", projectPath: automated.path, activeTab: "real-auto-tab", tabs: [{ ...realSession().tabs[0], id: "real-auto-tab" }] });
     invoke.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -307,13 +306,10 @@ describe("a failure after the session exists", () => {
     await pressCreate();
 
     await waitFor(() => expect(screen.getByTestId("chat-window").getAttribute("data-session-id")).toBe("real-auto"));
-    expect(screen.getByTestId("first-message").textContent).toContain("Automation did not start: pipelines are switched off for this repository");
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("real-auto", "real-auto-tab", "Ship the fix", []));
+    expect(screen.queryByText(/Automation did not start/)).toBeNull();
+    expect((await import("@/lib/autoPrChoices")).autoPrRefusals()["real-auto"]).toBe("pipelines are switched off for this repository");
     expect(sessionsMod.getSessionStore().sessions.map((s) => s.id)).toEqual(["real-auto"]);
-    expect(sessionsMod.getSessionStore().selectedSessionId).toBe("real-auto");
-    // The prompt is in the session's composer, to send without automation.
-    expect(draftsMod.getDraft("real-auto-tab")).toBe("Ship the fix");
-    expect(onCreated).not.toHaveBeenCalled();
-    // Nothing went back to the New Session form.
     expect(optimisticMod.peekOptimisticRollback({ kind: "project", projectPath: automated.path })).toBeNull();
   });
 });

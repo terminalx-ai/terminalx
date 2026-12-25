@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync } from "react-dom";
 import { registerSelfUiPanel, SelfUiRefusal } from "@/lib/selfUi";
-import { getIssuePipelines, upsertPipeline } from "@/lib/issuePipeline";
+import { getIssuePipelines, pipelineLaunchDefaults, upsertPipeline } from "@/lib/issuePipeline";
 import type { StartedIssuePipeline } from "@/types/issuePipeline";
 import { useLayoutEffect, useRef, useState } from "react";
 import { agent, errorMessage } from "@/lib/api";
@@ -68,7 +68,9 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         else if (request.action === "start-autopilot" || request.action === "adopt-pr") {
           flushSync(() => setBusy(true));
           try {
-            const started = await invoke<StartedIssuePipeline>("self_ui_start", { id: request.id, autoMerge: launch.value.autoMerge, resolveConflicts: launch.value.resolveConflicts });
+            // On because it starts on for a person's session is not a person turning it on: an agent's run then has no merge.
+            const mayMerge = launch.chosen || pipelineLaunchDefaults(launch.settings, !!session.issue).autoMerge;
+            const started = await invoke<StartedIssuePipeline>("self_ui_start", { id: request.id, autoMerge: launch.value.autoMerge && mayMerge, resolveConflicts: launch.value.resolveConflicts });
             flushSync(() => upsertPipeline(started.pipeline));
           } finally { flushSync(() => setBusy(false)); }
         } else throw new Error("Unsupported session control");

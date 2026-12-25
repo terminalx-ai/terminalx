@@ -626,6 +626,7 @@ mod tests {
                 follow: Default::default(),
             };
             let session = index::SessionEntry {
+                auto_pr: Default::default(),
                 id: "s1".into(), project_path: "/work".into(), cwd: "/work".into(), worktree_name: None,
                 kind: crate::store::index::SessionKind::Project,
                 branch: None, base_ref: None, worktree_base: None, worktree_removed: false, removed_workspace: None, issue: None, issue_work: Default::default(), automation: None,

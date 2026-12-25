@@ -55,6 +55,39 @@ describe("claudePrewarm debounced standby controller", () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
+  it("asks for the standby again while a long prompt is typed, before the backend reaps it", () => {
+    const { transport, prewarm } = makeTransport();
+    const ctrl = createClaudePrewarmController(transport);
+    for (let i = 1; i <= 40; i++) {
+      ctrl.update({ enabled: true, draft: "x".repeat(i), params: baseParams });
+      vi.advanceTimersByTime(600);
+    }
+    // 24 seconds of typing: at the start, and every 8 seconds or so after.
+    expect(prewarm.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(prewarm.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
+  it("leaves a released standby to the session it was let go for", () => {
+    const { transport, prewarm, cancel } = makeTransport();
+    const ctrl = createClaudePrewarmController(transport);
+    ctrl.update({ enabled: true, draft: "Fix it", params: baseParams });
+    vi.advanceTimersByTime(300);
+    ctrl.release();
+    // The box is drawn again as the session starts, is emptied, and goes.
+    ctrl.update({ enabled: false, draft: "Fix it", params: baseParams });
+    ctrl.update({ enabled: true, draft: "Fix it", params: baseParams });
+    ctrl.update({ enabled: true, draft: "", params: baseParams });
+    vi.advanceTimersByTime(1000);
+    expect(prewarm).toHaveBeenCalledTimes(1);
+    // One that stays, for a session that could not be created, warms again.
+    ctrl.update({ enabled: true, draft: "Fix it now", params: baseParams });
+    vi.advanceTimersByTime(300);
+    expect(prewarm).toHaveBeenCalledTimes(2);
+    ctrl.release();
+    ctrl.dispose();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it("cancels pending timer and kills standby immediately when draft is cleared", () => {
     const { transport, prewarm, cancel } = makeTransport();
     const ctrl = createClaudePrewarmController(transport);

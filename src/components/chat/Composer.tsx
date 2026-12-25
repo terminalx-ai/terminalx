@@ -259,6 +259,7 @@ export function Composer({
   onSwarmCreated,
   mentionExtras,
   beforeSend,
+  autoPr,
   mcpStatus,
   aiEditor = null,
   aiEditorUnavailable = null,
@@ -454,6 +455,8 @@ export function Composer({
   };
   /** Shown beside the send button: a bot's home chat says where else its replies go (PRO-481, design 23.04). */
   beforeSend?: ReactNode;
+  /** The Auto PR menu, told whether the box is too narrow for its words. */
+  autoPr?: (narrow: boolean) => ReactNode;
 }) {
   const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(tab.harness), !modelsAreLocal, modelClient, tab.harness);
   const model = modelForTab(listed, tab.model);
@@ -2349,8 +2352,8 @@ export function Composer({
 
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
-              {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). */}
-              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
+              {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). It grows to its whole name before the empty space beside it does. */}
+              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[100_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
                 <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative brand />
                 <span className="min-w-0 truncate text-foreground/90">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
@@ -2498,6 +2501,8 @@ export function Composer({
               </Popover.Portal>
             </Popover.Root>
           )}
+
+          {autoPr?.(isNarrow || (containerWidth > 0 && containerWidth < (showTurnTrackInline ? 720 : 560)))}
 
           {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
           {showTurnTrackInline && (

@@ -24,22 +24,26 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const offProject = { ...project, issuePipeline: { ...project.issuePipeline, enabled: true, autoMerge: false, resolveConflicts: false } } as Project;
+
 it("offers automation for an issue's session that has none with both switches on, as an issue's start has them (#700)", async () => {
   render(<SessionPipelineControls session={session({ issue })} project={project} tabId="tab-1" />);
   expect(switches()).toEqual(["true", "true"]);
   fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_set_resolve_conflicts", { id: "p1", value: true }));
-  expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true });
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: true, resolveConflicts: true }));
 });
 
-it("offers it for any other session with both off, as before", () => {
-  render(<SessionPipelineControls session={session({})} project={project} tabId="tab-1" />);
+it("offers it for any other session with both on too, and off where the project turned them off", () => {
+  const { unmount } = render(<SessionPipelineControls session={session({})} project={project} tabId="tab-1" />);
+  expect(switches()).toEqual(["true", "true"]);
+  unmount();
+  render(<SessionPipelineControls session={session({})} project={offProject} tabId="tab-1" />);
   expect(switches()).toEqual(["false", "false"]);
   expect(screen.getByRole("button", { name: "Turn on autopilot" }).hasAttribute("disabled")).toBe(true);
 });
 
 it("in the Branch tab's plain form, offers nothing to press until a switch is on", () => {
-  render(<SessionPipelineControls session={session({})} project={project} tabId="tab-1" plain />);
+  render(<SessionPipelineControls session={session({})} project={offProject} tabId="tab-1" plain />);
   expect(screen.queryByRole("button", { name: "Turn on autopilot" })).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "Merge when green" }));
   expect(screen.getByRole("button", { name: "Turn on autopilot" })).toBeTruthy();
@@ -53,7 +57,7 @@ it("starts an issue's session in Trial in a project that is in it, though both o
   expect(screen.getByRole("switch", { name: "Start in Trial" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByText(/This project is in Trial/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Turn on autopilot" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: false, trial: true }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("issue_pipeline_start", { sessionId: "session-1", tabId: "tab-1", autoMerge: false, trial: true, resolveConflicts: false }));
 });
 
 it("starts nothing once Trial is switched off for the session", () => {

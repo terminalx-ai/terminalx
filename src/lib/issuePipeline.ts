@@ -105,8 +105,8 @@ export function getIssuePipelines(): IssuePipeline[] {
 }
 
 /** Start the pipeline for a session that was just created from an issue. */
-export async function startPipeline(sessionId: string, tabId: string, autoMerge: boolean | null, trial?: boolean): Promise<StartedIssuePipeline> {
-  const started = await pipelinesApi.start(sessionId, tabId, autoMerge, ...(trial === undefined ? [] : [trial]));
+export async function startPipeline(sessionId: string, tabId: string, autoMerge: boolean | null, options: Parameters<typeof pipelinesApi.start>[3] = {}): Promise<StartedIssuePipeline> {
+  const started = await pipelinesApi.start(sessionId, tabId, autoMerge, options);
   upsertPipeline(started.pipeline);
   return started;
 }
@@ -541,6 +541,8 @@ export function sessionPipelines(pipelines: readonly IssuePipeline[]): ReadonlyM
   if (known) return known;
   const map = new Map<string, PipelineSummary>();
   for (const pipeline of [...pipelines].sort(newest)) {
+    // Nothing is carried yet: the session is as one without a run.
+    if (pipeline.standby) continue;
     if (!map.has(pipeline.author.sessionId)) map.set(pipeline.author.sessionId, pipelineSummary(pipeline));
   }
   summarized.set(pipelines, map);
@@ -659,19 +661,20 @@ export function pipelineSettings(project: { issuePipeline?: IssuePipelineSetting
 /**
  * What a new session's "Merge when green" and "Resolve conflicts
  * automatically" start at before anyone touches them: the project's choice,
- * else on for a session started from an issue (#700) and off for any other.
+ * else on for a session a person starts or that starts from an issue (#700),
+ * and off for one an agent, a link or an automation starts (`attended` false).
  * Never set to merge where a person does the merge, or in Trial, where
  * `trial` says whether the session starts in it. As the app's
  * `auto_merge_at_start` and `resolve_conflicts_at_start` decide it.
  */
-export function pipelineLaunchDefaults(settings: IssuePipelineSettings, fromIssue: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean } {
+export function pipelineLaunchDefaults(settings: IssuePipelineSettings, attended: boolean): { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean } {
   // Said only where the project turned it on: a switch nobody touched stores nothing.
   const fixing = fixChecksOf(settings).enabled ? { fixChecks: true } : {};
   if (settings.trial) {
     const which = trialSessionsOf(settings);
-    return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? fromIssue, trial: which === "all" || (which === "issues" && fromIssue), ...fixing };
+    return { autoMerge: false, resolveConflicts: settings.resolveConflicts ?? attended, trial: which === "all" || (which === "issues" && attended), ...fixing };
   }
-  return { autoMerge: !settings.requirePerson && (settings.autoMerge ?? fromIssue), resolveConflicts: settings.resolveConflicts ?? fromIssue, ...fixing };
+  return { autoMerge: !settings.requirePerson && (settings.autoMerge ?? attended), resolveConflicts: settings.resolveConflicts ?? attended, ...fixing };
 }
 
 /** Which new sessions a project's switch starts on in, as its settings offer the choice. */

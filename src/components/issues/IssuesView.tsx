@@ -596,7 +596,7 @@ export function IssuesView({
       // its work over. A session it cannot serve still starts, as it always did.
       if (pipelineOffered) {
         try {
-          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, ...(launch.trial === undefined ? [] : [launch.trial]));
+          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, launch.trial === undefined ? {} : { trial: launch.trial });
           if ((started.pipeline.resolveConflicts ?? false) !== launch.resolveConflicts) await setPipelineResolveConflicts(started.pipeline.id, launch.resolveConflicts);
           prompt = `${prompt}\n\n${started.authorBrief}`;
         } catch (e) {

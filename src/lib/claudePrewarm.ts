@@ -9,12 +9,23 @@
  * launch parameters (`cwd`, `model`, `permissionMode`, `effort`), switching
  * away, or unmounting cancels any pending timer and immediately reaps the
  * standby process via `cancel_claude_prewarm`.
+ *
+ * The New Session box warms one the same way for a session that will run in a
+ * folder that is there already, and `release`s it when the session is created,
+ * so the session's agent takes it up instead of starting one of its own.
  */
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { structuredChat } from "@/lib/api";
 
 export const DEFAULT_CLAUDE_PREWARM_DEBOUNCE_MS = 250;
+
+/**
+ * Typing on asks for the standby again this long after it was last asked for.
+ * The backend reaps one left alone for 15 s (`DEFAULT_CLAUDE_PREWARM_IDLE_TTL`),
+ * which a long prompt takes longer than.
+ */
+export const CLAUDE_PREWARM_RENEW_MS = 8_000;
 
 export interface ClaudePrewarmParams {
   cwd: string;
@@ -38,6 +49,8 @@ export interface ClaudePrewarmTransport {
 
 export interface ClaudePrewarmController {
   update(input: ClaudePrewarmUpdate): void;
+  /** Let go of the standby without reaping it: the session being started takes it up, or it expires by itself. */
+  release(): void;
   dispose(): void;
   getActiveKey(): string | null;
 }
@@ -85,6 +98,20 @@ export function createClaudePrewarmController(
   let activeParams: ClaudePrewarmParams | null = null;
   let scheduledKey: string | null = null;
   let disposed = false;
+  let askedAt = 0;
+  let lastDraft = "";
+  /** The draft a standby was let go with: until it changes, none is warmed or reaped for it. */
+  let released: string | null = null;
+
+  const ask = (key: string, params: ClaudePrewarmParams) => {
+    askedAt = Date.now();
+    void Promise.resolve(transport.prewarm(params)).catch(() => {
+      if (activeKey === key) {
+        activeKey = null;
+        activeParams = null;
+      }
+    });
+  };
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -106,6 +133,11 @@ export function createClaudePrewarmController(
   return {
     update({ enabled, draft, params }) {
       if (disposed) return;
+      lastDraft = draft;
+      if (released !== null) {
+        if (draft === released || !draft.trim()) return;
+        released = null;
+      }
 
       const trimmedCwd = params?.cwd?.trim() ?? "";
       const hasDraft = draft.trim().length > 0;
@@ -131,6 +163,7 @@ export function createClaudePrewarmController(
 
       if (activeKey === key) {
         clearTimer();
+        if (Date.now() - askedAt >= CLAUDE_PREWARM_RENEW_MS) ask(key, normalizedParams);
         return;
       }
 
@@ -150,13 +183,15 @@ export function createClaudePrewarmController(
         if (disposed) return;
         activeKey = key;
         activeParams = normalizedParams;
-        void Promise.resolve(transport.prewarm(normalizedParams)).catch(() => {
-          if (activeKey === key) {
-            activeKey = null;
-            activeParams = null;
-          }
-        });
+        ask(key, normalizedParams);
       }, debounceMs);
+    },
+
+    release() {
+      clearTimer();
+      activeKey = null;
+      activeParams = null;
+      released = lastDraft;
     },
 
     dispose() {
@@ -198,7 +233,7 @@ export function useClaudeStandbyPrewarm({
   accountKey,
   debounceMs = DEFAULT_CLAUDE_PREWARM_DEBOUNCE_MS,
   transport,
-}: UseClaudeStandbyPrewarmOptions): void {
+}: UseClaudeStandbyPrewarmOptions): { release: () => void } {
   const controllerRef = useRef<ClaudePrewarmController | null>(null);
   if (controllerRef.current === null) {
     controllerRef.current = createClaudePrewarmController(transport, debounceMs);
@@ -226,4 +261,6 @@ export function useClaudeStandbyPrewarm({
       controllerRef.current = null;
     };
   }, []);
+
+  return { release: useCallback(() => controllerRef.current?.release(), []) };
 }

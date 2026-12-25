@@ -128,6 +128,8 @@ export interface IssuePipeline {
   /** The record of a run that is in Trial, or was until a person left it at `leftAt`. Only `inTrial` says which. */
   trial?: { decisions?: PipelineTrialDecision[]; leftAt?: string | null } | null;
   resolveConflicts?: boolean;
+  /** Started because the chat box has automation on by default; the branch has no commit of its own yet, so there is nothing to carry. */
+  standby?: boolean;
   /** "Fix failed checks", for this run. Never on in a cloud workspace. */
   fixChecks?: boolean;
   ciFix?: CiFix | null;

@@ -14,6 +14,8 @@ vi.mock("@/lib/panelTab", () => ({ showPanelTab: mocks.panel }));
 vi.mock("@/lib/notify", () => ({ notePipelineState: vi.fn() }));
 const session = { id: "s", projectPath: "/repo", cwd: "/repo/worktree", tabs: [{ id: "t" }], issue: { id: "871" } } as SessionEntry;
 const project = { path: "/repo", issuePipeline: { enabled: true } } as Project;
+/** One whose switches start off. */
+const offProject = { path: "/repo", issuePipeline: { enabled: true, autoMerge: false, resolveConflicts: false } } as Project;
 function request(action: SelfUiRequest["action"]): SelfUiRequest {
   return { id: "native-request", sessionId: "s", tabId: "t", action, actions: ["toggle-merge", "toggle-conflicts", "start-autopilot", "adopt-pr", "open-autopilot"], expiresAt: Date.now() + 60_000 };
 }
@@ -90,7 +92,7 @@ const mergeSwitch = () => screen.getByRole("switch", { name: "Merge when green" 
 const plain = { ...session, issue: undefined } as SessionEntry;
 
 it("does not let an agent turn automatic merge on, and says who can", async () => {
-  render(<SessionPipelineControls session={plain} project={project} tabId="t" />);
+  render(<SessionPipelineControls session={plain} project={offProject} tabId="t" />);
   await expect(operateSelfUi(request("toggle-merge"))).rejects.toThrow("Only a person can turn on automatic merge: in the project's Autopilot settings, or on the issue page in TerminalX.");
   expect(mergeSwitch().getAttribute("aria-checked")).toBe("false");
   // What an agent turned off is not its to turn on again.
@@ -99,14 +101,27 @@ it("does not let an agent turn automatic merge on, and says who can", async () =
   await expect(operateSelfUi(request("toggle-merge"))).rejects.toThrow("Only a person");
   expect(mergeSwitch().getAttribute("aria-checked")).toBe("false");
 });
-it.each([["the project's default", session, false], ["a person", plain, true]] as const)("leaves automatic merge on where %s turned it on, whatever else the agent does", async (_, opened, press) => {
-  render(<SessionPipelineControls session={opened} project={project} tabId="t" />);
+it.each([["the project's default", session, project, false], ["a person", plain, offProject, true]] as const)("leaves automatic merge on where %s turned it on, whatever else the agent does", async (_, opened, of, press) => {
+  render(<SessionPipelineControls session={opened} project={of} tabId="t" />);
   if (press) fireEvent.click(mergeSwitch());
   await act(async () => { await operateSelfUi(request("toggle-conflicts")); });
   expect(mergeSwitch().getAttribute("aria-checked")).toBe("true");
 });
+it("starts an agent's run without merge where the switch is only on by default, and with it where a project or a person chose it", async () => {
+  const started = async (opened: typeof plain, of: Project) => {
+    mocks.invoke.mockImplementation(async (command: string) => command === "self_ui_start" ? { pipeline: { id: "p", author: { sessionId: "other", tabId: "t" } }, authorBrief: "" } : null);
+    const view = render(<SessionPipelineControls session={opened} project={of} tabId="t" />);
+    expect(mergeSwitch().getAttribute("aria-checked")).toBe("true");
+    await act(async () => { await operateSelfUi(request("start-autopilot")); });
+    view.unmount();
+    return mocks.invoke.mock.calls.filter(([command]) => command === "self_ui_start").at(-1)![1].autoMerge;
+  };
+  expect(await started(plain, project)).toBe(false);
+  expect(await started(session, project)).toBe(true);
+  expect(await started(plain, { path: "/repo", issuePipeline: { enabled: true, autoMerge: true } } as Project)).toBe(true);
+});
 it("tells the native side which refusal it was, and nothing of any other failure", async () => {
-  render(<SessionPipelineControls session={plain} project={project} tabId="t" />);
+  render(<SessionPipelineControls session={plain} project={offProject} tabId="t" />);
   await bootSelfUi();
   const heard = mocks.listen.mock.calls.find(([name]) => name === "self-ui-request")![1] as (event: { payload: { id: string } }) => Promise<void>;
   mocks.invoke.mockImplementation(async (command: string) => command === "self_ui_claim" ? request("toggle-merge") : null);

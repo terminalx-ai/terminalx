@@ -1,0 +1,147 @@
+use super::*;
+use crate::store::projects::Project;
+use serde_json::json;
+use std::sync::Arc;
+
+fn session(patch: serde_json::Value) -> SessionEntry {
+    let mut value = json!({
+        "id": "s", "projectPath": "/repo", "cwd": "/repo/.raccoon/worktrees/fix", "branch": "raccoon/fix", "title": "Fix",
+        "created": "2026-12-25T00:00:00Z", "modified": "2026-12-25T00:00:00Z", "tabs": [],
+    });
+    value.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+    serde_json::from_value(value).unwrap()
+}
+
+/// A project with a GitHub remote on disk, as the forge is read from there.
+fn project(settings: serde_json::Value) -> (tempfile::TempDir, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", "https://github.com/acme/app.git"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(dir.path()).status().unwrap().success());
+    }
+    let project = serde_json::from_value(json!({ "path": dir.path(), "name": "App", "kind": "git", "issuePipeline": settings })).unwrap();
+    (dir, project)
+}
+
+fn settings(patch: serde_json::Value) -> IssuePipelineSettings { serde_json::from_value(patch).unwrap() }
+
+#[test]
+fn a_session_nobody_set_up_has_all_of_it_and_a_project_or_a_person_can_say_otherwise() {
+    let start = |choice, of: serde_json::Value| { let l = launch(choice, &settings(of)); (l.on, l.resolve_conflicts, l.auto_merge, l.trial) };
+    let none = Choice::default();
+    assert_eq!(start(none, json!({})), (true, true, true, false));
+    assert_eq!(start(none, json!({ "autoMerge": false, "resolveConflicts": false })), (false, false, false, false));
+    // The person's word here goes before the project's, but not before "a person merges" or Trial.
+    let mine = Choice { on: Some(true), auto_merge: Some(true), resolve_conflicts: None };
+    assert_eq!(start(mine, json!({ "autoMerge": false, "resolveConflicts": false })), (true, false, true, false));
+    assert_eq!(start(mine, json!({ "requirePerson": true })), (true, true, false, false));
+    assert_eq!(start(mine, json!({ "trial": true, "autoMerge": false })), (true, true, false, true));
+    assert_eq!(start(Choice { on: Some(false), ..none }, json!({})), (false, true, true, false));
+}
+
+#[test]
+fn a_change_keeps_what_it_does_not_name_and_an_untouched_session_is_stored_as_before() {
+    let choice = Choice::default().with(Choice { auto_merge: Some(false), ..Default::default() }).with(Choice { on: Some(true), ..Default::default() });
+    assert_eq!(choice, Choice { on: Some(true), auto_merge: Some(false), resolve_conflicts: None });
+    let untouched = serde_json::to_value(session(json!({}))).unwrap();
+    assert!(untouched.get("autoPr").is_none());
+    let chosen = session(json!({ "autoPr": { "on": false } }));
+    assert_eq!(serde_json::to_value(&chosen).unwrap()["autoPr"], json!({ "on": false }));
+}
+
+#[test]
+fn it_says_where_it_cannot_be_used_and_why() {
+    let (_dir, app) = project(json!({}));
+    let why = |patch| refuses(&session(patch), Some(&app), &settings(json!({})));
+    assert_eq!(why(json!({})), None);
+    for (patch, says) in [
+        (json!({ "kind": "quick" }), "no Git branch"),
+        (json!({ "worktreeRemoved": true }), "was removed"),
+        (json!({ "issue": { "provider": "jira", "id": "1", "identifier": "A-1", "title": "t", "url": "https://x" } }), "Jira"),
+        (json!({ "cwd": "/repo", "branch": "main" }), "working on main itself"),
+    ] {
+        assert!(why(patch.clone()).is_some_and(|reason| reason.contains(says)), "{patch}");
+    }
+    assert!(refuses(&session(json!({})), Some(&app), &settings(json!({ "enabled": false }))).unwrap().contains("off for this project"));
+    assert!(refuses(&session(json!({})), None, &settings(json!({}))).unwrap().contains("no Git branch"));
+    let bare = tempfile::tempdir().unwrap();
+    let local: Project = serde_json::from_value(json!({ "path": bare.path(), "name": "Local", "kind": "git" })).unwrap();
+    assert!(refuses(&session(json!({})), Some(&local), &settings(json!({}))).unwrap().contains("no GitHub remote"));
+}
+
+#[test]
+fn a_phone_sees_the_run_where_there_is_one_and_what_would_start_where_there_is_none() {
+    let (_dir, app) = project(json!({ "requirePerson": true }));
+    let shown = view_of(&session(json!({})), Some(&app), None);
+    assert_eq!((shown.on, shown.auto_merge, shown.running), (true, false, false));
+    assert_eq!(shown.merge_locked, Some("This project has a person merge"));
+    assert_eq!(view_for_new(&app, true).unavailable, None);
+    assert!(view_for_new(&app, false).unavailable.unwrap().contains("new worktree"));
+}
+
+/// A manager over a home of its own, with one session on a branch of a project that has a GitHub remote.
+struct Rig { manager: SessionManager, _repo: tempfile::TempDir, _home: crate::store::TempHome }
+
+impl Drop for Rig {
+    fn drop(&mut self) { self.manager.closing(); }
+}
+
+fn rig(settings: serde_json::Value) -> Rig {
+    let home = crate::store::temp_home();
+    let repo = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonicalize(repo.path()).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).current_dir(&root).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "First"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    git(&["checkout", "-q", "-b", "raccoon/fix"]);
+    let path = root.to_str().unwrap();
+    std::fs::write(crate::store::root().unwrap().join("projects.json"), json!({ "version": 1, "projects": [{ "path": path, "name": "App", "kind": "git", "issuePipeline": settings }] }).to_string()).unwrap();
+    let entry = session(json!({ "projectPath": path, "cwd": path, "activeTab": "t",
+        "tabs": [{ "id": "t", "harness": "claude", "model": "opus", "created": "2026-12-25T00:00:00Z", "status": "idle" }] }));
+    index::save(&[entry]).unwrap();
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(1024)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(crate::harness::host::Host::new()),
+        Arc::new(crate::pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    Rig { manager, _repo: repo, _home: home }
+}
+
+#[test]
+fn a_phones_message_starts_the_run_and_only_the_agent_is_told() {
+    let rig = rig(json!({}));
+    let sent = prompt(&rig.manager, "s", "t", "Fix the date".into());
+    assert!(sent.starts_with("Fix the date\n\n---\n\nTerminalX carries this work on from here."), "{sent}");
+    let run = run_of("s").expect("a run");
+    assert!(run.standby && run.auto_merge && run.resolve_conflicts);
+    assert!(!crate::issue_pipeline::engine::waits_on_pull_request(&run));
+    // The next message finds it there, and a command is never the agent's to read as work.
+    assert_eq!(prompt(&rig.manager, "s", "t", "And the time".into()), "And the time");
+    let shown = view("s").unwrap();
+    assert_eq!((shown.running, shown.on, shown.unavailable), (true, true, None));
+}
+
+#[test]
+fn one_switch_is_the_macs_and_the_phones() {
+    let rig = rig(json!({}));
+    let off = choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();
+    assert!(!off.on && !off.running);
+    assert_eq!(index::get("s").unwrap().auto_pr, Choice { on: Some(false), ..Default::default() }, "kept with the session, where the window reads it");
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date");
+    assert!(run_of("s").is_none());
+    choose(&rig.manager, "s", Choice { on: Some(true), auto_merge: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(prompt(&rig.manager, "s", "t", "/compact".into()), "/compact");
+    assert!(prompt(&rig.manager, "s", "t", "Fix the date".into()).contains("TerminalX carries"));
+    assert!(!run_of("s").unwrap().auto_merge);
+    // On the run now: the same switches change it.
+    let merging = choose(&rig.manager, "s", Choice { auto_merge: Some(true), ..Default::default() }).unwrap();
+    assert!(merging.running && merging.auto_merge && run_of("s").unwrap().auto_merge);
+    assert!(!choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap().on);
+    assert!(run_of("s").unwrap().stopped);
+}
