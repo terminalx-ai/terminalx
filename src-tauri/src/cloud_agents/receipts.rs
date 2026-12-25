@@ -232,11 +232,12 @@ impl FollowUps {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
-        let paused = match fs::read(&paused_path) {
+        let mut paused: BTreeSet<String> = match fs::read(&paused_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", paused_path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", paused_path.display())),
         };
+        paused.retain(|tab_id| holds(&tabs, tab_id));
         Ok(Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) })
     }
 
@@ -374,7 +375,12 @@ impl FollowUps {
     }
 
     /// Pause or resume a tab's held follow-up queue durably (`follow-ups/2`).
+    /// Returns whether it is paused now: only one that holds something is,
+    /// and it is no longer once that is gone, as on a computer. Nobody would
+    /// see the pause of an empty queue, and it would hold the next message.
     pub fn set_paused(&self, tab_id: &str, paused: bool) -> Result<bool> {
+        let tabs = self.tabs.lock().unwrap();
+        let paused = paused && holds(&tabs, tab_id);
         let mut guard = self.paused.lock().unwrap();
         let mut next = guard.clone();
         if paused {
@@ -405,8 +411,21 @@ impl FollowUps {
         }
         crate::cloud_bootstrap::write_durable(&self.path, &serde_json::to_vec(&next)?)?;
         *tabs = next;
+        let mut paused = self.paused.lock().unwrap();
+        let before = paused.len();
+        paused.retain(|tab_id| holds(&tabs, tab_id));
+        if paused.len() != before {
+            // The queue is changed all the same, and `open` drops it too.
+            if let Err(error) = crate::cloud_bootstrap::write_durable(&self.paused_path, &serde_json::to_vec(&*paused)?) {
+                log::warn!("end the pause of an empty queue: {error:#}");
+            }
+        }
         Ok(())
     }
+}
+
+fn holds(tabs: &BTreeMap<String, Vec<FollowUp>>, tab_id: &str) -> bool {
+    tabs.get(tab_id).is_some_and(|queue| !queue.is_empty())
 }
 
 #[cfg(test)]
@@ -557,5 +576,37 @@ mod tests {
         assert!(!reopened.set_paused("t1", false).unwrap());
         drop(reopened);
         assert!(!FollowUps::open(dir.path()).unwrap().is_paused("t1"));
+    }
+
+    /// A pause nobody can see any more would hold the next message for good.
+    #[test]
+    fn a_pause_ends_with_what_it_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = FollowUps::open(dir.path()).unwrap();
+        let item = |id: &str| FollowUp { policy_stamp: None, client_command_id: id.into(), session_id: "s".into(), text: id.into(), actor_id: String::new(), images: Vec::new(), files: Vec::new(), from_agent: false };
+        assert!(!queue.set_paused("t1", true).unwrap(), "nothing is held");
+        assert!(!queue.is_paused("t1"));
+
+        let empty: [(&str, fn(&FollowUps)); 3] = [
+            ("stopped", |queue| assert_eq!(queue.clear("t1").unwrap().len(), 2)),
+            ("withdrawn", |queue| for id in ["a", "b"] {
+                assert!(queue.is_paused("t1"), "one is still held");
+                queue.remove("t1", id).unwrap().unwrap();
+            }),
+            ("no longer allowed", |queue| assert_eq!(queue.retain(|tab, _| tab != "t1").unwrap().len(), 2)),
+        ];
+        for (how, empty) in empty {
+            for id in ["a", "b"] { queue.push("t1", item(id)).unwrap(); }
+            queue.push("t2", item("c")).unwrap();
+            assert!(queue.set_paused("t1", true).unwrap() && queue.set_paused("t2", true).unwrap());
+            empty(&queue);
+            assert!(!queue.is_paused("t1"), "{how}");
+            assert!(queue.is_paused("t2"), "{how}: another tab's stays");
+            assert!(!FollowUps::open(dir.path()).unwrap().is_paused("t1"), "{how}: and after a restart");
+        }
+        // As a runtime that let the pause stand has written it.
+        std::fs::write(dir.path().join("followups-paused.json"), r#"["t1","t2"]"#).unwrap();
+        let reopened = FollowUps::open(dir.path()).unwrap();
+        assert!(!reopened.is_paused("t1") && reopened.is_paused("t2"));
     }
 }

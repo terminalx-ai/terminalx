@@ -1637,6 +1637,26 @@ fn mailbox_batch_5() {
     only_the_sender_or_a_manager_changes_a_held_follow_up();
     another_drivers_held_follow_up_is_refused_as_not_theirs();
     follow_up_move_and_pause_control_order_and_dispatch();
+    a_message_after_a_stop_goes_out_although_the_queue_was_paused_before_it();
+}
+
+/// What a person tells a ticket's agent has to reach it, or the ticket is
+/// merged without it.
+fn a_message_after_a_stop_goes_out_although_the_queue_was_paused_before_it() {
+    let h = harness();
+    let send = |id: &str, kind: &str, body: Value| handle(&h.agents, &lease(&h.agents, id, kind, body));
+    *h.ops.busy.lock().unwrap() = true;
+    send("c1", "send", json!({ "v": 1, "text": "first" }));
+    send("p1", "follow-up", json!({ "v": 1, "op": "pause", "paused": true }));
+    send("s1", "stop", json!({ "v": 1 }));
+    // The agent is in its next turn when the person writes again.
+    *h.ops.busy.lock().unwrap() = true;
+    send("c2", "send", json!({ "v": 1, "text": "not that way" }));
+    assert_eq!(h.agents.tab("tab-1").unwrap().follow_ups.len(), 1);
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["not that way"]);
 }
 
 fn follow_up_move_and_pause_control_order_and_dispatch() {
