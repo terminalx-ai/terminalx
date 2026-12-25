@@ -6,8 +6,9 @@ import type { SessionTableHandle } from "./SessionTable";
 import { TicketPlaceIcon } from "./TicketCard";
 import { spanText, ticketEnd, ticketOver, ticketTitle, whenText, type TicketView } from "./overviewTickets";
 
-const HEADS = ["Ticket", "Where", "State", "Pull request", "Start to end", "At", "Machine"] as const;
-const WIDTHS = [undefined, 150, 190, 96, 104, 76, 170];
+const HEADS = ["Ticket", "Where", "State", "PR", "Took", "At", "Machine"] as const;
+/** Fixed for all but the ticket, which takes the rest: at least 240 of the 950 the table has beside the Views at 1440. */
+const WIDTHS = [undefined, 132, 172, 62, 84, 92, 168];
 
 /** The tickets as a table. A person's own computers cost nothing here, so their Machine is empty. */
 export function TicketTable({ rows, navigationRef, selectedId, onFocus, onOpen, placeName, machineOf, now }: {
