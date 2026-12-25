@@ -288,6 +288,15 @@ fn lost_the_race(refusal: &str) -> bool {
     words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Base branch was modified")
 }
 
+/// Whether GitHub refused a merge for a conflict. The look before it saw none,
+/// so another merge brought it in, and GitHub had not worked that out yet.
+/// The second is `gh`'s own sentence, with its advice in the lines below.
+fn met_a_conflict(refusal: &str) -> bool {
+    let words = refusal.trim_start();
+    words.strip_prefix("GraphQL: ").unwrap_or(words).starts_with("Pull Request has merge conflicts")
+        || words.lines().next().is_some_and(|line| line.contains(" is not mergeable: the merge commit cannot be cleanly created"))
+}
+
 fn short(commit: &str) -> &str {
     &commit[..commit.len().min(10)]
 }
@@ -1538,7 +1547,8 @@ impl Step<'_> {
         }
         let enabled = store::get(&self.p.id)?.resolve_conflicts;
         if !enabled || self.p.stopped || self.p.state == State::Merged || self.settings_error.is_some() { return Ok(false); }
-        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind)) { return Ok(false); }
+        // A merge that was refused may have met a conflict nobody saw before.
+        if self.p.state == State::NeedsYou && !matches!(self.p.reason, Some(StopReason::Conflicts | StopReason::Behind | StopReason::MergeRefused { .. })) { return Ok(false); }
         let workspace = self.host.workspace(&self.cwd)?;
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) || workspace.ahead_of_base == 0 { return Ok(false); }
         // `required`: whether a merge of the base is due whatever git finds here.
@@ -2148,6 +2158,8 @@ impl Step<'_> {
         self.p.waiting_since = None;
         self.p.merge_requested = None;
         self.p.merge_refused = None;
+        // GitHub is given its time anew for each commit.
+        if let Some(ticket) = self.p.ticket_run.as_mut() { ticket.mergeability_since = None; }
         let note = match &checked {
             Some(reviewed) => format!(
                 "The branch only merged {} since review {} of {} passed {}: the reviewer conversation is checking what the {} changed at {}. This is not a review round.",
@@ -2688,6 +2700,9 @@ impl Step<'_> {
                         let note = self.waiting_note(&pr.head_sha, &names).unwrap_or_else(|| format!("Waiting for checks on {}: {}.", short(&pr.head_sha), list(&names)));
                         self.settle(State::Waiting, None, note);
                     }
+                    // GitHub works it out anew after every merge into the base.
+                    // That answers nothing it refused.
+                    Wait::Mergeability if self.refused(&pr.head_sha) => self.p.waiting_since = None,
                     Wait::Mergeability if if self.p.ticket_run.is_some() { self.mergeable(false) } else { waited >= i64::from(CHECKS_WAIT_MINUTES) } => {
                         self.needs_you(StopReason::Failed { step: "Reading the pull request".into(), message: "GitHub has not said whether the branch can be merged.".into() });
                     }
@@ -2787,10 +2802,10 @@ impl Step<'_> {
             return Ok(());
         }
         // A commit GitHub refused is not offered to it again every few
-        // minutes. A person asking, or a new head, is a new question.
-        if merger == Merger::Pipeline && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit)) {
-            return Ok(());
-        }
+        // minutes. A person asking, or a new head, is a new question, and so
+        // is one that waited for something since: left alone, it would be
+        // shown as waiting for ever.
+        if merger == Merger::Pipeline && self.refused(commit) { return Ok(()); }
         let by = if merger == Merger::Person { MergedBy::Person } else { MergedBy::Pipeline };
         self.doing = "Merging the pull request";
         // Noted before the call: if the answer is lost on the way back, the
@@ -2816,6 +2831,12 @@ impl Step<'_> {
                 self.p.merge_requested = None;
                 self.settle(State::Waiting, None, format!("Another change was merged into {} at the same moment. The merge of {} is tried again.", link.base, short(commit)));
             }
+            // The same, but it left a conflict: the next look sees that as well,
+            // and has it resolved.
+            Ok(PinnedMerge::Refused(message)) if merger != Merger::Person && met_a_conflict(&message) && self.may_try_again(commit) => {
+                self.p.merge_requested = None;
+                self.settle(State::Waiting, None, format!("Another change was merged into {} first, and GitHub finds a conflict with it. {} is looked at again.", link.base, short(commit)));
+            }
             Ok(PinnedMerge::Refused(message)) => {
                 self.p.merge_requested = None;
                 self.p.merge_refused = Some(commit.to_string());
@@ -2836,6 +2857,13 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the pipeline stands at GitHub's refusal to merge `commit`.
+    fn refused(&self, commit: &str) -> bool {
+        self.p.state == State::NeedsYou
+            && matches!(self.p.reason, Some(StopReason::MergeRefused { .. }))
+            && self.p.merge_refused.as_deref().is_some_and(|refused| same_commit(refused, commit))
     }
 
     /// Whether the merge of `commit` may lose the race once more: for a while

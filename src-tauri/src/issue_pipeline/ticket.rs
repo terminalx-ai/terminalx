@@ -31,6 +31,8 @@ pub const FOR_CHECKS: &str = "checks";
 pub const FOR_MERGEABILITY: &str = "mergeability";
 /// The automation is paused, or at a limit: the server suspends the workspace.
 pub const FOR_AUTOMATION: &str = "automation";
+/// This runtime's own: the server saw a conflict before this workspace did.
+pub const FOR_CONFLICT: &str = "conflict";
 /// This runtime's own: the server gave no answer it can use.
 pub const FOR_SERVER: &str = "server";
 
@@ -85,7 +87,7 @@ pub struct Head {
 #[serde(rename_all = "camelCase")]
 pub struct MergeWait {
     pub commit: String,
-    /// `checks`, `mergeability`, `automation` or `server`. Text, so that a
+    /// `checks`, `mergeability`, `automation`, `conflict` or `server`. Text, so that a
     /// newer server's word is kept and is no error.
     pub what: String,
     /// The server is not asked again before this.
