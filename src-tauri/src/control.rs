@@ -4652,6 +4652,11 @@ pub(crate) fn is_read_only_command(command: &str) -> bool {
     READ_ONLY_COMMANDS.contains(&command)
 }
 
+/// All that a conversation on outside text ([`crate::outside_work`]) asks of
+/// the app: a reviewer's notes on the change in its own workspace, and how far
+/// it has come. A command is added here only if a run's own prompts need it.
+const OUTSIDE_WORK_COMMANDS: &[&str] = &["review.comments", "review.comment", "mcp.update_progress"];
+
 /// Bot self-service commands scoped to the calling bot itself.
 const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.memory.list",
@@ -5280,6 +5285,28 @@ impl Caller {
         Ok(())
     }
 
+    /// Hold a conversation on outside text to [`OUTSIDE_WORK_COMMANDS`], for
+    /// its own tab. It is asked by where the kernel places the caller as well
+    /// as by the token it shows, before any other rule.
+    fn gate_outside_work(&self, command: &str, params: &Value) -> Result<(), ControlError> {
+        let placed = self.placed.as_ref().and_then(|placed| placed.session.as_deref().zip(placed.tab.as_deref()));
+        let shown = self.cap.as_ref().map(|cap| (cap.session_id.as_str(), cap.tab_id.as_str()));
+        for (session, tab) in placed.into_iter().chain(shown) {
+            // A tab that cannot be read counts, as at its start.
+            let held = index::get(session).ok().and_then(|entry| entry.tab(tab).map(|tab| crate::outside_work::began_outside(&entry, tab))).unwrap_or(true);
+            if !held { continue; }
+            let names = |key: &str, own: &str| params["caller"][key].as_str().is_none_or(|named| named == own);
+            if !OUTSIDE_WORK_COMMANDS.contains(&command) || !names("session", session) || !names("tab", tab) {
+                return Err(ControlError::new(
+                    "forbidden",
+                    format!("This conversation works on text from outside, such as a ticket, and cannot use `{command}`."),
+                    Some("Do not try another way. Say in your report what is needed.".into()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Unified default-deny authorization gate executed BEFORE `local_vm.request`,
     /// `window::supported`, `runtime.*`, and all command handlers (S-01, S-16).
     #[cfg(test)]
@@ -5288,6 +5315,7 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
+        self.gate_outside_work(command, params)?;
         let portfolio_mutation = is_portfolio_mutation(command);
         // Check gone/unplaced peer early when Bot containment is active, caller
         // carries a scoped token, or the command mutates Portfolio state (so
@@ -8873,6 +8901,61 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_on_outside_text_uses_only_what_its_task_needs() {
+        let _home = crate::store::temp_home();
+        let mut entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": "s1", "title": "Dates", "created": index::now(), "modified": index::now(), "projectPath": "/work/web", "cwd": "/work/web",
+            "tabs": [{"id": "ticket", "harness": "claude", "permissionMode": "auto", "created": index::now()}, {"id": "own", "harness": "claude", "permissionMode": "auto", "created": index::now()}],
+        })).unwrap();
+        crate::outside_work::mark(&mut entry.tabs[0], &crate::outside_work::Source::event("ticket"));
+        index::save(&[entry]).unwrap();
+        let caller = |tab: &str, placed: bool, shown: bool| Caller {
+            bot: None, name: String::new(), paused: false, access: crate::bots::BotAccess::Full, verified: false, session: None, resolved_entry: None,
+            placed: placed.then(|| crate::session::Placed { session: Some("s1".into()), tab: Some(tab.into()) }),
+            peer: None, gone: false, incomplete: false,
+            cap: shown.then(|| crate::hooks::TabCapability {
+                session_id: "s1".into(), tab_id: tab.into(), launch_id: "l1".into(), permission_mode: "auto".into(), bot_id: None, bot_access: None, orchestration_role: "standard".into(),
+            }),
+        };
+        let every: Vec<&str> = READ_ONLY_COMMANDS.iter().chain(BOT_SELF_SERVICE_COMMANDS).copied().chain([
+            "sessions.create", "send", "automations.create", "pipelines.start", "pipelines.review", "mcp.memory_write", "cloud.sessions.create", "machine.sessions.create", "browser.open", "projects.add",
+        ]).collect();
+        let itself = json!({"caller": {"session": "s1", "tab": "ticket"}});
+        for (placed, shown) in [(true, true), (true, false), (false, true)] {
+            let ticket = caller("ticket", placed, shown);
+            for command in &every {
+                assert_eq!(ticket.gate(command, &itself).is_ok(), OUTSIDE_WORK_COMMANDS.contains(command), "{command}, placed {placed}, shown {shown}");
+            }
+            for other in [json!({"caller": {"session": "s2", "tab": "ticket"}}), json!({"caller": {"session": "s1", "tab": "own"}})] {
+                assert!(ticket.gate("review.comments", &other).is_err(), "{other}");
+            }
+            for command in ["sessions.create", "send", "automations.create", "pipelines.start"] {
+                assert!(caller("own", placed, shown).gate(command, &json!({})).is_ok(), "{command} in a person's own conversation beside it");
+            }
+        }
+        assert!(caller("gone", true, true).gate("sessions.create", &json!({})).is_err());
+    }
+
+    /// Whether a person merges is the person's to say.
+    #[test]
+    fn a_tickets_own_agent_neither_merges_nor_switches_merging_on() {
+        let _home = crate::store::temp_home();
+        let mut entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": "s1", "title": "Dates", "created": index::now(), "modified": index::now(), "projectPath": "/work/web", "cwd": "/work/web",
+            "tabs": [{"id": "ticket", "harness": "claude", "permissionMode": "bypassPermissions", "created": index::now()}],
+        })).unwrap();
+        crate::outside_work::mark(&mut entry.tabs[0], &crate::outside_work::Source::event("ticket"));
+        index::save(&[entry]).unwrap();
+        let ticket = Caller {
+            bot: None, name: String::new(), paused: false, access: crate::bots::BotAccess::Full, verified: false, session: None, resolved_entry: None,
+            placed: Some(crate::session::Placed { session: Some("s1".into()), tab: Some("ticket".into()) }), peer: None, cap: None, gone: false, incomplete: false,
+        };
+        for (command, params) in [("pipelines.act", json!({"id": "p1", "action": "merge"})), ("pipelines.autoMerge", json!({"id": "p1", "on": true})), ("pipelines.resolveConflicts", json!({"id": "p1", "on": true}))] {
+            assert_eq!(ticket.gate(command, &params).unwrap_err().code, "forbidden", "{command}");
+        }
+    }
+
+    #[test]
     fn a_caller_placed_in_an_agents_tab_acts_as_that_sessions_agent() {
         let placed = |session: Option<&str>, tab: Option<&str>| Caller {
             bot: None,
@@ -10320,6 +10403,12 @@ mod tests {
 
         // 5. Scoped tab gates: restricted (plan) tab can read, cannot create; auto tab can create;
         //    orchestration worker cannot create.
+        let mut sessions = index::load().unwrap();
+        sessions.push(serde_json::from_value(json!({
+            "id": "s1", "projectPath": repo.path(), "cwd": repo.path(), "title": "Mine", "created": index::now(), "modified": index::now(),
+            "tabs": [{"id": "t1", "harness": "claude", "created": index::now()}],
+        })).unwrap());
+        index::save(&sessions).unwrap();
         let plan_cap = crate::hooks::TabCapability {
             session_id: "s1".into(),
             tab_id: "t1".into(),

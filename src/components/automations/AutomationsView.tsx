@@ -43,6 +43,7 @@ import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
 import { shownOnAutomations } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
 import { eventTriggerSentence } from "@/components/automations/AutomationSourceFields";
+import { agentName } from "@terminalx/portable/agentMarks";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
@@ -324,6 +325,11 @@ export function AutomationsView({
       }
     },
   });
+
+  const agentOf = (automationId: string) => {
+    const id = store.automations.find((automation) => automation.id === automationId)?.harness;
+    return id ? { id, name: sessionStore.harnesses.find((harness) => harness.id === id)?.name ?? agentName(id) } : null;
+  };
 
   const pendingReviewCountByAutomation = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -730,6 +736,7 @@ export function AutomationsView({
             busyByKey={pendingReviews.busyByKey}
             busyByAutomationId={pendingReviews.busyByAutomationId}
             updatedVersionKeys={pendingReviews.updatedVersionKeys}
+            agentOf={agentOf}
             scopedAutomationId={selected.id}
             onApprove={(item) => void pendingReviews.approve(item)}
             onReject={(item) => void pendingReviews.reject(item)}
@@ -941,6 +948,7 @@ export function AutomationsView({
             busyByKey={pendingReviews.busyByKey}
             busyByAutomationId={pendingReviews.busyByAutomationId}
             updatedVersionKeys={pendingReviews.updatedVersionKeys}
+            agentOf={agentOf}
             onApprove={(item) => void pendingReviews.approve(item)}
             onReject={(item) => void pendingReviews.reject(item)}
             onRefresh={() => void pendingReviews.refresh()}

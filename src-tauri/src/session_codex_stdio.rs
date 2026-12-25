@@ -194,7 +194,7 @@ fn bring_native_thread(env: &[(String, String)], thread: &str) -> Result<()> {
 
 /// Whether native Codex runs in a cloud workspace's home of its own: where
 /// `cloud_grants` gives Codex launches the workspace's credential.
-fn in_workspace() -> bool {
+pub(super) fn in_workspace() -> bool {
     #[cfg(test)]
     if tests::cloud_stand_in().is_some() { return true; }
     crate::cloud_grants::installed().is_some()
@@ -709,6 +709,9 @@ impl SessionManager {
             self.publish(&mut rt_arc.lock().unwrap(), Payload::Status { text, handoff: None }, None);
         }
         let (grant, config) = cloud_launch(&key, cwd, crate::agent_keys::Choice { account: asked.as_deref(), project: project.as_deref() })?;
+        // A conversation on outside text gets no server (`outside_work`).
+        let outside = crate::outside_work::starts_with_own_tools(session, tab);
+        let config = if outside { crate::cloud_config::LaunchConfig { args: String::new(), ..config } } else { config };
         let sparse = crate::sparse_checkout::agent_note(Path::new(cwd));
         // Its desktop tools, as a terminal Codex tab's (`computer_targets.rs`),
         // and in a bot's chat the bot's rules, role and memory (`bots::chat`).
@@ -716,25 +719,25 @@ impl SessionManager {
             let entry = index::get(session)?;
             let retained = entry.tab(tab).context("This tab no longer exists")?;
             crate::bots::chat::look_before_launch(self.sink().as_ref(), &entry);
-            let computer = crate::computer_targets::launch_args(session, retained)?;
+            let computer = if outside { Default::default() } else { crate::computer_targets::launch_args(session, retained)? };
             (computer, crate::bots::chat::launch_note(&entry, retained), entry)
         };
         let repo_prompt = project
             .as_deref()
             .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
         let design = crate::design_context::agent_note(Path::new(cwd));
-        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), swarm_tool_guidance_note(), repo_prompt.as_deref(), sparse.as_deref(), design.as_deref(), bot.as_deref()]);
+        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), swarm_tool_guidance_note().filter(|_| !outside), repo_prompt.as_deref(), sparse.as_deref(), design.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
         // The cloud desktop's browser, only while the workspace offers it
         // (PRO-209): its server ahead of `app-server`, and the hook socket its
         // calls reach this tab through.
         // Without this binary's path the launch goes on without the tool.
         let browser = std::env::current_exe().map(|exe| crate::cloud_browser::codex_stdio_args(&exe.to_string_lossy(), &launch_token, session, tab)).unwrap_or_default();
-        if !browser.is_empty() {
+        if !browser.is_empty() && !outside {
             with_server(&mut native.args, browser);
             env.push((crate::hooks::SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()));
         }
-        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        if !outside && !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
             let gw_settings = &store::settings::load_arc().mcp_gateway;
             let gw_account = grant.account.as_deref().or(asked.as_deref());
             match crate::mcp_gateway::prepare_codex_for_launch(gw_settings, project.as_deref(), gw_account) {
@@ -821,6 +824,19 @@ impl SessionManager {
             }) {
                 log::warn!("record the account {session}/{tab} started on: {error:#}");
             }
+        }
+        // Last, so that what is said of the project's folder is as it is now.
+        let home = env.iter().rev().find(|(name, _)| name == "CODEX_HOME").map(|(_, home)| PathBuf::from(home)).or_else(codex::home::user_root);
+        let said = self.codex_project_word(rt_arc, &index::get(session)?, cwd, home.as_deref(), outside);
+        with_server(&mut native.args, said);
+        if outside {
+            self.say_outside_notice(&mut rt_arc.lock().unwrap());
+            let given = crate::outside_work::codex_configuration(&native.args);
+            let held = crate::outside_work::codex_args(Path::new(&program), Path::new(cwd), home.as_deref(), &given)?;
+            // Codex took a moment to answer: only while the project is as was said above.
+            let as_said = codex::project::said(&native.args, Path::new(cwd)).is_none_or(|said| codex::project::still_says(Path::new(cwd), home.as_deref(), said));
+            anyhow::ensure!(as_said, "{}", crate::outside_work::PROJECT_CHANGED);
+            with_server(&mut native.args, held);
         }
         let sink = Arc::new(StdioSink { manager: self.clone(), rt: rt_arc.clone(), launch: launch.clone(), startup_stderr_bytes: Mutex::new(0), startup_stderr: Mutex::new(String::new()) });
         #[cfg(test)]

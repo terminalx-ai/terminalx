@@ -156,6 +156,23 @@ describe("AutomationPendingReviewsPanel", () => {
     expect(openExternalWebUrl).toHaveBeenCalledWith("https://github.com/acme/widgets/issues/12");
   });
 
+  it("says before the approval that an agent keeps its tools, unless it can be held to its own", () => {
+    const panel = (id: string, name: string) => (
+      <AutomationPendingReviewsPanel items={[makeItem()]} agentOf={(automationId) => (automationId === "auto-1" ? { id, name } : null)} onApprove={vi.fn()} onReject={vi.fn()} />
+    );
+    const line = "Antigravity keeps all its tools and connections in this run.";
+    const { rerender } = render(panel("antigravity", "Antigravity"));
+    expect(screen.getByText(line)).toBeTruthy();
+    // Heard with the button itself, not only seen above it.
+    const approve = screen.getByRole("button", { name: /^Approve and run/ });
+    expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toBe(line);
+    for (const [id, name] of [["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini"]]) {
+      rerender(panel(id!, name!));
+      expect(screen.queryByTestId("pending-review-keeps-tools")).toBeNull();
+      expect(screen.getByRole("button", { name: /^Approve and run/ }).hasAttribute("aria-describedby")).toBe(false);
+    }
+  });
+
   it("renders amber approval queue metadata, taint tags, collapsible sanitized payload, and toggle controls", () => {
     const onSelectAutomation = vi.fn();
     render(

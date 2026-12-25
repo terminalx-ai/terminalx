@@ -91,6 +91,7 @@ import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { CodexProjectNotice } from "./CodexProjectNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
@@ -2797,6 +2798,11 @@ export function TabView({
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
         {banner("composer")}
+        {local && !readOnly && tab.harness === "codex" && (
+          <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
+            <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
+          </div>
+        )}
         <TabDraftComposer
           tabId={tab.id}
           canSteer={canSteer}

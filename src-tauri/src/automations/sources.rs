@@ -2954,7 +2954,7 @@ pub(crate) fn apply_deterministic_filters(
     apply_deterministic_filters_with_state(automation, plan, &mut state, tracker, now_ms)
 }
 
-fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut run: AutomationRun) -> Result<AutomationRun> {
+pub(super) fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut run: AutomationRun) -> Result<AutomationRun> {
     // Defense in depth: enforce resolved default OR explicit taint policy BEFORE
     // ANY `start_run` dispatch — including bot duties — so `ReviewBeforeSend`
     // and `Deny` can never be bypassed.
@@ -3017,6 +3017,10 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
         super::precheck::taint::ExecutionGate::AutoExecute => {}
     }
 
+    // The event is someone else's words wherever the assessment says so.
+    // One that waits for a person comes here only once they approved this version of it.
+    let approved = assessment.gate == super::precheck::taint::ExecutionGate::ReviewBeforeSend;
+    let outside = |source: crate::outside_work::Source| (assessment.trust == super::precheck::taint::TriggerTrust::Untrusted).then_some(crate::outside_work::Source { approved, ..source });
     let taint_decorate = |prompt: String| -> String {
         super::precheck::taint::annotate_prompt_with_taint(&prompt, &assessment)
     };
@@ -3055,22 +3059,23 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
             _ => None,
         };
         let prompt = taint_decorate(duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what)));
-        return start_run(app, automation, run, prompt, None, None);
+        // Its bot's access says what a duty may use.
+        return start_run(app, automation, run, prompt, None, None, None);
     }
 
     let run = match &wake.what {
         WakeSubject::Linear(issue) => {
             let full = hydrate_checked("linear", issue)?;
-            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)), outside((&linear_ref(&full)).into()))?
         }
         WakeSubject::Issue { provider, issue, event } => {
             let full = hydrate_checked(provider, issue)?;
             let template = automation.prompt.replace("{{event}}", event.name());
-            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)), outside((&issue_ref(provider, &full)).into()))?
         }
         WakeSubject::IssueDeleted(del) => {
             let worktree = slug(&format!("deleted {} {}", del.provider, del.identifier), 40);
-            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree))?
+            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree), outside((&deleted_issue_ref(del)).into()))?
         }
         WakeSubject::PullRequest(pr, event) => {
             let repo = match automation.event_trigger.as_ref().map(|trigger| &trigger.source) {
@@ -3078,9 +3083,9 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
                 _ => String::new(),
             };
             let worktree = slug(&format!("pr {} {} {}", pr.number, event.name(), pr.title), 40);
-            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree))?
+            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree), outside(crate::outside_work::Source::pull_request(pr.number, &pr.url)))?
         }
-        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
+        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None, outside(crate::outside_work::Source::event("event")))?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
         spawn_report(app, automation.id.clone(), run.run_id.clone(), true, None);

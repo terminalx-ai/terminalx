@@ -26,8 +26,9 @@ pub fn issue_prompt(issue: &crate::issues::Issue) -> String {
 
 /// Who reviews and merges, and what an author may ask for with the CLI.
 const OWNS_REVIEW: &str = "TerminalX owns review and merge. Do not review your own work or run `gh pr merge`. Find this session's pipeline id with `terminalx pipelines list`; use `terminalx pipelines review <id>` after later committed and pushed fixes, and `terminalx pipelines merge <id>` when asked to merge. After requesting a review, finish your turn so the reviewer can run once your tab is idle; do not keep polling from an active turn. These commands preserve review, security, local-check and CI gates. Person-only or protected changes need Merge on the issue page; cloud merges require the desktop issue page and the user's GitHub authority. A refusal is not permission to bypass the gate.";
-/// The same for a ticket, whose workspace does not serve those commands: an
-/// agent told to use them would look for the reason they fail.
+/// The same for a ticket, whose agent does not get those commands
+/// ([`crate::outside_work`]): one told to use them would look for the reason
+/// they fail.
 const OWNS_REVIEW_OF_TICKET: &str = "TerminalX owns review and merge, and starts the review by itself when you finish your turn. Do not review your own work, do not push and do not run `gh pr merge`. Where a person has to decide something, TerminalX asks them. A refusal is not permission to bypass the gate.";
 
 /// A prompt to the author as a ticket's author gets it.

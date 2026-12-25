@@ -153,7 +153,7 @@ pub struct Event {
     /// `reviewPending`, `reviewAgain` (a review set aside because the branch
     /// moved during it, asked again in the same round), `verdict`, `findingsPosted`, `findingsSent`, `pushed`,
     /// `reminder`, `waiting`, `readyToMerge`, `needsYou`, `answered`, `merged`,
-    /// `stopped`, `resumed`, `participantsReleased`, `lateReply`, `autoMerge`, `resolveConflicts`,
+    /// `stopped`, `resumed`, `participantsReleased`, `lateReply`, `autoMerge`, `resolveConflicts`, `projectSettings`,
     /// `resolutionRequested`, `resolutionPending` (a resolver waiting on work
     /// it left running), `resolved`, `resolutionStopped`, `mergeAborted`
     /// (a resolver's unfinished merge undone), `mergeLeft` (one left as it
