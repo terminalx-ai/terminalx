@@ -556,6 +556,7 @@ pub fn ask_side_question_blocking(
     execute_side_question(request, &cancel)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn ask_side_question(
     request: SideQuestionRequest,
@@ -577,7 +578,7 @@ pub async fn ask_side_question(
     .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn cancel_side_question(request_id: String) {
     if let Some(cancel) = RUNNING
         .lock()

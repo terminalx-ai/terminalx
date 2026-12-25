@@ -581,7 +581,6 @@ pub(crate) fn output_feeding(command: Command, input: Vec<u8>, timeout: std::tim
 }
 
 /// [`output_feeding`] that also ends, with `ErrorKind::Interrupted`, once `cancel` is set.
-#[cfg(feature = "desktop")]
 pub(crate) fn output_feeding_until(command: Command, input: Vec<u8>, timeout: std::time::Duration, cancel: &std::sync::atomic::AtomicBool) -> std::result::Result<String, RunError> {
     answer_of(capture(command, Some(input), Some(cancel), timeout))
 }
