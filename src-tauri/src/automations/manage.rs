@@ -77,6 +77,11 @@ pub(crate) fn revision(automation: &Automation) -> Result<String> {
     Ok(digest.iter().take(12).map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// What a saved automation asks of the computer it runs on.
+pub(crate) fn need_of(automation: &Automation) -> Need {
+    Need::of(&input_of(automation.clone()))
+}
+
 /// A saved automation as a save that changes nothing would send it.
 fn input_of(automation: Automation) -> AutomationInput {
     AutomationInput {
@@ -131,6 +136,22 @@ pub(super) fn save_with(app: &impl AutomationHost, id: Option<&str>, input: Auto
     let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(id) = id { unchanged(id, from)?; }
     save_definition(app, id, input)
+}
+
+/// [`save`], as another computer asks for it ([`readiness::report_from_elsewhere`]).
+pub(crate) fn save_from_elsewhere(app: &impl AutomationHost, id: Option<&str>, input: AutomationInput, from: Option<&str>) -> Result<Automation> {
+    // One that is on already is not asked anew for a change. Its agent, or what starts it, may be the change.
+    if let Some(existing) = id.map(find).transpose()?.filter(|existing| existing.enabled && input.enabled) {
+        if Need::of(&input).starts_other_agents_from_tickets() && !need_of(&existing).starts_other_agents_from_tickets() {
+            return Err(Refused::NotReady(readiness::report_from_elsewhere(&Need::of(&input))).into());
+        }
+    }
+    save_with(app, id, input, from, &readiness::report_from_elsewhere)
+}
+
+/// [`set_enabled`], as another computer asks for it.
+pub(crate) fn set_enabled_from_elsewhere(app: &impl AutomationHost, id: &str, enabled: bool, from: Option<&str>) -> Result<Automation> {
+    set_enabled_with(app, id, enabled, from, &readiness::report_from_elsewhere)
 }
 
 /// Switch one on or off.

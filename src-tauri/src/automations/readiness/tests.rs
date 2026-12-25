@@ -1,7 +1,7 @@
 use super::*;
 
 fn need(harness: &str, mode: &str, github: bool) -> Need {
-    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, autopilot: github }
+    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, autopilot: github, tickets: github }
 }
 
 fn all_there() -> Facts {
@@ -102,20 +102,49 @@ fn an_automation_that_needs_no_github_is_not_asked_about_it() {
     assert!(report.ready && report.items.iter().all(|item| item.id == "agent"));
 }
 
+/// What an automation needs that is set up as `change` says.
+fn needed(change: serde_json::Value) -> Need {
+    let mut value = serde_json::json!({
+        "name": "n", "projectPath": "/repo", "harness": "claude", "prompt": "p", "workspace": "newWorktree",
+        "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
+    });
+    for (key, change) in change.as_object().unwrap() { value[key] = change.clone(); }
+    Need::of(&serde_json::from_value(value).unwrap())
+}
+
 #[test]
 fn github_is_needed_by_a_trigger_there_and_by_autopilot() {
-    let input = |change: serde_json::Value| {
-        let mut value = serde_json::json!({
-            "name": "n", "projectPath": "/repo", "harness": "claude", "prompt": "p", "workspace": "newWorktree",
-            "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "weekdays": [], "timezone": "UTC", "dtstart": "2026-09-01T09:00:00Z" },
-        });
-        for (key, change) in change.as_object().unwrap() { value[key] = change.clone(); }
-        Need::of(&serde_json::from_value(value).unwrap()).github
-    };
+    let input = |change| needed(change).github;
     assert!(!input(serde_json::json!({})));
     assert!(input(serde_json::json!({ "issueTrigger": { "provider": "github", "repo": "acme/web", "query": "label:bot" } })));
     assert!(input(serde_json::json!({ "pipeline": { "autoMerge": true, "resolveConflicts": true } })));
     assert!(!input(serde_json::json!({ "pipeline": { "autoMerge": false, "resolveConflicts": false } })));
+}
+
+#[test]
+fn only_what_tickets_start_asks_which_agent_it_is_and_every_tracker_has_tickets() {
+    let refused = |harness: &str, trigger: serde_json::Value| {
+        let mut change = trigger;
+        change["harness"] = harness.into();
+        needed(change).starts_other_agents_from_tickets()
+    };
+    let event = |source: serde_json::Value| serde_json::json!({ "eventTrigger": { "source": source } });
+    let tickets = [
+        serde_json::json!({ "issueTrigger": { "provider": "github", "repo": "acme/web", "query": "label:bot" } }),
+        event(serde_json::json!({ "kind": "githubIssue", "repo": "acme/web" })),
+        event(serde_json::json!({ "kind": "linearIssue", "teamId": "team" })),
+        event(serde_json::json!({ "kind": "jiraIssue", "projectKey": "ENG" })),
+    ];
+    for trigger in &tickets {
+        for harness in ["opencode", "cursor", "acp:mine", "one-of-tomorrow"] {
+            assert!(refused(harness, trigger.clone()), "{harness}: {trigger}");
+        }
+        for harness in TICKET_AGENTS {
+            assert!(!refused(harness, trigger.clone()), "{harness}: {trigger}");
+        }
+    }
+    assert!(!refused("opencode", serde_json::json!({})), "a clock");
+    assert!(!refused("opencode", event(serde_json::json!({ "kind": "githubPullRequest", "repo": "acme/web", "events": ["opened"] }))));
 }
 
 #[test]
