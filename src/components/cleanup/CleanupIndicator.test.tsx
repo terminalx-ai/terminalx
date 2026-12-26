@@ -21,8 +21,9 @@ vi.mock("@/lib/cloudSessions", () => ({ managesOf: () => true }));
 vi.mock("@/lib/workspaceSizes", () => ({ forgetWorkspaceSize: () => undefined, formatSize: (bytes: number) => `${bytes} B` }));
 
 import { getCleanupRun, resetCleanupRun, startCleanupRun } from "@/lib/cleanupRun";
-import { closeWorktreeCleanup, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
+import { closeWorkspaceRemove, closeWorktreeCleanup, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
 import { resetLeftoverRun, startLeftoverRun, useLeftoverRun, watchLeftoverRun } from "@/lib/leftoverRun";
+import { resetWorkspaceRemovals, startWorkspaceRemoval } from "@/lib/workspaceRemoveRun";
 import { LOCAL_HOST, type CleanupHost, type RemoveOptions } from "@/lib/worktreeCleanup";
 import { CLEAN_RESULT_MS, CleanupIndicator, liftClearOf } from "./CleanupIndicator";
 
@@ -85,6 +86,8 @@ describe("CleanupIndicator", () => {
     act(() => {
       resetCleanupRun();
       resetLeftoverRun();
+      resetWorkspaceRemovals();
+      closeWorkspaceRemove();
       closeWorktreeCleanup();
     });
     vi.useRealTimers();
@@ -234,5 +237,45 @@ describe("CleanupIndicator", () => {
       { left: 700, right: 740, top: 590, bottom: 618 },
     ]);
     expect(lifted).toBe(668 - 590 + 8);
+  });
+
+  it("tracks a background single-workspace removal and auto-dismisses when done", async () => {
+    let finish!: (value: { keptBranch: string | null; rescuedBranch: string | null }) => void;
+    const host = {
+      key: "local:/p\0/p/.raccoon/worktrees/fox",
+      disposition: vi.fn(),
+      remove: vi.fn(() => new Promise<{ keptBranch: string | null; rescuedBranch: string | null }>((resolve) => (finish = resolve))),
+      turnRunning: () => false,
+    };
+    render(<Probe />);
+    act(() => {
+      startWorkspaceRemoval({
+        request: { projectPath: "/p", path: "/p/.raccoon/worktrees/fox", name: "fox", mode: "delete", host },
+        host,
+        options: { keepSessions: true, deleteBranch: true, confirmedDigest: null, expectedSessions: [] },
+        disposition: null,
+        deleteConversations: false,
+        deleteBranch: true,
+      });
+    });
+
+    const region = card("Workspace removal");
+    expect(within(region).getByText("Removing fox…")).toBeTruthy();
+    expect(within(region).queryByRole("button", { name: "Dismiss" })).toBeNull();
+
+    // Clicking Show opens the removal dialog and hides the duplicate corner card while it is open.
+    fireEvent.click(within(region).getByRole("button", { name: "Show" }));
+    expect(screen.queryByRole("region", { name: "Workspace removal" })).toBeNull();
+    act(() => closeWorkspaceRemove());
+    expect(within(card("Workspace removal")).getByText("Removing fox…")).toBeTruthy();
+
+    await act(async () => {
+      finish({ keptBranch: null, rescuedBranch: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(card("Workspace removal")).getByText("Removed fox")).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(CLEAN_RESULT_MS));
+    expect(screen.queryByRole("region", { name: "Workspace removal" })).toBeNull();
   });
 });

@@ -6347,7 +6347,7 @@ impl WorkspaceRpc {
             confirmation: p.confirmed_digest.map(crate::session_ops::Confirmation::Shown).unwrap_or(crate::session_ops::Confirmation::Single),
             expected_sessions: Some(&p.expected_sessions),
             direct: crate::git::DirectDelete::Never,
-            fetch: crate::landed::Fetch::Fresh,
+            fetch: crate::landed::Fetch::Recent(std::time::Duration::from_secs(30)),
             guard: None, archive: None, archive_failure: None, archive_retry: None, archive_started: None,
         };
         let stop = |doomed: &SessionEntry| self.stop_before_removal(doomed);
