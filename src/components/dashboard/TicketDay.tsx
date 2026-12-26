@@ -6,7 +6,7 @@ import { whenText, type TicketView } from "./overviewTickets";
 function unreadText({ why, asOf, blank }: UnreadPlace, name: string, now: Date): string | null {
   // What is here is what was last read; or nothing is, and then nobody may take that for "nothing waits".
   const last = `${blank ? ": its tickets are not shown" : ""}${asOf === null ? "" : `, last read ${whenText(asOf, now)}`}`;
-  if (why === "away") return `${name} is not connected${last}`;
+  if (why === "away") return blank ? `${name} is not connected: its tickets appear again when it is` : `${name} is not connected${last}`;
   if (why === "failed") return `${name} could not be read${last}`;
   if (why === "old") return `${name} needs a newer TerminalX to show its tickets`;
   return null;

@@ -159,7 +159,7 @@ describe("what it cannot know", () => {
     expect(column("Done").getByRole("article").textContent).toContain(`Last read ${clock(15, 30)}. It may have moved on since.`);
     const day = screen.getByRole("group", { name: "Tickets today" }).textContent;
     expect(day).toContain(`A paired machine is not connected, last read ${clock(15, 10)}`);
-    expect(day).toContain("A paired machine is not connected: its tickets are not shown");
+    expect(day).toContain("A paired machine is not connected: its tickets appear again when it is");
     expect(day).toContain("hidden in the sidebar");
     expect(day).not.toContain("could not be read");
   });
