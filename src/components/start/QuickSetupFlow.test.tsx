@@ -65,7 +65,8 @@ vi.mock("@/lib/sshConfigDiscovery", () => ({
   discoverSshConfigHosts: mocks.discoverSshConfigHosts,
 }));
 
-vi.mock("@/lib/sshFleet", () => ({
+vi.mock("@/lib/sshFleet", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sshFleet")>()),
   sshConnectAndPair: mocks.sshConnectAndPair,
 }));
 
@@ -314,6 +315,31 @@ describe("QuickSetupFlow", () => {
     });
     expect(hostCard.textContent).not.toContain("Paired");
     expect(mocks.refreshPairedMachines).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "says that it cannot be set up or started again while no release for servers is signed",
+      "no_signed_release:there is no signed TerminalX for servers from 0.2.52 on",
+      "TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
+    ],
+    [
+      "does not say so when the look-up failed",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+    ],
+  ])("%s", async (_, message, shown) => {
+    mocks.sshConnectAndPair.mockResolvedValueOnce({
+      machine: null,
+      tunnel: null,
+      deploy: { status: "error", healthOk: false, message },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    render(<QuickSetupFlow open onOpenChange={vi.fn()} initialStep={1} />);
+
+    fireEvent.click(await screen.findByTestId("quick-setup-pair-gpu-dev"));
+    expect((await screen.findByRole("alert")).textContent).toBe(shown);
   });
 
   it("shows a clean optional empty state in Step 2 when ~/.ssh/config has no hosts", async () => {

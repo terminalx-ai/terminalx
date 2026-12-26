@@ -39,6 +39,7 @@ import { cn } from "@/lib/cn";
 import { isOldCopy } from "@/lib/oldServerCopy";
 import { getMachineConnections, refreshPairedMachines } from "@/lib/machineConnections";
 import {
+  deployMessage,
   inspectSshHostKey,
   sshConnectAndPair,
   useSshHostDiscovery,
@@ -1328,7 +1329,7 @@ function ConnectStatusBanner({
           {machine ? (
             <span className="text-foreground"> · {machine.name} added to Your machines</span>
           ) : state.result?.message ? (
-            <span className="text-foreground"> · {state.result.message}</span>
+            <span className="text-foreground"> · {deployMessage(state.result.message)}</span>
           ) : (
             <span className="text-foreground"> · {state.label}</span>
           )}

@@ -77,6 +77,17 @@ export interface DeployRemoteServeResult {
   message: string;
 }
 
+/** What the setup reports while no release for servers is signed yet. The same
+ *  code also comes with a look-up that failed or a signature that is wrong. */
+const NO_SIGNED_RELEASE = "no_signed_release:there is no signed TerminalX";
+
+/** The message of a setup as people read it. What is not known here is shown
+ *  as it came, so that nothing is hidden. */
+export function deployMessage(message: string): string {
+  if (!message.startsWith(NO_SIGNED_RELEASE)) return message;
+  return "TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.";
+}
+
 export type RouteKind = MachineRouteKind;
 
 export interface MachineRouteCandidate {

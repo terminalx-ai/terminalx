@@ -23,6 +23,7 @@ import { cn } from "@/lib/cn";
 import { isOldCopy } from "@/lib/oldServerCopy";
 import { refreshPairedMachines } from "@/lib/machineConnections";
 import {
+  deployMessage,
   inspectSshHostKey,
   sshConnectAndPair,
   useSshHostDiscovery,
@@ -761,17 +762,17 @@ function DeployStatusLine({
     >
       <div
         className={cn(
-          "flex items-center gap-1.5",
+          "flex items-start gap-1.5",
           isOk && !tunnelError ? "text-add" : isError || tunnelError ? "text-destructive" : "text-muted-foreground",
         )}
       >
-        {isOk && !tunnelError && <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />}
-        {(isError || Boolean(tunnelError)) && <AlertTriangle className="size-3.5 shrink-0" aria-hidden />}
-        <span className="font-medium">{machine ? "Paired" : STATUS_LABELS[status]}</span>
+        {isOk && !tunnelError && <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+        {(isError || Boolean(tunnelError)) && <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+        <span className="shrink-0 font-medium">{machine ? "Paired" : STATUS_LABELS[status]}</span>
         {machine ? (
           <span className="min-w-0 truncate text-foreground">· {machine.name} added to Your machines</span>
         ) : result.message ? (
-          <span className="min-w-0 truncate text-foreground">· {result.message}</span>
+          <span className="min-w-0 break-words text-foreground">· {deployMessage(result.message)}</span>
         ) : null}
       </div>
       {details.length > 0 && (
