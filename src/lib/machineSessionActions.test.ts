@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineSessionRow } from "@/lib/machineCatalog";
 
 const m = vi.hoisted(() => ({
-  update: vi.fn(async () => undefined), remove: vi.fn(async () => ({})), showError: vi.fn(), archived: false, undo: vi.fn(), confirm: vi.fn(async () => true), welcome: vi.fn(), select: vi.fn(),
+  update: vi.fn(async () => undefined), remove: vi.fn(async () => ({})), showError: vi.fn(), archived: false, working: [] as { status: string }[], noWorktree: false, undo: vi.fn(), confirm: vi.fn(async () => true), welcome: vi.fn(), select: vi.fn(),
   store: { selectedSessionId: null as string | null, navigationVersion: 1 }, client: null as null | Record<string, unknown>, tabs: [] as unknown[],
 }));
 vi.mock("@/lib/api", () => ({ errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)) }));
@@ -13,11 +13,11 @@ vi.mock("@/lib/confirm", () => ({ confirmInApp: m.confirm }));
 vi.mock("@/lib/cloudAgents", () => ({ getCloudAgents: () => ({ tabs: m.tabs }) }));
 vi.mock("@/lib/cloudSessions", () => ({ NEEDS_SECOND_CONFIRMATION: "This workspace needs a second confirmation before it is removed" }));
 vi.mock("@/lib/machineConnections", () => ({ getMachineConnections: () => null, machineConnection: () => ({ machine: { name: "Mac mini" } }) }));
-vi.mock("@/lib/machineCatalog", () => ({ findMachineSession: () => ({ ...ROW, archived: m.archived }), updateMachineSession: m.update, deleteMachineSession: m.remove, liveMachineClient: () => m.client, machineAgentScope: () => ({}) }));
+vi.mock("@/lib/machineCatalog", () => ({ findMachineSession: () => ({ ...ROW, archived: m.archived, tabs: m.working, ...(m.noWorktree ? { worktreeName: null } : {}) }), updateMachineSession: m.update, deleteMachineSession: m.remove, liveMachineClient: () => m.client, machineAgentScope: () => ({}) }));
 vi.mock("@/lib/sessions", () => ({ getSessionStore: () => ({ ...m.store }), openWelcome: m.welcome, selectCloudSession: m.select }));
 
 const KEY = "machine:m-mini:p:s";
-const ROW = { key: KEY, machineId: "m-mini", projectId: "p", sessionId: "s", title: "Add read markers", worktreeName: "read-markers" } as unknown as MachineSessionRow;
+const ROW = { key: KEY, machineId: "m-mini", projectId: "p", sessionId: "s", title: "Add read markers", worktreeName: "read-markers", tabs: [] } as unknown as MachineSessionRow;
 const { askToDeleteMachineSession, forkMachineSession, setMachineSessionArchived } = await import("./machineSessionActions");
 
 beforeEach(() => {
@@ -26,6 +26,8 @@ beforeEach(() => {
   m.store = { selectedSessionId: KEY, navigationVersion: 1 };
   m.tabs = [];
   m.archived = false;
+  m.working = [];
+  m.noWorktree = false;
   m.client = { listAgentTabs: vi.fn(async () => [{ tabId: "t", lastSeq: 7 }]), forkAgentTab: vi.fn(async () => ({ sessionId: "forked", tabId: "t2" })) };
 });
 
@@ -102,6 +104,33 @@ describe("deleting", () => {
     await expect(askToDeleteMachineSession(ROW)).rejects.toThrow("The machine is not connected");
     expect(m.welcome).not.toHaveBeenCalled();
     expect(m.showError).not.toHaveBeenCalled();
+  });
+
+  const LOST = "An agent is working there. It is stopped, and what it has not committed is lost.";
+  const bodies = () => m.confirm.mock.calls.map((call) => (call as unknown as [{ body: string }])[0].body);
+
+  it.each(["in_progress", "waiting"])("says in both questions that an agent is at work (%s)", async (status) => {
+    m.working = [{ status: "completed" }, { status }];
+    m.remove.mockRejectedValueOnce(new Error(REASON));
+    await askToDeleteMachineSession(ROW);
+    expect(bodies()).toEqual([expect.stringMatching(new RegExp(`^${LOST.replaceAll(".", "\\.")}`)), `${REASON}\n\n${LOST}\n\nNothing was deleted.`]);
+  });
+
+  it("says it of one that began while the first question stood open", async () => {
+    m.confirm.mockImplementationOnce(async () => { m.working = [{ status: "in_progress" }]; return true; });
+    m.remove.mockRejectedValueOnce(new Error(REASON));
+    await askToDeleteMachineSession(ROW);
+    expect(bodies()[0]).not.toContain("An agent is working there");
+    expect(bodies()[1]).toContain(LOST);
+  });
+
+  it("does not speak of lost work where the agent writes in the project's own folder, which stays", async () => {
+    m.working = [{ status: "in_progress" }];
+    m.confirm.mockResolvedValueOnce(false);
+    m.noWorktree = true;
+    await askToDeleteMachineSession({ ...ROW, worktreeName: null } as MachineSessionRow);
+    expect(bodies()[0]).toMatch(/^An agent is working there\. It is stopped\.\n\n/);
+    expect(bodies()[0]).not.toContain("lost");
   });
 
   it("says what stayed there, and nothing where all of it went", async () => {

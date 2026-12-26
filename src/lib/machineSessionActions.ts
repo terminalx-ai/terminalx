@@ -46,6 +46,14 @@ export async function forkMachineSession(row: MachineSessionRow, tabId: string):
   selectCloudSession(machineSessionKey(row.machineId, row.projectId, created.sessionId));
 }
 
+/** What a deletion does to an agent that works there now. Read for each question: one may have begun while the other stood open. */
+function agentAtWork(row: MachineSessionRow): string {
+  const { tabs, worktreeName } = findMachineSession(row.key) ?? row;
+  if (!tabs.some((tab) => tab.status === "in_progress" || tab.status === "waiting")) return "";
+  // Without a worktree of its own it writes in the project's folder, which stays.
+  return worktreeName ? "An agent is working there. It is stopped, and what it has not committed is lost." : "An agent is working there. It is stopped.";
+}
+
 /**
  * Delete it with its history. It is somebody's own disk, so both questions are
  * asked: the first always, the second when the machine finds work in the
@@ -53,9 +61,10 @@ export async function forkMachineSession(row: MachineSessionRow, tabId: string):
  */
 export async function askToDeleteMachineSession(row: MachineSessionRow): Promise<void> {
   const place = machineName(row.machineId);
+  const working = agentAtWork(row);
   const yes = await confirmInApp({
     title: `Delete "${row.title}"?`,
-    body: `This permanently deletes the chat history on ${place}.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
+    body: `${working && `${working}\n\n`}This permanently deletes the chat history on ${place}.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
     action: "Delete",
     destructive: true,
   });
@@ -66,9 +75,10 @@ export async function askToDeleteMachineSession(row: MachineSessionRow): Promise
   } catch (refused) {
     const reason = errorMessage(refused);
     if (!reason.includes(NEEDS_SECOND_CONFIRMATION)) throw refused;
+    const stillWorking = agentAtWork(row);
     const sure = await confirmInApp({
       title: `Delete "${row.title}" and its worktree anyway?`,
-      body: `${reason}\n\nNothing was deleted.`,
+      body: `${reason}${stillWorking && `\n\n${stillWorking}`}\n\nNothing was deleted.`,
       action: "Delete anyway",
       destructive: true,
     });
