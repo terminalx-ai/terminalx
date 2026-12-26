@@ -18246,7 +18246,6 @@ impl SessionManager {
         }
         while !matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_)) && !rt.stopping && rt.recovery.is_none() && !rt.queued.is_empty() {
             let pending = rt.queued.remove(0);
-            rt.asker.begin_queued(pending.seq);
             let pm_guarded = rt.portfolio_manager_prompts.remove(&pending.seq);
             let Some(binding) = self.provider_binding(rt) else {
                 self.with_provider_state(rt, |state| state.queue.cancel(pending.seq, &pending.message.id));
@@ -18331,6 +18330,7 @@ impl SessionManager {
             let sent = !actions.is_empty() || matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session());
             self.apply_actions_with_delivery(rt, actions, sender.mobile.as_ref(), pm_guarded);
             if sent {
+                rt.asker.begin_queued(pending.seq);
                 rt.open_turn();
                 rt.turn_started_at = Some(ActiveInstant::now());
                 self.set_status(rt, TabStatus::InProgress);
@@ -19973,7 +19973,6 @@ impl SessionManager {
             if matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session())
                 || self.opencode_opening(&rt) { return; }
             let pending = rt.queued.remove(0);
-            rt.asker.begin_queued(pending.seq);
             let pm_guarded = rt.portfolio_manager_prompts.remove(&pending.seq);
             let original = self.with_provider_state(&rt, |state| state.queue.remove(pending.seq, &pending.message.id));
             // Restore cannot recover a required original sender. Refuse before
@@ -20058,6 +20057,7 @@ impl SessionManager {
                 self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
                 continue;
             }
+            rt.asker.begin_queued(pending.seq);
             rt.open_turn();
             rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(&mut rt, TabStatus::InProgress);
