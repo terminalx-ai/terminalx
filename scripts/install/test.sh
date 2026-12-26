@@ -134,6 +134,7 @@ TAMPERED_BIN=runtime-v0.4.0-20261104000000-ddddddd
 TAMPERED_SUMS=runtime-v0.4.1-20261104000001-eeeeeee
 WRONG_KEY=runtime-v0.5.0-20261105000000-fffffff
 MISMATCH=runtime-v0.6.0-20261106000000-1234567
+REBUILT=runtime-v0.1.0-20261107000000-abcdef0
 
 make_release "$A" 0.1.0 good
 make_release "$B" 0.2.0 good
@@ -186,6 +187,16 @@ mv "$WORK/mismatch.json" "$WORK/srv/download/$MISMATCH/terminalx-serve.json"
   : >SHA256SUMS
   for name in $ASSETS terminalx-serve.json; do sha256_line "$name" "$name" >>SHA256SUMS; done
   rm -f SHA256SUMS.sig
+  ssh-keygen -q -Y sign -f "$WORK/keys/good" -n terminalx-runtime SHA256SUMS
+)
+
+# Another build of 0.1.0, with a list and a signature of its own.
+make_release "$REBUILT" 0.1.0 none
+(
+  cd "$WORK/srv/download/$REBUILT"
+  : >SHA256SUMS
+  for name in $ASSETS; do printf '# built once more\n' >>"$name"; done
+  for name in $ASSETS terminalx-serve.json; do sha256_line "$name" "$name" >>SHA256SUMS; done
   ssh-keygen -q -Y sign -f "$WORK/keys/good" -n terminalx-runtime SHA256SUMS
 )
 
@@ -396,6 +407,46 @@ if run_install root.log only-a.json PATH="$WORK/rootbin:$WORK/bin:$PATH" \
   pass "installing as root works, warns that everything acts as root, and creates no user"
 else
   bad "installing as root works, warns that everything acts as root, and creates no user" "$WORK/root.log"
+fi
+
+# 7. The signed list lies beside the program: a runtime that runs on Linux hands
+# over to it only then, and otherwise goes on running its old version.
+
+# list_beside <tag>: 0.1.0 is <tag>'s program with <tag>'s list, both private.
+list_beside() {
+  lb_dir="$TX/versions/0.1.0"
+  for lb_name in SHA256SUMS SHA256SUMS.sig; do
+    cmp -s "$lb_dir/$lb_name" "$WORK/srv/download/$1/$lb_name" || return 1
+    [ -n "$(find "$lb_dir/$lb_name" -type f -perm 600 -print)" ] || return 1
+  done
+  cmp -s "$lb_dir/terminalx-serve" "$WORK/srv/download/$1/terminalx-serve-linux-x64"
+}
+
+rm -rf "$TX/versions/0.1.0"
+if run_install list-new.log only-a.json && list_beside "$A"; then
+  pass "the signed list is put beside the program, for this user only"
+else
+  ls -l "$TX/versions/0.1.0" >>"$WORK/list-new.log"
+  bad "the signed list is put beside the program, for this user only" "$WORK/list-new.log"
+fi
+rm -f "$TX/versions/0.1.0/SHA256SUMS" "$TX/versions/0.1.0/SHA256SUMS.sig"
+if run_install list-added.log only-a.json && list_beside "$A"; then
+  pass "it is added to a version installed without it"
+else
+  ls -l "$TX/versions/0.1.0" >>"$WORK/list-added.log"
+  bad "it is added to a version installed without it" "$WORK/list-added.log"
+fi
+if run_install list-rebuilt.log only-a.json TERMINALX_INSTALL_TAG="$REBUILT" && list_beside "$REBUILT"; then
+  pass "another build of a version replaces the program and its list together"
+else
+  ls -l "$TX/versions/0.1.0" >>"$WORK/list-rebuilt.log"
+  bad "another build of a version replaces the program and its list together" "$WORK/list-rebuilt.log"
+fi
+if [ -z "$(find "$TX/versions" -name '.install.*' -print)" ]; then
+  pass "leaves no staging folder behind when a version is replaced"
+else
+  find "$TX/versions" >"$WORK/leftovers-2.log"
+  bad "leaves no staging folder behind when a version is replaced" "$WORK/leftovers-2.log"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"

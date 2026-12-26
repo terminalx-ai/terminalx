@@ -267,6 +267,12 @@ main() {
   if ! cp "$TMP_DIR/$ASSET" "$STAGE_DIR/terminalx-serve" || ! chmod 755 "$STAGE_DIR/terminalx-serve"; then
     fail "cannot write $STAGE_DIR/terminalx-serve"
   fi
+  # The list and its signature, verified above, go beside it: a runtime that
+  # runs on Linux hands itself over only to a program it can verify itself.
+  if ! cp "$TMP_DIR/SHA256SUMS" "$TMP_DIR/SHA256SUMS.sig" "$STAGE_DIR/" \
+    || ! chmod 600 "$STAGE_DIR/SHA256SUMS" "$STAGE_DIR/SHA256SUMS.sig"; then
+    fail "cannot write $STAGE_DIR/SHA256SUMS"
+  fi
   chmod 755 "$STAGE_DIR"
 
   # It must run here (glibc 2.35 or later on Linux) and be the version it says.
@@ -277,9 +283,11 @@ main() {
 
   dest="$ROOT/versions/$VERSION"
   if [ -e "$dest" ]; then
-    # The same version again (another build of it): replace the binary in one
+    # The same version again (another build of it): replace each file in one
     # rename, so a running service keeps the file it started from.
-    mv -f "$STAGE_DIR/terminalx-serve" "$dest/terminalx-serve" || fail "cannot replace $dest/terminalx-serve"
+    for name in SHA256SUMS SHA256SUMS.sig terminalx-serve; do
+      mv -f "$STAGE_DIR/$name" "$dest/$name" || fail "cannot replace $dest/$name"
+    done
     rmdir "$STAGE_DIR"
   else
     mv "$STAGE_DIR" "$dest" || fail "cannot create $dest"
