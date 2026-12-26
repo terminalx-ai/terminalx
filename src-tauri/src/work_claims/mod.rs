@@ -23,12 +23,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use url::Url;
 
 use crate::account::AccountManager;
+use crate::automations::ticket_claims::{self, Keeper};
+pub use crate::session_issue::{link_issue, unlink_issue};
 use crate::store::index::{self, IssueLinkSource, IssueRef, SessionEntry};
 use claims::{Claim, CloudSession, Inputs, PullRequestState};
 use client::{Client, OrganizationWorkStatus, OrganizationWorkStatusPatch, RemoteClaim, WorkClaimsError};
@@ -56,6 +58,13 @@ const MAX_SCOPES: usize = 10;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Signing out waits this long at most for the withdrawal.
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often the window looks whether the runtime needs a ticket key: soon
+/// after an automation that starts from GitHub issues is saved, since its
+/// first search may start work at once.
+const KEY_LOOK: Duration = Duration::from_secs(5);
+/// How often the tickets a person took by hand are looked at.
+const HELD_LOOK: Duration = Duration::from_secs(60);
 
 /// What the Issues list is told: the claims, or why there are none to show.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -163,6 +172,48 @@ impl WorkClaims {
         let _ = self.app.set(app);
         let service = self.clone();
         std::thread::Builder::new().name("work-claims".into()).spawn(move || service.run(&Desktop)).expect("start the work status publisher");
+        let service = self.clone();
+        std::thread::Builder::new().name("ticket-claims".into()).spawn(move || service.look_after_tickets()).expect("start looking after tickets");
+    }
+
+    /// What the window does for tickets taken once across computers
+    /// (`automations::ticket_claims`): it keeps the key the background runtime
+    /// claims them with, and sees to the ones a person took by hand, which a
+    /// runtime without a key cannot.
+    fn look_after_tickets(&self) {
+        let mut keeper = Keeper::default();
+        let mut looked: Option<Instant> = None;
+        loop {
+            {
+                let state = self.state.lock().unwrap();
+                let (state, _) = self.wake.wait_timeout_while(state, KEY_LOOK, |state| !state.stopped).unwrap();
+                if state.stopped {
+                    return;
+                }
+            }
+            let now = chrono::Utc::now();
+            self.keep_ticket_key(&mut keeper, now);
+            if looked.is_none_or(|at| at.elapsed() >= HELD_LOOK) {
+                looked = Some(Instant::now());
+                // A run's note is written by the runtime, which also tells the windows; none is noted here.
+                ticket_claims::look_after(self.account.as_ref(), ticket_claims::Whose::ByHand, now, &|_| {});
+            }
+        }
+    }
+
+    /// Under the publish gate and its fence, so that no key is made for a session that is being ended.
+    fn keep_ticket_key(&self, keeper: &mut Keeper, now: chrono::DateTime<chrono::Utc>) {
+        let Ok(_publish) = self.publish_gate.try_lock() else { return };
+        // Nobody, or an account that cannot be read yet: signing out removed
+        // the key, and one whose session ended otherwise is refused with it.
+        let Some(scope) = self.account.current_scope() else { return };
+        {
+            let state = self.state.lock().unwrap();
+            if state.signing_out != 0 || state.blocked_generation == Some(self.account.current_generation()) {
+                return;
+            }
+        }
+        keeper.look(Some(&scope.user_id), || self.account.context().map(|context| context.access_token), now);
     }
 
     /// Something the index does not show changed (a setting, the cloud
@@ -373,6 +424,8 @@ impl WorkClaims {
                 log::info!("withdraw work status at sign-out: {}", error.code);
             }
         }
+        // The runtime's key to the tickets goes with the session that made it.
+        ticket_claims::forget_key(self.account.context().map(|context| context.access_token).as_deref(), SIGN_OUT_TIMEOUT);
         let (result, generation) = end_session();
         let mut state = self.state.lock().unwrap();
         state.signing_out -= 1;
@@ -476,44 +529,6 @@ fn write_link(session_id: &str, issue: IssueRef, source: IssueLinkSource) -> Res
         session.issue = Some(issue);
         session.issue_work.link = Some(source);
         Ok(Some(session.clone()))
-    })
-}
-
-fn valid_issue(issue: &IssueRef) -> Result<()> {
-    let web = issue.url.starts_with("https://") || issue.url.starts_with("http://");
-    if !matches!(issue.provider.as_str(), "github" | "linear") || issue.id.trim().is_empty() || issue.identifier.trim().is_empty() || !web {
-        bail!("That is not an issue to link to.");
-    }
-    Ok(())
-}
-
-/// "Link to issue…": the session works on `issue` from now on.
-pub fn link_issue(session_id: &str, issue: IssueRef) -> Result<SessionEntry> {
-    valid_issue(&issue)?;
-    index::update(|sessions| {
-        let session = sessions.iter_mut().find(|session| session.id == session_id).ok_or_else(|| anyhow!("session {session_id} not found"))?;
-        if session.is_quick() {
-            bail!("A quick chat has no project, so it cannot work on an issue.");
-        }
-        session.issue_work.unlinked.retain(|url| *url != issue.url);
-        session.issue = Some(issue);
-        session.issue_work.link = Some(IssueLinkSource::Manual);
-        Ok(session.clone())
-    })
-}
-
-/// "Unlink": the session works on no issue, and this one is never linked
-/// to it again automatically. Its claim goes with the next publish.
-pub fn unlink_issue(session_id: &str) -> Result<SessionEntry> {
-    index::update(|sessions| {
-        let session = sessions.iter_mut().find(|session| session.id == session_id).ok_or_else(|| anyhow!("session {session_id} not found"))?;
-        if let Some(issue) = session.issue.take() {
-            if !session.issue_work.unlinked.contains(&issue.url) {
-                session.issue_work.unlinked.push(issue.url);
-            }
-        }
-        session.issue_work.link = None;
-        Ok(session.clone())
     })
 }
 

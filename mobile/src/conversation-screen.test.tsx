@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, useEffect, useImperativeHandle, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1530,6 +1531,33 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(text()).toContain("Needs approval");
     await click("Stop");
     expect(mocks.app.api.interrupt).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a message has to wait for the agent to stop, and stops it from there, though its turn has ended", async () => {
+    takesControls();
+    mocks.app.api.tabControls = vi.fn(async () => ({ harness: "claude", model: "opus", effort: "high", permissionMode: "default", status: "completed" }));
+    mocks.alert.mockReset();
+    // The computer's own sentence, as it reaches the phone: its runtime's code stands in front.
+    const why = /STILL_AT_WORK: &str = "([^"]+)"/.exec(readFileSync("../src-tauri/src/outside_code.rs", "utf8"))![1];
+    mocks.app.api.sendSession.mockResolvedValueOnce({ sent: false, message: `internal: ${why}`, code: "unavailable" });
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [...working(), at(3, ago(1), { type: "turn_completed", status: "ok", authFailed: false })], hasMore: false });
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(text()).toContain("Done · ");
+    expect(() => button("Stop")).toThrow();
+    await type("Go on"); await click("Send");
+    expect(text()).toContain(`Message not sent: ${why}`);
+    expect(input().value).toBe("Go on");
+    await click("Stop session");
+    const [title, , choices] = mocks.alert.mock.calls[0] as [string, string, { text: string; onPress?: () => void }[]];
+    expect(title).toBe("Stop this session?");
+    expect(mocks.app.api.stop).not.toHaveBeenCalled();
+    await act(async () => { choices.find((choice) => choice.text === "Stop")!.onPress!(); });
+    expect(mocks.app.api.stop).toHaveBeenCalledWith("worktree", "claude");
+    // The message is still in the box, to be sent again.
+    await click("Send");
+    expect(text()).not.toContain("Message not sent");
+    expect(input().value).toBe("");
   });
 
   it("gives the composer's model, effort and permission mark 44 pt places to tap, which the strip they scroll in does not clip", async () => {

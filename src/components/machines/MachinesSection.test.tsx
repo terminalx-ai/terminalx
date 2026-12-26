@@ -254,7 +254,7 @@ describe("the Machines section", () => {
       machineId: "m-ssh",
       name: "cloud-gpu",
       os: { family: "linux", version: "24.04" },
-      ssh: { target: "ubuntu@37.27.224.90", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
+      ssh: { target: "ubuntu@203.0.113.10", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
     });
     const directState: MachineConnectionState = {
       state: "direct",
@@ -367,7 +367,7 @@ describe("the Machines section", () => {
       machineId: "m-ssh",
       name: LONG_HOST,
       os: { family: "linux", version: "24.04" },
-      ssh: { target: "root@37.27.224.90", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
+      ssh: { target: "root@203.0.113.10", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
     });
     const directState: MachineConnectionState = {
       state: "direct",

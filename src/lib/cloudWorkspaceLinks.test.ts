@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { CloudWorkspace } from "@/lib/api";
 import {
+  cloudSessionWebUrl,
   copyWorkspaceLink,
   isValidOrganizationSlug,
   suggestOrganizationSlug,
@@ -88,5 +89,21 @@ describe("cloud workspace links (PRO-163)", () => {
     expect(entry?.primary).toBe("#12 · feature/team");
     expect(entry?.secondary).toContain("Team Owner");
     expect(entry?.cloudWorkspaceKey).toBe("cloud:org:ws");
+  });
+
+  it("appends session, tab, and turn query params to cloud workspace links", () => {
+    expect(cloudSessionWebUrl(workspace, null, { session: "s-1" })).toBe(
+      "https://console.terminalx.ai/o/team/w/12?session=s-1",
+    );
+    expect(cloudSessionWebUrl(workspace, null, { session: "s-1", tab: "t-2" })).toBe(
+      "https://console.terminalx.ai/o/team/w/12?session=s-1&tab=t-2",
+    );
+    expect(cloudSessionWebUrl(workspace, null, { session: "s-1", tab: "t-2", turn: "turn-9" })).toBe(
+      "https://console.terminalx.ai/o/team/w/12?session=s-1&tab=t-2&turn=turn-9",
+    );
+    expect(cloudSessionWebUrl({ ...workspace, webUrl: undefined }, "acme-team", { session: "s-1", tab: "t-2" })).toBe(
+      "https://console.terminalx.ai/o/acme-team/w/12?session=s-1&tab=t-2",
+    );
+    expect(cloudSessionWebUrl({ ...workspace, webUrl: undefined }, null, { session: "s-1" })).toBeNull();
   });
 });

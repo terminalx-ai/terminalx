@@ -289,4 +289,11 @@ describe("visibility and late responses", () => {
     await act(async () => finish(["alice"]));
     expect(within(screen.getByRole("list", { name: "Reviewer search results" })).queryByText("alice")).toBeNull();
   });
+
+  it("D6: keeps PR Approve explicitly disabled on cloud PRs even when writable and viewer is not the author", async () => {
+    source = { ...source, cloud: true, canWrite: true };
+    render(view());
+    await screen.findByText(/2 unresolved/);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
 });

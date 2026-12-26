@@ -203,7 +203,16 @@ impl Sessions {
     }
 
     pub fn save_automation(&self, id: Option<&str>, input: crate::automations::AutomationInput) -> Result<crate::automations::Automation> {
-        self.call("runtime.session.automationSave", json!({"id":id,"input":input}))
+        // Switching one on looks first whether what it needs is there.
+        self.0.call_within("runtime.session.automationSave", json!({"id":id,"input":input}), Self::readiness_timeout())
+    }
+
+    /// Room for what [`crate::automations::readiness`] asks of agents, git and GitHub.
+    fn readiness_timeout() -> std::time::Duration { std::time::Duration::from_secs(90) }
+
+    /// What this computer still needs for `input` to run (`readiness::Report`).
+    pub fn automation_readiness(&self, input: crate::automations::AutomationInput) -> Result<Value> {
+        self.0.call_within("runtime.session.automationReadiness", json!({"input":input}), Self::readiness_timeout())
     }
 
     pub fn delete_automation(&self, id: &str) -> Result<()> {
@@ -445,6 +454,47 @@ impl Sessions {
 
     pub fn pending_permissions(&self) -> Result<Vec<PendingPermission>> {
         self.quick("runtime.session.permissions", json!({}))
+    }
+
+    pub fn load_events_tail(
+        &self,
+        session: &str,
+        tab: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<crate::session::EventsTailPage> {
+        let mut params = json!({"shown": true});
+        if let Some(before) = before { params["before"] = json!(before); }
+        if let Some(limit) = limit { params["limit"] = json!(limit); }
+        match self.tab("eventsTail", session, tab, params) {
+            Ok(page) => Ok(page),
+            // Fall back cleanly when attached to an older runtime without `eventsTail`
+            // or when a single event exceeds the direct IPC frame limit.
+            Err(error)
+                if error.to_string().contains("unsupported local session operation")
+                    || error.to_string().contains(crate::session::TAIL_OVERSIZED_ERROR) =>
+            {
+                let events: Vec<AgentEvent> = serde_json::from_str(&self.shown_history(session, tab)?)?;
+                let turn_limit = limit
+                    .unwrap_or(crate::session::DEFAULT_TAIL_TURNS)
+                    .clamp(1, crate::session::MAX_TAIL_TURNS);
+                let source = events.into_iter().rev().map(|event| {
+                    let bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(0);
+                    Ok((event, bytes))
+                });
+                crate::session::select_events_tail(
+                    source,
+                    before,
+                    turn_limit,
+                    crate::session::DEFAULT_TAIL_MAX_EVENTS,
+                    crate::session::DEFAULT_TAIL_MAX_BYTES,
+                    None,
+                    true,
+                    true,
+                )
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn load_events(&self, session: &str, tab: &str) -> Result<Vec<AgentEvent>> {

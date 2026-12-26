@@ -403,10 +403,18 @@ pub(crate) fn create_session_blocking(sink: &dyn EventSink, req: NewSession) -> 
     create_session_blocking_on(sink, req, None)
 }
 
+/// [`create_session_blocking`] for work that began from text written outside
+/// the app: its tab says so from its first moment ([`crate::outside_work`]).
+pub(crate) fn create_session_from_outside(sink: &dyn EventSink, req: NewSession, source: &crate::outside_work::Source) -> Result<SessionEntry> {
+    let (entry, workspace_created) = create_session_workspace(req, None, None, |tab| crate::outside_work::mark(tab, source)).map_err(err)?;
+    emit_created(sink, &entry, workspace_created);
+    Ok(entry)
+}
+
 /// [`create_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_session_blocking_on(sink: &dyn EventSink, req: NewSession, account: Option<&str>) -> Result<SessionEntry> {
     let account = requested_account(account)?;
-    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref()).map_err(err)?;
+    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref(), |_| {}).map_err(err)?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -425,7 +433,7 @@ pub(crate) fn create_named_session_blocking(sink: &dyn EventSink, req: NewSessio
 /// [`create_named_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_named_session_blocking_on(sink: &dyn EventSink, req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
     let account = requested_account(account).map_err(WorkspaceError::InvalidArguments)?;
-    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref())?;
+    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref(), |_| {})?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -437,10 +445,10 @@ fn emit_created(sink: &dyn EventSink, entry: &SessionEntry, workspace_created: b
 
 #[cfg(test)]
 fn create_session_entry_with_name(req: NewSession, name: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
-    create_session_workspace(req, name, None).map(|(entry, _)| entry)
+    create_session_workspace(req, name, None, |_| {}).map(|(entry, _)| entry)
 }
 
-fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
+fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>, mark: impl FnOnce(&mut TabEntry)) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
     let _request = crate::github_process::scope();
     let project_is_repo = crate::git::is_repo(Path::new(&req.project_path));
     if project_is_repo {
@@ -455,13 +463,17 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     if req.checkout_pr.is_some() && !project_is_repo {
         return Err(WorkspaceError::InvalidArguments("Pull requests require a Git project.".into()));
     }
-    let starting_pr = req.checkout_pr.map(|number| crate::github::pr_details(project_path, number).map_err(err)).transpose()?;
+    let (starting_pr, mut outside) = match req.checkout_pr {
+        Some(number) => crate::github::starting_pr(project_path, number).map(|(pr, outside)| (Some(pr), outside)).map_err(err)?,
+        None => (None, None),
+    };
     let id = uuid::Uuid::now_v7().to_string();
     let now = index::now();
     let requested_title = req.title.clone().filter(|t| !t.trim().is_empty())
         .or_else(|| req.issue.as_ref().map(|issue| format!("{} {}", issue.identifier, issue.title)));
     let first_tab = req.tab.as_ref().map(new_tab_entry).map(|mut tab| {
         set_tab_account(&mut tab, account);
+        mark(&mut tab);
         tab
     });
     let has_agent = first_tab.is_some();
@@ -533,13 +545,18 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
             None => available_worktree_name(project_path, generated_name, None)?,
         };
         let wt = if let Some(number) = req.checkout_pr {
-            git::checkout_pr_worktree(project_path, &name, number).map_err(err)?
+            git::checkout_pr_worktree(project_path, &name, number, outside.as_deref()).map_err(err)?
         } else {
-            match req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
-                Some(branch) => git::checkout_worktree(project_path, &name, branch).map_err(err)?,
-                None => git::create_worktree(project_path, &name, req.base_ref.as_deref()).map_err(err)?,
+            let branch = req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty());
+            if let Some(from) = branch.or(req.base_ref.as_deref()) {
+                outside = crate::outside_code::of_branch(project_path, from).map_err(err)?;
+            }
+            match branch {
+                Some(branch) => git::checkout_worktree_from(project_path, &name, branch, outside.as_deref()).map_err(err)?,
+                None => git::create_worktree_from(project_path, &name, req.base_ref.as_deref(), outside.as_deref()).map_err(err)?,
             }
         };
+        if let Some(from) = &wt.outside { crate::outside_code::mark(&mut entry, from, true); }
         entry.bind_checkout_root(&wt.path);
         entry.cwd = wt.path;
         entry.worktree_name = Some(wt.name);
@@ -547,6 +564,10 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         entry.base_ref = Some(wt.base_tree);
         entry.worktree_base = wt.worktree_base;
         workspace_created = true;
+    }
+    // Or in a folder that is on such a branch now: that is said of the folder, not kept with the session.
+    if crate::outside_code::from(&entry).is_some() || project_is_repo && crate::outside_code::waits_in(Path::new(&entry.cwd)) {
+        entry.tabs.iter_mut().for_each(crate::outside_code::ask_first);
     }
 
     entry.title = requested_title.unwrap_or_else(|| {
@@ -601,6 +622,18 @@ fn adopt_existing_workspace(entry: &mut SessionEntry, project: &Path, cwd: &str)
         {
             entry.base_ref = source.base_ref;
             entry.worktree_base = source.worktree_base;
+        }
+        // Whose code it is goes with the checkout, whichever session opens it.
+        let there = sessions_within(index::load().map_err(err)?, &top);
+        let said = there.iter().find_map(|session| crate::outside_code::from(session).map(str::to_owned));
+        let from = match (said, entry.branch.as_deref()) {
+            (Some(from), _) => Some(from),
+            (None, Some(branch)) => crate::outside_code::of_branch(project, branch).map_err(err)?,
+            (None, None) => None,
+        };
+        if let Some(from) = from {
+            let held = there.iter().any(crate::outside_code::held) || git::setup_waits(&top);
+            crate::outside_code::mark(entry, &from, held);
         }
     }
     Ok(true)
@@ -1216,7 +1249,7 @@ fn checkout_root_path_in(project: &Path, path: &Path, registered: &mut Registere
     resolved.unwrap_or(normalized)
 }
 
-fn session_checkout_root(session: &SessionEntry) -> PathBuf {
+pub(crate) fn session_checkout_root(session: &SessionEntry) -> PathBuf {
     session_checkout_root_in(session, &mut Registered::default())
 }
 
@@ -1820,6 +1853,8 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
     } else {
         None
     };
+    // Read before the index is held: it asks Git.
+    let switched_on = patch.auto_pr.is_some_and(|choice| choice.on == Some(true)).then(|| crate::outside_code::switched_on_for(session_id));
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
             s.title = title.clone();
@@ -1832,6 +1867,7 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
         }
         if let Some(choice) = patch.auto_pr {
             s.auto_pr = s.auto_pr.with(choice);
+            if let Some(from) = switched_on.clone() { crate::outside_code::keep_switched_on(s, from); }
         }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {
@@ -1851,6 +1887,13 @@ pub(crate) fn add_tab_entry(session_id: &str, tab: &NewTab) -> Result<TabEntry> 
 /// account another tab of its agent in the session asked for.
 pub(crate) fn add_tab_entry_on(session_id: &str, tab: &NewTab, account: Option<&str>) -> Result<TabEntry> {
     insert_tab_entry(session_id, tab, account, new_tab_entry(tab), true)
+}
+
+/// [`add_tab_entry`] for a tab that goes on with `with`'s work, or looks at it.
+pub(crate) fn add_tab_entry_beside(session_id: &str, tab: &NewTab, with: &TabEntry) -> Result<TabEntry> {
+    let mut entry = new_tab_entry(tab);
+    crate::outside_work::carry(with, &mut entry);
+    insert_tab_entry(session_id, tab, None, entry, true)
 }
 
 /// The tab entry key that names the live Swarm Mode worker a tab was opened

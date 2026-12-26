@@ -14,6 +14,10 @@ import { thisComputer } from "@/lib/platform";
  * src-tauri/src/remote/machine.rs), so they are never "missing"; `machine/1`
  * (with `pty/1`, `fs/1`, `git/1`, `session/1`) is what connecting needs at
  * all, and without it the machine is not connected but `needsUpdate`.
+ *
+ * `machine/10` (a server keeps itself up to date) is left out on purpose: a
+ * server without it may have no newer version to get yet, and Needs update
+ * would send its reader after nothing. Its page shows no such section then.
  */
 export interface MachineFeature {
   id: string;
@@ -47,6 +51,7 @@ export const MACHINE_FEATURES: readonly MachineFeature[] = [
   { id: "projects", label: "Adding projects from here", capability: "machine/6", action: "add and remove its projects" },
   { id: "sessionRuns", label: "Setup and Run scripts", capability: "machine/7", action: "run its sessions' Setup and Run scripts" },
   { id: "sessionParity", label: "Session cost, Continue in a new tab and Fix check errors", capability: "machine/8", action: "read session costs, continue in a new tab and fix check errors" },
+  { id: "automations", label: "Automations", capability: "automations/1", action: "manage its automations" },
   { id: "listen", label: "Choosing where it listens", capability: "machine/9", action: "choose where it listens" },
 ];
 

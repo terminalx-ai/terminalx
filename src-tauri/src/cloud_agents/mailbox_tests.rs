@@ -752,6 +752,15 @@ fn a_removed_tab_never_uploads_again_and_its_delete_is_retried() {
     assert!(h.api.checkpoints.lock().unwrap().is_empty(), "late events of a removed tab upload nothing");
 }
 
+fn a_runtime_that_was_woken_takes_work_again_only_with_the_sign_ins_of_now() {
+    let h = harness();
+    let (seen, agents) = (Arc::new(Mutex::new(Vec::new())), h.agents.clone());
+    let sign_ins = { let seen = seen.clone(); move || seen.lock().unwrap().push(agents.quiesced()) };
+    h.agents.quiesce();
+    crate::serve::on_wake(&h.agents, sign_ins)();
+    assert_eq!((seen.lock().unwrap().clone(), h.agents.quiesced()), (vec![true], false));
+}
+
 fn a_final_checkpoint_quiesces_then_uploads_every_tab() {
     let h = harness();
     // A follow-up waiting for the turn to end, and a command in the mailbox.
@@ -1589,6 +1598,7 @@ fn mailbox_batch_2() {
 #[test]
 fn mailbox_batch_3() {
     a_final_checkpoint_quiesces_then_uploads_every_tab();
+    a_runtime_that_was_woken_takes_work_again_only_with_the_sign_ins_of_now();
     a_final_checkpoint_that_cannot_upload_reports_failure_by_its_deadline();
     work_resumes_when_the_archive_never_stopped_this_runtime();
     work_resumes_at_once_when_a_device_attaches_after_the_archive();
@@ -1627,6 +1637,26 @@ fn mailbox_batch_5() {
     only_the_sender_or_a_manager_changes_a_held_follow_up();
     another_drivers_held_follow_up_is_refused_as_not_theirs();
     follow_up_move_and_pause_control_order_and_dispatch();
+    a_message_after_a_stop_goes_out_although_the_queue_was_paused_before_it();
+}
+
+/// What a person tells a ticket's agent has to reach it, or the ticket is
+/// merged without it.
+fn a_message_after_a_stop_goes_out_although_the_queue_was_paused_before_it() {
+    let h = harness();
+    let send = |id: &str, kind: &str, body: Value| handle(&h.agents, &lease(&h.agents, id, kind, body));
+    *h.ops.busy.lock().unwrap() = true;
+    send("c1", "send", json!({ "v": 1, "text": "first" }));
+    send("p1", "follow-up", json!({ "v": 1, "op": "pause", "paused": true }));
+    send("s1", "stop", json!({ "v": 1 }));
+    // The agent is in its next turn when the person writes again.
+    *h.ops.busy.lock().unwrap() = true;
+    send("c2", "send", json!({ "v": 1, "text": "not that way" }));
+    assert_eq!(h.agents.tab("tab-1").unwrap().follow_ups.len(), 1);
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["not that way"]);
 }
 
 fn follow_up_move_and_pause_control_order_and_dispatch() {

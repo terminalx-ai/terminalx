@@ -114,10 +114,13 @@ try {
       await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").waitFor();
       check(await release.getByTestId("cloud-workspace-group").count() === 0, `${width}px keyboard moves only the selected workspace`);
       const target = page.getByRole("group", { name: "Review section", exact: true });
-      // The keyboard drop's own movement ends first: a press while it lasts picks nothing up.
-      await page.waitForFunction(() => !document.querySelector('[aria-label="Move workspace Owned workspace"]')?.hasAttribute("aria-pressed"));
-      await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
-        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+      // A drop's own movement ends first: a press while it lasts picks nothing up.
+      const dropEnded = async () => {
+        await page.waitForFunction(() => !document.querySelector('[aria-label="Move workspace Owned workspace"]')?.hasAttribute("aria-pressed"));
+        await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
+          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+      };
+      await dropEnded();
       await handle.scrollIntoViewIfNeeded();
       const from = await handle.boundingBox(), to = await target.boundingBox();
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -130,6 +133,7 @@ try {
       await target.getByTestId("cloud-workspace-group").waitFor();
       check(await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").count() === 0, `${width}px pointer moves a workspace into an empty section`);
       const beforeOutside = await target.getByTestId("cloud-workspace-group").count();
+      await dropEnded();
       const start = await handle.boundingBox();
       await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2); await page.mouse.down();
       await page.mouse.move(900, 100, { steps: 12 });

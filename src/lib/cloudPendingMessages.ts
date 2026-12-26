@@ -86,19 +86,29 @@ export function trackPending(
   }
 }
 
+const SHARED_SENDER_PREFIX = /^[^:\n]{1,80}:\s+/;
+
+function normalizeMessageText(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
 /**
- * Whether a `user_message` is this message: the same words (a shared tab's
- * message carries who it is from ahead of them), and images when it has
- * some. A message of images alone has no words to go by: only a message of
- * images with no words is it (who sent it is in `author`, not in the text).
+ * Whether a `user_message` is this message: the same normalized words (after
+ * optionally stripping a shared tab's `<Name>: ` sender prefix, never a loose
+ * suffix match — S8), and images/files when it has some. A message of images
+ * alone has no words to go by: only a message of images with no words is it.
  */
 function sameMessage(event: AgentEvent, text: string, images: number, files: number): boolean {
   const payload = event.payload;
   if (payload.type !== "user_message") return false;
   if (images > 0 && !payload.images?.length) return false;
   if (files > 0 && !payload.files?.length) return false;
-  if (!text) return (images > 0 || files > 0) && payload.text.trim() === "";
-  return payload.text === text || payload.text.endsWith(text);
+  const want = normalizeMessageText(text);
+  const got = normalizeMessageText(payload.text);
+  if (!want) return (images > 0 || files > 0) && got === "";
+  if (got === want) return true;
+  const stripped = got.replace(SHARED_SENDER_PREFIX, "");
+  return stripped !== got && stripped === want;
 }
 
 /**
@@ -129,18 +139,27 @@ export function pendingCloudMessages(
   };
   const sorted = [...entries].filter((entry) => MESSAGE_KINDS.has(entry.kind)).sort((a, b) => a.createdAt - b.createdAt);
   const held = new Set(followUps.map((followUp) => followUp.clientCommandId));
-  // A message not delivered and sent again (Send again, or the same words from the composer) is the later one now:
-  // one on its way, or delivered. A later one that was not delivered either took nothing over: each keeps its card
-  // and its own reason (the same refused words sent twice are two refusals).
+  // A message not delivered and explicitly retried via "Send again" (`retryOf`) is superseded by
+  // that retry (or a chained retry of it) once the retry is on its way or delivered (S9).
+  // A separate later message that merely happens to use the same words never hides a failed card.
+  const retriesChain = (entry: OutboxEntry, targetId: string): boolean => {
+    const visited = new Set<string>();
+    let current: OutboxEntry | undefined = entry;
+    while (current?.retryOf) {
+      if (current.retryOf === targetId) return true;
+      if (visited.has(current.retryOf)) return false;
+      visited.add(current.retryOf);
+      current = byId.get(current.retryOf);
+    }
+    return false;
+  };
   const sentAgain = (failed: OutboxEntry) =>
     sorted.some(
       (later) =>
         later.createdAt > failed.createdAt &&
         later.state !== "cancelled" &&
         !FAILED_STATES.has(later.state) &&
-        (later.text ?? "") === (failed.text ?? "") &&
-        (later.images ?? 0) === (failed.images ?? 0) &&
-        (later.files ?? 0) === (failed.files ?? 0),
+        retriesChain(later, failed.clientCommandId),
     );
   const typed: PendingCloudMessage[] = [];
   const later: PendingCloudMessage[] = [];

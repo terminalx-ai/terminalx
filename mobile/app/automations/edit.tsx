@@ -32,6 +32,8 @@ import type {
   SchedulePreset,
 } from "@mobile/data/host-api";
 import {
+  editableHere,
+  knownGithubEvent,
   useAutomations,
   type AutomationSource,
 } from "@mobile/data/use-automations";
@@ -385,7 +387,8 @@ function AutomationEditScreen() {
       if (org.githubTrigger) {
         setTriggerKind("githubPr");
         setGithubRepo(org.githubTrigger.repositoryId);
-        setOrgPrEvent(org.githubTrigger.event);
+        // Another event is not this form's to set; `editableHere` keeps such an automation from being saved.
+        if (knownGithubEvent(org.githubTrigger.event)) setOrgPrEvent(org.githubTrigger.event as CloudOrgScheduleGithubEvent);
         setOrgAllowForks(org.githubTrigger.allowForkPullRequests);
       } else if (org.webhookTrigger) {
         setTriggerKind("webhook");
@@ -448,7 +451,9 @@ function AutomationEditScreen() {
     ? orgRoleCanManage(activeOrgEntry.organization.role)
     : state.orgSupported;
 
-  const canSaveForScope =
+  // Saving one this form cannot hold in full would change what the person did not touch.
+  const editedElsewhere = Boolean(existing?.organization && !editableHere(existing.organization));
+  const canSaveForScope = editedElsewhere ? false :
     source === "local"
       ? state.localSupported && state.canDriveLocal && !state.localOffline
       : state.orgSupported && canManageOrg && confirmSpend;
@@ -685,7 +690,8 @@ function AutomationEditScreen() {
           ? {
               repositoryId: githubRepo.trim(),
               event: orgPrEvent,
-              filters: [],
+              // This form has no field for them: those it was saved with stay, or a save would remove them.
+              filters: existing?.organization?.githubTrigger?.filters ?? [],
               allowForkPullRequests: orgAllowForks,
             }
           : null;
@@ -895,8 +901,9 @@ function AutomationEditScreen() {
           <Notice
             testID="edit-scope-blocked-notice"
             tone="warning"
-            title={source === "local" ? "Local automation unavailable" : "Organization schedule unavailable"}
+            title={editedElsewhere ? "Edit this one on a computer" : source === "local" ? "Local automation unavailable" : "Organization schedule unavailable"}
             text={
+              editedElsewhere ? "It has settings this form does not show. Change them in TerminalX on a computer; you can pause, delete and stop its runs here." :
               source === "local"
                 ? state.localOffline
                   ? `${hostName} is offline. Switch to Organization to create a cloud schedule, or reconnect your computer.`

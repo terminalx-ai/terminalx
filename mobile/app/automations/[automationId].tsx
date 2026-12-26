@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Platform,
@@ -33,9 +33,13 @@ import {
   Webhook,
   X,
 } from "lucide-react-native";
+import { canStopTicket, deleteTicketsWarning, outsideMergeText, pausedTicketsNotice, stopTicketQuestion, ticketActive, ticketCounts, ticketRun, ticketSpend, ticketsMayChange, waitingFirst, type TicketRun } from "@terminalx/portable/ticketRuns";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
+import { TicketRunText, TicketSummary, ticketTitle } from "@mobile/components/automations/TicketRuns";
 import {
+  editableHere,
   normalizeLocalAutomation,
+  startedByTickets,
   useAutomations,
   type AutomationSource,
   type UnifiedAutomation,
@@ -61,6 +65,9 @@ import {
   triggerBadgeMeta,
   type TriggerBadgeIcon,
 } from "@mobile/components/automations/automation-format";
+
+/** How often tickets on screen are read again while one is at work, may come, or a VM is still on. */
+const TICKETS_REFRESH_MS = 30_000;
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -153,6 +160,7 @@ export function AutomationDetailView({
   const [runs, setRuns] = useState<UnifiedAutomationRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState<string | null>(null);
+  const runLooks = useRef(0);
   const [actionNotice, setActionNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -195,16 +203,23 @@ export function AutomationDetailView({
   }, [app.api, automation, automationId, linked, preferredSource, state.localSupported]);
 
   const loadRuns = useCallback(
-    async (target: UnifiedAutomation) => {
-      setRunsLoading(true);
-      setRunsError(null);
+    // `quiet`: nobody asked for this look, so what was read last stays on screen until there is something newer.
+    // Two looks may cross; only the newest counts, so a stopped ticket does not come back for a while.
+    async (target: UnifiedAutomation, quiet = false) => {
+      const look = ++runLooks.current;
+      if (!quiet) {
+        setRunsLoading(true);
+        setRunsError(null);
+      }
       try {
         const loaded = await state.loadRunHistory(target, 50);
+        if (look !== runLooks.current) return;
         setRuns(loaded);
+        setRunsError(null);
       } catch (cause: unknown) {
-        setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
+        if (!quiet && look === runLooks.current) setRunsError(cause instanceof Error ? cause.message : "Could not load run history.");
       } finally {
-        setRunsLoading(false);
+        if (!quiet) setRunsLoading(false);
       }
     },
     [state.loadRunHistory],
@@ -219,6 +234,20 @@ export function AutomationDetailView({
     useCallback(() => {
       void state.refresh();
     }, [state.refresh]),
+  );
+
+  // Phases change, and a VM is switched off, without anybody here doing anything.
+  // Also before the first ticket has come, while the automation is active.
+  const watching = (automation?.organization ? ticketsMayChange(automation.organization) : false) || runs.some((run) => { const ticket = run.organization ? ticketRun(run.organization) : null; return ticket !== null && ticketActive(ticket); });
+  useFocusEffect(
+    useCallback(() => {
+      if (!watching || !automation) return undefined;
+      const timer = setInterval(() => {
+        void state.refresh();
+        void loadRuns(automation, true);
+      }, TICKETS_REFRESH_MS);
+      return () => clearInterval(timer);
+    }, [watching, automation?.key, state.refresh, loadRuns]),
   );
 
   const canManageOrg = activeOrg ? orgRoleCanManage(activeOrg.role) : state.orgSupported;
@@ -247,6 +276,9 @@ export function AutomationDetailView({
       setActionNotice({ tone: "danger", text: res.message });
     } else if (directLocal && res.value.source === "local") {
       setDirectLocal(res.value);
+    } else if (!next && ofTickets) {
+      const text = pausedTicketsNotice(ticketCounts(orgAuto?.tickets));
+      if (text) setActionNotice({ tone: "success", text });
     }
   };
 
@@ -287,10 +319,36 @@ export function AutomationDetailView({
     if (!automation || !canMutate) return;
     Alert.alert(
       `Delete "${automation.name}"?`,
-      "This removes the automation schedule and stops future runs.",
+      ["This removes the automation schedule and stops future runs.", ofTickets ? deleteTicketsWarning(ticketCounts(orgAuto?.tickets)) : null].filter(Boolean).join(" "),
       [
         { text: "Cancel", style: "cancel" },
         { text: "Delete", style: "destructive", onPress: () => void performDelete() },
+      ],
+    );
+  };
+
+  const confirmStop = (run: UnifiedAutomationRun, ticket: TicketRun) => {
+    if (!automation || !canMutate) return;
+    const question = stopTicketQuestion(ticket);
+    Alert.alert(
+      question.title,
+      question.body,
+      [
+        { text: "Keep it", style: "cancel" },
+        {
+          text: ticket.over ? question.action : "Stop",
+          style: "destructive",
+          onPress: () => {
+            setActionNotice(null);
+            void state.stopTicketRun(automation, run.runId).then((res) => {
+              if (res.ok) setRuns((prev) => prev.map((entry) => (entry.runId === res.value.runId ? res.value : entry)));
+              else setActionNotice({ tone: "danger", text: res.message });
+              // The counts above, and a ticket that took the free place.
+              void state.refresh();
+              void loadRuns(automation);
+            });
+          },
+        },
       ],
     );
   };
@@ -329,6 +387,9 @@ export function AutomationDetailView({
 
   const localAuto = automation?.local ?? null;
   const orgAuto = automation?.organization ?? null;
+  const ofTickets = startedByTickets(orgAuto);
+  const editable = !orgAuto || editableHere(orgAuto);
+  const spend = ticketSpend(orgAuto?.spend) ?? (orgAuto?.estimate?.currency ? { currency: orgAuto.estimate.currency, mixed: false } : null);
 
   const pollInterval =
     localAuto?.issueTrigger?.pollIntervalMinutes ??
@@ -357,16 +418,17 @@ export function AutomationDetailView({
             : "Existing session"
           : orgAuto
             ? orgAuto.workspaceMode === "fresh"
-              ? "Fresh workspace"
+              ? ofTickets ? "A VM per ticket" : "Fresh workspace"
               : "Existing workspace"
             : null,
-        maxRunsPerDay ? `Max ${maxRunsPerDay}/day` : null,
+        maxRunsPerDay && !ofTickets ? `Max ${maxRunsPerDay}/day` : null,
       ]
         .filter(Boolean)
         .join(" · ")
     : "";
 
-  const timeoutLabel = localAuto
+  // The limits of a timer's runs say nothing about tickets, whose own are set on a computer.
+  const timeoutLabel = ofTickets ? null : localAuto
     ? localAuto.runTimeoutMinutes
       ? `Timeout: ${localAuto.runTimeoutMinutes}m`
       : "Timeout: None"
@@ -374,7 +436,7 @@ export function AutomationDetailView({
       ? `Max run: ${orgAuto.maxRunMinutes}m`
       : null;
 
-  const graceLabel = localAuto
+  const graceLabel = ofTickets ? null : localAuto
     ? localAuto.missedRunGraceMinutes > 0
       ? `Grace: ${localAuto.missedRunGraceMinutes}m`
       : "Missed: Skip"
@@ -433,7 +495,7 @@ export function AutomationDetailView({
           ) : null}
         </View>
 
-        {automation && canMutate ? (
+        {automation && canMutate && editable ? (
           <Pressable
             testID="detail-edit-button"
             accessibilityRole="button"
@@ -498,6 +560,10 @@ export function AutomationDetailView({
               />
             ) : null}
 
+            {orgAuto?.state === "paused" && orgAuto.pausedReason === "merged-outside" ? (
+              <Notice testID="detail-outside-merge" tone="warning" title="Look before you resume" text={outsideMergeText(orgAuto.pausedDetail)} />
+            ) : null}
+
             {actionNotice ? (
               <Notice
                 testID="detail-action-notice"
@@ -539,9 +605,12 @@ export function AutomationDetailView({
                     </View>
                   ) : null}
 
-                  <Text style={[styles.scheduleLine, { color: palette.ink }]}>
-                    {scheduleSummaryLine}
-                  </Text>
+                  {/* A ticket automation's trigger is its badge; it has no next run to add to it. */}
+                  {ofTickets && automation.enabled ? null : (
+                    <Text style={[styles.scheduleLine, { color: palette.ink }]}>
+                      {ofTickets ? nextRunText : scheduleSummaryLine}
+                    </Text>
+                  )}
                   <Text style={[styles.agentLine, { color: palette.muted }]}>
                     {agentSummaryLine}
                   </Text>
@@ -557,14 +626,23 @@ export function AutomationDetailView({
                 />
               </View>
 
-              {/* Run Now Primary Action */}
-              <Button
-                testID="detail-run-now-button"
-                label={state.mutating ? "Starting…" : "Run Now"}
-                disabled={!canMutate || state.mutating}
-                icon={(color) => <Play size={16} color={color} />}
-                onPress={() => void handleRunNow()}
-              />
+              {orgAuto ? <TicketSummary schedule={orgAuto} /> : null}
+              {!editable ? (
+                <Text testID="detail-edit-elsewhere" style={[styles.agentLine, { color: palette.muted }]}>
+                  Its settings are changed in TerminalX on a computer.
+                </Text>
+              ) : null}
+
+              {/* Run Now Primary Action. Without a ticket there is nothing for a ticket automation to run on. */}
+              {ofTickets ? null : (
+                <Button
+                  testID="detail-run-now-button"
+                  label={state.mutating ? "Starting…" : "Run Now"}
+                  disabled={!canMutate || state.mutating}
+                  icon={(color) => <Play size={16} color={color} />}
+                  onPress={() => void handleRunNow()}
+                />
+              )}
 
               {/* Policy Summary Pills */}
               <View style={styles.policyRow}>
@@ -617,7 +695,7 @@ export function AutomationDetailView({
                     </Text>
                   </View>
                 ) : null}
-                {orgAuto?.completionPolicy ? (
+                {orgAuto?.completionPolicy && !ofTickets ? (
                   <View
                     style={[
                       styles.policyPill,
@@ -660,7 +738,7 @@ export function AutomationDetailView({
               ) : orgAuto ? (
                 <Text style={[styles.promptText, { color: palette.muted }]}>
                   {orgAuto.promptBytes > 0
-                    ? `Encrypted cloud prompt (${orgAuto.promptBytes} bytes). Edit to replace the prompt.`
+                    ? `Encrypted cloud prompt (${orgAuto.promptBytes} bytes).${editable ? " Edit to replace the prompt." : ""}`
                     : "Cloud prompt configured on TerminalX Cloud."}
                 </Text>
               ) : null}
@@ -734,10 +812,10 @@ export function AutomationDetailView({
             <View testID="run-history-section" style={styles.section}>
               <View style={styles.sectionHeader}>
                 <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-                  RUN HISTORY · {runs.length} {runs.length === 1 ? "RUN" : "RUNS"}
+                  {ofTickets ? `TICKETS · ${runs.length}` : `RUN HISTORY · ${runs.length} ${runs.length === 1 ? "RUN" : "RUNS"}`}
                 </Text>
                 <Text style={[styles.sectionMeta, { color: palette.muted }]}>
-                  Tap to open transcript
+                  {ofTickets ? "" : "Tap to open transcript"}
                 </Text>
               </View>
 
@@ -756,12 +834,44 @@ export function AutomationDetailView({
               ) : runs.length === 0 ? (
                 <Card testID="run-history-empty" style={styles.emptyRunsCard}>
                   <Text style={[styles.emptyRunsText, { color: palette.muted }]}>
-                    No runs recorded yet. Tap Run Now to test this automation.
+                    {ofTickets ? "No ticket has started yet." : "No runs recorded yet. Tap Run Now to test this automation."}
                   </Text>
                 </Card>
               ) : (
                 <Card>
-                  {runs.map((run, index) => {
+                  {(ofTickets ? waitingFirst(runs, (run) => (run.organization ? ticketRun(run.organization) : null)) : runs).map((run, index) => {
+                    const ticket = run.organization ? ticketRun(run.organization) : null;
+                    if (ticket) {
+                      return (
+                        <View
+                          key={run.key}
+                          testID={`run-row-${run.runId}`}
+                          style={[
+                            styles.runRow,
+                            index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                          ]}
+                        >
+                          <TicketRunText ticket={ticket} spend={spend} category={run.error} />
+                          {canMutate && canStopTicket(ticket) ? (
+                            <Pressable
+                              testID={`stop-ticket-${run.runId}`}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Stop ${ticketTitle(ticket)}`}
+                              accessibilityState={{ disabled: state.mutating }}
+                              disabled={state.mutating}
+                              hitSlop={6}
+                              onPress={() => confirmStop(run, ticket)}
+                              style={({ pressed }) => [
+                                styles.editPill,
+                                { backgroundColor: pressed ? palette.selected : palette.raised, borderColor: palette.border },
+                              ]}
+                            >
+                              <Text style={[styles.editPillText, { color: palette.danger }]}>Stop</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      );
+                    }
                     const status = runStatusMeta(run.status);
                     const sColors = toneColors(palette, status.tone);
                     const when =

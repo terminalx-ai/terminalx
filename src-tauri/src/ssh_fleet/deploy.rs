@@ -3,12 +3,12 @@
 //! Features:
 //! - Inspects remote OS & CPU architecture (`uname -s` / `uname -m`) and maps to real
 //!   `terminalx-serve` release targets (`linux-x64`, `linux-arm64`, `macos-arm64`).
-//! - Resolves the newest compatible `runtime-v<ver>-<ts>-<sha7>` prerelease from
-//!   `terminalx-ai/terminalx` (or honors an explicit custom URL template override) and
-//!   verifies downloaded binaries against `SHA256SUMS` (or an explicit SHA-256).
-//! - Installs into versioned `~/.terminalx/bin/terminalx-serve-<version>` under a
-//!   noclobber `.install.lock` with `--version` execution check.
-//! - Launches `terminalx-serve` with real CLI arguments (`--data-dir`, `--log-file`,
+//! - Installs the signed release for servers, whose signature this app checks, under
+//!   `~/.terminalx/versions/<version>` and has the user's service run it, as the
+//!   installer does (`server_install`). The server is told one checksum.
+//! - A file from an address of the person's own needs its SHA-256 and lies apart, in
+//!   `~/.terminalx/bin/terminalx-serve-<version>`.
+//! - Without a service launches `terminalx-serve` with real CLI arguments (`--data-dir`, `--log-file`,
 //!   `TERMINALX_MACHINE_HOST_PORT`), verifies the PID stays alive (`kill -0`) AND the
 //!   listener answers `/health` (HTTP 200) or `/machine/1` (WebSocket 101) before
 //!   reporting `TX_STATUS=READY`.
@@ -30,18 +30,12 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::serve_cli::update::{SignedRelease, Wanted};
+
 use super::host_key::{format_host_key_ssh_error, trust_ssh_host_key, TrustSshHostKeyRequest};
 
 /// Default port `terminalx-serve` listens on when managed over SSH loopback.
 pub const DEFAULT_REMOTE_SERVE_PORT: u16 = 6768;
-
-/// GitHub Releases API endpoint for resolving `runtime-v*` prereleases.
-pub const DEFAULT_RUNTIME_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/terminalx-ai/terminalx/releases?per_page=100";
-
-/// Base URL for downloading `terminalx-serve` runtime release assets and `SHA256SUMS`.
-pub const DEFAULT_RUNTIME_DOWNLOAD_BASE_URL: &str =
-    "https://github.com/terminalx-ai/terminalx/releases/download";
 
 /// Normalized remote OS/architecture target parsed from `uname -s` and `uname -m`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,176 +86,11 @@ impl RemotePlatform {
 }
 
 /// Resolved `runtime-v<ver>-<ts>-<sha7>` prerelease from `terminalx-ai/terminalx`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedRuntimeRelease {
-    pub tag: String,
-    pub version: String,
-    pub download_url_template: String,
-    pub sha256sums_url: String,
-}
-
-/// Parse a `runtime-v<semver>-<14-digit-ts>-<7-hex-sha>` tag into `(version, timestamp)`.
-pub fn parse_runtime_tag(tag: &str) -> Option<(String, String)> {
-    let rest = tag.strip_prefix("runtime-v")?;
-    let mut parts = rest.split('-');
-    let version = parts.next()?;
-    let timestamp = parts.next()?;
-    let sha7 = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let version_segments: Vec<&str> = version.split('.').collect();
-    if version_segments.len() != 3
-        || version_segments
-            .iter()
-            .any(|seg| seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    if timestamp.len() != 14 || !timestamp.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if sha7.len() != 7 || !sha7.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return None;
-    }
-    Some((version.to_string(), timestamp.to_string()))
-}
-
-/// Returns `true` when `template` should trigger automatic `runtime-v*` release resolution:
+/// Returns `true` when `template` asks for the signed release for servers:
 /// either blank/empty or the legacy broken `terminalx-ai/raccoon/releases/download` template.
 pub fn is_auto_resolve_download_template(template: &str) -> bool {
     let trimmed = template.trim();
     trimmed.is_empty() || trimmed.contains("github.com/terminalx-ai/raccoon/releases/download")
-}
-
-/// Pick the newest compatible `runtime-v*` prerelease from a GitHub Releases JSON payload.
-///
-/// If `requested_version` is a specific semver (not empty / `"latest"`) and a published
-/// `runtime-v<requested_version>-*` release carries `SHA256SUMS` and the target asset, that
-/// matching release is preferred; otherwise the newest published `runtime-v*` release wins.
-pub fn select_runtime_release_from_json(
-    releases_json: &str,
-    requested_version: Option<&str>,
-    required_asset: Option<&str>,
-) -> Option<ResolvedRuntimeRelease> {
-    select_runtime_release_from_json_with_base(
-        releases_json,
-        requested_version,
-        required_asset,
-        DEFAULT_RUNTIME_DOWNLOAD_BASE_URL,
-    )
-}
-
-fn select_runtime_release_from_json_with_base(
-    releases_json: &str,
-    requested_version: Option<&str>,
-    required_asset: Option<&str>,
-    download_base_url: &str,
-) -> Option<ResolvedRuntimeRelease> {
-    let releases: Vec<serde_json::Value> = serde_json::from_str(releases_json).ok()?;
-    let desired_version = requested_version
-        .map(str::trim)
-        .map(|v| v.strip_prefix('v').unwrap_or(v))
-        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("latest"));
-
-    #[derive(Debug)]
-    struct Candidate {
-        exact_version: bool,
-        timestamp: String,
-        signed: bool,
-        tag: String,
-        version: String,
-    }
-
-    let mut candidates = Vec::new();
-    for release in releases {
-        if release.get("draft").and_then(serde_json::Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(tag) = release.get("tag_name").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some((version, timestamp)) = parse_runtime_tag(tag) else {
-            continue;
-        };
-        let Some(assets) = release.get("assets").and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        let asset_names: Vec<&str> = assets
-            .iter()
-            .filter_map(|a| a.get("name").and_then(serde_json::Value::as_str))
-            .collect();
-        if !asset_names.contains(&"SHA256SUMS") {
-            continue;
-        }
-        let has_binary = match required_asset {
-            Some(asset) => asset_names.contains(&asset),
-            None => asset_names.iter().any(|name| {
-                matches!(
-                    *name,
-                    "terminalx-serve-linux-x64"
-                        | "terminalx-serve-linux-arm64"
-                        | "terminalx-serve-macos-arm64"
-                )
-            }),
-        };
-        if !has_binary {
-            continue;
-        }
-        let signed = asset_names.contains(&"SHA256SUMS.sig");
-        let exact_version = desired_version.is_some_and(|want| want == version);
-        candidates.push(Candidate {
-            exact_version,
-            timestamp,
-            signed,
-            tag: tag.to_string(),
-            version,
-        });
-    }
-
-    candidates.sort_by(|a, b| {
-        b.exact_version
-            .cmp(&a.exact_version)
-            .then_with(|| b.timestamp.cmp(&a.timestamp))
-            .then_with(|| b.signed.cmp(&a.signed))
-            .then_with(|| b.tag.cmp(&a.tag))
-    });
-
-    let best = candidates.into_iter().next()?;
-    let base = download_base_url.trim_end_matches('/');
-    Some(ResolvedRuntimeRelease {
-        download_url_template: format!("{base}/{}/terminalx-serve-{{target}}", best.tag),
-        sha256sums_url: format!("{base}/{}/SHA256SUMS", best.tag),
-        tag: best.tag,
-        version: best.version,
-    })
-}
-
-/// Fetch the GitHub Releases feed and select the newest compatible `runtime-v*` prerelease.
-pub fn resolve_latest_runtime_release(
-    api_url: &str,
-    requested_version: Option<&str>,
-) -> Result<ResolvedRuntimeRelease, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(8))
-        .build();
-    let response = agent
-        .get(api_url)
-        .set("User-Agent", "terminalx-ssh-fleet")
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("Failed querying runtime releases from {api_url}: {e}"))?;
-
-    let mut body = String::new();
-    response
-        .into_reader()
-        .take(4 * 1024 * 1024)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Failed reading runtime releases response: {e}"))?;
-
-    select_runtime_release_from_json(&body, requested_version, None)
-        .ok_or_else(|| "No compatible runtime-v* release with terminalx-serve assets and SHA256SUMS found".to_string())
 }
 
 /// Lifecycle ownership of a remote `terminalx-serve` daemon.
@@ -292,7 +121,7 @@ pub enum OwnershipMode {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "strategy")]
 pub enum BinaryDeliveryStrategy {
     /// Attempt remote HTTPS download from `download_url_template` (supports `{version}`, `{os}`, `{arch}`, `{target}`),
-    /// or automatically resolve the newest compatible `runtime-v*` prerelease when blank,
+    /// which needs `expected_sha256`; blank means the signed release for servers, checked by this app,
     /// emitting `TX_STATUS=NEED_UPLOAD` if outbound download fails or is blocked.
     DownloadWithUploadFallback {
         #[serde(default)]
@@ -570,7 +399,8 @@ pub fn build_probe_and_deploy_script(req: &DeployRemoteServeRequest) -> Result<S
         req.remote_port,
         req.ownership_mode,
         download_template,
-        "",
+        None,
+        "not_looked_up",
         expected_sha,
         airgapped,
     )
@@ -583,7 +413,8 @@ fn build_probe_and_deploy_script_internal(
     remote_port: u16,
     ownership_mode: OwnershipMode,
     download_template: &str,
-    sha256sums_url: &str,
+    release: Option<&SignedRelease>,
+    no_release: &str,
     expected_sha: &str,
     airgapped: bool,
 ) -> Result<String, String> {
@@ -600,10 +431,9 @@ fn build_probe_and_deploy_script_internal(
     };
 
     let url_q = sh_single_quote(download_template);
-    let sums_url_q = sh_single_quote(sha256sums_url);
+    let signed_assignments = super::server_install::assignments(release, no_release);
+    let steps = super::server_install::STEPS;
     let sha_q = sh_single_quote(expected_sha);
-    let api_url_q = sh_single_quote(DEFAULT_RUNTIME_RELEASES_API_URL);
-    let base_url_q = sh_single_quote(DEFAULT_RUNTIME_DOWNLOAD_BASE_URL);
     let airgapped_flag = if airgapped { "1" } else { "0" };
 
     Ok(format!(
@@ -616,11 +446,9 @@ TX_LAUNCHER_ID={launcher_q}
 TX_REMOTE_PORT={port}
 TX_OWNERSHIP_MODE={mode_q}
 TX_DOWNLOAD_TEMPLATE={url_q}
-TX_SHA256SUMS_URL={sums_url_q}
 TX_EXPECTED_SHA256={sha_q}
-TX_RELEASES_API_URL={api_url_q}
-TX_DOWNLOAD_BASE_URL={base_url_q}
 TX_AIRGAPPED={airgapped_flag}
+{signed_assignments}{steps}
 
 UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
@@ -673,6 +501,9 @@ LAUNCHER_FILE="$STATE_DIR/serve-$TX_REMOTE_PORT.launcher"
 KIND_FILE="$STATE_DIR/serve-$TX_REMOTE_PORT.kind"
 LOG_FILE="$LOG_DIR/serve-$TX_REMOTE_PORT.log"
 BOOT_LOG="$STATE_DIR/serve-$TX_REMOTE_PORT.boot.log"
+# The signed release lies where the installer puts it; a file somebody brought
+# (uploaded, or from a mirror of theirs) stays apart in bin/.
+if [ "$TXS_SIGNED" = "1" ]; then BIN_PATH="$TXS_PLACE/terminalx-serve"; fi
 
 mkdir -p "$BIN_DIR" "$STATE_DIR" "$DATA_DIR" "$LOG_DIR"
 chmod 700 "$BASE_DIR" "$DATA_DIR" "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
@@ -701,44 +532,12 @@ probe_local_port() {{
   return 1
 }}
 
-fetch_url() {{
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 8 --max-time 60 -H 'User-Agent: terminalx-ssh-fleet' "$1" -o "$2"
-    return $?
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
-    return $?
-  fi
-  return 1
-}}
-
-sha256_file() {{
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{{print $1}}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{{print $1}}'
-  fi
-}}
-
-resolve_runtime_tag() {{
-  LIST_FILE="$1"
-  TAG_RE='^runtime-v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-[0-9]\{{14\}}-[0-9a-f]\{{7\}}$'
-  URLS="$(tr ',{{}}[]' '\n\n\n\n\n' <"$LIST_FILE" | sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  printf '%s\n' "$URLS" \
-    | sed -n "s#.*/download/\([^/]*\)/$ASSET_NAME\$#\1#p" \
-    | sort -u \
-    | while IFS= read -r tag; do
-        printf '%s\n' "$tag" | grep -q "$TAG_RE" || continue
-        printf '%s\n' "$URLS" | grep -q "/download/$tag/SHA256SUMS$" || continue
-        TS="$(printf '%s\n' "$tag" | sed 's/^runtime-v[0-9.]*-\([0-9]*\)-.*/\1/')"
-        printf '%s %s\n' "$TS" "$tag"
-      done \
-    | sort -r \
-    | awk 'NR == 1 {{ print $2 }}'
-}}
-
 ensure_loopback_settings() {{
   SETTINGS_FILE="$DATA_DIR/settings.json"
+  # A new server keeps itself up to date, as `service install` has it; one
+  # that has settings already belongs to somebody who is asked in the app.
+  KEEPS_UP=""
+  if [ "$TXS_SIGNED" = "1" ]; then KEEPS_UP=',"keepUpToDate":true'; fi
   DESIRED_LISTEN="all"
   if "$BIN_PATH" hosting --help 2>&1 </dev/null | grep -q 'loopback'; then
     DESIRED_LISTEN="loopback"
@@ -746,7 +545,7 @@ ensure_loopback_settings() {{
     printf 'TX_WARN=legacy_daemon_no_loopback_fallback_all\n'
   fi
   if [ ! -f "$SETTINGS_FILE" ]; then
-    (umask 077 && printf '{{"machines":{{"allowOperating":true,"listen":"%s","allowPublic":false}}}}\n' "$DESIRED_LISTEN" > "$SETTINGS_FILE")
+    (umask 077 && printf '{{"machines":{{"allowOperating":true,"listen":"%s","allowPublic":false%s}}}}\n' "$DESIRED_LISTEN" "$KEEPS_UP" > "$SETTINGS_FILE")
     return 0
   fi
   if command -v python3 >/dev/null 2>&1; then
@@ -791,7 +590,12 @@ if probe_local_port; then
   EXIST_KIND="$(cat "$KIND_FILE" 2>/dev/null || printf 'external')"
   if [ "$TX_OWNERSHIP_MODE" = "external_only" ] || [ "$TX_OWNERSHIP_MODE" = "auto" ]; then
     printf 'TX_OWNERSHIP=%s\n' "$EXIST_KIND"
-    [ -n "$EXIST_PID" ] && printf 'TX_PID=%s\n' "$EXIST_PID"
+    if [ -n "$EXIST_PID" ]; then
+      printf 'TX_PID=%s\n' "$EXIST_PID"
+      # The copy that runs, not the one that would have been installed.
+      EXIST_BIN="$(readlink "/proc/$EXIST_PID/exe" 2>/dev/null || true)"
+      if [ -x "$EXIST_BIN" ]; then printf 'TX_BIN=%s\n' "$EXIST_BIN"; fi
+    fi
     printf 'TX_PORT=%s\n' "$TX_REMOTE_PORT"
     printf 'TX_STATUS=ADOPTED\n'
     exit 0
@@ -803,69 +607,53 @@ if [ "$TX_OWNERSHIP_MODE" = "external_only" ]; then
   exit 0
 fi
 
-# 2. Ensure versioned binary exists under noclobber .install.lock.
-if [ ! -x "$BIN_PATH" ]; then
+# One that runs is never replaced from here, whatever mode was asked for and
+# also when it does not answer just now: that is `server_bring_up`'s.
+EXIST_PID="$(txs_serving | head -n 1)"
+if [ -n "$EXIST_PID" ]; then
+  printf 'TX_PID=%s\nTX_STATUS=ERROR\nTX_MESSAGE=runs_already_and_was_left_alone\n' "$EXIST_PID"
+  exit 0
+fi
+
+# 2. Have the program: the signed release, else a file somebody brought.
+if [ "$TXS_SIGNED" = "1" ]; then
+  if ! txs_not_older || ! txs_install "$ASSET_NAME" || ! txs_make_current; then
+    case "$TXS_SAID" in
+      download_failed) printf 'TX_STATUS=NEED_UPLOAD\nTX_TARGET=%s\nTX_MESSAGE=download_failed\n' "$NORM_TARGET" ;;
+      *) printf 'TX_STATUS=ERROR\nTX_MESSAGE=%s\n' "$TXS_SAID" ;;
+    esac
+    exit 0
+  fi
+elif [ ! -x "$BIN_PATH" ]; then
   if [ "$TX_AIRGAPPED" = "1" ]; then
     printf 'TX_STATUS=NEED_UPLOAD\nTX_TARGET=%s\n' "$NORM_TARGET"
     exit 0
   fi
+  if [ -z "$TX_DOWNLOAD_TEMPLATE" ]; then
+    printf 'TX_STATUS=ERROR\nTX_MESSAGE=no_signed_release:%s\n' "$TXS_WHY"
+    exit 0
+  fi
+  if [ -z "$TX_EXPECTED_SHA256" ]; then
+    printf 'TX_STATUS=ERROR\nTX_MESSAGE=own_address_needs_a_sha256\n'
+    exit 0
+  fi
 
   if ( set -o noclobber; echo "$$" > "$LOCK_FILE" ) 2>/dev/null; then
-    trap 'rm -f "$LOCK_FILE" "$BIN_PATH.tmp.$$" "$BIN_PATH.sums.$$" "$BIN_PATH.releases.$$"' EXIT
-
-    DL_URL=""
-    SUMS_URL="$TX_SHA256SUMS_URL"
-    if [ -n "$TX_DOWNLOAD_TEMPLATE" ]; then
-      DL_URL="$(printf '%s' "$TX_DOWNLOAD_TEMPLATE" \
-        | sed "s|{{version}}|$TX_VERSION|g; s|{{os}}|$NORM_OS|g; s|{{arch}}|$NORM_ARCH|g; s|{{target}}|$NORM_TARGET|g")"
-    else
-      if fetch_url "$TX_RELEASES_API_URL" "$BIN_PATH.releases.$$"; then
-        RESOLVED_TAG="$(resolve_runtime_tag "$BIN_PATH.releases.$$" || true)"
-        if [ -n "$RESOLVED_TAG" ]; then
-          DL_URL="$TX_DOWNLOAD_BASE_URL/$RESOLVED_TAG/$ASSET_NAME"
-          SUMS_URL="$TX_DOWNLOAD_BASE_URL/$RESOLVED_TAG/SHA256SUMS"
-        fi
-      fi
-    fi
-
-    if [ -z "$DL_URL" ]; then
+    trap 'rm -f "$LOCK_FILE" "$BIN_PATH.tmp.$$"' EXIT
+    DL_URL="$(printf '%s' "$TX_DOWNLOAD_TEMPLATE" \
+      | sed "s|{{version}}|$TX_VERSION|g; s|{{os}}|$NORM_OS|g; s|{{arch}}|$NORM_ARCH|g; s|{{target}}|$NORM_TARGET|g")"
+    if ! txs_fetch "$DL_URL" "$BIN_PATH.tmp.$$"; then
       printf 'TX_STATUS=NEED_UPLOAD\nTX_TARGET=%s\nTX_MESSAGE=download_failed\n' "$NORM_TARGET"
       exit 0
     fi
-
-    if ! fetch_url "$DL_URL" "$BIN_PATH.tmp.$$"; then
-      rm -f "$BIN_PATH.tmp.$$"
-      printf 'TX_STATUS=NEED_UPLOAD\nTX_TARGET=%s\nTX_MESSAGE=download_failed\n' "$NORM_TARGET"
+    # Also refused when this server has no program to count the sum with.
+    if [ "$(txs_sha256 "$BIN_PATH.tmp.$$" || true)" != "$TX_EXPECTED_SHA256" ]; then
+      printf 'TX_STATUS=ERROR\nTX_MESSAGE=sha256_mismatch\n'
       exit 0
     fi
-
-    EXPECTED_SHA="$TX_EXPECTED_SHA256"
-    if [ -z "$EXPECTED_SHA" ] && [ -n "$SUMS_URL" ]; then
-      if ! fetch_url "$SUMS_URL" "$BIN_PATH.sums.$$"; then
-        rm -f "$BIN_PATH.tmp.$$" "$BIN_PATH.sums.$$"
-        printf 'TX_STATUS=NEED_UPLOAD\nTX_TARGET=%s\nTX_MESSAGE=sha256sums_download_failed\n' "$NORM_TARGET"
-        exit 0
-      fi
-      EXPECTED_SHA="$(awk -v name="$ASSET_NAME" '($2 == name || $2 == "*" name) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 {{ print $1; exit }}' "$BIN_PATH.sums.$$")"
-      if [ -z "$EXPECTED_SHA" ]; then
-        rm -f "$BIN_PATH.tmp.$$" "$BIN_PATH.sums.$$"
-        printf 'TX_STATUS=ERROR\nTX_MESSAGE=sha256sums_missing_entry\n'
-        exit 0
-      fi
-    fi
-
-    if [ -n "$EXPECTED_SHA" ]; then
-      ACTUAL_SHA="$(sha256_file "$BIN_PATH.tmp.$$" || true)"
-      if [ -n "$ACTUAL_SHA" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-        rm -f "$BIN_PATH.tmp.$$" "$BIN_PATH.sums.$$"
-        printf 'TX_STATUS=ERROR\nTX_MESSAGE=sha256_mismatch\n'
-        exit 0
-      fi
-    fi
-
     chmod 755 "$BIN_PATH.tmp.$$"
     mv "$BIN_PATH.tmp.$$" "$BIN_PATH"
-    rm -f "$LOCK_FILE" "$BIN_PATH.sums.$$" "$BIN_PATH.releases.$$"
+    rm -f "$LOCK_FILE"
     trap - EXIT
   else
     printf 'TX_STATUS=ERROR\nTX_MESSAGE=install_lock_busy\n'
@@ -882,6 +670,25 @@ fi
 printf 'TX_VERSION=%s\n' "$ACTUAL_VER"
 
 ensure_loopback_settings
+
+# The service serves the usual port only; without one the program is started
+# as before, and the app is told that it does not come back by itself.
+if [ "$TXS_SIGNED" = "1" ] && [ "$TX_REMOTE_PORT" = "{default_port}" ]; then
+  if txs_as_service; then
+    n=0
+    while [ "$n" -lt 60 ]; do
+      if probe_local_port; then
+        rm -f "$PID_FILE" "$LAUNCHER_FILE" "$KIND_FILE"
+        printf 'TX_OWNERSHIP=external\nTX_PORT=%s\nTX_STATUS=READY\n' "$TX_REMOTE_PORT"
+        exit 0
+      fi
+      n=$((n + 1)); sleep 0.5 2>/dev/null || sleep 1
+    done
+    printf 'TX_STATUS=ERROR\nTX_MESSAGE=service_not_listening_on_%s\n' "$TX_REMOTE_PORT"
+    exit 0
+  fi
+  printf 'TX_WARN=%s\n' "$TXS_SAID"
+fi
 
 : > "$BOOT_LOG"
 TERMINALX_MACHINE_HOST_PORT="$TX_REMOTE_PORT" \
@@ -927,6 +734,7 @@ printf 'TX_PORT=%s\n' "$TX_REMOTE_PORT"
 printf 'TX_STATUS=READY\n'
 "#,
         port = remote_port,
+        default_port = DEFAULT_REMOTE_SERVE_PORT,
         mode_q = sh_single_quote(mode_str),
     ))
 }
@@ -1326,6 +1134,20 @@ pub fn probe_health_over_loopback(local_port: u16, timeout: Duration) -> TunnelH
     }
 }
 
+/// The signed release for servers of the version asked for: that one, for
+/// `latest` the highest. The window asks for the app's own version, which may
+/// be out before the one for servers is signed: then the highest below it.
+fn wanted_release(version: &str) -> Result<SignedRelease, String> {
+    let wanted = match version {
+        "latest" => Wanted::Highest,
+        named => {
+            let named = semver::Version::parse(named).map_err(|_| format!("{named} is not a version"))?;
+            if named.to_string() == env!("CARGO_PKG_VERSION") { Wanted::UpTo(named) } else { Wanted::Exactly(named) }
+        }
+    };
+    crate::serve_cli::update::signed_release(&wanted, &super::server_look::KNOWS_WHERE_TO_LISTEN).map_err(|error| format!("{error:#}"))
+}
+
 /// Plan or execute 1-click remote `terminalx-serve` deployment over OpenSSH.
 pub fn deploy_remote_serve(
     req: &DeployRemoteServeRequest,
@@ -1334,7 +1156,8 @@ pub fn deploy_remote_serve(
     validate_remote_port(req.remote_port)?;
     let mut effective_version = normalize_install_version(&req.version)?;
     let mut resolved_template = String::new();
-    let mut resolved_sums_url = String::new();
+    let mut release = None;
+    let mut no_release = "not_looked_up".to_string();
 
     if !req.dry_run {
         if let Some(key) = req.identity_file.as_deref().filter(|k| !k.is_empty()) {
@@ -1355,13 +1178,14 @@ pub fn deploy_remote_serve(
         } => {
             if is_auto_resolve_download_template(download_url_template) {
                 if !req.dry_run {
-                    if let Ok(resolved) = resolve_latest_runtime_release(
-                        DEFAULT_RUNTIME_RELEASES_API_URL,
-                        Some(&effective_version),
-                    ) {
-                        effective_version = resolved.version;
-                        resolved_template = resolved.download_url_template;
-                        resolved_sums_url = resolved.sha256sums_url;
+                    // Checked here, with the key built into this app. Without one a
+                    // running server is still connected to; nothing is installed.
+                    match wanted_release(&effective_version) {
+                        Ok(found) => {
+                            effective_version = found.version.to_string();
+                            release = Some(found);
+                        }
+                        Err(error) => no_release = error,
                     }
                 }
             } else {
@@ -1378,7 +1202,8 @@ pub fn deploy_remote_serve(
         req.remote_port,
         req.ownership_mode,
         &resolved_template,
-        &resolved_sums_url,
+        release.as_ref(),
+        &no_release,
         expected_sha.unwrap_or(""),
         airgapped,
     )?;
@@ -1555,67 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_newest_runtime_prerelease_from_github_json() {
-        let releases_json = r#"[
-            {
-                "tag_name": "v0.2.52",
-                "draft": false,
-                "assets": [
-                    { "name": "TerminalX_0.2.52_aarch64.dmg" }
-                ]
-            },
-            {
-                "tag_name": "runtime-v0.2.45-20261130130700-80f05fb",
-                "draft": false,
-                "assets": [
-                    { "name": "SHA256SUMS" },
-                    { "name": "terminalx-serve-linux-x64" },
-                    { "name": "terminalx-serve-linux-arm64" },
-                    { "name": "terminalx-serve-macos-arm64" }
-                ]
-            },
-            {
-                "tag_name": "runtime-v0.2.46-20261203162021-b77ff37",
-                "draft": false,
-                "assets": [
-                    { "name": "SHA256SUMS" },
-                    { "name": "terminalx-serve-linux-x64" },
-                    { "name": "terminalx-serve-linux-arm64" },
-                    { "name": "terminalx-serve-macos-arm64" }
-                ]
-            },
-            {
-                "tag_name": "runtime-v0.2.52-20261205190000-abcdef1",
-                "draft": true,
-                "assets": [
-                    { "name": "SHA256SUMS" },
-                    { "name": "terminalx-serve-linux-x64" }
-                ]
-            }
-        ]"#;
-
-        // Desktop 0.2.52 falls back cleanly to newest published runtime-v0.2.46 when 0.2.52 is still draft.
-        let resolved =
-            select_runtime_release_from_json(releases_json, Some("0.2.52"), Some("terminalx-serve-linux-x64"))
-                .expect("should resolve newest published runtime");
-        assert_eq!(resolved.tag, "runtime-v0.2.46-20261203162021-b77ff37");
-        assert_eq!(resolved.version, "0.2.46");
-        assert_eq!(
-            resolved.download_url_template,
-            "https://github.com/terminalx-ai/terminalx/releases/download/runtime-v0.2.46-20261203162021-b77ff37/terminalx-serve-{target}"
-        );
-        assert_eq!(
-            resolved.sha256sums_url,
-            "https://github.com/terminalx-ai/terminalx/releases/download/runtime-v0.2.46-20261203162021-b77ff37/SHA256SUMS"
-        );
-
-        // Requesting an explicit published version prefers that exact version.
-        let pinned = select_runtime_release_from_json(releases_json, Some("0.2.45"), None)
-            .expect("should prefer matching version");
-        assert_eq!(pinned.tag, "runtime-v0.2.45-20261130130700-80f05fb");
-        assert_eq!(pinned.version, "0.2.45");
-
-        // Legacy raccoon URL and empty URL both trigger auto-resolution.
+    fn a_blank_address_means_the_signed_release() {
         assert!(is_auto_resolve_download_template(""));
         assert!(is_auto_resolve_download_template(
             "https://github.com/terminalx-ai/raccoon/releases/download/v{version}/terminalx-serve-{target}"
@@ -1654,8 +1419,9 @@ mod tests {
         assert!(script.contains("/health"));
         assert!(script.contains("/machine/1"));
         assert!(script.contains("Upgrade: websocket"));
-        assert!(script.contains("SHA256SUMS"));
-        assert!(script.contains("terminalx-ai/terminalx/releases"));
+        // Never looks for a release of its own accord: the app names a signed one, or none.
+        assert!(!script.contains("api.github.com"));
+        assert!(script.contains("no_signed_release:"));
 
         // Explicit custom download template override is preserved.
         let custom = sample_request(
@@ -1688,7 +1454,7 @@ mod tests {
     #[test]
     fn ssh_deploy_and_tunnel_args_enforce_strict_host_key_and_no_forwarding_leak() {
         let deploy_args =
-            build_ssh_deploy_args("root@37.27.224.90", Some(22), Some("/tmp/id_test")).unwrap();
+            build_ssh_deploy_args("root@203.0.113.10", Some(22), Some("/tmp/id_test")).unwrap();
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
         assert!(!deploy_args.iter().any(|a| a.contains("accept-new")));
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "ForwardAgent=no"]));
@@ -1705,7 +1471,7 @@ mod tests {
         assert!(!deploy_no_key.iter().any(|a| a == "IdentitiesOnly=yes"));
 
         let tunnel_args =
-            build_ssh_tunnel_args("root@37.27.224.90", Some(2222), Some("/tmp/id_test"), 16768, 6768)
+            build_ssh_tunnel_args("root@203.0.113.10", Some(2222), Some("/tmp/id_test"), 16768, 6768)
                 .unwrap();
         assert!(tunnel_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
         assert!(!tunnel_args.iter().any(|a| a.contains("accept-new")));
@@ -1786,6 +1552,104 @@ mod tests {
                 "unexpected error message: {msg}"
             );
         }
+    }
+
+    /// Run a set-up script in a home of its own and stop what it started.
+    #[cfg(unix)]
+    fn run_script(home: &std::path::Path, script: &str) -> ParsedDeployOutput {
+        let mut child = Command::new("sh").arg("-s").env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let parsed = parse_deploy_output(&String::from_utf8_lossy(&output.stdout), "desktop-1");
+        if let Some(pid) = parsed.remote_pid {
+            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+        }
+        parsed
+    }
+
+    #[cfg(unix)]
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_signed_release_nothing_is_fetched_and_the_reason_is_said() {
+        let home = tempfile::tempdir().unwrap();
+        let script = build_probe_and_deploy_script_internal("0.2.83", "desktop-1", free_port(), OwnershipMode::Managed, "", None, "there is no signed TerminalX 0.2.83 for servers", "", false).unwrap();
+        let parsed = run_script(home.path(), &script);
+        assert_eq!((parsed.status, parsed.message.as_deref()), (DeployStatus::Error, Some("no_signed_release:there is no signed TerminalX 0.2.83 for servers")));
+        // Nor a file from an address of one's own that nobody vouches for.
+        let script = build_probe_and_deploy_script_internal("0.2.83", "desktop-1", free_port(), OwnershipMode::Managed, "file:///nowhere/{target}", None, "", "", false).unwrap();
+        assert_eq!(run_script(home.path(), &script).message.as_deref(), Some("own_address_needs_a_sha256"));
+        assert_eq!(std::fs::read_dir(home.path().join(".terminalx/bin")).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_runs_and_does_not_answer_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".terminalx/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("terminalx-serve-0.2.60");
+        std::fs::write(&program, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut old = Command::new(&program).arg("--data-dir").arg(home.path().join(".terminalx/data")).args(["--log-file", "/dev/null"]).spawn().unwrap();
+        let script = build_probe_and_deploy_script_internal("0.2.83", "desktop-1", free_port(), OwnershipMode::Managed, "", None, "none", "", false).unwrap();
+        // Read without `run_script`, which stops the process the answer names.
+        let mut child = Command::new("sh").arg("-s").env("HOME", home.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let parsed = parse_deploy_output(&String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout), "desktop-1");
+        let still_there = old.try_wait().unwrap().is_none();
+        let _ = old.kill();
+        let _ = old.wait();
+        assert_eq!((parsed.status, parsed.message.as_deref(), parsed.remote_pid), (DeployStatus::Error, Some("runs_already_and_was_left_alone"), Some(old.id())));
+        assert!(still_there);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_signed_release_is_set_up_where_the_installer_puts_it() {
+        let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let program = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "terminalx-serve 0.2.83"; exit 0; fi
+if [ "$1" = "hosting" ]; then echo "--listen relay|loopback|all"; exit 0; fi
+exec python3 -u -c '
+import os, socket
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", int(os.environ["TERMINALX_MACHINE_HOST_PORT"])))
+srv.listen(8)
+while True:
+    conn, _ = srv.accept()
+    conn.recv(4096)
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    conn.close()
+'
+"#;
+        let hash: String = ring::digest::digest(&ring::digest::SHA256, program.as_bytes()).as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut release = SignedRelease {
+            version: semver::Version::new(0, 2, 83),
+            folder_url: format!("file://{}", files.path().display()),
+            sums: "sums\n".into(),
+            signature: "signature\n".into(),
+            programs: Default::default(),
+        };
+        for target in ["linux-x64", "linux-arm64", "macos-arm64"] {
+            std::fs::write(files.path().join(format!("terminalx-serve-{target}")), program).unwrap();
+            release.programs.insert(format!("terminalx-serve-{target}"), hash.clone());
+        }
+        // Not the usual port: that one is the service's, and this computer's own.
+        let script = build_probe_and_deploy_script_internal("0.2.83", "desktop-1", free_port(), OwnershipMode::Managed, "", Some(&release), "", "", false).unwrap();
+        let parsed = run_script(home.path(), &script);
+        assert_eq!(parsed.status, DeployStatus::Ready, "{parsed:?}");
+        let root = home.path().join(".terminalx");
+        assert_eq!(parsed.binary_path.as_deref(), Some(root.join("versions/0.2.83/terminalx-serve").to_str().unwrap()));
+        assert_eq!(std::fs::read_link(root.join("current")).unwrap(), std::path::Path::new("versions/0.2.83"));
+        let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("data/settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["machines"]["keepUpToDate"], true, "a new server keeps itself up to date");
+        assert_eq!(settings["machines"]["listen"], "loopback");
     }
 
     #[test]
@@ -1944,7 +1808,7 @@ mod tests {
 
         // Frontend request omitting `version` and passing empty `downloadUrlTemplate` deserializes cleanly.
         let json = r#"{
-            "target": "root@37.27.224.90",
+            "target": "root@203.0.113.10",
             "identityFile": "~/.ssh/projectx",
             "launcherId": "desktop-1",
             "delivery": {
@@ -2136,7 +2000,7 @@ srv.close()
 
     #[test]
     fn validates_target_remote_port_and_identity_file_regular_file() {
-        assert!(validate_ssh_target("root@37.27.224.90").is_ok());
+        assert!(validate_ssh_target("root@203.0.113.10").is_ok());
         assert!(validate_ssh_target("").is_err());
         assert!(validate_ssh_target("-oProxyCommand=evil").is_err());
         assert!(validate_ssh_target("host with space").is_err());

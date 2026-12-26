@@ -41,6 +41,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
+use super::ticket_claims::{self, Waits};
 use super::{
     emit_run, index, issue_prompt, issue_worktree_name, new_run, record_source_error, start_run, Automation, AutomationHost,
     AutomationReported, AutomationRun, AutomationRunStatus, AutomationTrigger, AutomationWorkspace,
@@ -586,6 +587,9 @@ pub struct SourceSeen {
     /// Untrusted events awaiting explicit human approval (`ReviewBeforeSend`), keyed by review_id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_reviews: BTreeMap<String, PendingReviewEvent>,
+    /// GitHub tickets that wait for another computer or cloud machine, keyed by subject.
+    #[serde(default, skip_serializing_if = "Waits::is_empty")]
+    pub ticket_waits: Waits,
 }
 
 fn seen_path(automation_id: &str) -> Result<PathBuf> {
@@ -1318,6 +1322,11 @@ fn limited(wakes: &[String], now: DateTime<Utc>, per_hour: usize, per_day: usize
     resume
 }
 
+/// How a GitHub issue is keyed, as [`plan_issue_lifecycle`] spells it.
+fn github_subject(issue: &crate::issues::Issue) -> String {
+    format!("ghissue:{}", issue.number)
+}
+
 fn pr_subject(number: i64) -> String {
     format!("pr:{number}")
 }
@@ -1608,7 +1617,7 @@ fn public(automation_id: &str, state: &SourceSeen) -> super::AutomationIssueStat
         automation_id: automation_id.into(),
         last_polled_at: state.last_polled_at.clone(),
         last_poll_error: state.last_poll_error.clone(),
-        notice: state.notice.clone(),
+        notice: super::joined([state.notice.clone(), state.ticket_waits.notice(Utc::now())]),
     }
 }
 
@@ -1717,7 +1726,7 @@ const DUTY_SUBJECT: &str = "duty";
 /// The key under which an ordinary event automation's runs, from every subject, are counted and held for its daily cap (PRO-490).
 const DAY_SUBJECT: &str = "automation";
 
-fn when(resume: &str) -> String {
+pub(crate) fn when(resume: &str) -> String {
     parse(Some(resume)).map_or_else(|| resume.to_owned(), |at| at.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
@@ -2043,7 +2052,7 @@ fn poll<G: Into<Gated>>(
     let at = stamp(now);
     state.last_polled_at = Some(at.clone());
     let since = state.initialized.then(|| parse(state.last_read_at.as_deref()).map(|last| last - READ_OVERLAP)).flatten();
-    let Read { snapshot, bound, resume } = match read(automation, &trigger.source, &state, since) {
+    let Read { mut snapshot, bound, resume } = match read(automation, &trigger.source, &state, since) {
         Ok(read) => read,
         Err(error) => {
             state.failures = state.failures.saturating_add(1);
@@ -2082,7 +2091,19 @@ fn poll<G: Into<Gated>>(
     if let Snapshot::PullRequests { viewer: Some(viewer), .. } = &snapshot {
         state.viewer = Some(viewer.clone());
     }
-    let mut plan = plan(&trigger.source, &snapshot, &state, &context(&automation.id, trigger.max_runs_per_tick as usize, now)?);
+    let mut context = context(&automation.id, trigger.max_runs_per_tick as usize, now)?;
+    let mut asking = ticket_claims::Asking::begin(&mut state.ticket_waits, trigger.poll_interval_minutes);
+    if let Snapshot::GithubIssues { issues, .. } = &mut snapshot {
+        // One that is closed or no longer matches is not waited for. A read that stopped at its bound may only have missed it.
+        if bound.is_none() {
+            state.ticket_waits.keep(|subject| issues.iter().any(|issue| github_subject(issue) == subject));
+        }
+        // What nobody was said to have comes first: asking again never takes its place.
+        issues.sort_by_key(|issue| state.ticket_waits.was_taken(&github_subject(issue)));
+        // Until it is asked about again, what comes of it waits, unseen, as for a run of this automation's own.
+        context.active.extend(state.ticket_waits.held(now).cloned());
+    }
+    let mut plan = plan(&trigger.source, &snapshot, &state, &context);
     if let Err(policy_err) = apply_deterministic_filters_with_state(
         automation,
         &mut plan,
@@ -2311,10 +2332,40 @@ fn poll<G: Into<Gated>>(
             }
             break;
         }
+        // The last question before anything of it exists: does another computer or a cloud machine have this ticket?
+        let taking = match ticket_of(wake).filter(|_| !duty) {
+            Some(issue) => {
+                let on_change = matches!(&trigger.source, AutomationEventSource::GithubIssue(source) if source.wants(&IssueEvent::Updated));
+                let changed_at = wake_event_at(wake).unwrap_or_default();
+                let found = ticket_claims::Found { issue: &issue, changed_at: &changed_at, on_change };
+                ticket_claims::take(&mut state.ticket_waits, &mut asking, &wake.subject, &found, now)
+            }
+            None => ticket_claims::Taking::Start(ticket_claims::Leave::default()),
+        };
+        let leave = match taking {
+            ticket_claims::Taking::Start(leave) => leave,
+            // Left unseen, approval and all, and the next read pages back to it.
+            ticket_claims::Taking::Later => {
+                if let Some(back) = parse(wake_event_at(wake).as_deref()).map(|at| at - chrono::TimeDelta::seconds(1)) {
+                    if parse(state.last_read_at.as_deref()).is_none_or(|last| back < last) {
+                        state.last_read_at = Some(stamp(back));
+                    }
+                }
+                save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
+                continue;
+            }
+            // Seen after all, it waits for nobody's approval.
+            ticket_claims::Taking::Finished => {
+                write(&mut state, &wake.record, &at, None);
+                state.pending_reviews.remove(&wake_review_id(wake));
+                save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
+                continue;
+            }
+        };
         // The run row first, then the record: a crash between them leaves a
         // run to inspect, never an event recorded with no run behind it, and
         // a restart does not start the same event again.
-        let run = insert(wake)?;
+        let run = leave.tie(&automation.id, insert(wake)?);
         write(&mut state, &wake.record, &at, Some(&run.run_id));
         if let WakeSubject::PullRequest(..) = wake.what {
             state.pr_wakes.entry(wake.subject.clone()).or_default().push(at.clone());
@@ -2325,7 +2376,9 @@ fn poll<G: Into<Gated>>(
             state.pr_wakes.entry(DAY_SUBJECT.into()).or_default().push(at.clone());
         }
         save_seen_preserving_review_decisions(&automation.id, &mut state, &initial_pending_reviews)?;
-        let started = start(wake, run)?;
+        let run_id = run.run_id.clone();
+        // One that could not start is worked on by nobody.
+        let started = start(wake, run).inspect_err(|_| ticket_claims::over(&automation.id, &run_id, ticket_claims::Outcome::Failed))?;
         // `start` holds what the policy says to hold by then: that one goes on waiting.
         let waits = started.unknown.get("awaitingHumanApproval").and_then(Value::as_bool).unwrap_or(false);
         let review_id = wake_review_id(wake);
@@ -2401,6 +2454,15 @@ fn deleted_issue_prompt(template: &str, del: &DeletedIssue) -> String {
         identifier = one_line(&del.identifier),
         url = one_line(&del.url),
     )
+}
+
+/// The GitHub ticket a wake starts work on, if it does. Linear and Jira issues
+/// are not claimed (`ticket_claims`), and on a deleted one there is no work.
+fn ticket_of(wake: &Wake) -> Option<index::IssueRef> {
+    match &wake.what {
+        WakeSubject::Issue { provider, issue, .. } if provider == "github" => Some(issue_ref(provider, issue)),
+        _ => None,
+    }
 }
 
 /// Hydrate full issue body/description on-demand ONLY when an automation run is actually starting.
@@ -2892,7 +2954,7 @@ pub(crate) fn apply_deterministic_filters(
     apply_deterministic_filters_with_state(automation, plan, &mut state, tracker, now_ms)
 }
 
-fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut run: AutomationRun) -> Result<AutomationRun> {
+pub(super) fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut run: AutomationRun) -> Result<AutomationRun> {
     // Defense in depth: enforce resolved default OR explicit taint policy BEFORE
     // ANY `start_run` dispatch — including bot duties — so `ReviewBeforeSend`
     // and `Deny` can never be bypassed.
@@ -2955,6 +3017,10 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
         super::precheck::taint::ExecutionGate::AutoExecute => {}
     }
 
+    // The event is someone else's words wherever the assessment says so.
+    // One that waits for a person comes here only once they approved this version of it.
+    let approved = assessment.gate == super::precheck::taint::ExecutionGate::ReviewBeforeSend;
+    let outside = |source: crate::outside_work::Source| (assessment.trust == super::precheck::taint::TriggerTrust::Untrusted).then_some(crate::outside_work::Source { approved, ..source });
     let taint_decorate = |prompt: String| -> String {
         super::precheck::taint::annotate_prompt_with_taint(&prompt, &assessment)
     };
@@ -2993,22 +3059,23 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
             _ => None,
         };
         let prompt = taint_decorate(duty_prompt(automation, hydrated.as_ref().unwrap_or(&wake.what)));
-        return start_run(app, automation, run, prompt, None, None);
+        // Its bot's access says what a duty may use.
+        return start_run(app, automation, run, prompt, None, None, None);
     }
 
     let run = match &wake.what {
         WakeSubject::Linear(issue) => {
             let full = hydrate_checked("linear", issue)?;
-            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&automation.prompt, &full)), Some(linear_ref(&full)), Some(issue_worktree_name(&full)), outside((&linear_ref(&full)).into()))?
         }
         WakeSubject::Issue { provider, issue, event } => {
             let full = hydrate_checked(provider, issue)?;
             let template = automation.prompt.replace("{{event}}", event.name());
-            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)))?
+            start_run(app, automation, run, taint_decorate(issue_prompt(&template, &full)), Some(issue_ref(provider, &full)), Some(issue_worktree_name(&full)), outside((&issue_ref(provider, &full)).into()))?
         }
         WakeSubject::IssueDeleted(del) => {
             let worktree = slug(&format!("deleted {} {}", del.provider, del.identifier), 40);
-            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree))?
+            start_run(app, automation, run, taint_decorate(deleted_issue_prompt(&automation.prompt, del)), Some(deleted_issue_ref(del)), Some(worktree), outside((&deleted_issue_ref(del)).into()))?
         }
         WakeSubject::PullRequest(pr, event) => {
             let repo = match automation.event_trigger.as_ref().map(|trigger| &trigger.source) {
@@ -3016,9 +3083,9 @@ fn start(app: &impl AutomationHost, automation: &Automation, wake: &Wake, mut ru
                 _ => String::new(),
             };
             let worktree = slug(&format!("pr {} {} {}", pr.number, event.name(), pr.title), 40);
-            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree))?
+            start_run(app, automation, run, taint_decorate(pull_request_prompt(&automation.prompt, &repo, pr, event)), None, Some(worktree), outside(crate::outside_work::Source::pull_request(pr.number, &pr.url)))?
         }
-        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None)?,
+        WakeSubject::Bot(event) => start_run(app, automation, run, taint_decorate(crate::bots::wakes::event_prompt(&automation.prompt, event)), None, None, outside(crate::outside_work::Source::event("event")))?,
     };
     if run.status == AutomationRunStatus::Failed && run.issue.is_some() {
         spawn_report(app, automation.id.clone(), run.run_id.clone(), true, None);

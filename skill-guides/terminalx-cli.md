@@ -1586,12 +1586,16 @@ title and worktree name come from the issue unless `--title` or `--name` are giv
 A session started this way in a worktree gets an Autopilot run, which the commands call a pipeline: when the agent reports the
 work done and its checks passing, TerminalX pushes the branch, opens a pull request that closes
 the issue, has a separate reviewer session review it, takes the findings back to the author
-session, and reviews the new commit, up to the project's limit (three by default). It stops at
+session, and reviews the new commit, up to the project's limit (three by default). Findings of low
+severity hold no merge: unless the project says otherwise, the author looks at them once before it,
+and what stays open goes into a follow-up issue. `blocked` with a reason, or a word of a person's to
+the author meanwhile, stops the run for a person instead. It stops at
 `readyToMerge` unless automatic merging is on for the issue. `--auto-merge` and
 `--no-auto-merge` set Merge when green; `--resolve-conflicts` and `--no-resolve-conflicts`
 set Resolve conflicts automatically independently. Without flags, both start on for an
 issue unless the project turned them off; Merge when green stays off where a person does
-the merge. A cloud workspace never merges.
+the merge. A cloud workspace never merges with its own access. One that carries a ticket for
+a cloud automation set to merge verified results asks the TerminalX server, which decides.
 
 Turning Merge when green on is a person's choice. `--auto-merge` is accepted where the
 project's own default already has it on, and is refused with `forbidden` anywhere else, before
@@ -2298,6 +2302,39 @@ is defaulted automatically and source seen state is reset so the live scheduler 
 its `"Start from now"` baseline on the next poll. The built-in MCP server also exposes
 `automations_list` and `automations_create` (and external full-parity MCP adds
 `automations_manage`).
+
+An automation on a schedule can open tickets for what it finds: `"tickets": {"repo":
+"owner/name", "labels": ["upkeep"], "maxOpen": 3}` in the JSON, on GitHub. The agent proposes them
+in its reply, and TerminalX opens them with these labels: never more than `maxOpen` (1 to 10) open
+at once, counted by the first label, and none whose title is there already, open or closed. While
+that many are open, a run ends before an agent starts. Such an automation changes no code, so it
+takes no `pipeline`. An `update` that leaves `tickets` out keeps them; `null` removes them.
+
+### Prove that a check notices broken rules
+
+A check that passes says little until it has been seen to fail. `prove` takes a list of rules,
+each with one small edit that breaks it, and runs the check in a fresh copy of the current
+commit: untouched, once with each edit, and untouched again. It runs here, with or without the
+app, and leaves the checkout alone. On a computer that has only the runtime it is
+`terminalx-serve prove`, with the same arguments.
+
+```text
+terminalx prove --check "npm test" --setup "npm ci" --breaks /tmp/rules.json [--minutes N] [--json]
+```
+
+```json
+[{"rule": "An hour over 23 is refused", "file": "src/clock.js", "find": "hour > 23", "replace": "hour > 99"}]
+```
+
+- Commit first: the proof is of a commit, and uncommitted changes to tracked files are refused.
+- `file` is relative to the repository's root, and `find` has to be in it exactly once. An edit to
+  a test proves nothing and is not tried. At most 40 rules at a time.
+- `--setup` runs once in the copy before the check. A fresh copy has no `node_modules`.
+- `--minutes` limits each run of a command: 10 when left out, 60 at most.
+- `noticed`: the check failed, as it should. `MISSED`: it passed although the rule was broken, so
+  no test holds the rule. `not tried`: why, in its own line.
+- Exit 0: every rule was noticed. 1: one was missed or not tried, or the check fails without any
+  edit or gives two answers, and then it proves nothing. 2: it could not be run.
 
 ### This guide
 

@@ -782,6 +782,7 @@ impl SessionManager {
             log::warn!("[{session_id}/{tab_id}] could not mark the turns a reset cut off: {error:#}");
         }
         rt.log_path = next_log;
+        rt.history_reconciled = false;
         // The new log is a copy cut at an earlier turn (or the pre-reset one
         // on undo). Its last held_queue snapshot can predate deliveries and
         // edits; restore after a restart must not bring those items back.

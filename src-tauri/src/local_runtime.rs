@@ -102,7 +102,40 @@ pub struct Owner {
     _file: std::fs::File,
 }
 
+/// Another runtime serves the data directory now.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct InUse(&'static str);
+
+/// How often a service looks whether the data directory is free.
+const FREE_EVERY: Duration = Duration::from_secs(2);
+
 impl Owner {
+    /// [`Self::acquire`] for the installed service: a data directory another
+    /// runtime serves is waited for, not failed over. It takes over when that
+    /// one ends, so a server has one that comes back by itself. Says whether
+    /// it had to wait: the program it was started from may be another by then.
+    pub fn acquire_when_free(root: &Path) -> Result<(Self, bool)> {
+        let mut said = false;
+        // Whoever serves it now may make way for one that waits.
+        let mut announced = None;
+        loop {
+            match Self::acquire(root) {
+                Err(error) if error.is::<InUse>() => {
+                    if !said {
+                        log::info!("another TerminalX runtime serves {}; this service waits and takes over when it ends", root.display());
+                        said = true;
+                    }
+                    if announced.is_none() {
+                        announced = crate::data_version::announce_waiting(root, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?).ok();
+                    }
+                    std::thread::sleep(FREE_EVERY);
+                }
+                outcome => return outcome.map(|owner| (owner, said)),
+            }
+        }
+    }
+
     #[cfg(unix)]
     pub fn acquire(root: &Path) -> Result<Self> {
         use std::os::fd::AsRawFd;
@@ -135,12 +168,16 @@ impl Owner {
         }
         // SAFETY: the descriptor belongs to `file`, which stays open in Owner.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(std::io::Error::last_os_error()).context("another local runtime owns this data directory");
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                return Err(InUse("another local runtime owns this data directory").into());
+            }
+            return Err(error).context("lock the local runtime ownership file");
         }
         // An older desktop does not hold our new lock. Never reset its stores
         // or rotate its credentials while it is serving this home.
         if std::os::unix::net::UnixStream::connect(run.join("hooks.sock")).is_ok() {
-            bail!("another TerminalX process is serving this data directory; attach to it or close it first");
+            return Err(InUse("another TerminalX process is serving this data directory; attach to it or close it first").into());
         }
         Ok(Self { _file: file })
     }
@@ -178,7 +215,7 @@ impl Owner {
         drop(crate::private_fs::open_file(&path, "local runtime lock")?);
         match file.try_lock() {
             Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => bail!("another local runtime owns this data directory"),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(InUse("another local runtime owns this data directory").into()),
             Err(std::fs::TryLockError::Error(error)) => return Err(error).context("lock the local runtime ownership file"),
         }
         // An older desktop does not hold our new lock. Never reset its stores

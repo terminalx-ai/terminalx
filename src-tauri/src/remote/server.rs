@@ -275,7 +275,7 @@ impl Peer {
         }
     }
 
-    fn granted(&self, capability: &str) -> bool {
+    pub(super) fn granted(&self, capability: &str) -> bool {
         self.granted.lock().unwrap().as_ref().is_some_and(|granted| granted.contains(capability))
     }
 
@@ -517,6 +517,7 @@ fn setup_wire(setup: &crate::workspace_setup::Setup) -> Value {
         "exitCode": setup.exit_code,
         "error": setup.error,
         "hasPane": setup.has_pane,
+        "waits": setup.waits,
     })
 }
 
@@ -952,6 +953,7 @@ impl WorkspaceRpc {
                 }
             }),
         );
+        rpc.relay_automation_events(&sink);
         for event in SESSION_EVENTS {
             let weak = Arc::downgrade(&rpc);
             let updated = event == "session_updated";
@@ -989,7 +991,7 @@ impl WorkspaceRpc {
 
     // ---- what this runtime serves (PRO-340) --------------------------------
 
-    fn is_machine(&self) -> bool {
+    pub(super) fn is_machine(&self) -> bool {
         matches!(self.scope, Scope::Machine { .. })
     }
 
@@ -1004,6 +1006,10 @@ impl WorkspaceRpc {
 
     pub(super) fn owns_project_path(&self, project_path: &str) -> bool {
         self.owns(project_path, None)
+    }
+
+    pub(super) fn session_manager_for_parity(&self) -> Option<&SessionManager> {
+        self.sessions.as_ref()
     }
 
     pub(super) fn authority_for_parity(&self, peer: &Peer) -> Authority {
@@ -1292,6 +1298,7 @@ impl WorkspaceRpc {
         let access = self.machine_access.get().map(|access| access.as_ref() as &dyn machine::MachineAccess);
         match method {
             "machine.updateStatus" => updates.update_status(params, &peer.device_id, access),
+            "machine.setKeepUpToDate" => updates.set_keep_up_to_date(params, &peer.device_id, access),
             _ => updates.update(params, &peer.device_id, access),
         }
     }
@@ -1362,7 +1369,7 @@ impl WorkspaceRpc {
         self.agents.get().ok_or_else(|| RpcError::new("unavailable", "agent tabs are not served by this runtime"))
     }
 
-    fn live_peers(&self) -> Vec<Arc<Peer>> {
+    pub(super) fn live_peers(&self) -> Vec<Arc<Peer>> {
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|_, peer| peer.strong_count() > 0);
         peers.values().filter_map(Weak::upgrade).collect()
@@ -2093,6 +2100,8 @@ impl WorkspaceRpc {
             | "session.answerTerminalPrompt"
             | "session.aiEdit"
             | "session.aiEditDraft"
+            | "session.linkIssue"
+            | "session.unlinkIssue"
             | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
@@ -2316,16 +2325,16 @@ impl WorkspaceRpc {
         }).await
     }
 
-    /// Run an admitted call. On a machine, a session made, a terminal opened
-    /// or an update asked for goes in the machine's activity log (PRO-357),
+    /// Run an admitted call. On a machine, a session made, a terminal opened,
+    /// an update asked for or an automation changed goes in the machine's activity log (PRO-357),
     /// with the project's name or the version and nothing else.
     async fn execute(self: &Arc<Self>, peer: &Arc<Peer>, method: &str, params: Value, ticket: crate::data_privacy::Ticket) -> Result<Value, RpcError> {
-        let noted = self.is_machine() && matches!(method, "session.create" | "pty.create" | "machine.update");
+        let noted = self.is_machine() && (matches!(method, "session.create" | "pty.create" | "machine.update") || super::automations_rpc::is_configuration_method(method));
         let asked_project = params["projectId"].as_str().map(str::to_string);
         let asked_version = params["version"].as_str().filter(|_| method == "machine.update").map(str::to_string);
         let result = self.run_method(peer, method, params, ticket).await;
         if let (true, Ok(value), Some(access)) = (noted, &result, self.machine_access.get()) {
-            let project = value["projectId"].as_str().or(value["session"]["projectId"].as_str()).map(str::to_string).or(asked_project);
+            let project = value["projectId"].as_str().or(value["session"]["projectId"].as_str()).or(value["automation"]["projectId"].as_str()).map(str::to_string).or(asked_project);
             access.note(&peer.device_id, method, project.as_deref(), asked_version.as_deref());
         }
         result
@@ -2409,7 +2418,7 @@ impl WorkspaceRpc {
                 if let Some(hook) = hook { hook(); }
             }
             let action = if matches!(method.as_str(), "session.decide" | "session.answerTerminalPrompt") { collab::v2::Action::Approve }
-                else if matches!(method.as_str(), "session.send" | "session.resendMessage" | "session.aiEdit" | "session.aiEditDraft" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
+                else if matches!(method.as_str(), "session.send" | "session.resendMessage" | "session.aiEdit" | "session.aiEditDraft" | "session.linkIssue" | "session.unlinkIssue" | "session.steer" | "session.stop" | "session.interrupt" | "lease.acquire" | "swarm.postMessage" | protocol::FOLLOW_UP_METHOD) || super::parity_rpc::is_drive_action(&method) { collab::v2::Action::Drive }
                 else { collab::v2::Action::Configure };
             let permit = collab::v2::Permit::new(rpc.collab.clone(), peer.user_id.as_deref().unwrap_or(""), policy_stamp.clone(), action).for_peer(&peer);
             permit.with(|| crate::github_process::with_ticket(ticket, || rpc.execute_blocking(&peer, &method, params, policy_stamp)))
@@ -2444,7 +2453,7 @@ impl WorkspaceRpc {
                 | "swarm.switchModel"
                 | "swarm.killWorker"
                 | "swarm.setSticky"
-        ) || super::parity_rpc::is_configuration_method(method);
+        ) || super::parity_rpc::is_configuration_method(method) || super::automations_rpc::is_configuration_method(method);
         // Raw input only enters a queue here. Its final physical writer holds
         // admission after acquiring the PTY lock; taking it at ingress would
         // block acknowledgement of a queued request behind a partial write.
@@ -2499,7 +2508,7 @@ impl WorkspaceRpc {
                 Scope::Machine { .. } => machine::projects(),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),
             },
-            "machine.updateStatus" | "machine.update" => self.machine_update_call(peer, method, &params),
+            "machine.updateStatus" | "machine.update" | "machine.setKeepUpToDate" => self.machine_update_call(peer, method, &params),
             "machine.agentSetup" => match &self.scope {
                 Scope::Machine { .. } => self.machine_agent_setup(peer, params),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),
@@ -2551,6 +2560,7 @@ impl WorkspaceRpc {
             "swarm.killWorker" => self.swarm_kill_worker(peer, params),
             "swarm.getSticky" => self.swarm_get_sticky(peer, params),
             "swarm.setSticky" => self.swarm_set_sticky(peer, params),
+            automations if super::automations_rpc::handles_method(automations) => self.handle_automations_rpc(peer, automations, params),
             parity if super::parity_rpc::handles_method(parity) => self.handle_parity_rpc(peer, parity, params),
             git if git.starts_with("git.") => project()?
                 .git
@@ -2621,6 +2631,8 @@ impl WorkspaceRpc {
             "session.dismissFastModeNotice" => self.session_dismiss_fast_mode_notice(peer, params),
             "session.answerTerminalPrompt" => self.session_answer_terminal_prompt(peer, params),
             "session.setUnread" => self.session_set_unread(peer, params),
+            "session.linkIssue" => self.session_link_issue(peer, params),
+            "session.unlinkIssue" => self.session_unlink_issue(peer, params),
             "session.askSideQuestion" => self.session_ask_side_question(peer, params),
             "session.cancelSideQuestion" => self.session_cancel_side_question(peer, params),
             "session.aiEdit" => self.session_ai_edit(peer, params),
@@ -4562,6 +4574,12 @@ impl WorkspaceRpc {
         use crate::issue_pipeline::engine::{self, Action};
         let pipeline = self.own_pipeline(&params)?;
         let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review or refresh"))?;
+        // The person's switch for its session, as where the run is.
+        if matches!(action, Action::Resume) {
+            if let Ok(manager) = self.manager() {
+                crate::issue_pipeline::auto_pr::asked_by_a_person(manager, &pipeline.author.session_id).map_err(RpcError::internal)?;
+            }
+        }
         let host = self.pipeline_host()?;
         let acted = engine::act(&host, &pipeline.id, action).map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
         Ok(json!({ "pipeline": pipeline_on_the_wire(json!(acted)) }))
@@ -7582,6 +7600,28 @@ impl WorkspaceRpc {
         Ok(json!({ "ok": true, "unread": unread }))
     }
 
+    /// `session/7`: link a validated tracker issue to a visible remote session.
+    fn session_link_issue(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let issue: index::IssueRef = serde_json::from_value(
+            params.get("issue").cloned().ok_or_else(|| RpcError::invalid("issue is required"))?,
+        )
+        .map_err(|_| RpcError::invalid("issue must include provider, id, identifier, title and url"))?;
+        check_issue(&issue)?;
+        let updated = crate::session_issue::link_issue(&session.id, issue)
+            .map_err(|error| RpcError::invalid(format!("{error:#}")))?;
+        self.sink.emit("session_updated", &updated);
+        Ok(json!({ "session": updated }))
+    }
+
+    /// `session/7`: unlink any tracker issue from a visible remote session.
+    fn session_unlink_issue(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
+        let updated = crate::session_issue::unlink_issue(&session.id).map_err(RpcError::internal)?;
+        self.sink.emit("session_updated", &updated);
+        Ok(json!({ "session": updated }))
+    }
+
     /// `ai-assist/1`: ask an ephemeral read-only side question strictly on this
     /// workspace runtime (never routing cloud chat text to a local personal agent).
     fn session_ask_side_question(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
@@ -7884,6 +7924,7 @@ fn params_project(project_id: &Option<String>) -> Value {
 fn pipeline_on_the_wire(mut pipeline: Value) -> Value {
     if let Some(fields) = pipeline.as_object_mut() {
         fields.remove("issueBody");
+        fields.remove("task");
     }
     pipeline
 }

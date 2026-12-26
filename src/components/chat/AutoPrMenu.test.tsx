@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { IssuePipeline } from "@/types/issuePipeline";
@@ -232,6 +233,28 @@ it("leaves commands, base branches, folders, bots, runs' workers and other forge
   expect(screen.getByTestId("auto-pr-mode").textContent).toContain("You are working on main itself");
 });
 
+it("starts nothing by itself in a session an automation made, and says so, until a person turns it on there", async () => {
+  const chat = session({ automation: { id: "a", name: "Nightly", runId: "r", runNumber: 1 } });
+  upsertSession(chat);
+  const send = (text: string) => withAutoPr({ session: stored(chat.id), tabId: "t1", project, place, text });
+  render(<Menu of={chat} />);
+  expect(screen.getByRole("button", { name: "Auto PR: off" })).toBeTruthy();
+  open();
+  expect(screen.getByTestId("auto-pr-mode").textContent).toContain("This session's automation says what happens to its work.");
+  expect(await send("Why did you change this?")).toBe("Why did you change this?");
+  for (const patch of [{ requirePerson: true }, { trial: true }]) {
+    const of = { ...project, issuePipeline: { enabled: true, requirePerson: false, ...patch } } as Project;
+    expect(await withAutoPr({ session: stored(chat.id), tabId: "t1", project: of, place, text: "Go" })).toBe("Go");
+  }
+  expect(calls("issue_pipeline_stand_by")).toEqual([]);
+
+  fireEvent.click(screen.getByTestId("auto-pr-mode"));
+  await waitFor(() => expect(screen.getByTestId("auto-pr-mode").getAttribute("aria-checked")).toBe("true"));
+  expect(calls("set_session_auto_pr")).toEqual([{ sessionId: chat.id, choice: { on: true } }]);
+  expect(await send("Finish it")).toBe("Finish it\n\nBRIEF");
+  expect(calls("issue_pipeline_stand_by")).toHaveLength(1);
+});
+
 it("follows a project that turned it off, has a person merge, or is in Trial", async () => {
   const settings = (patch: object) => ({ ...project, issuePipeline: { enabled: true, requirePerson: false, ...patch } }) as Project;
   const start = async (of: Project) => { const before = calls("issue_pipeline_stand_by").length; await withAutoPr({ session: session(), tabId: "t1", project: of, place, text: "Go" }); return calls("issue_pipeline_stand_by").slice(before)[0]; };
@@ -276,4 +299,30 @@ it("keeps the agent's instructions out of the reader's own message", () => {
   // A handed over chat quotes the one it had, and gets one of its own.
   expect(withoutAuthorBrief(`The history:\n\nOld words\n\n${brief}\n\nGo on\n\n${brief}`)).toBe("The history:\n\nOld words\n\nGo on");
   expect(withoutAuthorBrief("A line\n\n---\n\nmine")).toBe("A line\n\n---\n\nmine");
+});
+
+it("says why a run stopped that nobody here stopped, and what to press", () => {
+  const chat = session();
+  upsertSession(chat);
+  const note = "Autopilot stopped because this folder is on code from sam/app; press Resume, or turn on Auto PR, to let it work on that code.";
+  upsertPipeline(run(chat, { stopped: true, state: "stopped", note }));
+  render(<Menu of={chat} />);
+  expect(open().getByTestId("auto-pr-mode").textContent).toContain(note);
+  fireEvent.click(screen.getByTestId("auto-pr-mode"));
+  expect(calls("issue_pipeline_act")).toEqual([expect.objectContaining({ id: `p-${chat.id}`, action: "resume" })]);
+  cleanup();
+  // One a person stopped reads as before.
+  const other = session();
+  upsertSession(other);
+  upsertPipeline(run(other, { stopped: true, state: "stopped", note: "Stopped. Nothing further happens until it is resumed." }));
+  render(<Menu of={other} />);
+  expect(open().getByTestId("auto-pr-mode").textContent).toContain("the pull request is yours to open");
+});
+
+/** The computer writes it, and the window and the phone know it by its beginning. */
+it("begins the note of such a run with the same words in all three places", () => {
+  const written = (path: string, name: string) => new RegExp(`${name}[^=]*= "([^"]+)";`).exec(readFileSync(path, "utf8"))?.[1];
+  const words = written("src-tauri/src/outside_code.rs", "RUN_STOPPED");
+  expect(words).toMatch(/^Autopilot stopped because /);
+  expect([written("src/lib/autoPr.ts", "STOPPED_FOR_OUTSIDE_CODE"), written("mobile/src/ui/composer/AutoPrSheet.tsx", "STOPPED_FOR_OUTSIDE_CODE")]).toEqual([words, words]);
 });

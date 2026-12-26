@@ -1236,6 +1236,47 @@ describe("who is working on an issue (#441)", () => {
     expect(screen.getByTestId("issue-detail").textContent).toContain("First issue body.");
   });
 
+  const HELD = "Another computer or cloud machine is working on this since 2026-12-24 10:05 UTC.";
+  /** What the account service answers when this computer asks for a ticket. */
+  const ticketIs = (answer: () => Promise<string | null>) => {
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => (command === "ticket_claim_take" ? answer() : base(command, args)));
+  };
+  const calls = (name: string) => invoke.mock.calls.filter(([command]) => command === name);
+
+  it("asks for the ticket first, and leaves it to the person when another computer or a cloud machine has it", async () => {
+    ticketIs(async () => HELD);
+    render(<IssuesView />);
+    fireEvent.click(await row("Fix login timeout"));
+    await screen.findByText("First issue body.");
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    expect((await screen.findByTestId("taken-issue-warning")).textContent).toBe(HELD);
+    expect(calls("create_session")).toHaveLength(0);
+    // Which ticket, and nothing of what is written on it but its title, which stays on this computer.
+    expect(calls("ticket_claim_take")[0][1]).toEqual({ issue: { provider: "github", id: "11", identifier: "#11", title: "Fix login timeout", url: `${REPO}/issues/11` } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("taken-issue-warning")).toBeNull());
+    expect(calls("create_session")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start anyway" }));
+    await waitFor(() => expect(calls("create_session")).toHaveLength(1));
+    expect(screen.queryByTestId("taken-issue-warning")).toBeNull();
+  });
+
+  it("starts as before when nobody has the ticket or the question fails", async () => {
+    for (const answer of [async () => null, async () => Promise.reject(new Error("offline"))]) {
+      invoke.mockClear();
+      ticketIs(answer);
+      const view = render(<IssuesView />);
+      fireEvent.click(await row("Fix login timeout"));
+      await screen.findByText("First issue body.");
+      fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+      await waitFor(() => expect(calls("create_session")).toHaveLength(1));
+      expect(screen.queryByTestId("taken-issue-warning")).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("keeps an Orchestrate start's choice through the warning (PRO-337)", async () => {
     const { noteExperimentalSettings, resetExperimentalSettingsForTests } = await import("@/lib/experimentalSettings");
     const { PLAN_A_RUN_PROMPT } = await import("@/lib/orchestrateStart");

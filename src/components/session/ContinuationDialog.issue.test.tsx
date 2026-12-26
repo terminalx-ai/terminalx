@@ -161,3 +161,27 @@ it.each(["/other", ""])("choosing destination %j leaves source pipeline authorit
   expect(session).toEqual(before);
   expect(pipelineForSession(result.current, session.id)).toEqual(authority);
 });
+
+it("unblocks ContinuationDialog when a reservation clears in the live pipeline store", async () => {
+  const session = issueSession({
+    stage: "merge",
+    state: "working",
+    checkingLocally: true,
+    modified: "2026-12-25T10:00:00Z",
+  });
+  const livePipeline = pipelineForSession(renderHook(() => useIssuePipelines()).result.current, session.id)!.pipeline;
+  // One-shot runtime snapshot also reports the active reservation.
+  mocks.invoke.mockImplementation(async (command: string) => (command === "issue_pipelines_list" ? [livePipeline] : null));
+  mocks.prepare.mockResolvedValue({ sessionId: session.id, tabId: "source", title: session.title, cwd: session.cwd, provider: "claude", sourceActive: false, transcriptPath: "/history", lastPrompt: "Work", lastUpdate: "Ready" });
+  render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
+
+  await screen.findByTestId("continuation-checkout-reserved");
+  // Toggle off new worktree so Start is blocked while checks run.
+  fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
+  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+
+  // Live store clears checkingLocally while the dialog stays open: Start unblocks immediately.
+  upsertPipeline({ ...livePipeline, checkingLocally: false, modified: "2026-12-25T10:01:00Z" });
+  await waitFor(() => expect(screen.queryByTestId("continuation-checkout-reserved")).toBeNull());
+  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false);
+});

@@ -25,9 +25,9 @@ export type HeldQueueChange =
  * The follow-ups a cloud or machine tab's runtime holds (#1328), as the held
  * queue a local tab keeps, by the id of the command that sent each. Their
  * images and files stay on the runtime: only their names are shown here.
- * The runtime sends them one after each turn; nothing pauses them.
+ * The runtime sends them one after each turn, unless the queue is `paused` there (`follow-ups/2`).
  */
-export function heldQueueFromFollowUps(followUps: readonly HeldFollowUpInfo[]): HeldQueue {
+export function heldQueueFromFollowUps(followUps: readonly HeldFollowUpInfo[], paused = false): HeldQueue {
   if (!followUps.length) return EMPTY_HELD_QUEUE;
   return {
     items: followUps.map((followUp) => ({
@@ -36,7 +36,7 @@ export function heldQueueFromFollowUps(followUps: readonly HeldFollowUpInfo[]): 
       images: Array.from({ length: followUp.images ?? 0 }, () => ({ url: "", name: "Image" })),
       ...(followUp.files?.length ? { files: followUp.files.map((name) => ({ path: "", name })) } : {}),
     })),
-    paused: false,
+    paused,
     sending: null,
     next: null,
     error: null,

@@ -173,6 +173,19 @@ const NO_HISTORY: string[] = [];
  */
 const CORNER = "rounded-full";
 
+const CLOUD_MAX_MESSAGE_BYTES = 48 * 1024;
+const cloudUtf8Encoder = new TextEncoder();
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = cloudUtf8Encoder.encode(text);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 /** Screen 14.07's no-access message for the people the server named, by the names the draft used. */
 function refusal(noAccess: readonly string[], mentioned: readonly MentionPerson[], people: ComposerPeople): MentionRefused {
   const names = noAccess.map((id) => mentioned.find((person) => person.userId === id)?.name ?? "Someone you mentioned");
@@ -242,6 +255,7 @@ export function Composer({
   handoffs,
   disabledReason,
   onDismissDisabledReason,
+  onStopFirst,
   disabled = false,
   heldReason = null,
   settingsLockedReason = null,
@@ -422,6 +436,8 @@ export function Composer({
   disabledReason?: string | null;
   /** Optional dismiss handler when `disabledReason` is a transient action notice rather than a hard lock. */
   onDismissDisabledReason?: () => void;
+  /** `disabledReason` asks for the agent to be stopped first: its button, beside it. */
+  onStopFirst?: () => void;
   /** Nothing can be typed or sent (shown with `disabledReason`); stopping stays with the owner. */
   disabled?: boolean;
   /**
@@ -504,6 +520,7 @@ export function Composer({
   // Draft mentions resolve against the roster: a recalled or restored draft gets its chips back too.
   const draftMentions = useMemo(() => (mentioning ? mentionedPeople(draft, peopleList) : []), [mentioning, draft, peopleList]);
   const [mentionRefused, setMentionRefused] = useState<MentionRefused | null>(null);
+  const [oversizedText, setOversizedText] = useState<string | null>(null);
   const [checkingMentions, setCheckingMentions] = useState(false);
   const [highlight, setHighlight] = useState<{ list: string | null; row: number }>({ list: null, row: 0 });
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
@@ -1294,6 +1311,11 @@ export function Composer({
       return;
     }
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
+    if (remote && text && cloudUtf8Encoder.encode(text).length > CLOUD_MAX_MESSAGE_BYTES) {
+      setOversizedText(text);
+      return;
+    }
+    if (oversizedText !== null) setOversizedText(null);
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
       if (appCommand && (!availableAppCommands || availableAppCommands.includes(appCommand.name))) {
@@ -1933,6 +1955,7 @@ export function Composer({
       {disabledReason && (
         <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">
           <span className="min-w-0 flex-1">{disabledReason}</span>
+          {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
             <button
               type="button"
@@ -2227,6 +2250,45 @@ export function Composer({
             {attach.notice}
           </div>
         )}
+        {oversizedText !== null && (
+          <div
+            className="mb-1 flex items-center justify-between gap-2 rounded-lg bg-pill-warning-bg px-2.5 py-1.5 text-xs text-pill-warning-fg ring-1 ring-inset ring-pill-warning-border"
+            role="alert"
+            data-testid="composer-oversized-notice"
+          >
+            <span className="min-w-0">
+              This message is too long for a cloud workspace (48 KB limit).
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {!attach.imagesOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const content = oversizedText;
+                    setOversizedText(null);
+                    onDraftChange("");
+                    setPasteChips([]);
+                    void attach.addInputs([
+                      { name: "message.txt", mediaType: "text/plain", data: encodeUtf8Base64(content) },
+                    ]);
+                    requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                  }}
+                  className="font-medium underline underline-offset-2 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  Attach as file
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOversizedText(null)}
+                className="text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                aria-label="Dismiss long message notice"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {useRichEditor ? (
           <RichComposerEditor
             ref={ref}
@@ -2236,6 +2298,7 @@ export function Composer({
               setCaret(pos);
               setDismissedToken(null);
               if (mentionRefused) setMentionRefused(null);
+              if (oversizedText !== null) setOversizedText(null);
               if (emptyGoal && !isEmptyGoal(next)) setEmptyGoal(false);
               if (swarmError && !swarmCommandProblem(next, !!sendable.length)) setSwarmError(null);
             }}
@@ -2270,6 +2333,7 @@ export function Composer({
               setCaret(e.target.selectionStart ?? e.target.value.length);
               setDismissedToken(null);
               if (mentionRefused) setMentionRefused(null);
+              if (oversizedText !== null) setOversizedText(null);
               if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
               if (swarmError && !swarmCommandProblem(e.target.value, !!sendable.length)) setSwarmError(null);
             }}

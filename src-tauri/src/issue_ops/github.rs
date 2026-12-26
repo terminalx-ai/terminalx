@@ -384,6 +384,14 @@ pub fn set_labels(cwd: &Path, repo: &str, id: &str, labels: &[String]) -> OpResu
     write(cwd, repo, |api, repo| set_labels_with(api, &SESSION, repo, id, labels))
 }
 
+/// Make sure the repository has these labels. One it has stays as it is.
+pub fn ensure_labels(cwd: &Path, repo: &str, labels: &[String]) -> OpResult<()> {
+    if labels.iter().all(|label| label.trim().is_empty()) {
+        return Ok(());
+    }
+    write(cwd, repo, |api, repo| ensure_labels_with(api, &SESSION, repo, labels))
+}
+
 pub fn set_title(cwd: &Path, repo: &str, id: &str, title: &str) -> OpResult<IssueDetails> {
     write(cwd, repo, |api, repo| set_title_with(api, repo, id, title))
 }
@@ -573,6 +581,26 @@ pub(crate) fn set_labels_with(api: &mut Api, session: &Mutex<Session>, repo: &st
     let labels = repository_labels(api, session, repo, labels)?;
     fetch_issue(api, repo, number)?;
     patch_issue(api, repo, number, json!({ "labels": labels }))
+}
+
+pub(crate) fn ensure_labels_with(api: &mut Api, session: &Mutex<Session>, repo: &str, labels: &[String]) -> OpResult<()> {
+    let has = |options: &IssueOptions, name: &str| options.labels.iter().any(|label| label.name.eq_ignore_ascii_case(name));
+    let wanted: Vec<&str> = labels.iter().map(|label| label.trim()).filter(|label| !label.is_empty()).collect();
+    let mut options = options_with(api, session, repo, false)?;
+    if wanted.iter().all(|name| has(&options, name)) {
+        return Ok(());
+    }
+    // Someone may have added one since the options were read.
+    options = options_with(api, session, repo, true)?;
+    let missing: Vec<&&str> = wanted.iter().filter(|name| !has(&options, name)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for name in missing {
+        api("POST", &format!("repos/{repo}/labels"), Some(&json!({ "name": name, "color": "8b8d98", "description": "Used by TerminalX" })))?;
+    }
+    options_with(api, session, repo, true)?;
+    Ok(())
 }
 
 pub(crate) fn set_title_with(api: &mut Api, repo: &str, id: &str, title: &str) -> OpResult<IssueDetails> {

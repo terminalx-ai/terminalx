@@ -2828,6 +2828,7 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
         let mut co_cmd = crate::git::git();
         co_cmd
             .current_dir(&worktree_dir)
+            .args(crate::git::HOOKS_OFF)
             .args(["checkout", "--detach"])
             .arg(&resolved_sha)
             .stdin(Stdio::null());

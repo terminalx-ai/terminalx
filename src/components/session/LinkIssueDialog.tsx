@@ -9,7 +9,8 @@ import { errorMessage, issues as issuesApi, type Issue, type IssueTeam } from "@
 import { issueFilterKey } from "@/lib/issueListFilter";
 import { usePrefs } from "@/lib/prefs";
 import { linkSessionIssue } from "@/lib/sessions";
-import type { SessionEntry } from "@/types/session";
+import type { IssueRef, SessionEntry } from "@/types/session";
+import { isRemotePath } from "@/types/target";
 
 type Provider = "github" | "linear" | "jira";
 
@@ -18,9 +19,21 @@ type Provider = "github" | "linear" | "jira";
  * works on. The link is the reader's own, shown as made by hand; it can be
  * unlinked again from the same menu.
  */
-export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; onClose: () => void }) {
+export function LinkIssueDialog({
+  session,
+  onLink,
+  onClose,
+}: {
+  session: SessionEntry;
+  onLink?: (issue: IssueRef) => Promise<void>;
+  onClose: () => void;
+}) {
   const prefs = usePrefs();
-  const [provider, setProvider] = useState<Provider>(prefs.issueProvider === "linear" || prefs.issueProvider === "jira" ? prefs.issueProvider : "github");
+  const remoteProject = isRemotePath(session.projectPath);
+  const [provider, setProvider] = useState<Provider>(() => {
+    if (prefs.issueProvider === "linear" || prefs.issueProvider === "jira") return prefs.issueProvider;
+    return remoteProject ? "linear" : "github";
+  });
   const savedJiraKey = prefs.issueFilters?.[issueFilterKey(session.projectPath, "jira")]?.teamId ?? "";
   const [jiraProject, setJiraProject] = useState(savedJiraKey);
   const [jiraProjects, setJiraProjects] = useState<IssueTeam[]>([]);
@@ -49,6 +62,12 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
   }, [provider]);
 
   useEffect(() => {
+    if (provider === "github" && remoteProject) {
+      setList([]);
+      setLoading(false);
+      setError("GitHub issue search requires a local repository checkout. Choose Linear or Jira to link an issue to a cloud session.");
+      return;
+    }
     if (provider === "jira" && !jiraProject.trim()) {
       setList([]);
       setLoading(false);
@@ -60,7 +79,7 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
       setLoading(true);
       setError(null);
       issuesApi
-        .list(session.projectPath, provider, { search, ...(provider === "jira" ? { teamId: jiraProject.trim().toUpperCase() } : {}) })
+        .list(remoteProject ? "" : session.projectPath, provider, { search, ...(provider === "jira" ? { teamId: jiraProject.trim().toUpperCase() } : {}) })
         .then((found) => live && setList(found))
         .catch((e) => {
           if (!live) return;
@@ -73,14 +92,16 @@ export function LinkIssueDialog({ session, onClose }: { session: SessionEntry; o
       live = false;
       window.clearTimeout(timer);
     };
-  }, [session.projectPath, provider, jiraProject, search]);
+  }, [session.projectPath, remoteProject, provider, jiraProject, search]);
 
   const link = async (issue: Issue) => {
     if (linking) return;
     setLinking(`${issue.provider}:${issue.id}`);
     setError(null);
     try {
-      await linkSessionIssue(session.id, { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url });
+      const ref: IssueRef = { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url };
+      if (onLink) await onLink(ref);
+      else await linkSessionIssue(session.id, ref);
       onClose();
     } catch (e) {
       setError(errorMessage(e));

@@ -443,6 +443,33 @@ impl ProcessTable {
 }
 
 impl SessionManager {
+    /// What goes on in the agents' tabs now: a turn, a question to the
+    /// reader, a prompt not yet given. A handover carries all of it. An
+    /// update nobody asked for waits for it all the same.
+    pub(crate) fn at_work(&self) -> Vec<Work> {
+        let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
+        let deadline = Instant::now() + PLAN_WITHIN;
+        tabs.iter()
+            .filter_map(|tab| {
+                // One held up elsewhere is being started, given a prompt or
+                // stopped: what cannot be looked at counts as work.
+                let Ok(tab) = take(tab, deadline, "An agent tab") else {
+                    let title = Some("An agent that is just being started, given a prompt or stopped".into());
+                    return Some(Work { kind: WorkKind::Prompt, session_id: None, tab_id: None, harness: None, title, pane: None });
+                };
+                let rt = &*tab;
+                let kind = if rt.turn_open || !rt.pending.is_empty() || !rt.structured_active_subagents.is_empty() {
+                    WorkKind::Turn
+                } else if !rt.queued.is_empty() || rt.stop_in_flight || rt.restart_claim.is_some() {
+                    WorkKind::Prompt
+                } else {
+                    return None;
+                };
+                Some(Work::of(kind, rt))
+            })
+            .collect()
+    }
+
     /// The agents this format cannot hand over now, by name: one driven over
     /// its standard input and output, while it has work. Read without
     /// holding anything, to ask about before a handover begins.

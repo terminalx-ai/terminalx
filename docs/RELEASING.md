@@ -578,7 +578,7 @@ It then:
    `terminalx-serve-linux-x64`, `terminalx-serve-linux-arm64`,
    `terminalx-serve-macos-arm64`, `terminalx-serve.json` and `SHA256SUMS`,
    **unsigned**;
-4. deletes runtime prereleases (and their tags) beyond the newest 10, except
+4. deletes runtime prereleases (and their tags) beyond the newest 30, except
    the newest signed one, which headless servers install.
 
 The timestamp is the commit's, not the run's, so a tag says when its code was
@@ -609,8 +609,9 @@ sign: the key stays on the owner's machine, never on GitHub. Each release is
 published unsigned and offered to headless servers only once it is signed.
 Releases without a signature are skipped; the cloud server does not use it.
 
-After the release workflow publishes, sign the release from a checkout of
-`main`:
+**Signing is the last step of every app release.** Until it is done a server
+stays on the version signed before, and a new server gets that one. Sign once
+the Linux jobs on the release's commit are green, from a checkout of `main`:
 
 ```sh
 scripts/release/sign-runtime.py                 # the newest runtime prerelease
@@ -634,11 +635,17 @@ script:
 
 A release that is already signed is left alone; `--resign` replaces its
 signature. Sign before the next run can prune the release: pruning always keeps
-the newest signed release, but deletes unsigned ones beyond the newest 10.
+the newest signed release, but deletes unsigned ones beyond the newest 30.
 
 Only the signature is uploaded. If a release's assets do not match its
 `SHA256SUMS`, the script refuses to sign it. Do not sign it by hand: publish a
 new release.
+
+A server never goes down a version. Each runtime writes its version into the
+data directory (`written-by.json`), an older one exits with 78 there, and the
+installer refuses one that is older than the data or than a setting in use
+there. So a release that must be withdrawn is followed by a newer one, never
+by the one before.
 
 #### The signing key
 
@@ -693,6 +700,12 @@ first runtime with launch intents and the serve bootstrap.
 Protocol 2 adds scheduled runs (PRO-37): the server's
 `CLOUD_SCHEDULED_RUNS_MIN_RUNTIME_PROTOCOL` names it, and a server must accept
 protocol 2 before a runtime built with it is released.
+Protocol 4 adds ticket runs: a run may carry a GitHub issue and Autopilot
+settings, and the runtime works on it, reports on it and asks the server to
+merge a verified result. The server's `CLOUD_TICKET_RUNS_MIN_RUNTIME_PROTOCOL`
+names it, and a server must accept protocol 4 before a runtime built with it is
+released. Until then it keeps its last compatible runtime, which gets no
+tickets.
 
 The server only considers runtime prereleases. It picks the newest (by tag
 timestamp) whose protocol is within the range it implements, and never

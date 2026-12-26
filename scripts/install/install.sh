@@ -144,6 +144,28 @@ verify_listed() {
   [ "$actual" = "$expected" ] || fail "$1 of $TAG does not match its signed SHA-256 (expected $expected, got $actual); the download was refused and nothing was installed"
 }
 
+# older A B: version A is lower than version B, both <n>.<n>.<n>.
+older() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+    exit 1
+  }'
+}
+
+# Refuse version $1 for the data directory $2 when it may not know what is
+# set there: when a newer version has run on it, or when it is older than a
+# setting that is used there.
+check_data() {
+  wrote=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$2/written-by.json" 2>/dev/null | head -n 1)
+  if [ -n "$wrote" ] && older "$1" "$wrote"; then
+    fail "TerminalX $wrote has run on this server, and the newest one to install is $1. An older one may not know its settings, so nothing was changed."
+  fi
+  if older "$1" 0.2.52 && grep -q '"listen"[[:space:]]*:' "$2/settings.json" 2>/dev/null; then
+    fail "this server's settings say where it listens, and TerminalX $1 is older than that setting. Nothing was changed."
+  fi
+}
+
 # Point $1 (a symlink) at $2 in one rename: GNU `mv -T`, BSD `mv -h`.
 swap_link() {
   link=$1
@@ -238,6 +260,7 @@ main() {
   esac
 
   ROOT="$HOME/.terminalx"
+  check_data "$VERSION" "$ROOT/data"
   mkdir -p "$ROOT/versions" || fail "cannot create $ROOT"
   chmod 700 "$ROOT"
   STAGE_DIR=$(mktemp -d "$ROOT/versions/.install.XXXXXX") || fail "cannot stage the install in $ROOT/versions"

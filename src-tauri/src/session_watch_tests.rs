@@ -379,7 +379,7 @@ impl Rig {
             seq: 0,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None,
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
             status: TabStatus::Idle,
             child: None,
             child_pid: None,
@@ -470,6 +470,7 @@ impl Rig {
             left_at: None,
             prepared_baseline: None,
             asker: Default::default(),
+            history_reconciled: false,
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
@@ -4231,6 +4232,8 @@ while True:
             os.write(1, b"\x1b[2J\x1b[1;1Hworking...\r\n")
             break
 "#).unwrap();
+    // The stand-in makes a file before it writes it.
+    let written = |file: &std::path::Path| std::fs::metadata(file).is_ok_and(|file| file.len() > 0);
     let mut rig = Rig::new();
     rig.pane = SessionManager::pane_id(TAB);
     if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine {
@@ -4284,12 +4287,14 @@ while True:
 
     // A watcher tick before SessionStart must NOT clear the surfaced trust prompt.
     rig.tick();
-    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up");
+    assert_eq!(prompt_told(&rig), Some(Some(prompt.clone())), "watcher must keep pre-ready trust dialog up; the screen: {:?}", rig.manager.terminals.screen(&rig.pane, |screen| screen.contents()));
 
     // User clicks "Yes, I trust this folder": records hash-bound trust and lets the waiting prompt send.
+    assert!(rig.observer.answered.lock().unwrap().is_empty());
     rig.manager.answer_terminal_prompt(SESSION, TAB, &prompt.id, Some(1)).unwrap();
+    assert_eq!(*rig.observer.answered.lock().unwrap(), [(SESSION.to_string(), TAB.to_string())], "whoever carries a ticket is told that a person answered");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !chosen.exists() {
+    while !written(&chosen) {
         assert!(Instant::now() < deadline, "stand-in never recorded the trust choice");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4297,7 +4302,7 @@ while True:
     assert!(crate::store::configuration::is_agent_trusted(std::path::Path::new(&tab_cwd)), "explicit Yes records hash-bound agent trust");
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !delivered.exists() {
+    while !written(&delivered) {
         assert!(Instant::now() < deadline, "waiting prompt was never delivered after accepting trust");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4351,6 +4356,29 @@ fn a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat()
     assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "Keep auto (1m tokens)", "Down, then Enter");
     assert_eq!(prompt_told(&rig), Some(None), "the card is taken down with the dialog");
     assert_eq!(rig.status(), TabStatus::Idle, "back to what it was");
+}
+
+/// Whoever ends a turn nobody answers asks here for its question. One from
+/// before the message was typed is none of a turn's: the Escape that ends a
+/// turn would answer it.
+fn a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message() {
+    let Some((rig, _dir, chosen)) = offer_rig() else { return };
+    rig.pane_draws();
+    rig.advance(Duration::from_secs(1));
+    rig.tick();
+    let asked = || rig.manager.question_in_turn(SESSION, TAB).and_then(|prompt| prompt.title);
+    assert_eq!(asked(), None, "no turn is open");
+
+    rig.rt.lock().unwrap().turn_open = true;
+    assert_eq!(asked().as_deref(), Some("We recommend compacting earlier"));
+    let awaits = |seq: Option<u64>| if let Engine::Cli(p) = &mut rig.rt.lock().unwrap().engine { p.awaiting_delivery = seq };
+    awaits(Some(1));
+    assert_eq!(asked(), None, "its message is not in the agent's hands yet");
+    awaits(None);
+    // A request a hook told of is asked under its own name.
+    rig.rt.lock().unwrap().pending.insert("ask-1".into(), PendingAsk { tool_use_id: "tool-1".into(), tool_name: "Bash".into(), input: json!({}), suggestions: Vec::new() });
+    assert_eq!(asked(), None);
+    assert!(!chosen.exists(), "looking presses no key");
 }
 
 /// A CLI that keeps redrawing something around the dialog (a timer) never
@@ -5088,6 +5116,7 @@ fn session_watch_batch_12() {
     a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
     a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
     a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
+    a_question_on_the_screen_is_a_turns_only_once_the_agent_has_the_message();
 }
 
 #[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
@@ -5991,33 +6020,50 @@ exit 1
 }
 
 #[test]
-fn codex_automation_opens_unapproved_worktrees_without_granting_folder_trust() {
+fn every_codex_chat_says_of_the_project_what_holds_for_this_start() {
     let rig = Rig::of(CliKind::Codex, "");
     let cwd = rig._dir.path().join(".raccoon").join("build run's workspace");
     std::fs::create_dir_all(&cwd).unwrap();
-    let mut entry = codex_automation_entry(&rig, &cwd);
-    let project_override = |entry: &index::SessionEntry| {
+    let path = crate::paths::canonicalize(&cwd).unwrap();
+    let said = |entry: &index::SessionEntry| {
         let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, entry, entry.tab(TAB).unwrap());
         let cmd = crate::structured_chat::codex_pool::build_codex_app_server_command(&config);
-        let args: Vec<_> = cmd.get_args().collect();
-        args.windows(2).find_map(|pair| {
-            let arg = pair[1].to_str()?;
-            (pair[0] == "-c" && arg.starts_with("projects=")).then(|| toml::from_str::<toml::Table>(arg).unwrap())
-        })
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+        let word = args.windows(2).filter(|pair| pair[0] == "-c" && pair[1].starts_with("projects=")).map(|pair| pair[1].parse::<toml::Table>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(word.len(), 1, "said once at every start: {args:?}");
+        word[0]["projects"][path.to_str().unwrap()]["trust_level"].as_str().unwrap().to_owned()
     };
-    let settings = project_override(&entry).expect("Codex can persist trust when the project has no explicit policy");
-    let path = crate::paths::canonicalize(&cwd).unwrap();
-    assert_eq!(settings["projects"][path.to_str().unwrap()]["trust_level"].as_str(), Some("untrusted"));
-    assert!(!crate::store::configuration::is_agent_trusted(&cwd));
+    let of_an_automation = codex_automation_entry(&rig, &cwd);
+    // A ticket's reviewer is a later chat of the same session.
+    let mut later = of_an_automation.clone();
+    let mut author = later.tabs[0].clone();
+    author.id = "the-author".into();
+    later.tabs.insert(0, author);
+    let mut taken_up = later.clone();
+    taken_up.tabs[1].provider_session_id = Some("0199aaaa-0000-7000-8000-000000000000".into());
+    let mut a_persons = of_an_automation.clone();
+    a_persons.automation = None;
+    let chats = [("an automation's", &of_an_automation), ("a later one of it", &later), ("one taken up again", &taken_up), ("a person's", &a_persons)];
+    let all = |level: &str, why: &str| for (whose, entry) in &chats { assert_eq!(said(entry), level, "{whose}: {why}"); };
+    let lines = || rig.events().iter().filter(|event| matches!(&event.payload, Payload::Status { text, .. } if text == codex::project::NOT_USED)).count();
+    // Nobody may be reading a run's chats: its record says it too, once.
+    crate::issue_pipeline::store::insert(&serde_json::from_value(json!({
+        "id": "p1", "created": index::now(), "modified": index::now(), "projectPath": rig._dir.path(), "branch": "raccoon/7",
+        "author": { "sessionId": SESSION, "tabId": TAB }, "stage": "work", "state": "working", "maxRounds": 3, "events": [],
+    })).unwrap()).unwrap();
+    let recorded = || crate::issue_pipeline::store::get("p1").unwrap().events.iter().filter(|event| event.kind == "projectSettings" && event.message == codex::project::NOT_USED_IN_A_RUN).count();
 
-    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
-    assert!(project_override(&entry).is_none(), "honor existing hash-bound approval");
+    all("trusted", "it brings nothing for Codex, and its AGENTS.md is read");
+    assert_eq!((lines(), recorded()), (0, 0));
     std::fs::create_dir(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "model = 'a'").unwrap();
+    all("untrusted", "nobody approved what it brings");
+    assert_eq!((lines(), recorded()), (1, 1), "said once, not at every start");
+    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
+    all("trusted", "an approval given before goes on counting");
     std::fs::write(cwd.join(".codex/config.toml"), "model = 'changed'").unwrap();
-    assert!(project_override(&entry).is_some(), "changed project config requires fresh approval");
-
-    entry.automation = None;
-    assert!(project_override(&entry).is_none(), "ordinary chats keep their existing settings");
+    all("untrusted", "what was approved has changed");
+    assert_eq!((lines(), recorded()), (2, 1), "and said anew in the chat");
 }
 
 #[test]
@@ -7428,6 +7474,10 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         .expect("Antigravity structured launch must populate system_prompt_append");
     assert!(agy_append.contains(STEP_GUIDANCE), "expected STEP_GUIDANCE in Antigravity system_prompt_append, got: {agy_append}");
     assert!(agy_append.contains("briefly confirm what you understood"), "STEP_GUIDANCE should ask for a brief opening update: {agy_append}");
+    assert!(
+        agy_append.contains("asks a direct question, status check, or ETA"),
+        "STEP_GUIDANCE should instruct agents to answer direct/status/ETA questions immediately: {agy_append}"
+    );
 
     let claude_entry: index::SessionEntry = serde_json::from_value(json!({
         "id": SESSION, "projectPath": cwd, "cwd": cwd, "title": "Claude Progress Guidance",
@@ -7459,6 +7509,264 @@ fn structured_stdio_wires_progress_and_step_guidance_to_antigravity_and_claude()
         "Claude structured launch must include SWARM_TOOL_GUIDANCE when agent_tools_mcp is on: {:?}",
         claude_cfg.extra_args
     );
+}
+
+#[cfg_attr(windows, ignore = "runs a POSIX shell mock provider")]
+#[test]
+fn send_structured_stdio_mid_turn_steering_stays_in_turn_with_prompt_absorbed() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION,
+        "projectPath": rig._dir.path(),
+        "cwd": rig._dir.path(),
+        "title": "Structured Mid-Turn Steer",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "claude",
+            "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    }))
+    .unwrap();
+    let tab = entry.tab(TAB).unwrap().clone();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let script = r#"
+        echo '{"type":"system","subtype":"init","session_id":"claude-steer-1","model":"claude-sonnet"}'
+        while IFS= read -r line; do
+            case "$line" in
+                *"How is it going?"*)
+                    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Almost done."}]}}'
+                    echo '{"type":"result","subtype":"success","is_error":false,"result":"Almost done."}'
+                    ;;
+            esac
+        done
+        sleep 30
+    "#;
+    let config = serde_json::from_value(json!({
+        "sessionId": SESSION,
+        "tabId": TAB,
+        "provider": "claude",
+        "cwd": rig._dir.path(),
+        "binary": "/bin/sh",
+        "extraArgs": ["-c", script]
+    }))
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let manager_cb = rig.manager.clone();
+    let rt_cb = Arc::clone(&rig.rt);
+    let streamed = Arc::new(Mutex::new(String::new()));
+    let streamed_cb = Arc::clone(&streamed);
+    let engine = rig.manager.structured_chat();
+    let info = engine
+        .start_session(
+            config,
+            Some(Arc::new(move |ev| {
+                if !matches!(ev.event, StructuredEvent::TurnStarted { turn_id: None, .. }) {
+                    manager_cb.handle_structured_stdio_event(&rt_cb, SESSION, TAB, &ev.event, &streamed_cb);
+                }
+                let _ = tx.send(ev.event.clone());
+            })),
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        StructuredEvent::TurnStarted { .. }
+    ));
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: info.session_key,
+            provider: ProviderKind::Claude,
+            provider_session_id: Some("claude-steer-1".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "How is it going?".into(),
+        display: "How is it going?".into(),
+        files: Vec::new(),
+    };
+    let outcome = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager
+            .send_structured_stdio(
+                rt,
+                &rig.rt,
+                &entry,
+                &tab,
+                prompt,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                false,
+            )
+            .expect("mid-turn steer on live StructuredStdio Claude must succeed")
+    };
+    assert!(!outcome.queued, "delivered mid-turn steer is not held in the backend queue");
+    assert_eq!(outcome.events.len(), 2, "mid-turn steer emits queued user_message + prompt_absorbed");
+    let seq = match &outcome.events[0].payload {
+        Payload::UserMessage { text, queued, .. } => {
+            assert_eq!(text, "How is it going?");
+            assert!(*queued, "mid-turn steer must set queued: true so it stays inside the open turn");
+            outcome.events[0].seq
+        }
+        other => panic!("expected UserMessage, got {other:?}"),
+    };
+    let absorbed_seq = match &outcome.events[1].payload {
+        Payload::PromptAbsorbed { prompt_seq } if *prompt_seq == seq => outcome.events[1].seq,
+        other => panic!("mid-turn steer must emit PromptAbsorbed for the steered message, got {other:?}"),
+    };
+    // Wait for the fast provider reply + TurnCompleted and confirm PromptAbsorbed
+    // landed strictly ahead of both (never inverting reply order or reopening the
+    // completed turn in `recovery::from_history`).
+    loop {
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("fast steered reply completes");
+        if matches!(ev, StructuredEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    let after_reply = rig.events();
+    let reply_seq = after_reply
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::AssistantText { text, .. } if text.contains("Almost done.") => Some(ev.seq),
+            _ => None,
+        })
+        .expect("steered turn emitted assistant reply");
+    let completed_seq = after_reply
+        .iter()
+        .find_map(|ev| matches!(ev.payload, Payload::TurnCompleted { .. }).then_some(ev.seq))
+        .expect("steered turn emitted TurnCompleted");
+    assert!(
+        absorbed_seq < reply_seq && reply_seq < completed_seq,
+        "PromptAbsorbed ({absorbed_seq}) must precede AssistantText ({reply_seq}) and TurnCompleted ({completed_seq})"
+    );
+    assert_eq!(
+        recovery::from_history(&after_reply),
+        None,
+        "PromptAbsorbed before TurnCompleted must not trigger a false Disconnected recovery on reload"
+    );
+
+    // Reopen the turn to test mid-turn delivery failures: both ordinary and
+    // Portfolio Manager refused mid-turn steers must emit PromptWithdrawn.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+        rt.lent_grant_id = Some("mismatched-grant-id".into());
+    }
+    let failed_prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "Any update?".into(),
+        display: "Any update?".into(),
+        files: Vec::new(),
+    };
+    let err = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager.send_structured_stdio(
+            rt,
+            &rig.rt,
+            &entry,
+            &tab,
+            failed_prompt,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            false,
+        )
+    };
+    assert!(err.is_err(), "credential binding mismatch must reject the steered write");
+    let events = rig.events();
+    let failed_seq = events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::UserMessage { text, queued: true, .. } if text == "Any update?" => Some(ev.seq),
+            _ => None,
+        })
+        .expect("failed steer published a provisional queued user_message");
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev.payload,
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == failed_seq
+        )),
+        "failed mid-turn steer must withdraw its provisional queued user_message"
+    );
+
+    let mut settings = store::settings::load();
+    settings.experimental.portfolio = true;
+    store::settings::save(&settings).unwrap();
+    crate::store::workstreams::set_portfolio_manager(Some(SESSION.into())).unwrap();
+    let pm_failed_prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "PM steer update?".into(),
+        display: "PM steer update?".into(),
+        files: Vec::new(),
+    };
+    let pm_err = {
+        let rt = rig.rt.lock().unwrap();
+        rig.manager.send_structured_stdio(
+            rt,
+            &rig.rt,
+            &entry,
+            &tab,
+            pm_failed_prompt,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            true,
+        )
+    };
+    assert!(
+        pm_err.as_ref().is_err_and(|e| e.is::<PortfolioRefusal>()),
+        "refused Portfolio Manager steer must return PortfolioRefusal, got {pm_err:?}"
+    );
+    let pm_events = rig.events();
+    let pm_failed_seq = pm_events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Payload::UserMessage { text, queued: true, .. } if text == "PM steer update?" => Some(ev.seq),
+            _ => None,
+        })
+        .expect("refused Portfolio Manager steer published a provisional queued user_message");
+    assert!(
+        pm_events.iter().any(|ev| matches!(
+            ev.payload,
+            Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == pm_failed_seq
+        )),
+        "refused Portfolio Manager mid-turn steer must also publish PromptWithdrawn"
+    );
+
+    engine.shutdown_all();
 }
 
 #[test]
@@ -7731,4 +8039,148 @@ fn the_default_model_written_another_way_is_no_change() {
     rig.manager.set_model(SESSION, TAB, "").unwrap();
     assert!(!engine.settings_outdated(SESSION, TAB));
     let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// A project's own server, allowed by a person for their own chats, is one
+/// more for Codex to turn off on outside text. So Codex is asked with the
+/// word that lets the project in, and never before it is said.
+#[cfg(unix)]
+#[test]
+fn a_ticket_turns_off_the_servers_of_a_project_a_person_approved() {
+    let rig = Rig::new();
+    let cwd = rig._dir.path().join("work");
+    std::fs::create_dir_all(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "[mcp_servers.project]\ncommand = \"true\"\n").unwrap();
+    // It has the project's server only once it is told to trust the project.
+    let program = rig._dir.path().join("codex");
+    std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo codex-cli 0.166.0 && exit\ncase \"$*\" in *'\"trusted\"'*) ;; *) echo '[]'; exit;; esac\ncase \"$*\" in *'\"project\" = {'*) on=false;; *) on=true;; esac\nprintf '[{\"name\":\"project\",\"enabled\":%s,\"transport\":{\"type\":\"stdio\"}}]' $on\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::harness::executables::set("codex", program.to_str()).unwrap();
+    crate::store::configuration::approve_agent_trust(&cwd).unwrap();
+    let mut entry = codex_automation_entry(&rig, &cwd);
+    crate::outside_work::mark(entry.tab_mut(TAB).unwrap(), &crate::outside_work::Source::event("ticket"));
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+    let at = |start: &str| config.extra_args.iter().position(|arg| arg.starts_with(start)).unwrap_or_else(|| panic!("no {start} in {:?}", config.extra_args));
+    assert!(at("projects=") < at("mcp_servers="), "{:?}", config.extra_args);
+    assert!(config.extra_args[at("mcp_servers=")].contains("\"project\" = { command = \"false\", enabled = false }"), "{:?}", config.extra_args);
+}
+
+/// Claude Code in a chat of its own is started as in a terminal: held to its
+/// own tools on outside text, and with everything it has otherwise.
+#[cfg(unix)]
+#[test]
+fn a_structured_claude_is_held_to_its_own_tools_on_outside_text_alone() {
+    let rig = Rig::new();
+    let cwd = rig._dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut entry = codex_automation_entry(&rig, &cwd);
+    entry.automation = None;
+    entry.tab_mut(TAB).unwrap().harness = "claude".into();
+    for outside in [false, true] {
+        if outside { crate::outside_work::mark(entry.tab_mut(TAB).unwrap(), &crate::outside_work::Source::event("ticket")); }
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        for arg in crate::outside_work::CLAUDE_ARGS { assert_eq!(config.extra_args.iter().any(|given| given == arg), outside, "{arg}: {:?}", config.extra_args); }
+        for (name, value) in crate::outside_work::CLAUDE_ENV { assert_eq!(config.env.get(name).is_some_and(|given| given == value), outside, "{name}"); }
+    }
+}
+
+/// Claude Code exits at once when it is started in bypass mode as root. A chat
+/// over pipes goes on in Auto, once told, and so does the one kept warm for it.
+#[test]
+fn a_structured_claude_set_to_bypass_starts_in_auto_as_root() {
+    let rig = Rig::in_mode(CliKind::Claude, "bypassPermissions");
+    let cwd = rig._dir.path().to_str().unwrap().to_owned();
+    let args = || {
+        let entry = index::get(SESSION).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        let command = crate::structured_chat::claude_stdio::build_claude_command(&config);
+        (config.permission_mode.unwrap(), command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    };
+    let bypasses = |args: &[String]| args.iter().any(|arg| arg == "bypassPermissions" || arg.contains("dangerously-skip-permissions"));
+    let warm = || rig.manager.prepare_claude_prewarm_config(&cwd, None, Some("bypassPermissions".into()), None, None).permission_mode.unwrap();
+
+    let (mode, given) = args();
+    assert!(mode == "bypassPermissions" && bypasses(&given), "another user keeps Bypass: {given:?}");
+    assert_eq!((rig.mode(), warm().as_str()), (now_in("bypassPermissions"), "bypassPermissions"));
+
+    claude::root::stand_in::as_root(rig._dir.path(), false);
+    for start in ["first", "second"] {
+        let (mode, given) = args();
+        assert!(mode == "auto" && !bypasses(&given), "{start}: {given:?}");
+        assert_eq!(rig.mode(), now_in("auto"), "the picker shows the mode it runs in");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), 1, "{start}: said once");
+    }
+    assert_eq!(warm(), "auto");
+}
+
+/// Claude Code refuses this switch as root. Were the app to make it alone, it
+/// would allow every command the agent asks about.
+#[test]
+fn a_running_structured_claude_is_not_switched_to_bypass_as_root() {
+    use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+    for (root, mode, said) in [(false, "bypassPermissions", 0), (true, "auto", 1)] {
+        let rig = Rig::in_mode(CliKind::Claude, "manual");
+        if root { claude::root::stand_in::as_root(rig._dir.path(), false); }
+        rig.rt.lock().unwrap().engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        assert_eq!(rig.mode(), now_in(mode), "root: {root}");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), said, "root: {root}");
+        rig.manager.set_permission_mode(SESSION, TAB, "plan").unwrap();
+        assert_eq!(rig.mode(), now_in("plan"), "every other mode is taken");
+    }
+}
+
+/// While its agent is starting such a chat has no engine yet, and the mode
+/// stored by then is the one the agent is given once it is up.
+#[test]
+fn a_structured_claude_that_is_still_starting_is_not_set_to_bypass_as_root() {
+    for (root, mode, said) in [(false, "bypassPermissions", 0), (true, "auto", 1)] {
+        let rig = Rig::in_mode(CliKind::Claude, "manual");
+        if root { claude::root::stand_in::as_root(rig._dir.path(), false); }
+        index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
+        rig.rt.lock().unwrap().engine = Engine::None;
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        assert_eq!(rig.mode(), now_in(mode), "root: {root}");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), said, "root: {root}");
+    }
+}
+
+/// The same in a terminal, unless the profile its shell reads says that the
+/// computer is a sandbox.
+#[cfg(unix)]
+#[test]
+fn a_claude_in_a_terminal_set_to_bypass_starts_in_auto_as_root() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Stopped<'a>(&'a SessionManager);
+    impl Drop for Stopped<'_> {
+        fn drop(&mut self) {
+            self.0.closing();
+            let _ = self.0.stop(SESSION, TAB);
+        }
+    }
+    for (sandbox, mode) in [(false, "auto"), (true, "bypassPermissions")] {
+        let mut rig = Rig::in_mode(CliKind::Claude, "manual");
+        rig.pane = SessionManager::pane_id(TAB);
+        claude::root::stand_in::as_root(rig._dir.path(), sandbox);
+        let program = rig._dir.path().join("claude-fixture");
+        let ran = rig._dir.path().join("claude-fixture.ran");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.part\" && mv \"$0.part\" \"$0.ran\"\nIFS= read -r line\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _program = claude::pty::claude_program_for_tests(program);
+        let _stopped = Stopped(&rig.manager);
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let given = loop {
+            if let Ok(given) = std::fs::read_to_string(&ran) { break given.lines().map(str::to_owned).collect::<Vec<_>>(); }
+            assert!(Instant::now() < deadline, "the stand-in never started");
+            std::thread::sleep(MOMENT);
+        };
+        assert_eq!(given.iter().any(|arg| arg == "--dangerously-skip-permissions"), sandbox, "{given:?}");
+        assert_eq!(given.windows(2).any(|pair| pair == ["--permission-mode", "auto"]), !sandbox, "{given:?}");
+        assert_eq!(rig.mode(), now_in(mode));
+        assert_eq!(rig.notices().iter().any(|text| text == claude::root::NOTICE), !sandbox);
+    }
 }

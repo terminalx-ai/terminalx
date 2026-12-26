@@ -9,6 +9,7 @@ import { useAccount } from "@/lib/account";
 import { onAppResume } from "@/lib/appResume";
 import { experimental, type CloudWorkspaceConnection, type CloudWorkspaceListItem } from "@/lib/api";
 import {
+  CloudStartFailed,
   closeCloudConnection,
   noteCloudWorkspaceListed,
   retainCloudConnection,
@@ -34,7 +35,7 @@ import {
 } from "@/lib/cloudAgents";
 import { lastKnownWorkspace, refreshCloudCatalog, repositoryOf, useCloudCatalog } from "@/lib/cloudCatalog";
 import { phaseOf, settled } from "@/lib/cloudCreate";
-import { deletion, isOpen, machineReachable, machineRunning, machineStarting, resumeFailed, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
+import { deletion, failedStart, isOpen, lifecycleErrorMessage, machineReachable, machineRunning, machineStarting, resumeFailed, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
 import { ensureCloudSyncReady } from "@/lib/cloudMirror";
 import {
   accessLoss,
@@ -613,11 +614,12 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const listStopping = !!item && stopping(item);
   const listStarting = !!item && machineStarting(item);
   const listReachable = !!item && machineReachable(item);
+  const listFailedStart = item ? failedStart(item) : null;
   const listAt = catalog.orgs[orgId]?.requestedAt ?? null;
   useEffect(() => {
     if (!parsed || !item) return;
-    noteCloudWorkspaceListed({ orgId, workspaceId }, { running: listRunning, starting: listStarting, reachable: listReachable, at: listAt ?? 0 });
-  }, [orgId, workspaceId, !!item, listRunning, listStarting, listReachable, listAt, lease]);
+    noteCloudWorkspaceListed({ orgId, workspaceId }, { running: listRunning, starting: listStarting, reachable: listReachable, failedStart: listFailedStart, at: listAt ?? 0 });
+  }, [orgId, workspaceId, !!item, listRunning, listStarting, listReachable, listFailedStart, listAt, lease]);
   // The transport says stopped while the list says running: one of them is
   // stale. Read the list again; a list asked for after the transport stopped
   // decides (the manager then attaches again, with backoff).
@@ -867,6 +869,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
     (tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [],
     [],
   );
+  const followUpsPaused = useCallback((tabId: string) => !!agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, []);
   const settingsNotice = useCallback(
     (tabId: string) => {
       const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
@@ -898,6 +901,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         authority,
         outbox: readOutbox,
         followUps,
+        followUpsPaused,
         mailboxKinds,
         workspaceStatus,
         comingUp,
@@ -914,7 +918,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         historyError,
         checkoutPath: worktreePath || null,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, mailboxKinds, workspaceStatus, comingUp, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, workspaceState, authority, readOutbox, followUps, followUpsPaused, mailboxKinds, workspaceStatus, comingUp, wake, you, collabLive, settingsNotice, connects, agentPty, terminalBase, agentProcess, signIn, agentLogin, historyError, worktreePath],
   );
 
   const ownTabs = useMemo(() => {
@@ -1025,6 +1029,9 @@ export function useCloudSession(key: string): CloudSessionModel | null {
         try {
           // The lease's client of now: a workspace that came back has a new one.
           target = await waitCloudConnected(lease, undefined, { whileStarting: true });
+        } catch (error) {
+          if (!(error instanceof CloudStartFailed)) throw error;
+          throw new Error(`The workspace did not start, so no terminal was opened.${error.refused ? ` ${lifecycleErrorMessage(error.refused)}` : ""}`);
         } finally {
           lease.release();
         }

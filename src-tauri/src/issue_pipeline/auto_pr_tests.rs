@@ -182,6 +182,33 @@ fn a_phones_message_starts_the_run_and_only_the_agent_is_told() {
 }
 
 #[test]
+fn a_session_an_automation_made_starts_no_run_by_itself_and_a_person_can_start_one_there() {
+    for of in [json!({}), json!({ "requirePerson": true }), json!({ "trial": true })] {
+        let on = |choice: serde_json::Value| launch(&session(json!({ "automation": { "id": "a", "name": "Nightly", "runId": "r", "runNumber": 1 }, "autoPr": choice })), &settings(of.clone())).on;
+        assert_eq!((on(json!({})), on(json!({ "on": true }))), (false, true), "{of}");
+    }
+    let rig = rig(json!({}));
+    index::update(|sessions| {
+        sessions[0].automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 });
+        Ok(())
+    }).unwrap();
+    let shown = view("s").unwrap();
+    assert_eq!((shown.on, shown.running, shown.unavailable, shown.note.as_deref()), (false, false, None, Some(AUTOMATION_SAYS)));
+    assert_eq!(prompt(&rig.manager, "s", "t", "Why did you change this?".into()), "Why did you change this?");
+    // One of its switches says how, not whether.
+    choose(&rig.manager, "s", Choice { auto_merge: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(prompt(&rig.manager, "s", "t", "And this?".into()), "And this?");
+    assert!(run_of("s").is_none());
+    // A copy is the automation's work too, on purpose: it goes on from there, on the same branch.
+    let (copy, _) = crate::session_fork::fork_session_contents("s", "t", None).unwrap();
+    assert!(copy.automation.is_some() && !view(&copy.id).unwrap().on);
+    let chosen = choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert_eq!((chosen.on, chosen.note), (true, None));
+    assert!(prompt(&rig.manager, "s", "t", "Finish it".into()).contains("TerminalX carries"));
+    assert!(run_of("s").is_some_and(|run| !run.auto_merge));
+}
+
+#[test]
 fn one_switch_is_the_macs_and_the_phones() {
     let rig = rig(json!({}));
     let off = choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();
@@ -311,4 +338,109 @@ fn a_reviewers_session_never_gets_a_run_of_its_own() {
     store::commit(&mut run).unwrap();
     assert!(view("s").unwrap().unavailable.unwrap().contains("reviews another one's work"));
     assert_eq!(store::list().unwrap().len(), 1);
+}
+
+#[test]
+fn on_another_repositorys_code_only_a_persons_own_switch_starts_a_run() {
+    let rig = rig(json!({}));
+    let mut entry = index::get("s").unwrap();
+    crate::outside_code::mark(&mut entry, "sam/app", true);
+    index::save(&[entry]).unwrap();
+    let before = view("s").unwrap();
+    assert_eq!((before.on, before.note.as_deref()), (false, Some(crate::outside_code::AUTOPILOT_WAITS)));
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date");
+    // Not by default, not with a launch's switches, not by an agent.
+    for (method, more) in [("standBy", json!({})), ("start", json!({ "autoMerge": true })), ("continue", json!({ "options": { "autoMerge": true, "resolveConflicts": true } })), ("startAgent", json!({ "caller": { "session": "s", "tab": "t" } }))] {
+        let mut params = json!({ "sessionId": "s", "tabId": "t" });
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let refused = rig.manager.pipeline(method, params).unwrap_err().to_string();
+        assert!(refused.contains("off for this session") || refused == crate::outside_code::AUTOPILOT_WAITS, "{method}: {refused}");
+        assert!(run_of("s").is_none(), "{method}");
+    }
+    // Switched off by hand it stays off, too.
+    choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();
+    assert!(rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t" })).is_err());
+
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert!(prompt(&rig.manager, "s", "t", "Fix the date".into()).len() > "Fix the date".len());
+    assert!(run_of("s").is_some());
+}
+
+#[test]
+fn a_session_from_before_the_mark_waits_by_what_its_branch_says() {
+    let rig = rig(json!({}));
+    let session = index::get("s").unwrap();
+    assert!(crate::outside_code::from(&session).is_none());
+    for (key, value) in [("remote", "https://github.com/sam/app.git"), ("merge", "refs/heads/fix")] {
+        crate::git::run(std::path::Path::new(&session.cwd), &["config", &format!("branch.{}.{key}", session.branch.as_deref().unwrap()), value]).unwrap();
+    }
+    let refused = rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" })).unwrap_err().to_string();
+    assert_eq!(refused, crate::outside_code::AUTOPILOT_WAITS);
+    assert!(run_of("s").is_none());
+    let marked = index::get("s").unwrap();
+    assert_eq!((crate::outside_code::from(&marked), crate::outside_code::held(&marked)), (Some("sam/app"), false));
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert!(rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" })).is_ok());
+}
+
+/// The folder of session `s` goes to another repository's branch.
+fn goes_to_another_repositorys_branch() {
+    let cwd = std::path::PathBuf::from(index::get("s").unwrap().cwd);
+    let git = |args: &[&str]| crate::git::run(&cwd, args).unwrap();
+    git(&["checkout", "-q", "-b", "theirs"]);
+    git(&["-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "-q", "--allow-empty", "-m", "Theirs"]);
+    git(&["config", "branch.theirs.remote", "https://github.com/sam/app.git"]);
+    git(&["config", "branch.theirs.merge", "refs/heads/fix"]);
+}
+
+#[test]
+fn a_persons_switch_counts_for_the_code_it_was_given_on() {
+    // A run that a message began, one a person started, and one they had switched on for their own code.
+    for (begin, switched_on) in [("standBy", false), ("start", false), ("start", true)] {
+        let rig = rig(json!({}));
+        if switched_on { choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap(); }
+        rig.manager.pipeline(begin, json!({ "sessionId": "s", "tabId": "t" })).unwrap();
+        let run = run_of("s").unwrap();
+        let waits = || crate::outside_code::a_run_waits(&index::get("s").unwrap()).unwrap().is_some();
+        assert!(!run.stopped && !waits());
+        goes_to_another_repositorys_branch();
+        assert!(waits(), "{begin} {switched_on}");
+        // As the engine stops it (`engine_tests` has that, on a host that pushes nowhere).
+        store::set_switches(&run.id, |run| run.stopped = true).unwrap();
+
+        // Not by an agent, whatever it asks for.
+        let _ = rig.manager.pipeline("startAgent", json!({ "sessionId": "s", "tabId": "t", "caller": { "session": "s", "tab": "t" } }));
+        let _ = rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" }));
+        assert!(run_of("s").unwrap().stopped && waits(), "{begin} {switched_on}");
+
+        // Resuming it is the person's switch, for this code and not for a third one's.
+        rig.manager.pipeline("act", json!({ "id": run.id, "action": "resume" })).unwrap();
+        assert!(!run_of("s").unwrap().stopped && index::get("s").unwrap().auto_pr.on == Some(true) && !waits(), "{begin} {switched_on}");
+        let cwd = std::path::PathBuf::from(index::get("s").unwrap().cwd);
+        assert!(crate::outside_code::unseen(&cwd).unwrap().is_some(), "that says nothing about their settings and hooks");
+        // The same code under another name, and work begun from it.
+        crate::git::run(&cwd, &["branch", "-m", "theirs", "their-fix"]).unwrap();
+        assert!(!waits(), "{begin} {switched_on}");
+        crate::git::run(&cwd, &["checkout", "-q", "-b", "on-top-of-it"]).unwrap();
+        assert!(!waits(), "{begin} {switched_on}");
+        crate::git::run(&cwd, &["checkout", "-q", "raccoon/fix"]).unwrap();
+        assert!(!waits(), "{begin} {switched_on}: back on its own branch");
+        crate::git::run(&cwd, &["checkout", "-q", "their-fix"]).unwrap();
+        crate::git::run(std::path::Path::new(&index::get("s").unwrap().cwd), &["config", "branch.their-fix.remote", "https://github.com/kim/app.git"]).unwrap();
+        assert!(waits(), "{begin} {switched_on}");
+    }
+}
+
+/// The person reads one sentence, wherever they look: why, and what to press.
+#[test]
+fn a_run_that_stopped_or_does_not_start_there_says_why_and_what_to_press() {
+    assert_eq!(crate::outside_code::why_a_run_stopped("sam/app"), "Autopilot stopped because this folder is on code from sam/app; press Resume, or turn on Auto PR, to let it work on that code.");
+    let rig = rig(json!({}));
+    let refused = || rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t" })).unwrap_err().to_string();
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    goes_to_another_repositorys_branch();
+    assert!(refused().contains("Turn it off and on again"), "it is on, so it cannot say to turn it on");
+    choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t" })).unwrap();
 }

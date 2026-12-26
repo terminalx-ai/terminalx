@@ -42,19 +42,34 @@ impl Choice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Launch { pub on: bool, pub resolve_conflicts: bool, pub auto_merge: bool, pub trial: bool }
 
-pub(super) fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
-    launch_with(session.auto_pr, settings, session.cwd != session.project_path)
+/// Said of a session an automation made, while nobody chose otherwise there.
+const AUTOMATION_SAYS: &str = "Off. This session's automation says what happens to its work.";
+
+/// An automation has its own word on pull requests and merging: in a session it
+/// made, or a copy of one, only a person turns Auto PR on, and nobody has.
+pub(super) fn left_to_its_automation(session: &SessionEntry) -> bool {
+    session.automation.is_some() && session.auto_pr.on.is_none()
 }
 
-/// `own_branch`: the session works in a worktree. The project's own folder is
-/// shared with whatever else is done there, so only a person turns it on.
-fn launch_with(choice: Choice, settings: &IssuePipelineSettings, own_branch: bool) -> Launch {
+/// Why it is off where only a person turns it on, and nobody has.
+fn left_to_a_person(session: &SessionEntry) -> Option<&'static str> {
+    if crate::outside_code::autopilot_waits(session) && session.auto_pr.on.is_none() { return Some(crate::outside_code::AUTOPILOT_WAITS); }
+    left_to_its_automation(session).then_some(AUTOMATION_SAYS)
+}
+
+pub(super) fn launch(session: &SessionEntry, settings: &IssuePipelineSettings) -> Launch {
+    launch_with(session.auto_pr, settings, session.cwd != session.project_path && left_to_a_person(session).is_none())
+}
+
+/// `by_default`: whether it is on where nobody chose. Not in the project's own
+/// folder, which is shared with whatever else is done there.
+fn launch_with(choice: Choice, settings: &IssuePipelineSettings, by_default: bool) -> Launch {
     let trial = settings.in_trial();
     // As a session started from an issue starts, which is one a person started too.
     let auto_merge = !settings.require_person && !trial && choice.auto_merge.unwrap_or_else(|| settings.auto_merge_at_start(true));
     let resolve_conflicts = choice.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(true));
     // A project that turned both off, and nobody turned one on here.
-    let on = choice.on.unwrap_or(own_branch && (auto_merge || resolve_conflicts || trial || settings.require_person));
+    let on = choice.on.unwrap_or(by_default && (auto_merge || resolve_conflicts || trial || settings.require_person));
     Launch { on, resolve_conflicts, auto_merge, trial }
 }
 
@@ -144,9 +159,10 @@ fn view_of(session: &SessionEntry, project: Option<&projects::Project>, run: Opt
         };
     }
     let next = launch(session, &settings);
+    let note = if next.on { refusal(session).map(|why| format!("It could not start: {why}")) }
+        else { left_to_a_person(session).map(Into::into) };
     View { unavailable: refuses(session, project, &settings), on: next.on, resolve_conflicts: next.resolve_conflicts, auto_merge: next.auto_merge,
-        merge_locked: merge_locked(&settings, next.trial), running: false,
-        note: refusal(session).filter(|_| next.on).map(|why| format!("It could not start: {why}")) }
+        merge_locked: merge_locked(&settings, next.trial), running: false, note }
 }
 
 pub fn view(session_id: &str) -> anyhow::Result<View> {
@@ -176,6 +192,18 @@ pub fn choose(manager: &SessionManager, session_id: &str, patch: Choice) -> anyh
         if let Some(on) = patch.on.filter(|on| *on == run.stopped) { manager.pipeline("act", json!({ "id": run.id, "action": if on { "resume" } else { "stop" } }))?; }
     }
     view(session_id)
+}
+
+/// A person asked for a run by name, in this session: where only their own
+/// switch lets one start, this is it.
+pub(crate) fn asked_by_a_person(manager: &SessionManager, session_id: &str) -> anyhow::Result<()> {
+    // Of a session that is gone there is nothing to keep it with.
+    let Ok(session) = index::get(session_id) else { return Ok(()) };
+    if !crate::outside_code::autopilot_waits(&session) && !crate::outside_code::found_on_its_branch(&session) { return Ok(()); }
+    let patch = crate::session_ops::SessionPatch { auto_pr: Some(Choice { on: Some(true), ..Default::default() }), ..Default::default() };
+    let updated = crate::session_ops::update_session_meta(session_id, &patch).map_err(anyhow::Error::msg)?;
+    manager.sink().emit("session_updated", &updated);
+    Ok(())
 }
 
 /// How long a message waits for a run nobody asked for (`STANDBY_WAIT_MS` in the window).

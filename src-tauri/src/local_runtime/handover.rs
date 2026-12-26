@@ -431,6 +431,10 @@ pub(crate) fn plan(lifetime: &super::Lifetime, params: &Value) -> Result<Value, 
     }
     let mut unadoptable = runtime.manager.unadoptable();
     unadoptable.extend(local_vm_asks());
+    // Looked at once more, right before the change: nobody asked for it.
+    if params["unasked"].as_bool() == Some(true) {
+        unadoptable.extend(going_on(runtime));
+    }
     Ok(json!({ "format": FORMAT, "unadoptable": unadoptable }))
 }
 
@@ -442,6 +446,21 @@ pub(crate) fn unadoptable() -> Vec<Value> {
     let mut unadoptable = runtime.manager.unadoptable();
     unadoptable.extend(local_vm_asks());
     unadoptable.iter().filter_map(|work| serde_json::to_value(work).ok()).collect()
+}
+
+/// What goes on here that an update nobody asked for waits for, although a
+/// handover would carry it: agents' turns and questions, and tickets.
+pub(crate) fn at_work() -> Vec<Value> {
+    let Some(runtime) = RUNTIME.get() else { return Vec::new() };
+    going_on(runtime).iter().filter_map(|work| serde_json::to_value(work).ok()).collect()
+}
+
+fn going_on(runtime: &Runtime) -> Vec<Work> {
+    let mut work = runtime.manager.at_work();
+    if crate::issue_pipeline::engine::holding() != 0 {
+        work.push(Work { kind: crate::session::retire::WorkKind::Pipeline, session_id: None, tab_id: None, harness: None, title: Some("A ticket or pull request Autopilot works on".into()), pane: None });
+    }
+    work
 }
 
 fn pinned(lifetime: &super::Lifetime, params: &Value) -> Result<(), ControlError> {

@@ -1011,6 +1011,11 @@ fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
     })
 }
 
+/// Whether this version can read `bytes` as the sessions' index.
+pub(crate) fn readable(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<IndexFile>(bytes).is_ok()
+}
+
 pub fn load() -> Result<Vec<SessionEntry>> {
     let mut sessions = load_cached()?.0.sessions.clone();
     super::message_activity::project(&mut sessions)?;

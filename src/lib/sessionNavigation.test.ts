@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MachineConnectionsState } from "@/lib/machineConnections";
 import { pairedMachine } from "@/components/machines/machineFixtures.test-utils";
+import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { adjacentSession, nextAttentionSession } from "./sessionNavigation";
 
 // Stepping reads the real stores; only the native side and the paired machines are stood in for.
@@ -8,6 +9,9 @@ const machines = vi.hoisted(() => ({ state: { ready: false, error: null, machine
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => []), Channel: class {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/machineConnections", () => ({ getMachineConnections: () => machines.state, subscribeMachineConnections: () => () => {} }));
+
+const autopilot = vi.hoisted(() => ({ pipelines: [] as unknown[] }));
+vi.mock("@/lib/machineAutomations", () => ({ getMachinePipelines: () => autopilot.pipelines, subscribeMachinePipelines: () => () => {} }));
 
 describe("next and previous session", () => {
   const sessions = [
@@ -88,6 +92,19 @@ describe("sessions on paired machines (PRO-346)", () => {
     expect(sessions.getSessionStore().selectedSessionId).toBe(key("waits"));
     navigation.stepVisibleSession(1);
     expect(sessions.getSessionStore().selectedSessionId).toBe(key("idle"));
+  });
+
+  it("steps on to one whose Autopilot run is ready to merge, though its agents rest", async () => {
+    const { navigation, sessions } = await boot(true);
+    autopilot.pipelines = [wirePipeline("p1", "readyToMerge", "2026-12-24T01:00:00Z", { author: { sessionId: key("idle"), tabId: "t" } })];
+    try {
+      navigation.stepAttentionSession();
+      const first = sessions.getSessionStore().selectedSessionId;
+      navigation.stepAttentionSession();
+      expect([first, sessions.getSessionStore().selectedSessionId].sort()).toEqual([key("idle"), key("waits")]);
+    } finally {
+      autopilot.pipelines = [];
+    }
   });
 
   it("steps to none while no machine is paired", async () => {

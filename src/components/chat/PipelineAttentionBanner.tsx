@@ -1,0 +1,215 @@
+import { useState } from "react";
+import { pipelineAttention, type PipelineAttention } from "@terminalx/portable/pipelineSummary";
+import { CircleAlert, ExternalLink, GitMerge } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { errorMessage } from "@/lib/api";
+import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
+import { cn } from "@/lib/cn";
+import { openExternalWebUrl } from "@/lib/externalUrl";
+import { actOnAnyPipeline, checkoutReservation, pipelineActions, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
+import { showPanelTab } from "@/lib/panelRequests";
+import { selectSession, useSessionStore } from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
+import type { IssuePipeline, PipelineAction } from "@/types/issuePipeline";
+import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
+
+/**
+ * Only allow navigating to a resolver session that lives in the same workspace
+ * namespace as the current session, so a remote runtime can never inject an
+ * unscoped or cross-workspace session key.
+ */
+function sameResolverNamespace(currentSessionId: string, resolverSessionId: string): boolean {
+  if (!resolverSessionId) return false;
+  const cloudCurrent = parseCloudWorkspaceKey(currentSessionId);
+  if (cloudCurrent) {
+    const cloudResolver = parseCloudWorkspaceKey(resolverSessionId);
+    return !!cloudResolver?.sessionId
+      && cloudResolver.orgId === cloudCurrent.orgId
+      && cloudResolver.workspaceId === cloudCurrent.workspaceId;
+  }
+  const machineCurrent = parseMachineKey(currentSessionId);
+  if (machineCurrent) {
+    const machineResolver = parseMachineKey(resolverSessionId);
+    return !!machineResolver?.sessionId
+      && machineResolver.machineId === machineCurrent.machineId
+      && machineResolver.projectId === machineCurrent.projectId;
+  }
+  return isLocalKey(currentSessionId) && isLocalKey(resolverSessionId);
+}
+
+const TONE_BOX: Record<PipelineAttention["tone"], string> = {
+  warning: "border-warning/30 bg-warning/10",
+  failed: "border-destructive/35 bg-destructive/10",
+  add: "border-add/35 bg-add/10",
+};
+
+const TONE_ICON: Record<PipelineAttention["tone"], string> = {
+  warning: "text-warning",
+  failed: "text-destructive",
+  add: "text-add",
+};
+
+/**
+ * Surfaces why a session's Auto PR pipeline needs attention directly inside
+ * the chat view. Mutating pipeline actions are gated on `canAct` so read-only
+ * viewers and non-manager cloud collaborators see an informational notice only.
+ */
+export function PipelineAttentionBanner({ pipeline, canAct = false }: { pipeline: IssuePipeline; canAct?: boolean }) {
+  const attention = pipelineAttention(pipeline);
+  const stateKey = `${pipeline.id}:${pipeline.state}:${pipeline.stage}:${pipeline.modified}`;
+  const [busy, setBusy] = useState<PipelineAction | null>(null);
+  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
+  if (!attention) return null;
+
+  const error = errorState?.key === stateKey ? errorState.message : null;
+  const { primary, secondary } = canAct ? pipelineActions(pipeline) : { primary: null, secondary: [] };
+  const Icon = attention.tone === "add" ? GitMerge : CircleAlert;
+
+  const runAction = (action: PipelineAction) => {
+    if (!canAct) return;
+    setBusy(action);
+    setErrorState(null);
+    void actOnAnyPipeline(pipeline, action)
+      .catch((cause) => setErrorState({ key: stateKey, message: errorMessage(cause) }))
+      .finally(() => setBusy(null));
+  };
+
+  const openPr = (url: string) => {
+    setErrorState(null);
+    void openExternalWebUrl(url).catch((cause) => setErrorState({ key: stateKey, message: errorMessage(cause) }));
+  };
+
+  return (
+    <div
+      role="status"
+      data-testid="pipeline-attention-banner"
+      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
+    >
+      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX[attention.tone])}>
+        <div className="flex items-start gap-2">
+          <Icon className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON[attention.tone])} aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-medium text-foreground">{attention.label}</span>
+              {attention.pr && (
+                <button
+                  type="button"
+                  onClick={() => openPr(attention.pr!.url)}
+                  className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+                >
+                  PR #{attention.pr.number}
+                  <ExternalLink className="size-3" aria-hidden />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 break-words leading-relaxed text-foreground/90">{attention.detail}</p>
+            {error && <p role="alert" className="mt-1.5 text-destructive">{error}</p>}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {primary && (
+                <Button
+                  size="xs"
+                  variant={primary.action === "merge" ? "default" : "outline"}
+                  className={cn(primary.action === "merge" && "bg-merge text-merge-foreground hover:opacity-90")}
+                  disabled={busy != null}
+                  onClick={() => runAction(primary.action)}
+                >
+                  {busy === primary.action && <ProcessingMark size="icon" tone="current" decorative />}
+                  {primary.label}
+                </Button>
+              )}
+              {secondary.map((item) => (
+                <Button
+                  key={item.action}
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy != null}
+                  onClick={() => runAction(item.action)}
+                >
+                  {busy === item.action && <ProcessingMark size="icon" tone="current" decorative />}
+                  {item.label}
+                </Button>
+              ))}
+              <Button size="xs" variant="ghost" onClick={() => showPanelTab("branch")}>
+                Show progress
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Subscribes to the session's pipeline so `TabView` only re-renders this banner on pipeline changes. */
+export function SessionPipelineAttentionBanner({
+  sessionId,
+  sessionKey,
+  sessionCwd,
+  tabId,
+  canAct = false,
+}: {
+  sessionId: string;
+  sessionKey?: string;
+  sessionCwd?: string;
+  tabId?: string;
+  canAct?: boolean;
+}) {
+  const pipelines = useIssuePipelines();
+  const { sessions } = useSessionStore();
+  const pipeline = pipelineForSession(pipelines, sessionId)?.pipeline;
+  const catalog = useCloudCatalog();
+  if (pipeline && pipelineAttention(pipeline)) {
+    let effectiveCanAct = canAct;
+    if (effectiveCanAct && pipeline.place) {
+      const ws = findCloudWorkspace(catalog, pipeline.place.orgId, pipeline.place.workspaceId)?.workspace;
+      const roleAllowed = !ws?.you || ws.you.role === "manager";
+      effectiveCanAct = ws?.authority === "manage" && roleAllowed;
+    }
+    return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} />;
+  }
+  const reservation = checkoutReservation(pipelines, sessions, { id: sessionId, cwd: sessionCwd }, tabId);
+  if (!reservation) return null;
+  const base = reservation.pipeline.resolution?.base ?? reservation.pipeline.pr?.base ?? "main";
+  const resolver = reservation.resolver && sameResolverNamespace(sessionId, reservation.resolver.sessionId)
+    ? reservation.resolver
+    : null;
+  const openResolver = () => {
+    if (!resolver) return;
+    if (resolver.sessionId !== sessionId) selectSession(resolver.sessionId);
+    selectSessionTab(resolver.sessionId === sessionId ? (sessionKey ?? sessionId) : resolver.sessionId, { kind: "agent", id: resolver.tabId });
+  };
+  return (
+    <div
+      role="status"
+      data-testid="checkout-reservation-banner"
+      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
+    >
+      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX.warning)}>
+        <div className="flex items-start gap-2">
+          <CircleAlert className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON.warning)} aria-hidden />
+          <div className="min-w-0 flex-1">
+            <span className="font-medium text-foreground">
+              {reservation.kind === "conflict" ? "Conflict resolution in progress" : "Local checks running"}
+            </span>
+            <p className="mt-1 break-words leading-relaxed text-foreground/90">
+              {reservation.kind === "conflict"
+                ? `This checkout is reserved while the conflict resolver merges ${base}. Wait for it to finish before starting another turn here.`
+                : "TerminalX is running checks on this checkout. Wait for them to finish before starting another turn here."}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {reservation.kind === "conflict" && resolver && (
+                <Button size="xs" variant="outline" onClick={openResolver}>
+                  Open conflict resolver
+                </Button>
+              )}
+              <Button size="xs" variant="ghost" onClick={() => showPanelTab("branch")}>
+                Show progress
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

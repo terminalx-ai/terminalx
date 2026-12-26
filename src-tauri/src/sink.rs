@@ -96,6 +96,11 @@ pub trait SessionObserver: Send + Sync {
     /// an agent, an automation, a bot or the app itself, nor a turn
     /// the agent started by itself.
     fn answered(&self, _session_id: &str, _tab_id: &str) {}
+    /// A person is sending a tab a message: said before it is delivered, and
+    /// also of one the agent only gets after its turn, or never. Said as well
+    /// before an agent is stopped, whoever stops it, but not when it sat idle
+    /// or the whole runtime ends.
+    fn person_sent(&self, _session_id: &str, _tab_id: &str) {}
     /// A message could not be typed into the tab's terminal and waits in its
     /// held queue for a person. `why` is what the terminal shows instead.
     fn message_held(&self, _session_id: &str, _tab_id: &str, _why: &str) {}
@@ -227,8 +232,13 @@ mod desktop {
             crate::issue_pipeline::desktop::answered(self, session_id, tab_id);
         }
 
+        fn person_sent(&self, session_id: &str, tab_id: &str) {
+            crate::issue_pipeline::desktop::person_sent(self, session_id, tab_id);
+        }
+
         fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
             crate::issue_pipeline::desktop::message_held(self, session_id, tab_id, why);
+            crate::automations::message_held(self, session_id, tab_id, why);
         }
     }
 }

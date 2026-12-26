@@ -19,8 +19,17 @@ use super::{Pipeline, Stage, State};
 /// Finished pipelines kept for the record; ones still in flight are never dropped.
 const RETENTION: usize = 200;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
-/// When each pipeline waiting on GitHub began to wait, as of the last read or write.
-static WAITING: Mutex<Vec<DateTime<Utc>>> = Mutex::new(Vec::new());
+/// When each pipeline waiting on GitHub began to wait, as of the last read or
+/// write, and whether only the time its workspace was awake counts.
+static WAITING: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
+
+/// A wait that keeps a cloud workspace awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    pub since: DateTime<Utc>,
+    /// It is a ticket's ([`super::ticket::waited`]).
+    pub ticket: bool,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +52,15 @@ fn file_path() -> Result<PathBuf> {
 }
 
 pub fn list() -> Result<Vec<Pipeline>> {
-    let pipelines = crate::store::read_json::<PipelineFile>(&file_path()?)?.unwrap_or_default().pipelines;
+    let mut pipelines = crate::store::read_json::<PipelineFile>(&file_path()?)?.unwrap_or_default().pipelines;
+    // Older builds could persist `standby: true` past `Stage::Work` (for example
+    // while holding a conflict-resolution reservation). Normalize on load so the
+    // poller, recovery, and UI never treat an active reservation as hidden standby.
+    for pipeline in &mut pipelines {
+        if pipeline.standby && pipeline.has_left_standby() {
+            pipeline.stand_up();
+        }
+    }
     note_waiting(&pipelines);
     Ok(pipelines)
 }
@@ -52,14 +69,16 @@ fn note_waiting(pipelines: &[Pipeline]) {
     let since = pipelines
         .iter()
         .filter(|pipeline| !pipeline.stopped)
-        .filter_map(|pipeline| match pipeline.state {
+        // A ticket's workspace sleeps while GitHub runs its checks, and while its automation is paused.
+        .filter(|pipeline| !super::ticket::may_sleep(pipeline))
+        .filter_map(|pipeline| Some(Wait { ticket: pipeline.ticket_run.is_some(), since: match pipeline.state {
             State::Waiting => waiting_since(pipeline),
             // A reviewer waiting on checks it started: they run in this workspace.
             State::Working if pipeline.stage == Stage::Review => pipeline.review_pending_since.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)),
             // So is a conflict resolver waiting on work it left running (#753).
             State::Working if pipeline.stage == Stage::Resolve => pipeline.resolution.as_ref().and_then(|resolution| resolution.waiting_since.as_deref()).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)),
             _ => None,
-        })
+        }? }))
         .collect();
     *WAITING.lock().unwrap_or_else(|error| error.into_inner()) = since;
 }
@@ -82,7 +101,7 @@ pub fn waiting_since(pipeline: &Pipeline) -> Option<DateTime<Utc>> {
 
 /// When each pipeline waiting on GitHub (checks, mergeability, a merge
 /// queue), or on its reviewer's or conflict resolver's own checks, began to wait.
-pub fn waits() -> Vec<DateTime<Utc>> {
+pub fn waits() -> Vec<Wait> {
     WAITING.lock().unwrap_or_else(|error| error.into_inner()).clone()
 }
 
@@ -168,8 +187,8 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     working.resolve_conflicts = stored.resolve_conflicts;
     working.fix_checks = stored.fix_checks;
     working.stopped = stored.stopped;
-    // Asked for while this step ran: it does not go back to waiting.
-    if !stored.standby { working.stand_up(); }
+    // Asked for while this step ran, or already past Work: it does not go back to waiting.
+    if !stored.standby || working.has_left_standby() { working.stand_up(); }
     working.trial = super::trial::Trial::merge(stored, working.trial.take());
     // Switches and their attribution are written immediately, while a stage
     // may still be working on an older copy. Keep that history too.
@@ -196,6 +215,7 @@ pub fn set_switches(id: &str, change: impl FnOnce(&mut Pipeline)) -> Result<Pipe
         let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == id).ok_or_else(|| anyhow!("Autopilot run {id} not found"))?;
         let (stage, state) = (stored.stage, stored.state);
         change(stored);
+        if stored.standby && stored.has_left_standby() { stored.stand_up(); }
         // Only the switches: a step in flight owns everything else.
         debug_assert!(stored.stage == stage && stored.state == state);
         // In Trial the switch is stored off, so a build that does not know
@@ -221,6 +241,16 @@ pub fn note_refusal(id: &str, event: super::Event) -> Result<Pipeline> {
     })
 }
 
+/// Add a line about how one of the run's agents was started. Nothing else
+/// changes, and the same line is there once.
+pub fn note_start(id: &str, kind: &str, message: &str) -> Result<Pipeline> {
+    update(|pipelines| {
+        let stored = pipelines.iter_mut().find(|pipeline| pipeline.id == id).ok_or_else(|| anyhow!("Autopilot run {id} not found"))?;
+        if !stored.events.iter().any(|event| event.kind == kind && event.message == message) { stored.record(&crate::store::index::now(), kind, message); }
+        Ok(stored.clone())
+    })
+}
+
 /// The pipeline a session takes part in, as its author or its reviewer.
 /// The newest one, for a session whose earlier pipeline was replaced.
 pub fn for_session(session_id: &str) -> Result<Option<Pipeline>> {
@@ -231,6 +261,13 @@ pub fn for_session(session_id: &str) -> Result<Option<Pipeline>> {
 /// every turn that ends anywhere, so it reads the store and nothing else.
 pub fn takes_part(session_id: &str, tab_id: &str) -> bool {
     for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.role_of(session_id, tab_id).is_some())
+}
+
+/// Whether a tab is the author, the reviewer or the conflict resolver of a
+/// ticket this cloud workspace was made for: nobody sits in front of it. Not
+/// a tab a person opened beside them.
+pub fn works_on_a_ticket(session_id: &str, tab_id: &str) -> bool {
+    for_session(session_id).ok().flatten().is_some_and(|pipeline| pipeline.ticket_run.is_some() && pipeline.role_of(session_id, tab_id).is_some())
 }
 
 /// As [`takes_part`], for a run that waits for what the tab reports. One on

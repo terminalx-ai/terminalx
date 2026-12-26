@@ -5,6 +5,8 @@ import type {
   PendingReviewEvent,
   TaintAssessment,
 } from "./automationReviews";
+// The program's own list, read from its source.
+import outsideWork from "../../src-tauri/src/outside_work.rs?raw";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const {
+  AGENTS_HELD_TO_OWN_TOOLS,
   AUTOMATION_REVIEWS_CAPABILITY,
   AUTOMATION_REVIEW_PENDING_EVENT,
   approvePendingReview,
@@ -585,4 +588,10 @@ describe("what a held event is about", () => {
     expect(subject({}, "PR #108: External webhook parser tweak").title).toBe("PR #108: External webhook parser tweak");
     expect(subject({ issue: { identifier: "#12", title: "Click \u202Eme\u001b[31m", url: "javascript:alert(1)" } })).toEqual({ title: "#12 Click me", url: null, author: null });
   });
+});
+
+it("names the same agents as the program does for those it can hold to their own tools", () => {
+  const list = /const AGENTS: \[&str; \d+\] = \[([^\]]*)\]/.exec(outsideWork)?.[1] ?? "";
+  expect(AGENTS_HELD_TO_OWN_TOOLS).toEqual([...list.matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+  expect(AGENTS_HELD_TO_OWN_TOOLS.length).toBeGreaterThan(0);
 });

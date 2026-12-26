@@ -15,9 +15,10 @@ mod macos;
 mod probe;
 mod recorder;
 mod validation;
+pub(crate) mod boot;
 pub use recorder::{RecorderExit, RecorderFailure, RecorderIdentity};
 pub use validation::{run_validation, ValidationHeld};
-pub use validation::validation_pending;
+pub use validation::{forget_before_boot, validation_pending};
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub use probe::probe_cli;
@@ -80,6 +81,9 @@ pub struct Launch {
     pub recorder_owner: Option<RecorderIdentity>,
     #[serde(default)]
     pub recorder_exit: Option<RecorderExit>,
+    /// The boot of the machine the recorder was started in ([`boot::id`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -382,7 +386,7 @@ impl Monitor {
             state.launches.push(Launch { id: id.clone(), pane: pane.into(), generation: generation.into(), pid,
                 category: if pane.starts_with("tab:") { Category::Agent } else { Category::Shell }, evidence: Evidence::Readiness,
                 startup_proven: false, phase: if pid.is_some() { Phase::AwaitingReady } else { Phase::Spawning }, started_at: now(), last_progress_at: now(), exit_code: None, cpu_time: None, resident_bytes: None,
-                pid_birth: process_identity(pid), recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None });
+                pid_birth: process_identity(pid), recorder: None, pipeline_id: None, recorder_owner: None, recorder_exit: None, boot: None });
             Ok(id)
         })?;
         Ok(Ticket { monitor: self.clone(), id })

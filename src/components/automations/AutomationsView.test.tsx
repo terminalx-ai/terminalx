@@ -1,6 +1,6 @@
 import "@testing-library/dom";
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { expectNoAutocorrect } from "@/test/autocorrect";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
@@ -55,6 +55,16 @@ vi.mock("@/lib/automations", () => ({
   updateAutomation,
   useAutomationStore: () => automationStore,
 }));
+// The queue is the real one, but for a test that says what waits.
+const waiting = vi.hoisted(() => ({ items: [] as unknown[] }));
+vi.mock("@/lib/automationReviews", async (original) => {
+  const real = await original<typeof import("@/lib/automationReviews")>();
+  return {
+    ...real,
+    listPendingReviewsForAutomations: async (...asked: Parameters<typeof real.listPendingReviewsForAutomations>) =>
+      waiting.items.length ? { items: waiting.items, errors: [] } : real.listPendingReviewsForAutomations(...asked),
+  };
+});
 vi.mock("@/lib/models", async (original) => ({
   // The pure helpers stay real; only the list and its loading are stubbed.
   ...(await original<typeof import("@/lib/models")>()),
@@ -92,11 +102,12 @@ vi.mock("@/lib/prefs", () => ({
 }));
 // The store lists archived sessions too, flagged: only the sidebar filters them out.
 const sessionList = vi.hoisted(() => ({ archived: false, status: "completed" }));
+const sessionProjects = vi.hoisted(() => [{ path: "/repo", name: "Raccoon" }, { path: "/docs", name: "Docs", kind: "folder" }] as { path: string; name: string; kind?: string }[]);
 vi.mock("@/lib/sessions", () => ({
   selectSession,
   openNewSessionWithPrompt,
   useSessionStore: () => ({
-    projects: [{ path: "/repo", name: "Raccoon" }, { path: "/docs", name: "Docs", kind: "folder" }],
+    projects: sessionProjects,
     harnesses: discovery.harnesses,
     sessions: [{ id: "session-7", title: "Automation run 7", projectPath: "/repo", archived: sessionList.archived, tabs: [{ id: "tab-7", status: sessionList.status }] }],
   }),
@@ -346,6 +357,56 @@ describe("automation workspace navigation", () => {
 
     expect(await screen.findByRole("heading", { name: "Nightly repository audit" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Back to automations" })).toBeTruthy();
+  });
+});
+
+describe("events that wait for approval", () => {
+  const waits = (automationId: string, automationName: string) => ({
+    automationId, automationName,
+    review: {
+      reviewId: `pr:${automationId}`, subject: `Pull request for ${automationName}`, version: "v1", record: [], payloadSummary: "{}", queuedAt: "2026-12-21T12:00:00Z", approved: false,
+      assessment: { trust: "untrusted", gate: "reviewBeforeSend", requiresReview: true, provenance: { trust: "untrusted", sourceKind: "github_pull_request", tags: [], reason: "Opened by somebody else." } },
+    },
+  });
+
+  it("say which agent keeps all its tools, in the list and in the automation's own view", async () => {
+    automationStore.automations[1]!.harness = "antigravity";
+    waiting.items = [waits("automation-1", "Dependency audit"), waits("automation-2", "Release notes")];
+    onTestFinished(() => { waiting.items = []; });
+    render(<AutomationsView />);
+    const line = "Antigravity keeps all its tools and connections in this run.";
+    const card = (await screen.findByText(line)).closest("article")!;
+    expect(card.getAttribute("data-automation-id")).toBe("automation-2");
+    expect(screen.getAllByTestId("pending-review-card")).toHaveLength(2);
+    fireEvent.click(within(card).getByRole("button", { name: "Release notes" }));
+    await waitFor(() => expect(screen.getAllByTestId("pending-review-card")).toHaveLength(1));
+    expect(screen.getByText(line)).toBeTruthy();
+  });
+});
+
+describe("an automation whose agent may not work on tickets by itself", () => {
+  const trigger = { provider: "github" as const, repo: "acme/widgets", query: "label:raccoon state:open", pollIntervalMinutes: 5, maxRunsPerTick: 3, runOnExisting: false, report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } } };
+  const line = /^OpenCode is not started on tickets/;
+
+  it("says so in the list and in its own view, and opens the editor from there", async () => {
+    automationStore.automations = [{ ...automation("automation-1", "Tickets"), harness: "opencode", issueTrigger: trigger }];
+    render(<AutomationsView />);
+    expect(await screen.findByText("OpenCode is not started on tickets. Choose another agent.")).toBeTruthy();
+    fireEvent.click(screen.getByText("Tickets"));
+    expect(await screen.findByText(line)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Choose another agent" }));
+    expect(await screen.findByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
+  it("says nothing of one that is off, on a schedule, or with an agent that may", async () => {
+    automationStore.automations = [
+      { ...automation("automation-1", "Off"), harness: "opencode", issueTrigger: trigger, enabled: false },
+      { ...automation("automation-2", "By the clock"), harness: "opencode" },
+      { ...automation("automation-3", "With Codex"), harness: "codex", issueTrigger: trigger },
+    ];
+    render(<AutomationsView />);
+    expect(await screen.findByText("With Codex")).toBeTruthy();
+    expect(screen.queryByText(line)).toBeNull();
   });
 });
 
@@ -1036,6 +1097,17 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByText("#10")).toBeTruthy();
   });
 
+  it("says on a run what to know about its ticket and the other computers that watch it", async () => {
+    const note = "TerminalX could not ask whether another computer or cloud machine has this ticket, so it started without knowing.";
+    automationStore.runs = { "automation-1": [run({ runId: "r-ok", runNumber: 10, status: "completed", finalMessage: "Summary output", ticketNote: note })] };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    await screen.findByRole("table", { name: "Automation runs" });
+    fireEvent.click(screen.getByText("#10").closest("tr")!);
+    // A note, not a failure: the run went as it should.
+    expect(screen.getByText(note).className).not.toContain("destructive");
+    expect(screen.getByText("Summary output")).toBeTruthy();
+  });
+
   it("validates cron as the scheduler reads it and spells out the days a weekday field means", async () => {
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: "New" }));
@@ -1530,4 +1602,75 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByText("Argus PR Watch")).toBeTruthy();
     expect(listedIds).toContain("duty-bot-1");
   });
+  it("shows the tickets a run opened, and keeps them through the whole editor", async () => {
+    automationStore.automations = [{ ...automation("a1", "Upkeep of Raccoon"), tickets: { repo: "acme/widgets", labels: ["upkeep"], maxOpen: 3 } }];
+    automationStore.runs = { a1: [{ runId: "r1", runNumber: 1, automationId: "a1", trigger: "scheduled", status: "completed", finalMessage: "I looked.", repeatCount: 1, startedAt: "2026-12-21T09:00:00Z", endedAt: "2026-12-21T09:04:00Z", tickets: { opened: [{ identifier: "#12", title: "Dead link in README", url: "https://github.com/acme/widgets/issues/12" }], kept: ["Any token is taken"], note: "2 tickets proposed, 1 opened, 1 there already." } }] };
+    updateAutomation.mockResolvedValue(automationStore.automations[0]);
+    render(<AutomationsView initialAutomationId="a1" />);
+    fireEvent.click(screen.getByText("Completed", { selector: "td *, [role=row] *, button *" }));
+    expect(await screen.findByText("2 tickets proposed, 1 opened, 1 there already.")).toBeTruthy();
+    expect(within(screen.getByText(/^Kept from GitHub/).closest('[role="note"]') as HTMLElement).getByText("Any token is taken")).toBeTruthy();
+    fireEvent.click(screen.getByText("Dead link in README"));
+    expect(openUrl).toHaveBeenCalledWith("https://github.com/acme/widgets/issues/12");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edit/ }));
+    const section = within(screen.getByRole("region", { name: "Tickets" }));
+    expect(section.getByDisplayValue("acme/widgets")).toBeTruthy();
+    fireEvent.change(section.getByRole("spinbutton"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateAutomation).toHaveBeenCalled());
+    expect(updateAutomation.mock.calls[0]![1]).toMatchObject({ tickets: { repo: "acme/widgets", labels: ["upkeep"], maxOpen: 5 }, pipeline: { autoMerge: false, resolveConflicts: false } });
+  });
+
+  it("offers the ready-made ones on an empty page and below a list", () => {
+    automationStore.automations = [];
+    const { unmount } = render(<AutomationsView />);
+    expect(screen.getByText("Start with one of these")).toBeTruthy();
+    unmount();
+    automationStore.automations = [automation("a1", "Nightly")];
+    render(<AutomationsView />);
+    expect(screen.getByText("Set up another")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up: Work on tickets" }));
+    expect(screen.getByRole("dialog", { name: "Work on tickets" })).toBeTruthy();
+  });
+
+  it("sends tickets to the repository of the project that is chosen, and says why a run did not start", async () => {
+    const upkeep = { ...automation("a1", "Upkeep"), tickets: { repo: "acme/widgets", labels: ["upkeep"], maxOpen: 1 } };
+    automationStore.automations = [upkeep];
+    automationStore.runs = { a1: [{ runId: "r1", runNumber: 1, automationId: "a1", trigger: "scheduled", status: "skippedPrecheck", repeatCount: 1, startedAt: "2026-12-21T09:00:00Z", endedAt: "2026-12-21T09:00:02Z", error: "1 ticket is with the label “upkeep” still open, which is the limit. Nothing was looked for." }] };
+    render(<AutomationsView initialAutomationId="a1" />);
+    expect(screen.queryByText("Error")).toBeNull();
+    fireEvent.click(screen.getByText("Nothing new", { selector: "td *, [role=row] *, button *" }));
+    expect(await screen.findByText(/which is the limit/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Edit/ }));
+    pickCombo("Project", "Docs");
+    // A folder has no repository, so nothing can be opened there.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Tickets" })).toBeNull());
+  });
+
+  it("takes the tickets along to another project's repository, never the last one's", async () => {
+    const { issues } = await import("@/lib/api");
+    const own = vi.spyOn(issues, "githubRepo").mockImplementation(async (path: string) => (path === "/repo" ? "acme/widgets" : "acme/second"));
+    onTestFinished(() => own.mockRestore());
+    sessionProjects.push({ path: "/second", name: "Second" });
+    onTestFinished(() => void sessionProjects.pop());
+    automationStore.automations = [
+      { ...automation("a1", "Upkeep"), tickets: { repo: "acme/widgets", labels: ["upkeep", "terminalx"], maxOpen: 1 } },
+      { ...automation("a2", "Tickets of Second"), pipeline: { autoMerge: true, resolveConflicts: true }, issueTrigger: { provider: "github", repo: "acme/second", query: "label:terminalx state:open", pollIntervalMinutes: 5, maxRunsPerTick: 3, runOnExisting: false, report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } } } },
+    ];
+    render(<AutomationsView initialAutomationId="a1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Edit/ }));
+    const tickets = () => within(screen.getByRole("region", { name: "Tickets" }));
+    expect(tickets().getByDisplayValue("acme/widgets")).toBeTruthy();
+    expect(tickets().queryByRole("note")).toBeNull();
+    // The first project's repository has been read by now: it must not be taken for the next one's.
+    await act(async () => { await own.mock.results[0]!.value; });
+    pickCombo("Project", "Second");
+    await waitFor(() => expect(tickets().getByDisplayValue("acme/second")).toBeTruthy());
+    expect(tickets().queryByDisplayValue("acme/widgets")).toBeNull();
+    // Another automation starts on one of its labels there, and merges by itself.
+    expect(tickets().getByRole("note").textContent).toContain("“Tickets of Second” starts on these tickets by itself");
+    expect(tickets().getByRole("note").textContent).toContain("merged without anybody having asked for it");
+  });
+
 });

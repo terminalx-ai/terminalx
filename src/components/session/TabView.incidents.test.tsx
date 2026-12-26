@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
@@ -6,7 +7,7 @@ import type { SessionEntry, TabStatus } from "@/types/session";
 // #815: the real TabView, Chat and Composer over the local backend, for a
 // native Codex tab. Only the runtime's replies are made up here.
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -23,6 +24,7 @@ vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, RaccoonScene: () => null }));
 
 import { TabView } from "./TabView";
+import { ConfirmDialogHost } from "@/components/ui/ConfirmDialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getSessionStore, upsertSession, useSessionStore } from "@/lib/sessions";
 import { applyEvent, dropTabLog, mergeTabEvents, reconcileAgentEvents, setTabStatus } from "@/lib/agentEvents";
@@ -32,6 +34,9 @@ import type { UiReport } from "@/lib/recoveryReports";
 
 /** What native Codex says when a message arrives while its turn runs (`session_codex_stdio.rs`). */
 const BUSY = "Codex is still working on this turn, so this message was not sent. Send it when the turn ends, or interrupt the turn first.";
+
+/** What the runtime says when the folder holds other code by now, in its own words: they are known here by how they begin. */
+const stillAtWork = () => /STILL_AT_WORK: &str = "([^"]+)"/.exec(readFileSync("src-tauri/src/outside_code.rs", "utf8"))![1];
 
 let session: SessionEntry;
 let seq: number;
@@ -158,6 +163,117 @@ describe("a send native Codex refuses while it works (#815)", () => {
     expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
     expect(status()).toBe("completed");
     expect(of("banner")).toEqual([]);
+  });
+
+  it("says why a message waits for the agent to be stopped, and not that the agent failed", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    refuse = stillAtWork();
+    expect(refuse).toContain("Stop the agent, then send the message again.");
+    send("Go on");
+    await waitFor(() => expect(field().value).toBe("Go on"));
+    expect(screen.getByText(refuse)).toBeTruthy();
+    expect(banner()).toBeNull();
+    expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
+    expect(status()).toBe("completed");
+    expect(of("banner")).toEqual([]);
+  });
+
+  it.each(["Continue here", "Retry safely"])("says so too where %s is refused with no turn running, until the agent is stopped", async (name) => {
+    render(<Tab />);
+    emit({ type: "recovery", kind: "failed" });
+    showStatus("completed");
+    refuse = stillAtWork();
+    fireEvent.click(await screen.findByRole("button", { name }));
+    if (name === "Retry safely") {
+      // It stops the agent first, and is refused after that.
+      await waitFor(() => expect(stopping).not.toBeNull());
+      await act(async () => stopping!.resolve());
+      stopping = null;
+    }
+    await screen.findByText(refuse);
+    // Still there once everything has settled, with no turn running.
+    await act(async () => {});
+    expect(screen.getByText(refuse)).toBeTruthy();
+    expect(["completed", "idle"]).toContain(status());
+
+    const sentence = refuse;
+    refuse = null;
+    emit({ type: "recovery", kind: "failed" });
+    fireEvent.click(within(banner()!).getByRole("button", { name: "Stop session" }));
+    await waitFor(() => expect(stopping).not.toBeNull());
+    await act(async () => stopping!.resolve());
+    await waitFor(() => expect(screen.queryByText(sentence)).toBeNull());
+  });
+
+  it.each(["the chat box", "a button", "the goal"])("offers the Stop it asks for, though the turn has ended, where %s was refused", async (where) => {
+    render(<><Tab /><ConfirmDialogHost /></>);
+    showStatus("completed");
+    // With no turn running, nothing else here stops the agent.
+    expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+    refuse = stillAtWork();
+    if (where === "the chat box") send("Go on");
+    if (where === "a button") {
+      emit({ type: "recovery", kind: "failed" });
+      showStatus("completed");
+      fireEvent.click(await screen.findByRole("button", { name: "Continue here" }));
+    }
+    if (where === "the goal") {
+      emit({ type: "goal_updated", goal: { objective: "Finish the review", status: "active", tokenBudget: null, tokensUsed: 250 } });
+      fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    }
+    const words = await screen.findByText(refuse);
+    const press = () => fireEvent.click(within(words.parentElement!).getByRole("button", { name: "Stop session" }));
+
+    press();
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "Stop this session?" })).getByRole("button", { name: "Cancel" }));
+    await act(async () => {});
+    expect(stopping).toBeNull();
+    expect(screen.getByText(refuse)).toBeTruthy();
+
+    press();
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "Stop this session?" })).getByRole("button", { name: "Stop session" }));
+    await waitFor(() => expect(stopping).not.toBeNull());
+    await act(async () => stopping!.resolve());
+    await waitFor(() => expect(screen.queryByText(stillAtWork())).toBeNull());
+    if (where !== "the chat box") return;
+    // The message is still in the box, and goes now.
+    expect(field().value).toBe("Go on");
+    refuse = null;
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(field().value).toBe(""));
+    expect(status()).toBe("in_progress");
+  });
+
+  it("offers no Stop beside any other notice", async () => {
+    render(<Tab />);
+    refuse = BUSY;
+    send("Go on");
+    const words = await screen.findByText(BUSY_NOTICE);
+    expect(within(words.parentElement!).queryByRole("button", { name: "Stop session" })).toBeNull();
+  });
+
+  it("puts another reason in the place of that sentence when the next press fails for one", async () => {
+    render(<Tab />);
+    emit({ type: "recovery", kind: "failed" });
+    showStatus("completed");
+    const sentence = stillAtWork();
+    refuse = sentence;
+    fireEvent.click(await screen.findByRole("button", { name: "Continue here" }));
+    await screen.findByText(sentence);
+    refuse = "Codex connection timed out";
+    fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
+    await waitFor(() => expect(screen.queryByText(sentence)).toBeNull());
+  });
+
+  it("says it where the goal's Pause is refused, and not only that the goal could not be updated", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    emit({ type: "goal_updated", goal: { objective: "Finish the review", status: "active", tokenBudget: null, tokensUsed: 250 } });
+    refuse = stillAtWork();
+    fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    await screen.findByText(refuse);
+    expect(screen.queryByText("Couldn’t update the goal. Try again.")).toBeNull();
   });
 
   it("keeps the message and leaves the running turn as it was", async () => {

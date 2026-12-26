@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "./events";
 import {
+  checkoutRefusalNotice,
   classifyRecovery,
   getRemoteAuthRelay,
   invokeRemoteAuthRelay,
@@ -13,6 +14,7 @@ import {
   recoveryOffer,
   registerRemoteAuthRelay,
   REMOTE_AUTH_RELAY_EVENT,
+  requestRefusalNotice,
 } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
@@ -214,5 +216,21 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(isMidTurnAuthFailure(raw)).toBe(true);
     expect(midTurnAuthReason(raw)).toBe("signed_out");
     expect(classifyRecovery("Please run agy acp --login first")).toBe("signed_out");
+  });
+
+  it("recognizes checkout admission refusals as allowlisted request notices instead of generic agent errors", () => {
+    const conflict = "This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.";
+    const checks = "TerminalX is running checks on this checkout. Wait for them to finish before starting another turn.";
+    const resetFiles = "Files in this checkout are being reset to an earlier turn. Send it again once the reset finishes.";
+    expect(checkoutRefusalNotice(new Error(conflict))).toBe(conflict);
+    expect(requestRefusalNotice(new Error(conflict))).toBe(conflict);
+    expect(checkoutRefusalNotice(checks)).toBe(checks);
+    expect(requestRefusalNotice(checks)).toBe(checks);
+    expect(checkoutRefusalNotice(resetFiles)).toBe(resetFiles);
+    expect(requestRefusalNotice(resetFiles)).toBe(resetFiles);
+    // Returns allowlisted text only (never echoes arbitrary trailing text) and refuses substring smuggling.
+    expect(checkoutRefusalNotice("This tab is closing. Extra untrusted detail")).toBe("This tab is closing. Nothing was sent.");
+    expect(checkoutRefusalNotice("Provider error: This checkout is reserved for conflict resolution.")).toBeNull();
+    expect(checkoutRefusalNotice("provider exited (1)")).toBeNull();
   });
 });

@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::automations::ticket_claims::Waits;
 use crate::automations::{Automation, AutomationRun, AutomationRunStatus};
 
 /// How many finished runs each automation's log keeps; older ones are dropped.
@@ -45,6 +46,9 @@ pub struct SeenState {
     /// Until when it holds what it found, its runs a day met.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_until: Option<String>,
+    /// Tickets that wait for another computer or cloud machine, by the same key as `issues`.
+    #[serde(default, skip_serializing_if = "Waits::is_empty")]
+    pub ticket_waits: Waits,
 }
 
 pub fn list() -> Result<Vec<Automation>> {
@@ -450,8 +454,23 @@ mod tests {
         ScheduleKind, SchedulePreset,
     };
 
+    /// A newer version may have written it: what cannot be read is an error,
+    /// never an empty list that the next change writes over it.
+    #[test]
+    fn automations_that_cannot_be_read_are_never_written_over() {
+        let _home = crate::store::temp_home();
+        let path = definitions_path().unwrap();
+        std::fs::write(&path, "written by a newer one").unwrap();
+        assert!(list().is_err());
+        assert!(insert(automation()).is_err());
+        assert!(update("auto-1", |_| Ok(())).is_err());
+        assert!(remove("auto-1").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "written by a newer one");
+    }
+
     fn automation() -> Automation {
         Automation {
+            tickets: None,
             id: "auto-1".into(),
             name: "Weekday review".into(),
             enabled: true,
@@ -495,6 +514,8 @@ mod tests {
 
     fn run(status: AutomationRunStatus) -> AutomationRun {
         AutomationRun {
+            tickets: None,
+            for_upkeep: false,
             run_id: "run-1".into(),
             run_number: 1,
             automation_id: "auto-1".into(),
@@ -516,6 +537,9 @@ mod tests {
             reported: None,
             awaits_pipeline: None,
             issue_left_at: None,
+            ticket_note: None,
+            person_wrote: false,
+            asked_about: None,
             repeat_count: 1,
             last_repeat_at: None,
             unknown: BTreeMap::new(),

@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn tunnel_key_is_deterministic_per_target_and_ports() {
-        assert_eq!(tunnel_key("root@37.27.224.90", None, 6768), "root@37.27.224.90@22:6768");
+        assert_eq!(tunnel_key("root@203.0.113.10", None, 6768), "root@203.0.113.10@22:6768");
         assert_eq!(
             tunnel_key("gpu-box", Some(2222), 7777),
             "gpu-box@2222:7777"

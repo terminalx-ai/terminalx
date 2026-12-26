@@ -568,7 +568,8 @@ describe("the Hand-offs page folded to one column under 820 wide (PRO-572, 23.18
     const thread = await screen.findByTestId("bots-handoffs-thread");
     expect(thread.dataset.chain).toBe("7");
     expect(stepOf(7).getAttribute("aria-current")).toBe("step");
-    expect(document.activeElement).toBe(screen.getByTestId("bots-handoffs-title"));
+    // The page moves the keyboard on the render after the one that shows the thread.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("bots-handoffs-title")));
     expect(screen.queryByTestId("bots-handoffs-list")).toBeNull();
   });
 

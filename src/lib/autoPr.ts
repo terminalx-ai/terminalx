@@ -43,12 +43,34 @@ export function autoPrUnavailable(session: Asked, project: Project | undefined, 
   return null;
 }
 
+/** Said of a session on another repository's code, while the person has not turned it on there (`outside_code.rs` has the same rule). */
+const OUTSIDE_CODE_WAITS = "Off. This session works on code from another repository, so Autopilot starts only once you turn Auto PR on here.";
+
+/** How the note of a run begins that stopped because its folder is on another repository's code (`RUN_STOPPED` in outside_code.rs). */
+const STOPPED_FOR_OUTSIDE_CODE = "Autopilot stopped because this folder is on code from ";
+
+/** Why this run stopped and what to press, where it was not a person who stopped it; null otherwise. */
+export function autoPrStoppedBecause(run: { stopped?: boolean; note?: string | null }): string | null {
+  return run.stopped && run.note?.startsWith(STOPPED_FOR_OUTSIDE_CODE) ? run.note : null;
+}
+
+/** Why it is off where only a person turns it on and nobody has; null for any other session. */
+export function autoPrLeftToPerson(session: Pick<SessionEntry, "autoPr" | "automation" | "outsideCode">): string | null {
+  return session.outsideCode && session.autoPr?.on === undefined ? OUTSIDE_CODE_WAITS : autoPrLeftToAutomation(session);
+}
+
+/** Said of a session an automation made, while nobody chose otherwise there; null for any other (`auto_pr.rs` has the same rule). */
+export function autoPrLeftToAutomation(session: Pick<SessionEntry, "autoPr" | "automation">): string | null {
+  return session.automation && session.autoPr?.on === undefined ? "Off. This session's automation says what happens to its work." : null;
+}
+
 /**
  * What the next run of this session starts with: the person's choice here,
  * then the project's. The project's own folder is shared with whatever else is
- * done there, so for a session in it only a person turns this on.
+ * done there, and an automation has its own word on what happens to its work:
+ * for a session of either, only a person turns this on.
  */
-export function autoPrLaunch(session: Pick<SessionEntry, "autoPr"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean } {
+export function autoPrLaunch(session: Pick<SessionEntry, "autoPr" | "automation" | "outsideCode"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean } {
   const settings = pipelineSettings(project);
   const defaults = pipelineLaunchDefaults(settings, true);
   const chosen = session.autoPr ?? {};
@@ -57,11 +79,11 @@ export function autoPrLaunch(session: Pick<SessionEntry, "autoPr"> & Partial<Pic
   const trial = settings.trial ? { trial: true } : {};
   // A project that turned both off, and nobody turned one on here.
   const shared = !!session.cwd && session.cwd === session.projectPath;
-  const on = chosen.on ?? (!shared && (automates({ autoMerge, resolveConflicts, ...trial }) || settings.requirePerson));
+  const on = chosen.on ?? (!shared && !autoPrLeftToPerson(session) && (automates({ autoMerge, resolveConflicts, ...trial }) || settings.requirePerson));
   return { on, autoMerge, resolveConflicts, ...trial, ...(defaults.fixChecks ? { fixChecks: true } : {}), standby: true };
 }
 
-export function useAutoPr(session: Pick<SessionEntry, "id" | "autoPr"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean; refused: string | null } {
+export function useAutoPr(session: Pick<SessionEntry, "id" | "autoPr" | "automation" | "outsideCode"> & Partial<Pick<SessionEntry, "cwd" | "projectPath">>, project: Project | undefined): PipelineLaunch & { on: boolean; refused: string | null } {
   const refused = useSyncExternalStore(subscribeAutoPrRefusals, autoPrRefusals, autoPrRefusals);
   return { ...autoPrLaunch(session, project), refused: refused[session.id] ?? null };
 }

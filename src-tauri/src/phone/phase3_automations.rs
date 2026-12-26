@@ -6,7 +6,7 @@
 //! NEVER accepted or returned — only opaque `projectId` / `sessionId` and
 //! `projectName` basename labels.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{bail, Result};
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::automations::{
-    self,
+    manage,
     sources::AutomationEventTrigger,
     Automation, AutomationInput, AutomationIssueTrigger, AutomationPrecheck,
     AutomationSchedule, AutomationWorkspace,
@@ -46,32 +46,10 @@ fn tag_err(code: &'static str, msg: impl Into<String>) -> anyhow::Error {
     anyhow::anyhow!("{RPC_TAG_PREFIX}{code}:{}", msg.into())
 }
 
-fn project_basename(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("Project")
-        .to_string()
-}
-
-/// Convert an `Automation` to phone-safe JSON: removes raw `projectPath` and
-/// adds `projectId`, `projectName`, and `isDuty`.
+/// Convert an `Automation` to phone-safe JSON: its project by id and name,
+/// never by path (`automations::manage`, shared with a paired computer).
 pub(crate) fn sanitize_automation(automation: &Automation) -> Result<Value> {
-    let mut val = serde_json::to_value(automation)?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.remove("projectPath");
-        obj.insert(
-            "projectId".into(),
-            json!(projects::public_id(&automation.project_path)),
-        );
-        obj.insert(
-            "projectName".into(),
-            json!(project_basename(&automation.project_path)),
-        );
-        obj.insert("isDuty".into(), json!(crate::bots::duties::is_duty(automation)));
-    }
-    Ok(val)
+    manage::view(automation, projects::public_id)
 }
 
 fn resolve_project_path_for_input(
@@ -338,6 +316,8 @@ impl PhoneAutomationInput {
             issue_trigger: self.issue_trigger,
             event_trigger: self.event_trigger,
             pipeline: self.pipeline.flatten(),
+            // The phone does not offer them, and changes nothing about them.
+            tickets: None,
         }
     }
 }
@@ -613,6 +593,16 @@ pub(super) fn residents_set_enabled(params: Value) -> Result<Value> {
 // Local Runtime Owner Execution (called from `local_runtime/mobile.rs`)
 // ---------------------------------------------------------------------------
 
+/// What the shared rules refused, in the phone's codes; `otherwise` for any other error.
+fn refused(error: anyhow::Error, otherwise: &'static str) -> anyhow::Error {
+    let code = match error.downcast_ref::<manage::Refused>() {
+        Some(manage::Refused::NotFound) => "not_found",
+        Some(_) => "invalid_params",
+        None => otherwise,
+    };
+    tag_err(code, error.to_string())
+}
+
 pub(crate) fn runtime_execute(
     manager: &SessionManager,
     grant: &Grant,
@@ -630,16 +620,14 @@ pub(crate) fn runtime_execute(
             let id = payload["id"].as_str();
             let input: AutomationInput = serde_json::from_value(payload["input"].clone())
                 .map_err(|e| tag_err("invalid_params", format!("invalid automation input: {e}")))?;
-            let saved = automations::save_definition(&host, id, input)
-                .map_err(|e| tag_err("invalid_params", e.to_string()))?;
+            let saved = manage::save(&host, id, input, None).map_err(|e| refused(e, "invalid_params"))?;
             Ok(json!({ "automation": sanitize_automation(&saved)? }))
         }
         "delete" => {
             let id = payload["id"]
                 .as_str()
                 .ok_or_else(|| tag_err("invalid_params", "id is required"))?;
-            automations::remove_definition(&host, id)
-                .map_err(|e| tag_err("not_found", e.to_string()))?;
+            manage::delete(&host, id).map_err(|e| refused(e, "not_found"))?;
             Ok(json!({ "id": id, "deleted": true }))
         }
         "setEnabled" => {
@@ -649,41 +637,14 @@ pub(crate) fn runtime_execute(
             let enabled = payload["enabled"]
                 .as_bool()
                 .ok_or_else(|| tag_err("invalid_params", "enabled must be a boolean"))?;
-            let existing = automation_store::get(id)
-                .map_err(|_| tag_err("not_found", format!("automation '{id}' not found")))?;
-            let input = AutomationInput {
-                name: existing.name,
-                enabled,
-                project_path: existing.project_path,
-                harness: existing.harness,
-                model: existing.model,
-                effort: existing.effort,
-                mode: existing.mode,
-                prompt: existing.prompt,
-                workspace: existing.workspace,
-                session_id: existing.session_id,
-                reuse_session: existing.reuse_session,
-                archive_on_complete: existing.archive_on_complete,
-                keep_latest_run_visible: existing.keep_latest_run_visible,
-                base_ref: existing.base_ref,
-                schedule: existing.schedule,
-                precheck: existing.precheck,
-                missed_run_grace_minutes: existing.missed_run_grace_minutes,
-                run_timeout_minutes: existing.run_timeout_minutes,
-                issue_trigger: existing.issue_trigger,
-                event_trigger: Some(existing.event_trigger),
-                pipeline: existing.pipeline,
-            };
-            let saved = automations::save_definition(&host, Some(id), input)
-                .map_err(|e| tag_err("invalid_params", e.to_string()))?;
+            let saved = manage::set_enabled(&host, id, enabled, None).map_err(|e| refused(e, "invalid_params"))?;
             Ok(json!({ "automation": sanitize_automation(&saved)? }))
         }
         "runNow" => {
             let id = payload["id"]
                 .as_str()
                 .ok_or_else(|| tag_err("invalid_params", "id is required"))?;
-            let run = automations::precheck::run_now(&host, id)
-                .map_err(|e| tag_err("unavailable", e.to_string()))?;
+            let run = manage::run_now(&host, id).map_err(|e| refused(e, "unavailable"))?;
             Ok(json!({ "run": run }))
         }
         other => bail!("unsupported automations operation '{other}'"),
@@ -693,6 +654,7 @@ pub(crate) fn runtime_execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automations;
 
     #[test]
     fn request_structs_reject_unknown_fields() {
@@ -720,6 +682,7 @@ mod tests {
         let now = Utc::now();
         let automation = automations::definition_from_input(
             AutomationInput {
+                tickets: None,
                 name: "Nightly check".into(),
                 enabled: true,
                 project_path: "/Users/secret/my-repo".into(),

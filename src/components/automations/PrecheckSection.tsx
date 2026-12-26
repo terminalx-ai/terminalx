@@ -33,13 +33,15 @@ export function precheckReady(precheck: AutomationPrecheck | null | undefined): 
  * The editor's optional "First check" (PRO-484): a shell command run before
  * the agent, in the folder the run would use, and a Try it that runs it once.
  */
-export function PrecheckSection({ input, onChange, onTry, where }: {
+export function PrecheckSection({ input, onChange, onTry, where, elsewhere }: {
   input: AutomationInput;
   onChange: (precheck: AutomationPrecheck | null) => void;
   /** Runs Try it somewhere else than the automation's folder (a bot's duty, PRO-471). */
   onTry?: (precheck: AutomationPrecheck) => Promise<PrecheckTrial>;
   /** Where the check runs, said under Try it, when it is not the automation's folder. */
   where?: string;
+  /** The machine it runs on, when that is another computer: a command is not tried there from here. */
+  elsewhere?: string;
 }) {
   const precheck = input.precheck ?? null;
   const [trial, setTrial] = useState<PrecheckTrial | null>(null);
@@ -133,7 +135,7 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
                 className={AUTOMATION_INPUT}
               />
             </label>
-            <Button
+            {!elsewhere && <Button
               variant="secondary"
               size="sm"
               className="h-9 rounded-full px-3.5"
@@ -141,8 +143,9 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
               onClick={() => void tryIt()}
             >
               {trying ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Trying…</> : <><Play className="size-3" /> Try it</>}
-            </Button>
+            </Button>}
             <span className="min-w-0 flex-1 pb-2 text-2xs text-faint">
+              {elsewhere && `Runs on ${elsewhere}; it cannot be tried from here. `}
               {where ?? (input.workspace === "session" ? "Runs in the chosen session's folder." : "Runs in the project folder, not in the run's new worktree.")}
             </span>
           </div>

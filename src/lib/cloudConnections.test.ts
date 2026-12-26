@@ -266,6 +266,94 @@ describe("waiting for a workspace that is slow to start", () => {
     expect(short.outcome).toBe("cloud_workspace_unreachable");
   });
 
+  describe("when the start fails", () => {
+    const failed = (failedStart: string | null, starting = false) =>
+      manager.noteCloudWorkspaceListed(target("w1"), { running: false, starting, reachable: true, failedStart, at: Date.now() });
+    const wake = async () => {
+      const lease = await manager.wakeCloudConnection(target("w1"));
+      return { lease, seen: follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true })), woke: () => manager.cloudConnectionInfo("cloud:org:w1").woke };
+    };
+
+    it("ends every wait at once, and the wake with it", async () => {
+      const { lease, seen, woke } = await wake();
+      const terminal = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+      failed(null, true);
+      expect(woke()).toBe(true);
+      failed("op-1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect([seen.outcome, terminal.outcome]).toEqual(Array(2).fill("The cloud workspace did not start. Try again."));
+      expect(woke()).toBe(false);
+    });
+
+    it("is not taken from a failure the list already had when the wake began", async () => {
+      failed("op-old");
+      const { seen, woke } = await wake();
+      failed("op-old");
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(seen.outcome).toBe("waiting");
+      expect(woke()).toBe(true);
+      failed("op-new");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.outcome).toBe("The cloud workspace did not start. Try again.");
+    });
+
+    it("is told when the server takes up the same start again and it fails again", async () => {
+      failed("op-1");
+      const { seen } = await wake();
+      failed(null, true);
+      failed("op-1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.outcome).toBe("The cloud workspace did not start. Try again.");
+    });
+
+    it("is over once the machine runs or starts again, whoever started it", async () => {
+      const { lease } = await wake();
+      failed("op-1");
+      listed(false, true);
+      opened.get("w1")!.emit(connected);
+      const next = follow(manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(next.outcome).toBe("connected");
+    });
+
+    it("is not read from a list asked for before the wake", async () => {
+      const before = Date.now();
+      await vi.advanceTimersByTimeAsync(1000);
+      const { seen, woke } = await wake();
+      manager.noteCloudWorkspaceListed(target("w1"), { running: false, starting: false, reachable: true, failedStart: "op-elsewhere", at: before });
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(seen.outcome).toBe("waiting");
+      expect(woke()).toBe(true);
+    });
+
+    it("is told with the server's code when the start is refused, and is not asked for again", async () => {
+      const { seen, woke, lease } = await wake();
+      const connection = opened.get("w1")!;
+      connection.emit({ state: "reconnecting", attempt: 1, reason: "network unreachable", retryInMs: 500 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.outcome).toBe("waiting");
+      const caught = manager.waitCloudConnected(lease, 5 * MINUTE, { whileStarting: true }).catch((error: unknown) => error);
+      connection.emit({ state: "reconnecting", attempt: 2, reason: "COMPUTE_QUOTA_EXCEEDED", retryInMs: 500 });
+      expect(await caught).toMatchObject({ refused: "COMPUTE_QUOTA_EXCEEDED" });
+      expect(woke()).toBe(false);
+      expect(connection.activate).toHaveBeenLastCalledWith("connect");
+    });
+
+    it("leaves the next wake a clean start, and one that only connects alone", async () => {
+      await wake();
+      failed("op-1");
+      const again = await wake();
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(again.seen.outcome).toBe("waiting");
+      expect(again.woke()).toBe(true);
+      const other = await manager.retainCloudConnection(target("w2"));
+      const looking = follow(manager.waitCloudConnected(other, 5 * MINUTE));
+      manager.noteCloudWorkspaceListed(target("w2"), { running: false, starting: false, reachable: true, failedStart: "op-9", at: Date.now() });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(looking.outcome).toBe("waiting");
+    });
+  });
+
   it("ends when the person stops waiting", async () => {
     const lease = await manager.retainCloudConnection(target("w1"));
     listed(true);

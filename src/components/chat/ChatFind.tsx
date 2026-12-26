@@ -13,11 +13,13 @@ import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
 import { READER_SCROLL_EVENT } from "@/lib/shellScroll";
 import type { Transcript } from "@/lib/transcript";
 
-export function useChatFind({ root, scroller, transcript, footerHeight }: {
+export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder = false, onEnsureAllLoaded }: {
   root: RefObject<HTMLDivElement | null>;
   scroller: RefObject<HTMLDivElement | null>;
   transcript: Transcript;
   footerHeight: number;
+  hasMoreOlder?: boolean;
+  onEnsureAllLoaded?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -55,6 +57,9 @@ export function useChatFind({ root, scroller, transcript, footerHeight }: {
   useEffect(() => {
     if (open) input.current?.focus({ preventScroll: true });
   }, [open]);
+  useEffect(() => {
+    if (open && hasMoreOlder) onEnsureAllLoaded?.();
+  }, [open, hasMoreOlder, onEnsureAllLoaded]);
   useHotkey("escape", () => {
     if (!ownsFocus() || hasEscapeOverlay()) return false;
     close();

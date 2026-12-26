@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use crate::sink::SessionObserver;
 
 use super::host::LocalHost;
-use super::{engine, store};
+use super::{awake, engine, store};
 
 /// The runtime's session observer. It is built before the session manager
 /// (which takes it) and given its host once the manager and the agent tabs
@@ -93,6 +93,21 @@ impl SessionObserver for RuntimeObserver {
     }
 
     fn automation_failed(&self, session_id: &str, tab_id: &str, message: &str) {
+        awake::beat();
+        // The computer slept since it started: the turn may be taken up again,
+        // which is known only once the pipeline has looked at it.
+        if let Some(app) = self.local_automations.get().filter(|_| awake::wakes() > 0 && self.host.get().is_some() && store::takes_part(session_id, tab_id)).cloned() {
+            let (session, tab, detail) = (session_id.to_string(), tab_id.to_string(), message.to_string());
+            return self.off_thread(session_id, tab_id, move |host| {
+                use crate::automations::{taken_up, ticket_claims};
+                let step = || {
+                    if ticket_claims::asks() { return engine::turn_failed_or_slept(host, &session, &tab, &detail); }
+                    engine::turn_failed(host, &session, &tab, &detail);
+                    false
+                };
+                taken_up::turn_failed(&app, &session, &tab, &detail, step, taken_up::ask_about);
+            });
+        }
         if let Some(host) = self.local_automations.get() {
             crate::automations::fail_from_hook(host, session_id, tab_id, message);
         }
@@ -117,24 +132,71 @@ impl SessionObserver for RuntimeObserver {
     /// pipeline's own step: the answer is taken once that step is done.
     fn answered(&self, session_id: &str, tab_id: &str) {
         let (session, tab) = (session_id.to_string(), tab_id.to_string());
-        self.off_thread(session_id, tab_id, move |host| engine::answered(host, &session, &tab));
+        self.off_thread(session_id, tab_id, move |host| {
+            crate::automations::taken_up::person_wrote(&session, &tab);
+            engine::answered(host, &session, &tab);
+        });
+    }
+
+    fn person_sent(&self, session_id: &str, tab_id: &str) {
+        let (session, tab) = (session_id.to_string(), tab_id.to_string());
+        self.off_thread(session_id, tab_id, move |host| engine::person_sent(host, &session, &tab));
     }
 
     fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
+        if let Some(host) = self.local_automations.get() {
+            crate::automations::message_held(host, session_id, tab_id, why);
+        }
         let (session, tab, why) = (session_id.to_string(), tab_id.to_string(), why.to_string());
         self.off_thread(session_id, tab_id, move |host| engine::message_held(host, &session, &tab, &why));
     }
 }
 
+/// What the pipelines of a workspace that is put to sleep need of it.
+pub struct Sleeper {
+    /// The workspace is about to be stopped: nothing new is looked at.
+    pub stopping: awake::Holding,
+    /// It was suspended with its memory and carries on: whatever was held
+    /// back for the stop may go on.
+    pub woke: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// How often the runtime looks whether the workspace has slept.
+const BEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Pick up the workspace's pipelines where they were and watch the pull
 /// requests they wait on. `interrupted` are the agent tabs that were in a
 /// turn when the previous runtime process ended.
-pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>) {
+pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>, sleeper: Sleeper) {
+    // Before anything asks how long a pipeline has waited.
+    awake::begin(sleeper.stopping.clone());
+    super::locks::began();
     let spawned = std::thread::Builder::new().name("issue-pipeline-poll".into()).spawn(move || {
+        engine::ticket_woke(&*host);
         engine::resume(&*host, &interrupted);
-        loop {
-            std::thread::sleep(engine::POLL_EVERY);
+        // A ticket's workspace is woken because its checks finished: they are
+        // looked at now, not after the first pause.
+        if crate::issue_pipeline::store::list().is_ok_and(|pipelines| pipelines.iter().any(|pipeline| pipeline.ticket_run.is_some())) {
             engine::poll(&*host);
+        }
+        let mut wakes = awake::wakes();
+        let mut polled = std::time::Instant::now();
+        loop {
+            awake::watch(BEAT_EVERY);
+            let seen = awake::wakes();
+            let woke = seen != wakes;
+            wakes = seen;
+            if woke {
+                (sleeper.woke)();
+                engine::ticket_woke(&*host);
+            }
+            // The last checkpoint is being taken, or was: a step that began
+            // now would be cut off by the stop.
+            if (sleeper.stopping)() || !(woke || polled.elapsed() >= engine::POLL_EVERY) {
+                continue;
+            }
+            engine::poll(&*host);
+            polled = std::time::Instant::now();
         }
     });
     if let Err(error) = spawned {
@@ -146,8 +208,19 @@ pub fn start(host: Arc<LocalHost>, interrupted: Vec<(String, String)>) {
 /// never enters this path. Preserve interrupted work for explicit recovery.
 /// `handed_over`: this runtime took over from the one it replaced (#765), so
 /// nothing it ran was cut short and every pipeline goes on where it was.
-pub(crate) fn start_local(host: Arc<LocalHost>, handed_over: bool) {
-    if handed_over { engine::handed_over(&*host) } else { engine::recover(&*host) }
+/// `taken_up`: the pipelines of tickets, which go on without a person once it
+/// is known that their ticket is still this computer's (`automations::taken_up`).
+pub(crate) fn start_local(host: Arc<LocalHost>, handed_over: bool, taken_up: &std::collections::HashSet<String>) {
+    if handed_over { engine::handed_over(&*host) } else {
+        super::locks::began();
+        engine::recover_except(&*host, taken_up);
+    }
+    awake::begin_on_a_computer();
+    let watched = std::thread::Builder::new().name("local-awake".into()).spawn(|| loop {
+        std::thread::sleep(BEAT_EVERY);
+        awake::beat();
+    });
+    if let Err(error) = watched { log::warn!("watch whether this computer sleeps: {error}"); }
     let spawned = std::thread::Builder::new().name("local-issue-pipeline-poll".into()).spawn(move || loop {
         std::thread::sleep(engine::POLL_EVERY);
         engine::poll(&*host);
@@ -187,7 +260,10 @@ mod tests {
             fix_checks: false,
             ci_fix: None,
             cloud: true,
+            ticket_run: None,
+            continued: 0,
             issue_body: None,
+            task: None,
             stopped: false,
             stage: Stage::Work,
             state: State::Working,
@@ -202,11 +278,16 @@ mod tests {
             merge_check: None,
             review_pending_since: None,
             findings_sent_round: 0,
+            mended_round: 0,
+            person_spoke: false,
+            follow_up: None,
             moved_reviews: 0,
             head_wait: None,
             verdict: None,
             failed_local_checks: Vec::new(),
         local_check: None,
+        quiet_apps: None,
+        base_moved: None,
         checking_locally: false,
             security_areas: Vec::new(),
             summary: None,
@@ -265,6 +346,119 @@ mod tests {
         assert_eq!(moved.state, State::NeedsYou);
         assert_eq!(moved.reason, Some(StopReason::AuthorNotDone { detail: "Which database?".into() }));
         assert!(*announced.lock().unwrap() >= 1);
+    }
+
+    /// Autopilot asks a person about a message that is held. A run without it
+    /// has nobody else to hear of it.
+    #[test]
+    fn a_run_without_autopilot_ends_with_the_words_its_message_is_held_at() {
+        use crate::store::automations as runs;
+        let _home = crate::store::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let session = |id: &str, run: serde_json::Value| -> crate::store::index::SessionEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "projectPath": checkout.path(), "cwd": checkout.path(), "title": id, "automation": run,
+                "created": "2026-11-14T00:00:00Z", "modified": "2026-11-14T00:00:00Z",
+                "tabs": [{"id": "own", "harness": "claude", "created": "2026-11-14T00:00:00Z"}, {"id": "beside", "harness": "claude", "created": "2026-11-14T00:00:00Z"}]
+            })).unwrap()
+        };
+        let of = |run: &str| serde_json::json!({"id": "watch", "name": "Watch", "runId": run, "runNumber": 1});
+        crate::store::index::save(&[session("runs", of("running")), session("ended", of("over")), session("theirs", serde_json::Value::Null)]).unwrap();
+        for (run, session, status) in [("running", "runs", "running"), ("over", "ended", "completed")] {
+            runs::insert_run(serde_json::from_value(serde_json::json!({
+                "runId": run, "runNumber": 1, "automationId": "watch", "trigger": "issue", "status": status, "sessionId": session, "tabId": "own"
+            })).unwrap()).unwrap();
+        }
+        let sink = Arc::new(BroadcastSink::new(16));
+        let observer = RuntimeObserver::default();
+        let sessions = crate::session::SessionManager::new(
+            sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()), Arc::new(Default::default()), Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        observer.attach_local_automations(crate::automations::RuntimeHost { sink, sessions });
+        let runs = || {
+            let mut runs: Vec<_> = runs::list_runs("watch").unwrap().into_iter().map(|run| (run.run_id, serde_json::to_value(run.status).unwrap(), run.error)).collect();
+            runs.sort_by(|a, b| a.0.cmp(&b.0));
+            runs
+        };
+        let before = runs();
+        let why = "Its terminal asks \"Select login method\"";
+        // A person's chat, a tab somebody opened beside the run's, and a run that is over.
+        for (session, tab) in [("theirs", "own"), ("runs", "beside"), ("ended", "own")] {
+            observer.message_held(session, tab, why);
+            assert_eq!(runs(), before, "{session}/{tab}");
+        }
+        observer.message_held("runs", "own", why);
+        assert_eq!(runs()[0], before[0]);
+        assert_eq!(runs()[1], ("running".into(), "failed".into(), Some(format!("{why}, so the message for the agent was held, not sent."))));
+    }
+
+    /// The whole way: the agent is stopped where every Stop stops it, and the
+    /// poller looks at an author that has been quiet for long enough.
+    #[test]
+    fn a_reviewed_commit_whose_author_was_stopped_is_not_merged_by_itself() {
+        let _home = crate::store::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::git::run(checkout.path(), args).unwrap();
+        git(&["init", "-q", "-b", "raccoon/433"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "Pad the hours"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "author", "projectPath": checkout.path(), "cwd": checkout.path(), "title": "Issue",
+            "created": "2026-11-14T00:00:00Z", "modified": "2026-11-14T00:00:00Z",
+            "tabs": [{"id": "t1", "harness": "claude", "model": "opus", "created": "2026-11-14T00:00:00Z"}]
+        })).unwrap();
+        crate::store::index::save(&[entry]).unwrap();
+        let mut p = pipeline();
+        p.cloud = false;
+        p.auto_merge = true;
+        p.project_path = checkout.path().to_str().unwrap().into();
+        p.pr = Some(crate::issue_pipeline::PrLink { number: 7, url: "https://github.com/acme/api/pull/7".into(), base: "main".into() });
+        p.stage = Stage::Address;
+        p.round = 1;
+        p.mended_round = 1;
+        p.review_commit = Some(head.clone());
+        p.verdict = Some(serde_json::from_value(serde_json::json!({
+            "commit": head, "decision": "merge", "securityPass": "clean", "round": 1,
+            "findings": [{"severity": "low", "title": "Name could be clearer"}],
+            "at": (chrono::Utc::now() - chrono::TimeDelta::minutes(20)).to_rfc3339(),
+        })).unwrap());
+        store::insert(&p).unwrap();
+        let start = || {
+            let sink = Arc::new(BroadcastSink::new(16));
+            let observer = Arc::new(RuntimeObserver::default());
+            let manager = crate::session::SessionManager::new(
+                sink.clone(), observer.clone(), Arc::new(crate::harness::host::Host::new()),
+                Arc::new(crate::pty::Terminals::new()), Arc::new(Default::default()), Arc::new(Default::default()),
+                crate::hooks::prepare_control().unwrap(),
+            );
+            let host = Arc::new(LocalHost::new(sink, manager.clone()));
+            observer.attach(host.clone());
+            (manager, observer, host)
+        };
+
+        // The whole runtime ends, and its agents with it: no word about this one.
+        let (manager, observer, _) = start();
+        manager.begin_shutdown();
+        manager.stop("author", "t1").unwrap();
+        observer.finish_started();
+        assert!(!store::get(&p.id).unwrap().person_spoke);
+
+        let (manager, observer, host) = start();
+        manager.stop("author", "t1").unwrap();
+        observer.finish_started();
+        assert!(store::get(&p.id).unwrap().person_spoke);
+        // Idle only since now, for all this look can know.
+        engine::poll(&*host);
+        let waited_for = store::get(&p.id).unwrap();
+        assert_eq!((waited_for.stage, waited_for.state), (Stage::Address, State::Working), "{:?}", waited_for.note);
+        assert!(engine::idle_for_longer(&p.id, chrono::TimeDelta::minutes(3)));
+        engine::poll(&*host);
+        let after = store::get(&p.id).unwrap();
+        assert_eq!((after.stage, after.state), (Stage::Address, State::NeedsYou), "{:?}", after.note);
+        assert!(matches!(&after.reason, Some(StopReason::SessionStopped { detail, .. }) if detail.contains("15 minutes")), "{:?}", after.reason);
+        assert!(after.merge_requested.is_none() && after.merged.is_none());
     }
 
     #[test]

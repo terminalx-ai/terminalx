@@ -2199,7 +2199,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
     };
     if !p.auto_pr.is_empty() {
         // Kept before the first message is sent, which starts what it says: without it that message could merge what the person said not to.
-        let patch = crate::session_ops::SessionPatch { auto_pr: Some(p.auto_pr), ..Default::default() };
+        let patch = crate::session_ops::SessionPatch { auto_pr: Some(crate::outside_code::chosen_before(&entry, p.auto_pr)), ..Default::default() };
         crate::session_ops::update_session_meta(&entry.id, &patch).map_err(|error| anyhow::anyhow!("The session was created, but its Auto PR choice could not be saved, so nothing was sent to it: {error}"))?;
     }
     let tab = entry.tabs.first().context("The new session has no tab.")?;

@@ -72,6 +72,19 @@ describe("PRO-304 About updates, failure toasts, and Help group", () => {
     expect(screen.getByText("You have the latest version.")).toBeTruthy();
   });
 
+  it("never calls a version the latest when there is no update information for the system, and shows no error for it", async () => {
+    vi.resetModules();
+    const { NoUpdateFeed } = await import("@/lib/updateErrors");
+    mocks.check.mockRejectedValue(new NoUpdateFeed());
+    const { AboutUpdatesSection } = await import("./AboutUpdateSection");
+    const { getErrorToasts } = await import("@/lib/errorToasts");
+    render(<AboutUpdatesSection version="0.2.43" />);
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("Couldn't check: there is no update information for this computer's system yet. You have 0.2.43.")).toBeTruthy();
+    expect(screen.queryByText("You have the latest version.")).toBeNull();
+    expect(getErrorToasts()).toHaveLength(0);
+  });
+
   it("shows Update download failed toast with stopped progress, Try again, and manual download", async () => {
     vi.resetModules();
     const { UpdateStageError, MANUAL_DOWNLOAD_URL } = await import("@/lib/updateErrors");

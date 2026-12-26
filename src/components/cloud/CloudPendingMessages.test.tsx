@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { PendingCloudMessage } from "@/lib/cloudPendingMessages";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { CloudPendingMessages, pendingTracksCount, usePendingCloudMessages } from "./CloudPendingMessages";
+import { CloudPendingMessages, outboxStateText, pendingTracksCount, usePendingCloudMessages } from "./CloudPendingMessages";
 
 afterEach(cleanup);
 
@@ -160,5 +160,24 @@ describe("CloudPendingMessages (P0-8 & P2)", () => {
     expect(heldCards[0]!.getAttribute("data-phase")).toBe("held");
     expect(heldCards[0]!.textContent).toContain("Follow-up after turn");
     expect(heldCards[0]!.textContent).toContain("Queued");
+  });
+
+  it("explains oversized payload-invalid rejections and hides Send again (S12)", () => {
+    const oversized = entry("c-big", { state: "rejected", category: "payload-invalid", text: "x" });
+    expect(outboxStateText(oversized, () => "Teammate")).toMatch(/too long/i);
+
+    render(
+      <CloudPendingMessages
+        messages={[pendingMessage({ id: "c-big", phase: "failed", entry: oversized })]}
+        workspace="live"
+        nameOf={() => "Teammate"}
+        onSendAgain={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("queued-status").textContent).toMatch(/too long/i);
+    expect(screen.queryByRole("button", { name: /Send again/i })).toBeNull();
+    expect(screen.getByTestId("queued-dismiss")).toBeTruthy();
   });
 });

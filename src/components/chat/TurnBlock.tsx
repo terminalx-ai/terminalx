@@ -17,7 +17,7 @@ import { isPastedTextFileName } from "@/lib/smartPaste";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swarmUpdate, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swarmUpdate, withoutStatusBlock, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
@@ -313,7 +313,17 @@ function TurnBody({
     };
   }, [turn]);
   const isActivelyProgressing = progressing ?? working;
-  const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
+  const streamText = useMemo(
+    () =>
+      stream.length
+        ? stream.flatMap((s) => {
+            if (s.kind !== "text" || !s.text) return [];
+            const text = withoutStatusBlock(s.text, { streaming: !s.done });
+            return text ? [{ ...s, text }] : [];
+          })
+        : [],
+    [stream],
+  );
   const hasStreamingOrTrailingAnswer =
     streamText.length > 0 || liveTrailing.some((w) => w.kind === "text");
   const streamThinking = useMemo(() => {
@@ -469,7 +479,7 @@ function TurnBody({
     if (!isVisibleWorkItem(w)) return null;
     let item = w;
     if (w.kind === "text") {
-      const update = swarmUpdate(w.text).text;
+      const update = swarmUpdate(withoutStatusBlock(w.text)).text;
       const text = prefs.hideSycophanticOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
       if (!text) return null;
       if (text !== w.text) item = { ...w, text };
@@ -488,6 +498,11 @@ function TurnBody({
         onSendAgain={onSendAgain}
         heldReplacedSeqs={heldReplacedSeqs}
         agent={agent}
+        steeringState={
+          w.kind === "message" && awaitingSteeredKeys?.has(w.key)
+            ? { awaitingReply: true, runningTool: hasRunningWork }
+            : undefined
+        }
         webLinksOnly={webLinksOnly}
         compactReasoning={compact}
         paused={turn.live && !isActivelyProgressing}
@@ -614,6 +629,19 @@ function TurnBody({
     [turn.live, isActivelyProgressing, work],
   );
   const isLiveActivelyWorking = turn.live && isActivelyProgressing;
+  const awaitingSteeredKeys = useMemo(() => {
+    if (!isLiveActivelyWorking || streamText.length > 0) return null;
+    const lastTextIndex = work.reduce((last, item, idx) => (item.kind === "text" ? idx : last), -1);
+    let keys: Set<string> | null = null;
+    for (let i = lastTextIndex + 1; i < work.length; i++) {
+      const item = work[i];
+      if (item.kind === "message" && !item.bot && !item.replaced && !item.withdrawn) {
+        (keys ??= new Set()).add(item.key);
+      }
+    }
+    return keys;
+  }, [isLiveActivelyWorking, streamText.length, work]);
+  const hasRunningWork = hasRunningTool || !!effectiveStreamingTool;
   const isLiveThinkingOnly =
     !hasToolOrSubagentWork &&
     !effectiveStreamingTool &&
@@ -1839,7 +1867,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, steeringState, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; steeringState?: SteeringNoteState; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -1853,7 +1881,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
-      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={steeringNote(agent)} switchTo={{ agent: agent?.id ?? null }} />;
+      return <ReaderMessage message={item} cwd={cwd} linkContext={linkContext} className="my-3" onSendAgain={onSendAgain} heldInQueue={item.seq !== undefined && heldReplacedSeqs?.has(item.seq)} steered={item.withdrawn ? undefined : steeringNote(agent, steeringState)} switchTo={{ agent: agent?.id ?? null }} />;
     case "queued":
       if (botAuthored(item)) return <BotMessageCard message={item} queued={!item.withdrawn} className="my-3" />;
       return (
@@ -2599,8 +2627,24 @@ function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
   );
 }
 
-/** What a message the agent took mid-turn says above it: Codex reads one at its next tool call. */
-export function steeringNote(agent?: { id: string; name: string }): string {
+export interface SteeringNoteState {
+  /** The turn is still actively running and no assistant text has followed this steered message yet. */
+  awaitingReply?: boolean;
+  /** A tool call or subagent is currently running and must finish before the agent can read this message. */
+  runningTool?: boolean;
+}
+
+/** What a message the agent took mid-turn says above it. */
+export function steeringNote(agent?: { id: string; name: string }, state?: SteeringNoteState): string {
+  if (state?.awaitingReply) {
+    if (state.runningTool) {
+      return agent
+        ? `Sent mid-turn · ${agent.name} reads it after the current tool finishes`
+        : "Sent mid-turn · waiting for the current tool to finish";
+    }
+    if (agent?.id === "codex") return `Sent mid-turn · ${agent.name} reads it at its next tool call`;
+    return agent ? `Sent mid-turn · ${agent.name} reads it at its next step` : "Sent mid-turn";
+  }
   if (agent?.id === "codex") return `Sent mid-turn · ${agent.name} reads it at its next tool call`;
   return agent ? `Sent mid-turn · ${agent.name} read it while it worked` : "Sent mid-turn";
 }

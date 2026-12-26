@@ -16,3 +16,15 @@ it("says what Fix errors sends from the log tab", () => {
   expect(handOffText(2)).toBe("Send both failures to the agent. The logs go in as one attachment, trimmed to 256 KB.");
   expect(handOffText(3)).toBe("Send all 3 failures to the agent. The logs go in as one attachment, trimmed to 256 KB.");
 });
+
+it("D6: resolves cloud check log summary without requiring local git commands", async () => {
+  const { cloudCheckLogContent } = await import("./CheckLogTab");
+  expect(cloudCheckLogContent({ summary: "AssertionError: expected 1 to be 2" })).toEqual({
+    text: "AssertionError: expected 1 to be 2",
+    truncated: false,
+  });
+  expect(cloudCheckLogContent({ summary: "   " })).toEqual({
+    text: "",
+    truncated: false,
+  });
+});

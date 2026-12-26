@@ -3,7 +3,8 @@ import type {
   ResidentPersonaView,
   SchedulePreset,
 } from "@mobile/data/host-api";
-import type { UnifiedAutomation, UnifiedAutomationRun } from "@mobile/data/use-automations";
+import { plainWords } from "@terminalx/portable/ticketRuns";
+import { knownGithubEvent, startedByTickets, type UnifiedAutomation, type UnifiedAutomationRun } from "@mobile/data/use-automations";
 import type { Palette } from "@mobile/ui/theme";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 
@@ -172,6 +173,16 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
 
   if (item.source === "organization" && item.organization) {
     const org = item.organization;
+    if (org.partlyRead) {
+      return { label: item.triggerLabel, detail: null, icon: "schedule", tone: "neutral" };
+    }
+    if (org.githubTrigger && startedByTickets(org)) {
+      const label = org.githubTrigger.filters.find((filter) => filter.field === "label" && filter.operator === "is");
+      return { label: "A ticket is ready", detail: label?.value ?? null, icon: "githubIssue", tone: "success" };
+    }
+    if (org.githubTrigger && !knownGithubEvent(org.githubTrigger.event)) {
+      return { label: "GitHub", detail: plainWords(org.githubTrigger.event), icon: "githubPr", tone: "neutral" };
+    }
     if (org.githubTrigger) {
       return {
         label: "GitHub PR",

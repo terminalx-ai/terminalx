@@ -13,6 +13,12 @@ const PERSON_TURNS_FIXING_ON: &str = "Only a person can turn on fixing failed ch
 const AUTHOR_AT_WORK: &str = "An agent is at work in the author's checkout. Wait until its turn ends, then look at the change again before you push it.";
 const NOT_IN_CLOUD: &str = "A cloud workspace does not fix failed checks yet.";
 
+/// Whether this run may not fix checks because of where it is: in a cloud
+/// workspace only a ticket's may, since nobody is there to send them on.
+fn cloud_leaves_them(run: &Pipeline, host_in_cloud: bool) -> bool {
+    (run.cloud || host_in_cloud) && run.ticket_run.is_none()
+}
+
 /// What only a person may do with a run's CI fixing, for one who is none.
 pub(super) fn refused(action: Action) -> Option<(&'static str, &'static str)> {
     match action {
@@ -25,7 +31,7 @@ pub(super) fn refused(action: Action) -> Option<(&'static str, &'static str)> {
 /// What an action on CI fixing needs before it may touch anything.
 pub(super) fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<()> {
     let label = pipeline.label();
-    if pipeline.cloud { bail!(NOT_IN_CLOUD); }
+    if cloud_leaves_them(pipeline, false) { bail!(NOT_IN_CLOUD); }
     if action == Action::StopCiFix {
         if !pipeline.fix_checks && !pipeline.ci_fix.as_ref().is_some_and(|fix| fix.allowed || fix.phase.is_some()) { bail!("{label} is not fixing failed checks."); }
         return Ok(());
@@ -73,7 +79,7 @@ pub(super) fn earlier(url: &str, own: &str, max_rounds: u32) -> Option<CiFix> {
 pub fn pull_requests_being_fixed() -> std::collections::BTreeSet<String> {
     // One that waits for a person over something else fixes nothing meanwhile.
     let waits = |run: &Pipeline| run.state == State::NeedsYou && !matches!(run.reason, Some(StopReason::ChecksFailed { .. }));
-    let going = |run: &Pipeline| run.fix_checks && !run.stopped && !run.cloud && !waits(run) && ending_of(run).is_none() && run.ci_fix.as_ref().is_none_or(|fix| fix.stop.is_none() || fix.allowed);
+    let going = |run: &Pipeline| run.fix_checks && !run.stopped && !cloud_leaves_them(run, false) && !waits(run) && ending_of(run).is_none() && run.ci_fix.as_ref().is_none_or(|fix| fix.stop.is_none() || fix.allowed);
     store::list().unwrap_or_default().iter().filter(|run| going(run)).filter_map(|run| run.pr.as_ref().map(|link| pull_request_key(&link.url))).collect()
 }
 
@@ -87,7 +93,7 @@ pub fn fix_checks_now(host: &dyn Host, id: &str) {
 
 pub fn set_fix_checks_by(host: &dyn Host, id: &str, value: bool, actor: SwitchActor) -> Result<Pipeline> {
     let stored = store::get(id)?;
-    if value && (stored.cloud || host.cloud()) { bail!(NOT_IN_CLOUD); }
+    if value && cloud_leaves_them(&stored, host.cloud()) { bail!(NOT_IN_CLOUD); }
     if value && !stored.fix_checks && is_agent(&actor) && !host.settings(&stored.project_path).is_ok_and(|settings| settings.fix_checks().enabled) {
         return Err(refuse_and_note(host, &stored, "Fixing failed checks", PERSON_TURNS_FIXING_ON, &actor));
     }
@@ -174,7 +180,7 @@ impl Step<'_> {
 
     /// The switch as stored this instant.
     fn fixing_on(&self) -> bool {
-        store::get(&self.p.id).map_or(self.p.fix_checks, |stored| stored.fix_checks) && !self.p.cloud && !self.host.cloud()
+        store::get(&self.p.id).map_or(self.p.fix_checks, |stored| stored.fix_checks) && !cloud_leaves_them(&self.p, self.host.cloud())
     }
 
     /// A commit of the author's that is only in its checkout.
@@ -269,7 +275,7 @@ impl Step<'_> {
     /// The gate stopped on failed checks. `true` when CI fixing has taken it
     /// from there, or said why it does not.
     pub(super) fn fix_failed_checks(&mut self, pr: &PrSnapshot) -> Result<bool> {
-        if self.p.cloud || self.host.cloud() { return Ok(false); }
+        if cloud_leaves_them(&self.p, self.host.cloud()) { return Ok(false); }
         let on = self.fixing_on();
         let assessment = ci_fix::assess(pr, &self.settings.ignored_checks);
         // A stop for an older PR head does not mask failures on a newer commit.
@@ -372,6 +378,12 @@ impl Step<'_> {
             if fix.round >= fix.max_rounds {
                 let text = format!("Still failing after {} CI {}: {}.", fix.round, if fix.round == 1 { "fix" } else { "fixes" }, list(&names));
                 fix.ended(ci_fix::FAILED);
+                self.stop_fixing("limit", text, None)?;
+                return Ok(true);
+            }
+            // A fix is worth nothing without the review that would have to follow it.
+            if self.p.ticket_run.is_some() && self.p.round >= self.p.max_rounds {
+                let text = format!("{} failed, and all {} reviews of this ticket are used, so no fix was started.", list(&names), self.p.max_rounds);
                 self.stop_fixing("limit", text, None)?;
                 return Ok(true);
             }
@@ -652,7 +664,7 @@ impl Step<'_> {
         if !same_commit(&workspace.head, &head) {
             return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: the checkout moved to {} while it was being read.", short(&workspace.head)), Some(workspace.head));
         }
-        if self.halted() { return Ok(()); }
+        if self.may_not_push()? { return Ok(()); }
         if !by_person && !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), Some(head)); }
         if let Err(error) = self.host.push_commit(&self.cwd, &self.p.branch, &pr.head, &head) {
             return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: {}", sentence(&format!("{error:#}"))), Some(head));

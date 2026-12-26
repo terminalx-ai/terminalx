@@ -5,14 +5,19 @@ import { ChevronDown, ChevronRight } from "@/icons";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
-import { canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
+import { automationInput } from "@/lib/automationInput";
+import { updateAutomation, useAutomationStore } from "@/lib/automations";
+import { canChooseSmallFindings, canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
+import { leaveMachineTrial, saveMachineAutopilot, useMachineAutomations } from "@/lib/machineAutomations";
+import { useMachineConnections } from "@/lib/machineConnections";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
-import type { IssuePipelineSettings } from "@/types/issuePipeline";
+import type { Automation } from "@/types/automations";
+import type { IssuePipelineSettings, SmallFindings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
-import type { CloudProject } from "@/types/target";
+import { isMachineKey, parseMachineKey, type CloudProject } from "@/types/target";
 
 const ROUNDS = ["1", "2", "3", "4", "5"] as const;
 
@@ -82,6 +87,11 @@ const MODE_WORDS: Record<PipelineMode, string> = {
   trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one you removed and added again.",
   auto: "It merges once reviewed, with its checks passed.",
 };
+const SMALL_FINDINGS: { value: SmallFindings; label: string; words: string }[] = [
+  { value: "mend", label: "Fix first", words: "The author fixes them once before the merge, and the fix is reviewed. What a ticket's run leaves open goes into a follow-up ticket." },
+  { value: "ticket", label: "Open a ticket", words: "The pull request is merged as it is, and they go into a follow-up ticket." },
+  { value: "leave", label: "Leave them", words: "They stay in the review on the pull request, and nothing follows." },
+];
 const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
 
 /** A titled group of the dialog's rows. */
@@ -121,12 +131,58 @@ function lines(text: string, alsoCommas: boolean): string[] {
 }
 
 /**
+ * An automation keeps the switches it was saved with, so one saved during the
+ * project's Trial goes on starting its runs in it. Whoever leaves Trial here
+ * may never open it, and would wait for merges that do not come. It is said,
+ * and switched over by their click alone.
+ */
+function StillInTrial({ automations }: { automations: Automation[] }) {
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const one = automations.length === 1;
+  const switchOver = async () => {
+    setSwitching(true);
+    setError(null);
+    try {
+      for (const automation of automations) {
+        await updateAutomation(automation.id, { ...automationInput(automation), pipeline: { ...automation.pipeline, resolveConflicts: !!automation.pipeline?.resolveConflicts, autoMerge: true, trial: false } }, automation.machine?.revision);
+      }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSwitching(false);
+    }
+  };
+  return (
+    <div className="py-2.5">
+      <div data-testid="automations-in-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+        <div className="min-w-0">
+          <div className="text-xs font-medium">{one ? "1 automation still starts its runs in Trial" : `${automations.length} automations still start their runs in Trial`}</div>
+          <p className="break-words text-xs leading-relaxed text-muted-foreground">{automations.map((automation) => automation.name).join(", ")}. Switched to Auto, new runs merge once reviewed, with their checks passed.</p>
+          {error && <p role="alert" className="text-xs leading-relaxed text-destructive">{error}</p>}
+        </div>
+        <Button size="sm" variant="secondary" className="shrink-0" disabled={switching} onClick={() => void switchOver()}>{one ? "Switch it to Auto" : "Switch them to Auto"}</Button>
+      </div>
+    </div>
+  );
+}
+
+async function store(projectPath: string, settings: IssuePipelineSettings): Promise<void> {
+  await (isMachineKey(projectPath) ? saveMachineAutopilot(projectPath, settings) : updateProject(projectPath, { issuePipeline: settings }));
+}
+
+/**
  * How one project carries a session started from an issue on to a pull
  * request, a review and a merge. Each change is saved as it is made, like
- * the rest of the project menu.
+ * the rest of the project menu. A project under a `machine:` key is another
+ * computer's: it is read, saved and taken out of Trial there.
  */
-export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { project: Project; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const reviewerChoice = useExperimentalSettings()?.orchestratorRuns ?? false;
+export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { project: Pick<Project, "path" | "name" | "issuePipeline">; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const machineId = parseMachineKey(project.path)?.machineId;
+  const machineName = useMachineConnections().machines.find((machine) => machine.machineId === machineId)?.name ?? "the machine";
+  const machine = useMachineAutomations().machines[machineId ?? ""];
+  // The models listed here are this computer's.
+  const reviewerChoice = (useExperimentalSettings()?.orchestratorRuns ?? false) && !machineId;
   const stored = pipelineSettings(project);
   // What was last asked for, until the project says the same. Two changes
   // made before the first is saved build on each other rather than on what
@@ -168,7 +224,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
       setDraft(null);
     };
     try {
-      await updateProject(project.path, { issuePipeline: next });
+      await store(project.path, next);
       settled();
       return true;
     } catch (cause) {
@@ -190,7 +246,11 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
   const off = !settings.enabled;
   const mode = pipelineMode(settings);
   const fixChecks = fixChecksOf(settings);
-  const pipelines = useIssuePipelines();
+  const localPipelines = useIssuePipelines();
+  const pipelines = machineId ? machine?.pipelines ?? [] : localPipelines;
+  const localAutomations = useAutomationStore().automations;
+  // A bot's duty is changed on its bot's own page.
+  const stillInTrial = (machineId ? machine?.automations ?? [] : localAutomations).filter((automation) => automation.projectPath === project.path && automation.pipeline?.trial && !automation.bot);
   const [leaving, setLeaving] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   // Its own command, not a save: a save without Trial is what an older app sends, and must not end it.
@@ -201,10 +261,10 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
       // box saves it first. One that could not be saved is said, and the project stays as it is.
       while (saves.current.size) if (!(await Promise.all(saves.current)).every(Boolean)) return;
       setError(null);
-      const left = pipelineSettings(await leaveProjectTrial(project.path));
+      const left = pipelineSettings(isMachineKey(project.path) ? { issuePipeline: await leaveMachineTrial(project.path) } : await leaveProjectTrial(project.path));
       // Built on what the project holds after it left: the settings shown here are still Trial's.
       // Trial kept which sessions Auto starts on; "Off" there is no Auto at all, so that one starts at the default.
-      if (toAuto) await updateProject(project.path, { issuePipeline: { ...left, ...pipelineModePatch(left, "auto"), ...(trialSessionsOf(left) === "all" ? { autoMerge: true } : {}) } });
+      if (toAuto) await store(project.path, { ...left, ...pipelineModePatch(left, "auto"), ...(trialSessionsOf(left) === "all" ? { autoMerge: true } : {}) });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -237,9 +297,9 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     >
       <DialogContent width="max-w-[40rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            What happens after a session reports its work done: a pull request, a review by a second session, and a merge.
+            What happens after a session reports its work done: a pull request, a review by a second session, and a merge.{machineId && ` All of it on ${machineName}, where these settings are kept.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -276,6 +336,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
                 </div>
               </div>
             )}
+            {mode !== "trial" && !off && !settings.requirePerson && stillInTrial.length > 0 && <StillInTrial automations={stillInTrial} />}
             <SettingRow
               disabled={off || settings.requirePerson || mode === "off"}
               label="Which new sessions start with it"
@@ -293,9 +354,13 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           </Section>
 
           <Section title="Before the merge">
+          {canChooseSmallFindings(project.issuePipeline) && (
+            <SettingRow disabled={off} label="Small findings" description={`The review found something too small to hold the merge. ${SMALL_FINDINGS.find((choice) => choice.value === (settings.smallFindings ?? "mend"))?.words ?? ""}${(settings.smallFindings ?? "mend") === "mend" && settings.maxRounds < 3 ? " It needs 3 review rounds: with fewer they are not fixed first." : ""}`}
+              control={<Segmented<SmallFindings> aria-label="Small findings" disabled={off} value={settings.smallFindings ?? "mend"} onChange={(smallFindings) => void save({ smallFindings })} options={SMALL_FINDINGS.map(({ value, label }) => ({ value, label }))} />} />
+          )}
           <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
             control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
-          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
+          <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="They run as they are in the change itself. Required GitHub checks and repository rules still apply. Requires a local check command."
             control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
           </Section>
 

@@ -45,6 +45,8 @@ export interface OutboxEntry {
   updatedAt: number;
   /** The last delivery error while the entry is still unsent. */
   error?: string | null;
+  /** Local-only link to the failed command this entry explicitly retried via "Send again" (S9). */
+  retryOf?: string | null;
 }
 
 /** An image the runtime already holds (`session.attach`), as a message names it. */
@@ -118,6 +120,8 @@ export interface Projection {
   events: AgentEvent[];
   truncated: boolean;
   followUps: HeldFollowUpInfo[];
+  /** The follow-ups wait until the queue is resumed (`follow-ups/2`); absent when they do not. */
+  followUpsPaused?: boolean;
   updatedAt: number;
   /** Which history `events` are of, after a reset rewrote it (#1326); absent before the tab's first. */
   history?: string | null;

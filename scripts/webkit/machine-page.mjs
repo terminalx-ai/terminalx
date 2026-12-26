@@ -18,6 +18,8 @@
 // Shown in turn, each captured:
 //   - dev-server's page: header with fingerprint and Rename, Agents, Resources
 //     and Remove this machine (machine-page).
+//   - Its own updates: asked about once (keep-up-asked), then the switch and
+//     the work an update waits for (keep-up-waits).
 //   - Sign in to Codex: machine.agentSetup names only the agent and the step,
 //     and its terminal shows under Codex's row (setup-running).
 //   - The sign-in exits 74: "Sign-in did not finish", output kept (setup-failed).
@@ -51,8 +53,8 @@ if (!process.env.MACHINES_SHOTS) await writeFile(join(output, ".gitignore"), "*\
 
 const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1",
   "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1",
-  "machine/1", "machine/2", "machine/3", "machine/4", "machine/6", "machine/7", "machine/8", "machine/9"];
-const OLDER = ALL.filter((capability) => capability !== "machine/4" && capability !== "machine/6" && capability !== "machine/7" && capability !== "machine/8" && capability !== "machine/9");
+  "machine/1", "machine/2", "machine/3", "machine/4", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10"];
+const OLDER = ALL.filter((capability) => capability !== "machine/4" && capability !== "machine/6" && capability !== "machine/7" && capability !== "machine/8" && capability !== "machine/9" && capability !== "machine/10");
 
 // Runs in the page, after the stub.
 const fixture = `(() => {
@@ -98,6 +100,7 @@ const fixture = `(() => {
     ...(connectionId === "conn-" + ids.dev ? { cpu: { cores: 8, usage: (usage = Math.min(0.9, usage + 0.07)) } } : {}),
   });
   const status = { method: "installer", current: "0.2.33", available: null, checkedAt: Date.now(), blockers: [], otherComputers: [], kept: ["0.2.33"], progress: { phase: "idle" } };
+  let upkeep = { auto: "neverAsked" };
   window.__PW_RESOURCE_READS__ = [];
   window.__PW_SETUP_SENT__ = [];
   window.__PW_SETUP_BUSY__ = false;
@@ -157,7 +160,13 @@ const fixture = `(() => {
       hosting = { ...hosting, choice: params.listen, chosen: true, allowPublic: params.allowPublic === true, askPublic: false, addresses: params.listen === "relay" ? [] : params.listen === "all" ? ["0.0.0.0:6768"] : ["192.168.1.20:6768"] };
       reply(connectionId, id, { listen: hosting });
     }
-    else if (method === "machine.updateStatus") reply(connectionId, id, status);
+    // Only dev-server tells whether it keeps itself up to date; old-box is from before that.
+    else if (method === "machine.updateStatus") reply(connectionId, id, connectionId === "conn-" + ids.dev ? { ...status, ...upkeep } : status);
+    else if (method === "machine.setKeepUpToDate") {
+      upkeep = { auto: params.on ? "on" : "off", available: { version: "0.2.34" }, waits: params.on ? "work" : "off",
+        blockers: [{ id: "pty-7", kind: "terminal", title: "npm run dev in tx-review-lab" }], atWork: [{ id: "a1", kind: "agent", title: "Claude Code in tx-review-lab" }, { id: "pty-7", kind: "terminal", title: "npm run dev in tx-review-lab" }] };
+      reply(connectionId, id, { ...status, ...upkeep });
+    }
     else if (method === "machine.projects") reply(connectionId, id, { projects: connectionId === "conn-" + ids.dev ? projects : [] });
     else if (method === "session.list") reply(connectionId, id, { sessions: connectionId === "conn-" + ids.dev ? devSessions : [] });
     else if (method === "machine.browse") {
@@ -263,6 +272,26 @@ failed += report("dev-server's page", {
   "nothing scrolls sideways": !m.sideways,
 }, m.small);
 await shot(page, "machine-page");
+
+// Its own updates (#2149): asked about once, then the switch, and what an update waits for.
+const upkeep = main.getByTestId("machine-keep-up-to-date");
+await upkeep.scrollIntoViewIfNeeded();
+await shot(page, "keep-up-asked");
+const asked = { ...(await measure(page, '[data-testid="machine-keep-up-to-date"]')), switches: await upkeep.getByRole("switch").count() };
+await upkeep.getByRole("button", { name: "Keep it up to date" }).click();
+const keeps = upkeep.getByRole("switch", { name: "Let dev-server keep itself up to date" });
+await keeps.waitFor();
+await upkeep.scrollIntoViewIfNeeded();
+await shot(page, "keep-up-waits");
+const waits = await measure(page, '[data-testid="machine-keep-up-to-date"]');
+failed += report("dev-server's own updates", {
+  "it is asked before anything is switched on": asked.text.includes("Should dev-server keep itself up to date?") && asked.switches === 0,
+  "the answer turns the switch on, and the question is gone": (await keeps.getAttribute("aria-checked")) === "true" && !waits.text.includes("Should dev-server"),
+  "it says what is ready and what it waits for": waits.text.includes("TerminalX 0.2.34 is ready.") && (await upkeep.getByRole("listitem").count()) === 2,
+  "updating it now is offered once on the page, here or in the banner": (await main.getByTestId("machine-update-button").count()) === 1,
+  "no text is under 12 px": asked.small.length === 0 && waits.small.length === 0,
+  "nothing scrolls sideways": !asked.sideways && !waits.sideways,
+}, [...asked.small, ...waits.small]);
 
 // Resources are asked again while the page is open.
 // The next reading is waited for itself, however long this host takes to show it; "within 5 s" is then judged on the

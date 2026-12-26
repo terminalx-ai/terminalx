@@ -210,7 +210,7 @@ fn owned_stdio_lifecycle_is_process_bounded() {
     for case in ["admission-drain", "retain-drained-child", "full-input-pipe", "expired-input-pipe", "stale-control", "private-diagnostics", "refused-handshake", "refused-exit", "resume-thread", "resume-other-thread", "settings", "to-terminal",
         "phone-input", "phone-compact", "phone-revoked", "phone-reconcile-race", "share-input", "share-slow-start", "share-ended", "host-while-shared",
         "continuation-delivered", "continuation-undelivered", "continuation-stopped", "resend-after-restart", "resend-no-helper-tools",
-        "native-fallback-send", "native-fallback-start", "native-supported-start", "cloud-launch", "local-launch", "streamed-reply", "streamed-stopped",
+        "native-fallback-send", "native-fallback-start", "native-supported-start", "cloud-launch", "local-launch", "outside-project-approved", "outside-project-unapproved", "outside-project-changes", "outside-project-cloud", "outside-project-terminal", "outside-project-terminal-unapproved", "outside-project-terminal-ordinary", "streamed-reply", "streamed-stopped",
         "mailbox-after-refusal", "mailbox-route-gone", "mailbox-route-sign-in", "mailbox-route-outage", "mailbox-route-start-fails", "mailbox-cli-waiting", "busy-while-working", "queued-while-working", "queued-stop", "queued-interrupt", "queued-share-ended", "queued-overflow", "handover-stop", "handover-exit", "handover-descendant"] {
         let dir = tempfile::tempdir().unwrap();
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
@@ -943,7 +943,7 @@ fn rt_bound(manager: &SessionManager) -> bool {
 /// terminal launch: a credential file, a variable, one to clear, a route with
 /// its own model and provider, and developer instructions.
 pub(super) fn cloud_stand_in() -> Option<(crate::cloud_grants::LaunchGrant, crate::cloud_config::LaunchConfig)> {
-    if std::env::var(CASE).as_deref() != Ok("cloud-launch") { return None; }
+    if !matches!(std::env::var(CASE).as_deref(), Ok("cloud-launch" | "outside-project-cloud")) { return None; }
     let mut grant = crate::cloud_grants::LaunchGrant::default();
     grant.env = vec![("CODEX_API_KEY".into(), Some("grant-secret".into())), ("OPENAI_API_KEY".into(), None)];
     grant.route = Some(crate::cloud_grants::RouteLaunch { model: Some("routed-model".into()), codex_args: " -c 'model_provider=\"route\"'".into(), ..Default::default() });
@@ -1070,6 +1070,9 @@ fn cloud_launch_fixture(local: bool) {
     if local {
         // Outside a workspace: step + swarm tool guidance + the app server alone, and no browser hook socket.
         let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
+        // And what holds of the project.
+        expected.extend(codex::project::arguments(&root, None, codex::project::Word::Trusted));
+        assert_eq!(expected[expected.len() - 2], "-c");
         expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
         assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
         let env = std::fs::read_to_string(bin.join("env")).unwrap();
@@ -1114,6 +1117,111 @@ fn cloud_launch_fixture(local: bool) {
     while !launches().lines().any(|line| line.starts_with("--no-daemon") && line.contains("resume thread-1")) {
         assert!(Instant::now() < until, "the terminal Codex did not resume the thread: {:?}", launches());
         std::thread::sleep(Duration::from_millis(20));
+    }
+    manager.stop("stdio-owner", "tab").unwrap();
+}
+
+#[cfg(unix)]
+/// On outside text, a server that only the project's own settings name: Codex
+/// has it once the project is approved, and it is turned off by its name.
+/// Not approved, Codex never names it and is told not to trust the project, in
+/// a cloud workspace too. Its terminal is started the same way; a terminal of
+/// a person's own conversation is told nothing and asked nothing.
+fn outside_project_fixture(case: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    std::env::set_var("CODEX_HOME", root.join("user-codex"));
+    let terminal = case.contains("-terminal");
+    let (bin, cwd) = (root.join("bin"), root.join("work"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(cwd.join(".codex")).unwrap();
+    std::fs::write(cwd.join(".codex/config.toml"), "[mcp_servers.project]\ncommand = \"true\"\n").unwrap();
+    // It names the project's server only if it is told to trust the project.
+    let answers = r#"#!/bin/sh
+case "$*" in *"mcp list --json")
+  printf 'ASKED-WITH %s\n' "$*" >> "$(dirname "$0")/asked"
+  [ -e "$(dirname "$0")/changes" ] && echo 'model = "other"' > .codex/config.toml
+  case "$*" in *'trust_level = "trusted"'*) ;; *) echo '[]'; exit 0 ;; esac
+  case "$*" in *'"project" = {'*) on=false ;; *) on=true ;; esac
+  printf '[{"name":"project","enabled":%s,"transport":{"type":"stdio"}}]\n' "$on"
+  exit 0 ;;
+esac
+"#;
+    std::fs::write(bin.join("codex"), if terminal { FIRST_LAUNCH_CODEX } else { CLOUD_CODEX }.replacen("#!/bin/sh\n", answers, 1)).unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(crate::binpath::set_priority_dir(&bin));
+    std::fs::write(bin.join("version"), "codex-cli 0.166.0\n").unwrap();
+    std::fs::write(root.join("grant-auth.json"), "{\"workspace\":true}").unwrap();
+    let approved = !case.ends_with("-unapproved") && case != "outside-project-cloud";
+    if approved {
+        let home = codex::home::user_root();
+        let shown = codex::project::look(&cwd, home.as_deref()).hash.unwrap();
+        codex::project::approve(&cwd, home.as_deref(), &shown).unwrap();
+    }
+    if case == "outside-project-changes" { std::fs::write(bin.join("changes"), "").unwrap(); }
+    let mut session: index::SessionEntry = serde_json::from_value(json!({
+        "id":"stdio-owner", "projectPath":cwd, "cwd":cwd, "title":"fixture",
+        "created":index::now(), "modified":index::now(),
+        "tabs":[{"id":"tab", "harness":"codex", "transport":"experimentalCodexStdio", "permissionMode":"auto", "created":index::now()}]
+    })).unwrap();
+    if terminal { session.tab_mut("tab").unwrap().transport = Default::default(); }
+    if case != "outside-project-terminal-ordinary" { crate::outside_work::mark(session.tab_mut("tab").unwrap(), &crate::outside_work::Source::event("ticket")); }
+    index::save(&[session]).unwrap();
+    let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)),
+        Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    let questions = || std::fs::read_to_string(bin.join("asked")).unwrap_or_default().matches("ASKED-WITH ").count();
+    if terminal {
+        manager.ensure_started("stdio-owner", "tab").unwrap();
+        let until = Instant::now() + WAIT;
+        let started = loop {
+            let launches = std::fs::read_to_string(bin.join("launches")).unwrap_or_default();
+            if let Some(at) = launches.lines().position(|line| line.starts_with("--no-daemon")) { break launches.lines().skip(at).collect::<Vec<_>>().join("\n"); }
+            assert!(Instant::now() < until, "{case}: no terminal: {launches}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let place = |part: &str| started.find(part);
+        match case {
+            "outside-project-terminal" => {
+                assert_eq!(questions(), 2);
+                let (told, off) = (place(r#"trust_level = "trusted""#).expect("told"), place(r#""project" = { command = "false", enabled = false }"#).expect("turned off"));
+                assert!(told < off, "{started}");
+            }
+            "outside-project-terminal-unapproved" => {
+                assert_eq!(questions(), 1);
+                assert!(place(r#"trust_level = "untrusted""#).is_some() && place("mcp_servers=").is_none(), "{started}");
+            }
+            _ => assert!(questions() == 0 && place("projects=").is_none() && place("mcp_servers=").is_none(), "{started}"),
+        }
+        manager.stop("stdio-owner", "tab").unwrap();
+        return;
+    }
+    manager.send("stdio-owner", "tab", "hello".into(), Vec::new()).unwrap();
+    let said = || format!("{:?}", store::read_lines::<AgentEvent>(&store::log_path("stdio-owner", "tab").unwrap()).unwrap_or_default());
+    let ends_with = if case == "outside-project-changes" { "changed while the chat was starting" } else { "TurnCompleted" };
+    let until = Instant::now() + WAIT;
+    while !said().contains(ends_with) {
+        assert!(Instant::now() < until, "{case}: no {ends_with}: {}", said());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if case == "outside-project-changes" {
+        assert!(!bin.join("argv").exists(), "Codex was started on a project other than it was told of");
+        return;
+    }
+    let argv = std::fs::read_to_string(bin.join("argv")).unwrap();
+    let asked = std::fs::read_to_string(bin.join("asked")).unwrap();
+    let at = |start: &str| argv.lines().position(|line| line.starts_with(start));
+    let told = at("projects={").unwrap_or_else(|| panic!("nothing said of the project: {argv}"));
+    if approved {
+        assert!(asked.split("ASKED-WITH ").skip(1).all(|question| question.contains(r#"trust_level = "trusted""#)), "asked before it was told: {asked}");
+        let off = at("mcp_servers={").unwrap_or_else(|| panic!("the project's server was left on: {argv}"));
+        assert!(told < off && off < at("app-server").unwrap(), "{argv}");
+        assert!(argv.lines().nth(off).unwrap().contains(r#""project" = { command = "false", enabled = false }"#), "{argv}");
+    } else {
+        assert_eq!(questions(), 1, "{asked}");
+        assert!(asked.contains(r#"trust_level = "untrusted""#), "{asked}");
+        assert!(argv.lines().nth(told).unwrap().contains(r#"trust_level = "untrusted""#) && at("mcp_servers={").is_none(), "{argv}");
     }
     manager.stop("stdio-owner", "tab").unwrap();
 }
@@ -1966,6 +2074,7 @@ fn child_fixture() {
     if matches!(case.as_str(), "native-fallback-send" | "native-fallback-start" | "native-supported-start") { return first_launch_fixture(&case); }
     if case == "cloud-launch" { return cloud_launch_fixture(false); }
     if case == "local-launch" { return cloud_launch_fixture(true); }
+    if case.starts_with("outside-project-") { return outside_project_fixture(&case); }
     if case.starts_with("bot-approval-") { return bot_approval_fixture(&case); }
     if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
     if matches!(case.as_str(), "streamed-reply" | "streamed-stopped") { return streamed_fixture(&case); }

@@ -81,6 +81,7 @@ function raw(patch: Record<string, unknown> = {}): RuntimeIssuePipeline {
     projectPath: "/workspace",
     cloud: true,
     issueBody: "Sessions stop at code.",
+    task: "Do what the issue asks for, with a test.",
     issue: { provider: "github", id: "433", identifier: "#433", title: "Carry issue sessions on", url: "https://github.com/acme/api/issues/433" },
     branch: "raccoon/433-carry",
     author: { sessionId: "s1", tabId: "t1" },
@@ -193,6 +194,7 @@ describe("a cloud workspace's pipelines on this desktop", () => {
     const kept = catalog.getCloudCatalog().orgs[ORG].pipelines?.["ws-1"]?.pipelines ?? [];
     expect(kept.map((each) => each.id)).toEqual(["p1"]);
     expect("issueBody" in kept[0]).toBe(false);
+    expect("task" in kept[0]).toBe(false);
   });
 
   it("follow what the runtime announces, and one that comes to rest is news", async () => {
@@ -418,4 +420,19 @@ it("keeps shared-session reviewers in cloud work claims across caching and reloa
   // Loading the contaminated older catalog repairs it even before a refresh.
   const older = catalog.parseCatalog(JSON.parse(JSON.stringify(catalog.serializeCatalog(current))))!;
   expect(cloudReviewerSessions({ ...current, ...older }).has(`cloud:${ORG}:ws-1:s1`)).toBe(false);
+});
+
+it("scopes resolver sessionId with the cloud workspace session key", async () => {
+  const fake = runtime();
+  fake.listed = [raw({
+    stage: "resolve",
+    state: "working",
+    resolver: { sessionId: "s1", tabId: "resolver-tab" },
+    resolution: { head: C1, base: "main", baseCommit: "0000000000000000000000000000000000000000" },
+  })];
+  await connect(fake);
+  expect(getCloudPipelines()[0]?.resolver).toEqual({
+    sessionId: `cloud:${ORG}:ws-1:s1`,
+    tabId: "resolver-tab",
+  });
 });

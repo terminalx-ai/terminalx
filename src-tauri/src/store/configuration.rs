@@ -850,7 +850,9 @@ pub fn is_agent_trusted(cwd: &Path) -> bool {
     let Ok(store) = Store::current() else { return false };
     let (key, _) = agent_trust_identity_and_roots(cwd);
     let Ok(hash) = agent_trust_hash(cwd) else { return false };
-    store.trusted_key(&key, &hash)
+    // The hash is of the settings, not of the programs they start: another
+    // repository's code may have changed those. They wait with its setup.
+    store.trusted_key(&key, &hash) && !crate::outside_code::waits_in(cwd)
 }
 
 /// Record explicit hash-bound user trust for Claude/Codex agent config in `cwd`.
@@ -863,6 +865,22 @@ pub fn approve_agent_trust(cwd: &Path) -> Result<String> {
         store.record_trust_entries(&[(&key, &hash)])?;
         Ok(hash)
     })
+}
+
+/// What one repository is known by from any of its checkouts.
+pub(crate) fn identity(cwd: &Path) -> Option<String> {
+    repository(cwd).ok().map(|repository| repository.identity)
+}
+
+/// Whether a person has approved `hash` under `key`.
+pub(crate) fn is_approved(key: &str, hash: &str) -> bool {
+    Store::current().is_ok_and(|store| store.trusted_key(key, hash))
+}
+
+/// Keep a person's approval of `hash` under `key`.
+pub(crate) fn record_approval(key: &str, hash: &str) -> Result<()> {
+    let store = Store::current()?;
+    super::transaction::run(&store.home.join("configuration.lock"), Duration::from_secs(10), || store.record_trust_entries(&[(key, hash)]))
 }
 
 /// A resolved value and every layer that supplies its key, highest first

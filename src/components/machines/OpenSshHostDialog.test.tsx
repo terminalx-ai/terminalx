@@ -279,7 +279,7 @@ describe("OpenSshHostDialog", () => {
   it("shows inline host-key fingerprint confirmation for unknown hosts and connects only after Trust & Connect", async () => {
     hostKeyHandler = () =>
       makeHostKeyInspection({
-        host: "37.27.224.90",
+        host: "203.0.113.10",
         port: 22,
         known: false,
         changed: false,
@@ -295,7 +295,7 @@ describe("OpenSshHostDialog", () => {
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
     const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
     fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), {
-      target: { value: "root@37.27.224.90" },
+      target: { value: "root@203.0.113.10" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
@@ -318,10 +318,10 @@ describe("OpenSshHostDialog", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
         request: expect.objectContaining({
-          target: "root@37.27.224.90",
+          target: "root@203.0.113.10",
           localPort: null,
           trustHostKey: {
-            host: "37.27.224.90",
+            host: "203.0.113.10",
             port: 22,
             keyType: "ssh-ed25519",
             rawKey: "AAAAC3NzaC1lZDI1NTE5AAAAIFirstTime",
@@ -469,14 +469,14 @@ describe("OpenSshHostDialog", () => {
     const input = within(dialog).getByPlaceholderText("user@host:port");
     const keyInput = within(dialog).getByTestId("ssh-identity-file-input") as HTMLInputElement;
 
-    fireEvent.change(input, { target: { value: "root@37.27.224.90" } });
+    fireEvent.change(input, { target: { value: "root@203.0.113.10" } });
     fireEvent.change(keyInput, { target: { value: "~/.ssh/projectx" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
     await waitFor(() => expect(within(dialog).getByTestId("open-ssh-tunnel-status")).toBeTruthy());
     expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
       request: expect.objectContaining({
-        target: "root@37.27.224.90",
+        target: "root@203.0.113.10",
         sshPort: null,
         identityFile: "~/.ssh/projectx",
         localPort: null,
@@ -518,7 +518,7 @@ describe("OpenSshHostDialog", () => {
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
     const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@37.27.224.90" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
     const status = await within(dialog).findByTestId("open-ssh-connect-status");
@@ -537,8 +537,8 @@ describe("OpenSshHostDialog", () => {
   it("validates targets, always passes localPort: null on builders, and formats config paths", () => {
     const req = buildConnectAndPairRequest(
       {
-        rawInput: "root@37.27.224.90",
-        target: "root@37.27.224.90",
+        rawInput: "root@203.0.113.10",
+        target: "root@203.0.113.10",
         sshPort: null,
         identityFile: "~/.ssh/projectx",
         configPath: null,
@@ -553,15 +553,15 @@ describe("OpenSshHostDialog", () => {
     });
 
     const tunnelReq = buildTunnelRequest(
-      { target: "root@37.27.224.90", sshPort: 22, identityFile: null },
+      { target: "root@203.0.113.10", sshPort: 22, identityFile: null },
       { remotePort: 6768 },
     );
     expect(tunnelReq.localPort).toBeNull();
 
     const legacyReq = buildConnectRequest(
       {
-        rawInput: "root@37.27.224.90",
-        target: "root@37.27.224.90",
+        rawInput: "root@203.0.113.10",
+        target: "root@203.0.113.10",
         sshPort: null,
         identityFile: "~/.ssh/projectx",
         configPath: null,

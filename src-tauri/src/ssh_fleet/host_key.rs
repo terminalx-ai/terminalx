@@ -595,18 +595,18 @@ mod tests {
 
     #[test]
     fn known_hosts_lookup_and_remediation_handle_default_and_custom_ports() {
-        assert_eq!(known_hosts_lookup_name("37.27.224.90", 22), "37.27.224.90");
+        assert_eq!(known_hosts_lookup_name("203.0.113.10", 22), "203.0.113.10");
         assert_eq!(
-            known_hosts_lookup_name("37.27.224.90", 2222),
-            "[37.27.224.90]:2222"
+            known_hosts_lookup_name("203.0.113.10", 2222),
+            "[203.0.113.10]:2222"
         );
         assert_eq!(
-            remediation_command_for("37.27.224.90", 22),
-            "ssh-keygen -R 37.27.224.90"
+            remediation_command_for("203.0.113.10", 22),
+            "ssh-keygen -R 203.0.113.10"
         );
         assert_eq!(
-            remediation_command_for("37.27.224.90", 2222),
-            "ssh-keygen -R '[37.27.224.90]:2222'"
+            remediation_command_for("203.0.113.10", 2222),
+            "ssh-keygen -R '[203.0.113.10]:2222'"
         );
     }
 
@@ -618,8 +618,8 @@ mod tests {
 
         let scan_output = format!(
             "# comment line\n\
-             37.27.224.90 ssh-rsa {TEST_ED25519_KEY_B}\n\
-             37.27.224.90 ssh-ed25519 {TEST_ED25519_KEY}\n"
+             203.0.113.10 ssh-rsa {TEST_ED25519_KEY_B}\n\
+             203.0.113.10 ssh-ed25519 {TEST_ED25519_KEY}\n"
         );
         let parsed = parse_host_key_lines(&scan_output);
         assert_eq!(parsed.len(), 2);
@@ -763,10 +763,10 @@ mod tests {
                       @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
                       @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
                       Host key verification failed.\n";
-        let formatted = format_host_key_ssh_error(stderr, "root@37.27.224.90", Some(2222), None)
+        let formatted = format_host_key_ssh_error(stderr, "root@203.0.113.10", Some(2222), None)
             .expect("should detect changed host key");
-        assert!(formatted.contains("ssh-keygen -R '[37.27.224.90]:2222'"), "{formatted}");
+        assert!(formatted.contains("ssh-keygen -R '[203.0.113.10]:2222'"), "{formatted}");
 
-        assert!(format_host_key_ssh_error("Permission denied (publickey).", "root@37.27.224.90", None, None).is_none());
+        assert!(format_host_key_ssh_error("Permission denied (publickey).", "root@203.0.113.10", None, None).is_none());
     }
 }

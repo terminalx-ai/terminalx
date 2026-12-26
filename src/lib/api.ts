@@ -72,7 +72,7 @@ import type {
 } from "@/types/session";
 import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
-import type { Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
+import type { AutomationReadiness, Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
 import type { CiFixAction, CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
 import type { MachineName, PairingConnectionMode, PairingStatus } from "@/types/pairing";
@@ -653,6 +653,12 @@ export const api = {
     invoke<CloudAutomationDto>("cloud_schedule_patch", { orgId, scheduleId, input, expectedUpdatedAt, confirmProviderSpend: true }),
   cloudAutomationRunNow: (orgId: string, scheduleId: string, idempotencyKey: string, confirmProviderSpend: boolean) =>
     invoke<{ run: CloudScheduleRun; duplicate: boolean }>("cloud_schedule_run_now", { orgId, scheduleId, idempotencyKey, confirmProviderSpend }),
+  /** Stop one ticket's run: its machine is put to sleep and the ticket is free again. */
+  cloudAutomationRunStop: (orgId: string, scheduleId: string, runId: string) =>
+    invoke<CloudScheduleRun>("cloud_schedule_run_stop", { orgId, scheduleId, runId }),
+  /** Start a queued ticket without waiting for a free place. Only after the person confirmed that it starts billed compute. */
+  cloudAutomationRunStartNow: (orgId: string, scheduleId: string, runId: string) =>
+    invoke<CloudScheduleRun>("cloud_schedule_run_start_now", { orgId, scheduleId, runId, confirmProviderSpend: true }),
   cloudScheduleDelete: (scheduleId: string, orgId?: string | null) => invoke<void>("cloud_schedule_delete", { scheduleId, orgId: orgId ?? null }),
   /** Pause every active scheduled task of the organization. */
   cloudSchedulesPauseAll: (orgId?: string | null) => invoke<{ paused: number }>("cloud_schedules_pause_all", { orgId: orgId ?? null }),
@@ -1280,6 +1286,8 @@ export interface AccountStatus {
   /** True only when the account service reports account.work-claims.v1. */
   workClaims?: boolean;
   phase2Readiness?: Record<string, string[]>;
+  /** The agents that can finish a ticket with nobody there, by organization: the server's list. */
+  ticketAgents?: Record<string, string[]>;
 }
 
 /** One organization of the catalog feed: its list, or why it was not listed (the others are unaffected). */
@@ -2022,6 +2030,20 @@ export interface CloudScheduleRun {
   tabId?: string;
   startedAt?: number;
   finishedAt?: number;
+  // Of a run that a ticket started, as the server wrote it: read through `ticketRun` (@terminalx/portable/ticketRuns).
+  issue?: { number: number; title: string; url: string } | null;
+  /** queued | starting | working | waiting-checks | asleep | needs-you | ready | merging | merged | ended, or a newer server's. */
+  phase?: string | null;
+  waitReason?: string | null;
+  needs?: string | null;
+  note?: string | null;
+  pr?: { number: number; url: string } | null;
+  /** Whether its machine is on. `needs-you` and `ready` keep their phase while it sleeps. */
+  awake?: boolean | null;
+  awakeSeconds?: number | null;
+  costMicros?: number | null;
+  /** Events on the ticket that started nothing because this run has it. */
+  skippedEvents?: number | null;
 }
 
 /** A scheduled task. Its prompt is never returned. */
@@ -2088,7 +2110,8 @@ export interface CloudScheduleGithubFilter {
 export interface CloudScheduleGithubTrigger {
   /** Selected organization repository row ID. */
   repositoryId: string;
-  event: "opened" | "pushed" | "merged";
+  /** `issueReady` is a ticket (an open issue); any other name is a newer server's, kept as it is. */
+  event: "opened" | "pushed" | "merged" | "issueReady" | (string & {});
   /** At most five, ANDed by the service. */
   filters: CloudScheduleGithubFilter[];
   /** Defaults false and is persisted. UI label: Allow pull requests from forks. */
@@ -2098,6 +2121,35 @@ export interface CloudScheduleGithubTrigger {
 export interface CloudScheduleWebhookTrigger {
   url: string;
   secretUpdatedAt: number | null;
+}
+
+/**
+ * How Autopilot carries on the tickets of an automation. A newer server may
+ * have keys and values beyond these: they are read past and sent back as they
+ * were, so the object is only ever patched, never built again.
+ */
+export interface CloudAutopilotSettings {
+  merge: "person" | "verified" | (string & {});
+  mergeMethod: "merge" | "squash" | "rebase" | (string & {});
+  maxReviewRounds: number;
+  localCheckCommand?: string;
+  acceptLocalChecks: boolean;
+  protectedPaths: string[];
+  /** Names of GitHub checks that must be there and have succeeded. Empty or absent: at least one check, whichever it is. */
+  requiredChecks?: string[];
+  /** With `verified`: also merge a ticket that changed existing tests. Absent: such a ticket waits for a person. */
+  mergeChangedTests?: boolean;
+  [key: string]: unknown;
+}
+
+/** What the tickets of an automation may use; patched, never built again, like the settings above. */
+export interface CloudTicketLimits {
+  maxParallel: number;
+  maxRunsPerDay: number;
+  maxAwakeMinutes: number;
+  /** Computer time of the automation in any 24 hours; null: no cap of its own. */
+  maxDailySpendMicros?: number | null;
+  [key: string]: unknown;
 }
 
 /** Raw native response. Event-based automations have no timer. */
@@ -2113,6 +2165,17 @@ export interface CloudAutomationDto extends Omit<CloudSchedule, "schedule" | "ne
   archiveOnPrMerge?: boolean | null;
   nextRunAt?: number | null;
   lastRun?: CloudScheduleRun | null;
+  // Of an automation that tickets start; absent from every other and from a server without ticket runs.
+  autopilot?: CloudAutopilotSettings | null;
+  ticketLimits?: CloudTicketLimits | null;
+  tickets?: { working: number; asleep: number; needsYou: number; queued: number } | null;
+  spend?: { currency: string; mixedCurrency?: boolean; last24hMicros: number; monthMicros: number; dailyCapMicros?: number | null } | null;
+  /** With `merged-outside`: what reached the repository without a decision. Read through `outsideMerge`. */
+  pausedDetail?: { ref?: string; kind?: string; commit?: string; at?: number; by?: string; url?: string } | null;
+  /** Whether GitHub protects the default branch; null: it could not be read. Said of one automation, never in the list. */
+  defaultBranchProtected?: boolean | null;
+  /** What the workspace has and a ticket's VM does not get. Read through `withheldText`; said of one automation. */
+  withheld?: { kind?: string; name?: string }[] | null;
 }
 
 export interface CloudAutomationMutationDto extends CloudAutomationDto {
@@ -2132,12 +2195,18 @@ export type CloudAutomationTriggerInput =
 
 export type CloudAutomationWorkspaceInput =
   | { workspaceMode?: "existing"; archiveAfterDays?: never; archiveOnPrMerge?: false }
-  | { workspaceMode: "fresh"; archiveAfterDays?: number; archiveOnPrMerge?: boolean };
+  | { workspaceMode: "fresh"; archiveAfterDays?: number | null; archiveOnPrMerge?: boolean };
 
 export type CloudAutomationEstimateInput = Omit<CloudScheduleEstimateInput, "schedule"> &
   CloudAutomationTriggerInput & { workspaceMode?: "existing" | "fresh" };
 export type CloudAutomationCreateInput = Omit<CloudScheduleCreateInput, "schedule"> &
-  CloudAutomationTriggerInput & CloudAutomationWorkspaceInput;
+  CloudAutomationTriggerInput & CloudAutomationWorkspaceInput & {
+    /** Both or neither. Left out of an edit they stay as they are; null, sent when the trigger is no longer a ticket, clears them. */
+    autopilot?: CloudAutopilotSettings | null;
+    ticketLimits?: CloudTicketLimits | null;
+    /** A ticket automation whose VMs are not archived after some days. Read as `archiveAfterDays: null`; left out, it stays as it is. */
+    archiveNever?: true;
+  };
 
 /** Existing timer UI only. No fabricated timer or fresh workspace identity. */
 function projectLegacyCloudSchedule(value: CloudAutomationDto): CloudSchedule | null {
@@ -2725,6 +2794,7 @@ export const automationsApi = {
   update: (id: string, input: AutomationInput) => invoke<Automation>("automation_update", { id, input }),
   remove: (id: string) => invoke<void>("automation_delete", { id }),
   runNow: (id: string) => invoke<AutomationRun>("automation_run_now", { id }),
+  readiness: (input: AutomationInput) => invoke<AutomationReadiness>("automation_readiness", { input }),
   tryPrecheck: (input: PrecheckTryInput) => invoke<PrecheckTrial>("automation_precheck_try", { input }),
 };
 
@@ -2772,10 +2842,13 @@ export const botsApi = {
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
 };
 
+/** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
+  if (e !== null && e !== undefined && typeof e !== "object") return String(e);
+  const { message, code } = (e ?? {}) as { message?: unknown; code?: unknown };
+  if (typeof message === "string" && message) return message;
+  return typeof code === "string" && code ? `Something went wrong (${code}).` : "Something went wrong, and nothing says what.";
 }
 
 // ---- status bar
@@ -3188,10 +3261,24 @@ export interface TabPtyEvent {
   terminal?: boolean;
 }
 
+export interface EventsTailPage {
+  events: AgentEvent[];
+  hasMoreOlder: boolean;
+  oldestSeq: number | null;
+  leadingConversation?: string | null;
+}
+
 export const agent = {
   /** `portable`: for a session on another computer (PRO-348): no path of this Mac, the bounded recent capture instead. */
   prepareContinuation: (sessionId: string, tabId: string, portable = false) => invoke<import("@/lib/continuation").ContinuationContext>("prepare_continuation", portable ? { sessionId, tabId, portable } : { sessionId, tabId }),
   loadEvents: (sessionId: string, tabId: string) => invoke<AgentEvent[]>("load_tab_events", { sessionId, tabId }),
+  loadEventsTail: (sessionId: string, tabId: string, options?: { before?: number; limit?: number }) =>
+    invoke<EventsTailPage>("load_tab_events_tail", {
+      sessionId,
+      tabId,
+      ...(options?.before !== undefined ? { before: options.before } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    }),
   /** `pressedAt`: when Send was pressed (ms since the epoch), for the tab's send timings (#727). */
   /** `files`: attachments already stored with `attachments.store` for this session (PRO-290). */
   send: (sessionId: string, tabId: string, text: string, images?: ImageInput[], confirmDelivery = false, pressedAt?: number, files?: FileRef[], promptRequestId?: string) =>
@@ -4169,6 +4256,8 @@ export const issues = {
   linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
+  /** Makes sure a repository has these labels, with this computer's own `gh`. */
+  ensureLabels: (projectPath: string, repo: string, labels: string[]) => invoke<void>("issue_labels_ensure", { projectPath, repo, labels }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
   githubIdentity: (projectPath: string, refresh = false) => invoke<GithubIdentity>("github_identity", { projectPath, refresh }),
 };
@@ -4889,6 +4978,8 @@ export interface OrganizationWorkStatusPatch {
 /** Who is working on an issue, across machines and teammates (#441). */
 export const workStatus = {
   claims: (projectPath: string, provider: string, issueUrls: string[]) => invoke<WorkClaimsAnswer>("work_claims_list", { projectPath, provider, issueUrls }),
+  /** Take a GitHub ticket for this computer before a session starts on it; what to say of whoever has it, if somebody else does. */
+  takeTicket: (issue: IssueRef) => invoke<string | null>("ticket_claim_take", { issue }),
   setCloud: (sessions: WorkCloudSession[]) => invoke<void>("work_claims_set_cloud", { sessions }),
   settings: () => invoke<WorkStatusSettings>("work_status_settings"),
   setShareWithTeam: (shareWithTeam: boolean) => invoke<WorkStatusSettings>("set_work_status_settings", { shareWithTeam }),

@@ -1,3 +1,5 @@
+import { FolderCodeNotice } from "@/components/session/FolderCodeNotice";
+import { OutsideCodeNotice } from "@/components/session/OutsideCodeNotice";
 import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfer";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 import { RunStrip } from "@/components/orchestration/RunStrip";
@@ -126,6 +128,7 @@ const ProjectSearch = lazy(() => import("@/components/editor/ProjectSearch").the
 const CloudPortsView = lazy(() => import("@/components/cloud/CloudPorts").then((m) => ({ default: m.CloudPortsView })));
 const MachineContinueDialog = lazy(() => import("@/components/machines/MachineContinueDialog").then((m) => ({ default: m.MachineContinueDialog })));
 const ContinuationDialog = lazy(() => import("./ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
+const RemoteHandoffDialog = lazy(() => import("./RemoteHandoffDialog").then((m) => ({ default: m.RemoteHandoffDialog })));
 
 /**
  * Registers ⌘P / ⇧⌘F / ⇧⌘H synchronously on session mount so first-press shortcuts
@@ -1151,9 +1154,10 @@ export const SessionView = memo(function SessionView({
   // Sibling sessions share mounted pane bodies. Session-specific dialogs still reset.
   useEffect(() => { setContinuationSource(null); setSharedMemoryOpen(false); }, [session.id]);
   // The title-bar button and workspace menu carry the open tab into the same continuation dialog.
-  // A machine session's continues in a new tab on the machine (PRO-408).
-  const continueTab = activeTab && (local || (machine && cloud?.canAddTabs && cloud.client?.hasCapability("machine/8"))) ? () => setContinuationSource(activeTab) : null;
-  const continueLabel = machine ? "Hand off context to a new tab…" : "Hand off context…";
+  // A machine session's continues in a new tab on the machine (PRO-408); a cloud VM session uses handoff/1.
+  const canContinueCloudVm = !machine && !!cloud?.canAddTabs && !!cloud.backend.handoff && !cloud.backend.readOnlyReason;
+  const continueTab = activeTab && (local || (machine && cloud?.canAddTabs && cloud.client?.hasCapability("machine/8")) || canContinueCloudVm) ? () => setContinuationSource(activeTab) : null;
+  const continueLabel = machine || cloud ? "Hand off context to a new tab…" : "Hand off context…";
   const [renameError, setRenameError] = useState<string | null>(null);
   const workspace = managedWorkspaceFor(session);
   // The worktree's agent moved it off the branch it was made on: say where it is now.
@@ -1461,7 +1465,7 @@ export const SessionView = memo(function SessionView({
             {/* Who else works on the issue now (#441). It is the first to go when the header narrows. */}
             {session.issue && <SessionIssueWork session={session} sessions={store.sessions} className={cn("ml-1 max-w-48 min-w-0 shrink-[1000] overflow-hidden", HEADER_TIGHT)} />}
             {/* Autopilot is set up in the Branch tab; the header shows it only while it runs (docs/AUTOPILOT-PLACEMENT.md). */}
-            {pipelineRole && !pipelineRole.pipeline.standby && (
+            {pipelineRole && (!pipelineRole.pipeline.standby || pipelineRole.pipeline.stage !== "work" || !!pipelineRole.pipeline.resolution || !!pipelineRole.pipeline.checkingLocally) && (
               // The issue pipeline this session is part of, as its author or its reviewer.
               <WithTooltip label={`${pipelineRole.role === "reviewer" ? "Reviewing" : "Working on"} ${(pipelineRole.pipeline.issue?.identifier ?? pipelineRole.pipeline.branch)} · ${pipelineRole.pipeline.note ?? (pipelineRole.pipeline.issue?.title ?? pipelineRole.pipeline.branch)}`}>
                 <button
@@ -1912,6 +1916,8 @@ export const SessionView = memo(function SessionView({
         </header>
         )}
         <StarReminderSlot />
+        {local && !cloud && <OutsideCodeNotice session={session} />}
+        {local && !cloud && !quick && !session.outsideCodeHeld && <FolderCodeNotice sessionId={session.id} moved={`${session.cwd} ${session.branch ?? ""} ${session.tabs.map((tab) => tab.status).join()}`} />}
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (
@@ -1934,7 +1940,20 @@ export const SessionView = memo(function SessionView({
           <Suspense fallback={null}>
             {machine && cloud
               ? <MachineContinueDialog cloud={cloud} source={continuationSource} onClose={() => setContinuationSource(null)} />
-              : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />}
+              : cloud && cloud.backend.handoff
+                ? (
+                  <RemoteHandoffDialog
+                    handoff={cloud.backend.handoff}
+                    source={continuationSource}
+                    agent={continuationSource.harness}
+                    agents={cloud.agents.map((candidate) => candidate.id)}
+                    modelClient={cloud.client}
+                    purpose={{ kind: "continue" }}
+                    where={cloud.workspaceName || "the workspace"}
+                    onClose={() => setContinuationSource(null)}
+                  />
+                )
+                : <ContinuationDialog session={session} source={continuationSource} onClose={() => setContinuationSource(null)} />}
           </Suspense>
         )}
         {sharedMemoryOpen && (session.projectPath || session.cwd) && (

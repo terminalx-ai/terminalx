@@ -109,6 +109,15 @@ root, and carry on; the runtime logs the same warning each time it starts.
 (Settings → Machines → the server) say that it runs as root, and for any
 other user whether it has passwordless `sudo`.
 
+**Claude Code as root has no Bypass.** It refuses to start with *Bypass
+permissions* as root. A Claude Code chat set to Bypass runs in *Auto* mode there
+instead, and says so in the chat. Other agents and the other modes are not
+affected. To use Bypass, run TerminalX as another user. If the server is itself
+a sandbox you can throw away, you can tell Claude Code so with
+`"env": { "IS_SANDBOX": "1" }` in `~/.claude/settings.json`: it then allows
+Bypass as root, and TerminalX leaves the mode alone. TerminalX never sets this
+for you.
+
 ## Pair it with your computer
 
 On the server, in a terminal you typed into yourself (not a TerminalX session
@@ -238,6 +247,53 @@ SSH. After that,
 start a session on the server from TerminalX as you would locally. (A later
 version signs the agents in from the machine's page in TerminalX.)
 
+## Let it work on GitHub tickets
+
+An automation on the server can start an agent for each GitHub issue with a
+label, and Autopilot takes it from there: pull request, review, checks and
+merge. It runs in the server's background service, with your own computer
+asleep or away.
+
+**Once per server,** in a terminal on it, as the user TerminalX runs as:
+
+```sh
+# The GitHub CLI: installation for your system is at https://cli.github.com
+gh auth login                                        # automations use this sign-in
+gh auth setup-git                                    # git may push with it, over HTTPS
+git config --global user.name  "Your Name"           # whose name its commits carry
+git config --global user.email "you@example.com"
+terminalx-serve login                                # so that no other computer takes the same ticket
+```
+
+A token saved under Settings on your computer stays on your computer: the
+server uses its own `gh` sign-in, and commits, pull requests and merges appear
+as that GitHub account.
+
+**Then on your computer:** Automations → New → **Runs on**: the server. Choose
+one of its projects, *GitHub issues* as the trigger, the search (for example
+`label:ready state:open`), and Autopilot with automatic merge. TerminalX asks
+the server whether everything above is there and names what is missing, with the
+command. Until then the automation can be saved, but not switched on.
+
+A project you add starts in **Trial**: Autopilot opens the pull request and has
+it reviewed, then stops at *Ready to merge*. To let it merge by itself, open
+*Autopilot settings* in the automation and choose *Switch to Auto*. The command
+that checks a change on the server before its merge is set there too.
+
+What to know about it:
+
+- **It starts on every issue that matches, whoever opened it.** Match on a
+  label only people you trust can add.
+- **Root:** Claude Code refuses to run as root without asking for permissions
+  ("Bypass permissions"). Choose the *Auto* mode, or run TerminalX as another
+  user.
+- **A restart of the server** does not leave a ticket behind: the work is taken
+  up again where it was, up to three times in a row. If another computer took
+  the ticket meanwhile, the work here ends and says so. A run you wrote in
+  yourself waits for you.
+- **Your computer tells you** when a ticket needs you, failed or was merged. If
+  it was away, it tells you when it is connected to the server again.
+
 ## Pair your phone
 
 ```sh
@@ -282,6 +338,11 @@ runtime release, checked the same way as the installer checks it, into a new
 If the runtime runs something an update cannot carry over, it says what and
 keeps the old version running; run `terminalx-serve update` again once that is
 done. Running the install command again does the same.
+
+The installed service has its own environment. If you started an earlier copy
+of the runtime by hand with a variable set only in that shell, such as
+`IS_SANDBOX=1`, the service that takes its place does not have it: set it in
+`~/.claude/settings.json` or in the service instead.
 
 A computer that operates this server can update it too: its machine page
 offers "Update" when a newer runtime is out (once both sides run a TerminalX

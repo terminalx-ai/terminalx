@@ -58,12 +58,15 @@ Options:
   --idle-grace-seconds N Local runtime idle grace (1–3600; default 60)
   --log-file <file>      Keep the log in <file>, with its stdout and stderr,
                          moving it to <file>.1 when it reaches 8 MB
+  --service              Started by the user service: wait while another
+                         runtime serves the data directory
   -V, --version          Print the version
   -h, --help             Print this help
 
 A cloud-workspace runtime bootstraps from $TERMINALX_CLOUD_WORKSPACE_BOOTSTRAP_ORIGIN
 and $TERMINALX_CLOUD_WORKSPACE_BOOTSTRAP_TOKEN_PATH when they are set. It exits
-with 3 when the server rejects the token or credential for good.
+with 3 when the server rejects the token or credential for good. A runtime
+older than the one that wrote its data directory exits with 78.
 
 The agent CLIs' hooks call back into this binary as `terminalx-serve hook
 <Event>` and `terminalx-serve statusline`; Git and the `gh` shim of a cloud
@@ -94,6 +97,8 @@ pub struct Options {
     pub self_test: bool,
     pub relay_link: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
+    /// The user service started it (`serve_cli::service`).
+    pub service: bool,
     /// A handover record: this process was the runtime it replaces, and
     /// takes over what that one ran (#765).
     pub adopt: Option<PathBuf>,
@@ -104,6 +109,12 @@ impl Options {
     /// relay (`machine/1`, PRO-340): a relay link and no project root.
     pub fn serves_machine(&self) -> bool {
         self.runtime_kind == RuntimeKind::Local && self.relay_link.is_some() && self.project_root.is_none()
+    }
+
+    /// A machine without the app: its version is neither the app's nor a
+    /// cloud workspace's, so an older one can come to run on newer data.
+    fn keeps_a_server(&self) -> bool {
+        self.runtime_kind == RuntimeKind::Local && !self.self_test && std::env::var("TERMINALX_LOCAL_DESKTOP").as_deref() != Ok("1")
     }
 
     /// Whether this runtime carries its computer's own work (issue
@@ -123,7 +134,7 @@ enum Command {
 
 fn parse(args: &[String]) -> Result<Command> {
     let mut options =
-        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, adopt: None };
+        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, service: false, adopt: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -152,6 +163,7 @@ fn parse(args: &[String]) -> Result<Command> {
             "--log-file" => options.log_file = Some(PathBuf::from(value(flag)?)),
             "--adopt" => options.adopt = Some(PathBuf::from(value(flag)?)),
             "--self-test" if inline.is_none() => options.self_test = true,
+            "--service" if inline.is_none() => options.service = true,
             "--idle-grace-seconds" => {
                 options.idle_grace_seconds = value(flag)?.parse().context("idle grace must be seconds from 1 to 3600")?;
                 if !(1..=3600).contains(&options.idle_grace_seconds) { bail!("idle grace must be seconds from 1 to 3600"); }
@@ -237,6 +249,7 @@ pub fn main() -> i32 {
     }
     logger.init();
     crate::local_runtime::fd_limit::raise_nofile_limit();
+    let service = options.service;
     #[cfg(all(target_os = "macos", feature = "local-ui"))]
     let outcome = if options.runtime_kind == RuntimeKind::Local && !options.self_test
         && std::env::var("TERMINALX_LOCAL_DESKTOP").as_deref() == Ok("1")
@@ -251,6 +264,10 @@ pub fn main() -> i32 {
             log::error!("terminalx-serve: {error:#}");
             if error.downcast_ref::<crate::cloud_bootstrap::Rejected>().is_some() {
                 crate::cloud_bootstrap::REJECTED_EXIT_CODE
+            } else if error.is::<crate::data_version::Newer>() {
+                // launchd starts a service again after any failure, and has no
+                // code that says otherwise: there it ends as one that is done.
+                if cfg!(target_os = "macos") && service { 0 } else { crate::data_version::REFUSED_EXIT_CODE }
             } else {
                 1
             }
@@ -283,6 +300,52 @@ struct Runtime {
     guest: Option<Arc<crate::local_vm::guest::Guest>>,
     #[cfg(unix)]
     vm_supervisor: Option<crate::local_vm::supervisor::Supervisor>,
+}
+
+/// Become the program this service is started from, when that is another
+/// version by now. Returns when it is not.
+fn start_what_is_installed_now() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut args = std::env::args_os();
+        let program = args.next().map(PathBuf::from).filter(|program| program.is_absolute());
+        let Some(program) = program else { return Ok(()) };
+        let said = std::process::Command::new(&program).arg("--version").stdin(std::process::Stdio::null()).output();
+        let own = format!("terminalx-serve {}", env!("CARGO_PKG_VERSION"));
+        if said.is_ok_and(|said| said.status.success() && String::from_utf8_lossy(&said.stdout).trim() != own) {
+            log::info!("{} is another version now; it takes this service's place", program.display());
+            return Err(std::process::Command::new(&program).args(args).exec()).with_context(|| format!("start {}", program.display()));
+        }
+    }
+    Ok(())
+}
+
+/// How many turns of the main loop (250 ms) lie between two looks for a
+/// service that waits.
+const MAKE_WAY_EVERY: u32 = 120;
+
+/// Whether this runtime, which no service started, ends now so that the
+/// installed service takes its place: one at least as new waits, no agent
+/// works or asks, no terminal is open, and nothing else would be cut short.
+fn makes_way(data: &std::path::Path, manager: &crate::session::SessionManager) -> bool {
+    let Ok(own) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else { return false };
+    crate::data_version::may_take_over(data, &own)
+        && !manager.has_active_ptys()
+        && !manager.has_active_structured_agents()
+        && !manager.has_background_work()
+        && crate::issue_pipeline::engine::holding() == 0
+        && nothing_would_be_cut()
+}
+
+#[cfg(unix)]
+fn nothing_would_be_cut() -> bool {
+    crate::local_runtime::handover::unadoptable().is_empty() && crate::local_runtime::handover::at_work().is_empty()
+}
+
+#[cfg(not(unix))]
+fn nothing_would_be_cut() -> bool {
+    false
 }
 
 fn run(options: Options) -> Result<()> {
@@ -331,12 +394,33 @@ fn run(options: Options) -> Result<()> {
     };
     #[cfg(not(unix))]
     let mut adopted: Option<std::convert::Infallible> = None;
-    let _owner = match (&mut adopted, options.runtime_kind) {
+    let mut waited = false;
+    let owner = match (&mut adopted, options.runtime_kind) {
         #[cfg(unix)]
         (Some(adopted), _) => Some(crate::local_runtime::Owner::adopt(adopted.owner()?)?),
+        (_, RuntimeKind::Local) if options.service => {
+            let (owner, had_to_wait) = crate::local_runtime::Owner::acquire_when_free(&data_dir)?;
+            waited = had_to_wait;
+            Some(owner)
+        }
         (_, RuntimeKind::Local) => Some(crate::local_runtime::Owner::acquire(&data_dir)?),
         _ => None,
     };
+    // Before anything opens a store: an older runtime ends here, and the
+    // stores are copied for a newer one. After the wait above, since another
+    // version may have run meanwhile.
+    if options.keeps_a_server() && !guest_mode {
+        if let Err(refused) = crate::data_version::open(&data_dir, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?) {
+            // While it waited an update may have put the right program where
+            // the service starts it from: let that one take this place.
+            drop(owner);
+            if waited && refused.is::<crate::data_version::Newer>() {
+                start_what_is_installed_now()?;
+            }
+            return Err(refused);
+        }
+    }
+    let _owner = owner;
     // The identity comes first: nothing is served until the runtime knows
     // which workspace it is, and a rejected token stops here.
     let cloud = match options.runtime_kind {
@@ -461,6 +545,8 @@ fn run(options: Options) -> Result<()> {
     let outcome = if options.self_test {
         self_test(&runtime, &tokio)
     } else {
+        let loose = options.keeps_a_server() && !options.service && !guest_mode;
+        let mut looked: u32 = 0;
         tokio.block_on(async {
             let signal = wait_for_shutdown_signal();
             tokio::pin!(signal);
@@ -475,6 +561,13 @@ fn run(options: Options) -> Result<()> {
                             runtime.manager.mobile.drain(&runtime.manager);
                             runtime.manager.history_downloads.reap();
                             lifetime.turned();
+                        }
+                        // A copy nobody installed makes way for the service
+                        // that waits, once nothing would be cut short.
+                        looked = looked.wrapping_add(1);
+                        if loose && looked.is_multiple_of(MAKE_WAY_EVERY) && makes_way(&data_dir, &runtime.manager) {
+                            log::info!("nothing goes on here and the installed service waits; it takes over");
+                            break;
                         }
                         if runtime.lifetime.as_ref().is_some_and(|lifetime| lifetime.should_exit_checked(|| {
                             let snapshot = crate::local_runtime::idle::IdleRestSnapshot {
@@ -598,8 +691,10 @@ fn report_activity(runtime: &Runtime, cloud: Arc<crate::cloud_bootstrap::Bootstr
             Err(error) => {
                 let described = crate::cloud_bootstrap::describe(&error);
                 log::debug!("report the next bot wake: {described}");
-                // An API from before terminalx-saas PRO-482 has no such endpoint.
-                if described.ends_with("HTTP 404") { Sent::Unserved } else { Sent::Failed }
+                // An API from before terminalx-saas PRO-482 has no such
+                // endpoint, and one that knows this workspace was made for a
+                // ticket refuses.
+                crate::cloud_wake::failure(&described)
             }
         }
     });
@@ -721,6 +816,15 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     } else {
         project_root.as_deref().map(crate::cloud_agents::interrupted_tabs).unwrap_or_default()
     };
+    if options.runs_local_work() && !guest_mode && !handed_over {
+        if let Err(error) = crate::startup::forget_before_boot() { log::warn!("let go of the local checks a reboot ended: {error:#}"); }
+    }
+    // Read while the tabs still say what they were doing.
+    let taken_up = match options.runs_local_work() && !guest_mode {
+        true if handed_over => crate::automations::taken_up::after_handover(),
+        true => crate::automations::taken_up::after_restart(),
+        false => Vec::new(),
+    };
     crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
     // The runtime is the one writer of activity history (#767). Recover
     // local history before hooks can publish live activity.
@@ -841,9 +945,11 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         pipelines.attach(pipeline_host.clone());
         let automation_host = crate::automations::RuntimeHost { sink: sink.clone(), sessions: manager.clone() };
         pipelines.attach_local_automations(automation_host.clone());
+        // Neither the run nor its pipeline is ended here: a ticket's work goes on.
+        let going_on = going_on.into_iter().chain(taken_up.iter().map(|work| work.session_id.clone())).collect();
         crate::automations::recover_open_runs_except(&automation_host, &going_on);
-        crate::issue_pipeline::runtime::start_local(pipeline_host, handed_over);
-        crate::automations::start_recovered_scheduler(automation_host);
+        crate::issue_pipeline::runtime::start_local(pipeline_host, handed_over, &taken_up.iter().map(|work| work.pipeline_id.clone()).collect());
+        crate::automations::start_recovered_scheduler(automation_host, taken_up);
         // Agents nobody is using are stopped, here where they run (#696).
         crate::idle_agents::start(manager.clone());
             std::thread::spawn(|| {
@@ -877,6 +983,15 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         #[cfg(unix)]
         crate::agent_keys::start(lifetime)?;
         lifetime.ready();
+        // The installed service sees to its own version. Asked of its
+        // definition and not of `--service`, which one that was set up by an
+        // earlier version is not started with until this has written it anew.
+        if options.keeps_a_server() && !guest_mode && crate::serve_cli::service::serves_data(&crate::store::root()?) {
+            match crate::remote::machine_update::Environment::of_this_runtime(false) {
+                Ok(environment) => crate::remote::machine_update::start_keeping_up(Arc::new(crate::remote::machine_update::MachineUpdates::new(environment, sink.clone()))),
+                Err(error) => log::warn!("this server does not keep itself up to date: {error:#}"),
+            }
+        }
         if options.runs_local_work() {
             crate::local_runtime::workspaces::start_retention(manager.clone(), lifetime.clone());
         }
@@ -1097,9 +1212,7 @@ fn start_cloud_agents(
     let api = api.map(|(http, identity)| (http as Arc<dyn crate::cloud_agents::api::MailboxApi>, identity));
     let agents = open_agents(ops, runtime.sink.clone(), &runtime.interrupted, data_dir, api, generation)?;
     // A machine's pipelines already run as its own (`runs_local_work`).
-    if root.is_some() {
-        start_issue_pipelines(runtime, &agents);
-    }
+    let pipelines = root.is_some().then(|| start_issue_pipelines(runtime, &agents, http.clone().map(crate::cloud_agents::ticket::merge_server)));
     if let Some((cloud, _)) = cloud {
         watch_access(agents.clone(), cloud.clone());
         // A login brought or taken away changes what the tabs say (PRO-110).
@@ -1111,9 +1224,9 @@ fn start_cloud_agents(
         });
     }
     // Launch intents and scheduled runs are a cloud workspace's.
-    if let (Some(http), Some(root)) = (http, root) {
+    if let (Some(http), Some(root), Some(pipelines)) = (http, root, pipelines) {
         start_launch(runtime, root, data_dir, http.clone(), &agents);
-        start_scheduled_runs(runtime, root, data_dir, http, &agents);
+        start_scheduled_runs(runtime, root, data_dir, http, &agents, pipelines);
     }
     Ok(agents)
 }
@@ -1148,11 +1261,25 @@ fn machine_agents(runtime: &Runtime, data_dir: &std::path::Path) -> crate::machi
     })
 }
 
+/// The stop this runtime was held still for has come and gone: with the
+/// sign-ins of now, it takes work again.
+pub(crate) fn on_wake(agents: &Arc<crate::cloud_agents::CloudAgents>, sign_ins: impl Fn() + Send + Sync + 'static) -> Arc<dyn Fn() + Send + Sync> {
+    let agents = Arc::downgrade(agents);
+    Arc::new(move || {
+        sign_ins();
+        if let Some(agents) = agents.upgrade() {
+            agents.resume_work();
+        }
+    })
+}
+
 /// Carry a session started from an issue on to a pull request and a review
 /// (#433) here in the workspace, with or without a desktop attached
 /// (`issue_pipeline::runtime`). A session the pipeline opens is announced to
 /// the agent tabs, so desktops list it like any other.
-fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::CloudAgents>) {
+///
+/// `server` is asked to merge what a ticket's pipeline has verified.
+fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::CloudAgents>, server: Option<crate::issue_pipeline::host::AskToMerge>) -> Arc<crate::issue_pipeline::host::LocalHost> {
     use crate::issue_pipeline::host::{LocalHost, TabAdded};
     let weak = Arc::downgrade(agents);
     let tab_added: TabAdded = Arc::new(move |tab_id| {
@@ -1160,9 +1287,19 @@ fn start_issue_pipelines(runtime: &Runtime, agents: &Arc<crate::cloud_agents::Cl
             agents.changed(Some(tab_id), true);
         }
     });
-    let host = Arc::new(LocalHost::cloud_workspace(runtime.sink.clone(), runtime.manager.clone(), tab_added));
+    let host = LocalHost::cloud_workspace(runtime.sink.clone(), runtime.manager.clone(), tab_added);
+    let host = Arc::new(match server {
+        Some(server) => host.with_merge_server(server),
+        None => host,
+    });
     runtime.pipelines.attach(host.clone());
-    crate::issue_pipeline::runtime::start(host, runtime.interrupted.clone());
+    let stopping = Arc::downgrade(agents);
+    let sleeper = crate::issue_pipeline::runtime::Sleeper {
+        stopping: Arc::new(move || stopping.upgrade().is_some_and(|agents| agents.quiesced())),
+        woke: on_wake(agents, crate::cloud_grants::woke),
+    };
+    crate::issue_pipeline::runtime::start(host.clone(), runtime.interrupted.clone(), sleeper);
+    host
 }
 
 /// Consume the workspace's launch intent (PRO-21): its repositories, work
@@ -1188,26 +1325,41 @@ fn start_launch(
         incarnation: agents.receipts.incarnation().to_string(),
         root: std::path::PathBuf::from(root),
         cancel_poll: crate::cloud_agents::launch::CANCEL_POLL,
+        clone_retry: crate::cloud_agents::launch::CLONE_RETRY.to_vec(),
     };
     let _ = std::thread::Builder::new().name("cloud-launch".into()).spawn(move || launcher.run());
 }
 
 /// Take the scheduled runs this workspace is woken for (PRO-37): one agent
 /// turn each, reported, and ended at the schedule's limit
-/// (`cloud_agents::scheduled`).
+/// (`cloud_agents::scheduled`). One that carries a ticket goes on in its
+/// pipeline, and is reported on until that ends (`cloud_agents::ticket`).
 fn start_scheduled_runs(
     runtime: &Runtime,
     root: &str,
     data_dir: &std::path::Path,
     api: Arc<crate::cloud_agents::api::HttpMailboxApi>,
     agents: &Arc<crate::cloud_agents::CloudAgents>,
+    host: Arc<crate::issue_pipeline::host::LocalHost>,
 ) {
     use crate::cloud_agents::scheduled::{ManagerAgent, Runner, Store, Timing};
+    use crate::cloud_agents::ticket::{EnginePipelines, Keeper, KeeperTiming, TicketStore};
     let quiesced = Arc::downgrade(agents);
+    let state = crate::cloud_agents::CloudAgents::state_dir(data_dir);
+    let tickets = Arc::new(TicketStore::open(&state));
+    let pipelines = Arc::new(EnginePipelines { host: host.clone(), manager: runtime.manager.clone() });
+    let keeper = Keeper {
+        api: api.clone(),
+        pipelines: pipelines.clone(),
+        store: tickets.clone(),
+        approver: Arc::new(crate::cloud_activity::approver_attached),
+        timing: KeeperTiming::default(),
+    };
+    let _ = std::thread::Builder::new().name("cloud-ticket".into()).spawn(move || keeper.run());
     let runner = Runner {
         api,
-        agent: Arc::new(ManagerAgent::new(runtime.manager.clone(), runtime.sink.clone(), root.to_string(), Arc::downgrade(agents))),
-        store: Store::open(&crate::cloud_agents::CloudAgents::state_dir(data_dir)),
+        agent: Arc::new(ManagerAgent::new(runtime.manager.clone(), runtime.sink.clone(), root.to_string(), Arc::downgrade(agents)).with_pipelines(host)),
+        store: Store::open(&state),
         root: std::path::PathBuf::from(root),
         timing: Timing::default(),
         // No run is taken while the workspace's launch is still cloning its
@@ -1215,6 +1367,8 @@ fn start_scheduled_runs(
         paused: Arc::new(move || crate::cloud_activity::launches() > 0 || quiesced.upgrade().is_none_or(|agents| agents.quiesced())),
         hold: Arc::new(crate::cloud_agents::scheduled::working),
         approver: Arc::new(crate::cloud_activity::approver_attached),
+        pipelines,
+        tickets,
     };
     let _ = std::thread::Builder::new().name("cloud-scheduled-runs".into()).spawn(move || runner.run());
 }
@@ -1324,6 +1478,11 @@ fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
     let panes: Vec<_> = runtime.terminals.panes().into_iter().map(|pane| pane.id).collect();
     runtime.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
     runtime.host.kill_all_and_wait(Duration::from_secs(5));
+    // No agent is left that could need one, and nobody would take it back if
+    // this runtime is never started again. A handover does not come here.
+    if let Err(error) = crate::harness::claude::trust::ticket::take_back_all() {
+        log::warn!("take back the folder answers of ticket runs: {error:#}");
+    }
     // Hold the shared account session lock through the rest of shutdown so any
     // in-flight `AccountLink::fresh_session()` finishes saving `session.json`
     // and no new refresh begins before exit.
@@ -1470,7 +1629,7 @@ mod tests {
         let Some(root) = std::env::var_os("TERMINALX_TEST_SHARING_REPLY_OWNER") else { return };
         run(Options { idle_grace_seconds: 30, project_root: None,
             data_dir: Some(root.into()), runtime_kind: RuntimeKind::Local,
-            self_test: false, relay_link: None, log_file: None, adopt: None }).unwrap();
+            self_test: false, relay_link: None, log_file: None, service: false, adopt: None }).unwrap();
     }
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -1490,6 +1649,7 @@ mod tests {
                 self_test: false,
                 relay_link: None,
                 log_file: None,
+                service: false,
                 adopt: None,
             })
         );

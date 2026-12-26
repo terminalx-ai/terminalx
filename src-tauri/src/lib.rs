@@ -27,6 +27,7 @@ mod host_command_policy;
 #[cfg(feature = "desktop")]
 mod agent_login_commands;
 pub mod data_privacy;
+mod data_version;
 #[cfg(feature = "desktop")]
 mod updater;
 mod archive_script;
@@ -282,6 +283,7 @@ pub mod keep_awake;
 pub mod power;
 pub mod process_safety;
 mod project_start;
+mod prove;
 mod project_templates;
 mod pty;
 /// Private inherited-descriptor helper, dispatched before application threads.
@@ -310,6 +312,9 @@ mod session;
 mod sidebar_activity;
 mod session_archive;
 mod session_usage;
+mod session_issue;
+mod outside_code;
+mod outside_work;
 mod session_names;
 mod session_title;
 mod session_fork;
@@ -832,6 +837,10 @@ pub fn run() {
             configuration_watch::configuration_watch,
             configuration_commands::configuration_write,
             configuration_commands::configuration_review,
+            configuration_commands::codex_project_left_out,
+            configuration_commands::codex_project_review,
+            configuration_commands::outside_code_in_folder,
+            configuration_commands::outside_code_review,
             agent_login_commands::agent_login_status,
             agent_login_commands::agent_login_save_key,
             agent_login_commands::agent_login_remove_key,
@@ -1019,6 +1028,8 @@ pub fn run() {
             commands::cloud_schedule_edit,
             commands::cloud_schedule_patch,
             commands::cloud_schedules_pause_all,
+            commands::cloud_schedule_run_stop,
+            commands::cloud_schedule_run_start_now,
             commands::cloud_workspace_set_access,
             commands::phase2_desktop_contracts_available,
             commands::cloud_workspace_follow_put,
@@ -1217,6 +1228,7 @@ pub fn run() {
             commands::automation_update,
             commands::automation_delete,
             commands::automation_precheck_try,
+            commands::automation_readiness,
             commands::automation_run_now,
             commands::automation_list_pending_reviews,
             commands::automation_approve_pending_review,
@@ -1351,6 +1363,7 @@ pub fn run() {
             commands::diff_media_content,
             commands::log_commits,
             commands::load_tab_events,
+            commands::load_tab_events_tail,
             commands::prepare_continuation,
             commands::send_message,
             commands::store_attachments,
@@ -1604,6 +1617,7 @@ pub fn run() {
             commands::set_merged_cleanup_settings,
             commands::work_claims_list,
             commands::work_claims_set_cloud,
+            commands::ticket_claim_take,
             commands::work_status_settings,
             commands::set_work_status_settings,
             commands::agent_settings,
@@ -1716,6 +1730,7 @@ pub fn run() {
             commands::issue_set_title,
             commands::issue_set_description,
             commands::issue_create,
+            commands::issue_labels_ensure,
             commands::issue_templates,
             commands::linear_status,
             commands::linear_set_api_key,
@@ -1820,6 +1835,8 @@ pub fn run() {
             ssh_config_discovery::discover_ssh_config_hosts,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
+            ssh_fleet::commands::server_look,
+            ssh_fleet::commands::server_bring_up,
             ssh_fleet::commands::start_ssh_tunnel,
             ssh_fleet::commands::stop_ssh_tunnel,
             ssh_fleet::commands::list_ssh_tunnels,
@@ -2131,6 +2148,7 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "save_attachment_copy"
             | "configuration_write"
             | "configuration_review"
+            | "codex_project_review"
             | "open_settings_file"
             | "update_user_preferences"
             | "create_settings_file"
@@ -2177,6 +2195,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "machines_remove"
             | "cloud_agent_purge_workspace"
             | "deploy_remote_serve"
+            | "server_look"
+            | "server_bring_up"
             | "start_ssh_tunnel"
             | "stop_ssh_tunnel"
             | "trust_ssh_host_key"

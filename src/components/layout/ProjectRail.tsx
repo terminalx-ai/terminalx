@@ -18,6 +18,7 @@ import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bucketSessions, COLUMNS, type ColumnId } from "@/lib/dashboard";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudDashboard } from "@/lib/cloudDashboard";
+import { useMachineDashboard } from "@/lib/machineDashboard";
 import { isArchived as isCloudArchived, machineRunning as isCloudMachineRunning } from "@/lib/cloudLifecycle";
 import type { Project } from "@/types/session";
 import { PixelMascot, colorCss } from "./PixelMascot";
@@ -226,9 +227,10 @@ export function AppDestinations({
     ? LEGACY_DESTINATION_VISIBILITY
     : resolved;
   const store = useSessionStore();
-  // The overview's totals count cloud sessions too (PRO-23 CS-19), like the overview itself.
+  // The overview's totals count cloud sessions (PRO-23 CS-19) and those on paired machines too, like the overview itself.
   const cloudCatalog = useCloudCatalog();
   const cloudSessions = useCloudDashboard();
+  const machineSessions = useMachineDashboard();
   const cloud = useOrganizationVisibility();
   const runningCloudVms = useMemo(() => {
     const visibleIds = cloud.visibleIds ? [...cloud.visibleIds] : [];
@@ -249,7 +251,8 @@ export function AppDestinations({
   const dashboardBuckets = useMemo(() => bucketSessions([
     ...withPipelines(store.sessions.map((session) => ({ ...session, rowStatus: localFacts[session.id] ?? session.rowStatus })), pipelines),
     ...visibleDashboardSessions(withPipelines(cloudSessions, pipelines), cloud.visibleIds),
-  ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds, pipelines]);
+    ...withPipelines(machineSessions, pipelines),
+  ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds, machineSessions, pipelines]);
   const automationStatus = useAutomationNavStatus();
   const portfolioOn = useExperimentalSettings()?.portfolio === true;
   const portfolioIndicator = usePortfolioNavIndicator(portfolioOn);

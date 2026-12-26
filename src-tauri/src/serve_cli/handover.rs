@@ -35,6 +35,8 @@ pub enum Outcome {
     NotRunning,
     /// It already runs this version.
     Current,
+    /// It runs a newer version than this one, and goes on running it.
+    Newer(String),
     /// It now runs the new binary; nothing was stopped.
     HandedOver,
     /// It runs work a handover cannot carry (named here), so it was left as
@@ -45,8 +47,13 @@ pub enum Outcome {
 /// Hand the runtime of `data` over to `binary` (version `version`).
 pub fn hand_over(data: &Path, binary: &Path, version: &str) -> Result<Outcome> {
     let Ok(client) = Client::connect(data) else { return Ok(Outcome::NotRunning) };
-    if client.build().version.as_ref().map(ToString::to_string).as_deref() == Some(version) {
+    let running = client.build().version.clone();
+    if running.as_ref().map(ToString::to_string).as_deref() == Some(version) {
         return Ok(Outcome::Current);
+    }
+    // Never down a version, whoever asks.
+    if let Some(running) = running.filter(|running| semver::Version::parse(version).is_ok_and(|version| version < *running)) {
+        return Ok(Outcome::Newer(running.to_string()));
     }
     let installed = crate::local_runtime::launch::installed(binary, data).context("install the new runtime in the data directory")?;
     let epoch = client.epoch().to_string();
@@ -71,6 +78,8 @@ pub fn hand_over(data: &Path, binary: &Path, version: &str) -> Result<Outcome> {
 /// How [`begin`] left the running runtime (PRO-354).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Handed {
+    /// Work began since the update was decided, and nobody asked for it now.
+    Waits,
     /// No runtime runs for this data directory.
     NotRunning,
     /// It refused, or runs work nobody agreed to stop: it runs on as it
@@ -81,19 +90,34 @@ pub enum Handed {
     Exec { epoch: String },
 }
 
+/// Whether something goes on in the runtime of `data` that an update nobody
+/// asked for waits for. A runtime that cannot say so counts as busy; none
+/// running is not.
+pub fn goes_on(data: &Path) -> bool {
+    let Ok(client) = Client::connect(data) else { return false };
+    let plan: Result<Value> = client.call_within("runtime.handover.plan", json!({ "epoch": client.epoch(), "unasked": true }), PLAN_WITHIN);
+    plan.map_or(true, |plan| plan["unadoptable"].as_array().is_none_or(|work| !work.is_empty()))
+}
+
 /// Hand the runtime of `data` over to `binary`, stopping only the work
 /// whose blocker ids (`remote::machine_update::Blocker::of`) are in `stop`:
 /// `machine.update`'s handover, whatever the version the runtime says.
-pub fn begin(data: &Path, binary: &Path, stop: &[String]) -> Result<Handed> {
+///
+/// `unasked`: the runtime updates itself. Then what a handover would carry,
+/// an agent's turn or a question to its reader, keeps it from beginning too.
+pub fn begin(data: &Path, binary: &Path, stop: &[String], unasked: bool) -> Result<Handed> {
     let Ok(client) = Client::connect(data) else { return Ok(Handed::NotRunning) };
     let installed = crate::local_runtime::launch::installed(binary, data).context("install the new runtime in the data directory")?;
     let epoch = client.epoch().to_string();
-    let plan: Value = match client.call_within("runtime.handover.plan", json!({ "epoch": epoch, "binary": installed }), PLAN_WITHIN) {
+    let plan: Value = match client.call_within("runtime.handover.plan", json!({ "epoch": epoch, "binary": installed, "unasked": unasked }), PLAN_WITHIN) {
         Ok(plan) => plan,
         Err(error) => return Ok(Handed::Refused(format!("The running runtime cannot be handed over: {error:#}"))),
     };
     let unadoptable = plan["unadoptable"].as_array().cloned().unwrap_or_default();
     let (agreed, unagreed): (Vec<Value>, Vec<Value>) = unadoptable.into_iter().partition(|work| stop.contains(&Blocker::of(work).id));
+    if unasked && !unagreed.is_empty() {
+        return Ok(Handed::Waits);
+    }
     if !unagreed.is_empty() {
         let named: Vec<String> = unagreed.iter().map(|work| Blocker::of(work).title).collect();
         return Ok(Handed::Refused(format!("The running runtime runs work an update cannot carry over, which nobody agreed to stop ({}); nothing was stopped", named.join("; "))));
@@ -120,6 +144,10 @@ pub fn report(outcome: &Outcome, version: &str) -> bool {
         Outcome::Current => {
             println!("The running runtime is terminalx-serve {version}.");
             true
+        }
+        Outcome::Newer(running) => {
+            println!("The running runtime is terminalx-serve {running}, which is newer than {version}; it was left as it is.");
+            false
         }
         Outcome::HandedOver => {
             println!("The running runtime now is terminalx-serve {version}; its agents and terminals kept running.");

@@ -230,6 +230,11 @@ pub const INPUT_SETTLE: Duration = Duration::from_secs(1);
 /// out and falling back to actionable recovery / held queue instead of hanging
 /// indefinitely.
 pub const INPUT_OCCUPIED_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a CLI with nobody in front of it may take to say that it is up
+/// before what it shows is a person's to look at. Claude Code said so within
+/// 0.6 s of its first start on an empty config directory, on 2 CPUs (2.1.285
+/// and 2.1.358): this is for a machine that has far too much to do.
+pub const UNANNOUNCED_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether the CLI read what was written into its pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

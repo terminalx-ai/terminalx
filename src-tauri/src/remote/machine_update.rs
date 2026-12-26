@@ -65,6 +65,50 @@ const HELPER_START_GRACE_MS: i64 = 60_000;
 /// on: the window was closed, or the app did not come back.
 const APP_PATIENCE_MS: i64 = 30 * 60_000;
 
+/// How often a server that keeps itself up to date looks for a newer version
+/// and for a moment to take it, and how long after its start first.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+const FIRST_LOOK: Duration = Duration::from_secs(10 * 60);
+
+/// A version that failed for a reason that may pass (a download, a full
+/// disk) is tried again after this. One that did not come up never is.
+const TRY_AGAIN_MS: i64 = 24 * 60 * 60_000;
+
+/// Whether a server updates itself (`machines.keepUpToDate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Auto {
+    On,
+    Off,
+    NeverAsked,
+}
+
+/// Why a newer version is not installed yet, as a reason and not as words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Waits {
+    /// Something goes on that would be cut short, or that it waits for.
+    Work,
+    /// The last try failed (`progress`).
+    Failed,
+    /// It does not update itself.
+    Off,
+    /// The last look for a newer version found nobody to ask.
+    Unreachable,
+    /// Not installed by the installer: it is updated the way it came.
+    Foreign,
+}
+
+/// What one round of [`MachineUpdates::keep_up`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// It is not to update itself, or there is nothing newer.
+    Nothing,
+    /// There is a newer version, and a reason not to take it now.
+    Waits(Waits),
+    Started(String),
+}
+
 /// How a machine updates (`MachineUpdateMethod`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -154,6 +198,9 @@ pub struct Record {
     /// The helper running the phase in `progress`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_pid: Option<u32>,
+    /// The boot of the machine the update began in ([`crate::startup::boot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     /// What the app's own updater offers, as the window last said (`app`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_available: Option<String>,
@@ -173,6 +220,14 @@ pub struct Status {
     pub other_computers: Vec<OtherComputer>,
     pub kept: Vec<String>,
     pub progress: Progress,
+    pub auto: Auto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
+    /// What goes on that `available` waits for beside `blockers`, although
+    /// an update a person asks for would carry it: named, so that one hanging
+    /// question is not a server that waits for no reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub at_work: Vec<Blocker>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -187,6 +242,38 @@ pub fn now_ms() -> i64 {
 /// The version this process runs.
 pub fn own_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Whether `version` is not tried again by itself after what `progress`
+/// says: one that did not come up, or that failed less than a day ago.
+fn given_up(progress: &Progress, version: &str, now: i64) -> bool {
+    matches!(progress, Progress::Failed { version: failed, at, rolled_back, .. } if failed == version && (*rolled_back || now - at < TRY_AGAIN_MS))
+}
+
+/// Keep the server this service runs up to date, for as long as it runs:
+/// its own definition ([`crate::serve_cli::service::refresh_definition`]),
+/// then its version ([`MachineUpdates::keep_up`]).
+pub fn start_keeping_up(updates: Arc<MachineUpdates>) {
+    let kept = std::thread::Builder::new().name("machine-keep-up".into()).spawn(move || {
+        // At once for a server set up by an earlier version. One an update
+        // just handed over to is not `current` yet, and does it in its round.
+        updates.refresh_definition();
+        std::thread::sleep(FIRST_LOOK);
+        loop {
+            updates.refresh_definition();
+            match updates.keep_up() {
+                Kept::Nothing => {}
+                Kept::Waits(reason) => log::info!("a newer TerminalX waits: {reason:?}"),
+                Kept::Started(version) => log::info!("nothing goes on here; updating to {version}"),
+            }
+            // Not every server asks in the same minute.
+            let own = u64::from(std::process::id()) % 600;
+            std::thread::sleep(LOOK_EVERY + Duration::from_secs(own));
+        }
+    });
+    if let Err(error) = kept {
+        log::warn!("this server does not keep itself up to date: {error}");
+    }
 }
 
 /// `<data>/run/machine-update.json`.
@@ -241,22 +328,35 @@ pub fn settle(record: &mut Record, running: &str, now: i64, helper_alive: impl F
     let settled = match &record.progress {
         Progress::Downloading { .. } | Progress::Verifying { .. } | Progress::Trial { .. } | Progress::HandingOver { .. } | Progress::CleaningUp { .. } => {
             let (version, since) = record.progress.helper_phase().expect("a helper phase");
-            let gone = match record.helper_pid {
+            // After a reboot its process number may be anybody's.
+            let rebooted = matches!((&record.boot, crate::startup::boot::id()), (Some(then), Some(now)) if *then != now);
+            let gone = rebooted || match record.helper_pid {
                 Some(pid) => !helper_alive(pid),
                 None => now - since > HELPER_START_GRACE_MS,
             };
             if !gone {
                 return false;
             }
+            // It had taken over, or was about to, and the version before it runs
+            // now: tried again by itself it would only cut everything once more.
+            // When the whole machine went down, it is not the version's fault.
+            let gone_back = !rebooted && matches!(record.progress, Progress::HandingOver { .. } | Progress::CleaningUp { .. })
+                && matches!((semver::Version::parse(running), semver::Version::parse(version)), (Ok(running), Ok(version)) if running < version);
             if version == running {
                 Progress::Updated { from: record.from.clone().unwrap_or_else(|| running.to_string()), to: running.to_string(), at: now }
             } else {
                 Progress::Failed {
                     version: version.to_string(),
                     at: now,
-                    message: format!("The update to {version} stopped before it finished; TerminalX {running} is running."),
+                    message: if gone_back {
+                        format!("TerminalX {version} stopped right after it had taken over; {running} was started again.")
+                    } else if rebooted {
+                        format!("This machine restarted during the update to {version}; TerminalX {running} is running.")
+                    } else {
+                        format!("The update to {version} stopped before it finished; TerminalX {running} is running.")
+                    },
                     running: running.to_string(),
-                    rolled_back: false,
+                    rolled_back: gone_back,
                 }
             }
         }
@@ -352,6 +452,13 @@ pub struct Environment {
     pub helper: Option<PathBuf>,
     /// What a handover could not carry now.
     pub blockers: fn() -> Vec<Blocker>,
+    /// What goes on now that it would carry: an update nobody asked for
+    /// waits for that too.
+    pub at_work: fn() -> Vec<Blocker>,
+    /// `machines.keepUpToDate`.
+    pub auto: fn() -> Option<bool>,
+    /// Writes it.
+    pub set_auto: fn(bool) -> Result<()>,
     /// The newest signed release newer than the installed one (network).
     pub check: fn(&semver::Version) -> Result<Option<semver::Version>>,
 }
@@ -365,6 +472,13 @@ impl Environment {
             has_window,
             helper: std::env::current_exe().ok(),
             blockers: handover_blockers,
+            at_work: going_on,
+            auto: || crate::store::settings::load().machines.keep_up_to_date,
+            set_auto: |on| {
+                let mut settings = crate::store::settings::load();
+                settings.machines.keep_up_to_date = Some(on);
+                crate::store::settings::save(&settings)
+            },
             check: crate::serve_cli::update::newer_release,
         })
     }
@@ -391,11 +505,24 @@ fn handover_blockers() -> Vec<Blocker> {
     }
 }
 
+fn going_on() -> Vec<Blocker> {
+    #[cfg(unix)]
+    {
+        crate::local_runtime::handover::at_work().iter().map(Blocker::of).collect()
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
 #[derive(Default)]
 struct Check {
     available: Option<semver::Version>,
     checked_at: Option<i64>,
     checking: bool,
+    /// The last look got no answer.
+    unreachable: bool,
 }
 
 /// A machine's `machine/3`: its status, and starting an update.
@@ -460,12 +587,24 @@ impl MachineUpdates {
             Method::App => (record.app_available.clone().map(|version| Available { version }), record.app_checked_at),
             Method::Unmanaged => (None, None),
         };
+        let blockers = (self.env.blockers)();
+        let auto = (self.env.auto)();
+        // Asked only for one that would take it by itself: a person who
+        // presses Update is not kept by what a handover carries.
+        let at_work = if available.is_some() && auto == Some(true) { (self.env.at_work)() } else { Vec::new() };
         Status {
             method,
             current: own_version().to_string(),
+            auto: match auto {
+                Some(true) => Auto::On,
+                Some(false) => Auto::Off,
+                None => Auto::NeverAsked,
+            },
+            waits: self.waits(method, &record.progress, available.as_ref().map(|available| available.version.as_str()), !blockers.is_empty() || !at_work.is_empty()),
+            at_work,
             available,
             checked_at,
-            blockers: (self.env.blockers)(),
+            blockers,
             other_computers: access.map(|access| access.other_computers(caller)).unwrap_or_default(),
             kept: self.kept(method),
             progress: record.progress,
@@ -481,11 +620,94 @@ impl MachineUpdates {
         check.checking = false;
         match found {
             Ok(available) => {
+                check.unreachable = false;
                 check.available = available;
                 check.checked_at = Some(now_ms());
                 Ok(())
             }
-            Err(error) => Err(RpcError::new("unavailable", format!("could not check for a newer TerminalX runtime: {error:#}"))),
+            Err(error) => {
+                check.unreachable = true;
+                Err(RpcError::new("unavailable", format!("could not check for a newer TerminalX runtime: {error:#}")))
+            }
+        }
+    }
+
+    fn refresh_definition(&self) {
+        let Some(root) = self.env.install_root.as_deref() else { return };
+        match crate::serve_cli::service::refresh_definition(root, &self.env.data_dir) {
+            Ok(true) => log::info!("the service's definition is written anew for {}", own_version()),
+            Ok(false) => {}
+            Err(error) => log::warn!("write the service's definition anew: {error:#}"),
+        }
+    }
+
+    /// One round of a server that keeps itself up to date: look for a newer
+    /// signed version, and take it when nothing here goes on. Blocking.
+    ///
+    /// Other computers that are connected do not keep it: they come back by
+    /// themselves, and nobody is at any of them to be asked.
+    pub fn keep_up(&self) -> Kept {
+        if self.method() != Method::Installer || (self.env.auto)() != Some(true) {
+            return Kept::Nothing;
+        }
+        if let Err(error) = self.check_now() {
+            log::info!("machine update: {}", error.message);
+            self.changed.notify_one();
+            return Kept::Waits(Waits::Unreachable);
+        }
+        let Some(version) = self.check.lock().unwrap().available.clone().map(|version| version.to_string()) else { return Kept::Nothing };
+        let _starting = self.starting.lock().unwrap();
+        let record = self.record();
+        self.changed.notify_one();
+        if record.progress.under_way() {
+            return Kept::Nothing;
+        }
+        if given_up(&record.progress, &version, now_ms()) {
+            return Kept::Waits(Waits::Failed);
+        }
+        if !(self.env.blockers)().is_empty() || !(self.env.at_work)().is_empty() {
+            return Kept::Waits(Waits::Work);
+        }
+        match self.begin(record, &version, &[], true) {
+            Ok(()) => Kept::Started(version),
+            Err(error) => {
+                log::warn!("machine update: {error:#}");
+                Kept::Waits(Waits::Failed)
+            }
+        }
+    }
+
+    /// Write that the update to `version` begins, and start its helper.
+    fn begin(&self, record: Record, version: &str, stop: &[String], unasked: bool) -> Result<()> {
+        let path = self.env.status_path();
+        let started = Record { from: Some(own_version().to_string()), helper_pid: None, boot: crate::startup::boot::id(), ..record };
+        write_record(&path, &Record { progress: Progress::Downloading { version: version.into(), since: now_ms() }, ..started.clone() })?;
+        self.start_helper(version, stop, unasked).inspect_err(|error| {
+            let failed = Progress::Failed { version: version.into(), at: now_ms(), message: format!("The update could not start: {error:#}"), running: own_version().to_string(), rolled_back: false };
+            let _ = write_record(&path, &Record { progress: failed, ..started });
+            self.changed.notify_one();
+        })
+    }
+
+    /// Why the newer version `available` is not here yet.
+    fn waits(&self, method: Method, progress: &Progress, available: Option<&str>, work: bool) -> Option<Waits> {
+        match method {
+            Method::Unmanaged => return Some(Waits::Foreign),
+            Method::App => return None,
+            Method::Installer => {}
+        }
+        if progress.under_way() {
+            None
+        } else if available.is_some_and(|available| matches!(progress, Progress::Failed { version, .. } if version == available)) {
+            Some(Waits::Failed)
+        } else if available.is_some() && (self.env.auto)() != Some(true) {
+            Some(Waits::Off)
+        } else if available.is_some() && work {
+            Some(Waits::Work)
+        } else if self.check.lock().unwrap().unreachable {
+            Some(Waits::Unreachable)
+        } else {
+            None
         }
     }
 
@@ -524,6 +746,19 @@ impl MachineUpdates {
         } else {
             self.check_if_stale();
         }
+        Ok(json!(self.status(Some(caller), access)))
+    }
+
+    /// `machine.setKeepUpToDate` `{ on }`: whether this server installs newer
+    /// signed versions by itself; answers with the status. Blocking.
+    pub fn set_keep_up_to_date(&self, params: &Value, caller: &str, access: Option<&dyn MachineAccess>) -> Result<Value, RpcError> {
+        let on = params["on"].as_bool().ok_or_else(|| RpcError::invalid("on is true or false"))?;
+        if self.method() != Method::Installer {
+            return Err(RpcError::new("update_unavailable", "TerminalX on this machine is updated the way it was installed"));
+        }
+        (self.env.set_auto)(on).map_err(|error| RpcError::new("internal_error", format!("{error:#}")))?;
+        log::info!("this server {} by itself now", if on { "installs newer signed versions" } else { "installs no newer versions" });
+        self.changed.notify_one();
         Ok(json!(self.status(Some(caller), access)))
     }
 
@@ -585,18 +820,10 @@ impl MachineUpdates {
         let agreed: Vec<String> = status.blockers.iter().filter(|blocker| stop.contains(&blocker.id)).map(|blocker| blocker.id.clone()).collect();
         let path = self.env.status_path();
         let now = now_ms();
-        let started = Record { from: Some(own_version().to_string()), helper_pid: None, ..record };
         match status.method {
-            Method::Installer => {
-                write_record(&path, &Record { progress: Progress::Downloading { version: version.clone(), since: now }, ..started.clone() }).map_err(RpcError::internal)?;
-                if let Err(error) = self.start_helper(&version, &agreed) {
-                    let failed = Progress::Failed { version: version.clone(), at: now_ms(), message: format!("The update could not start: {error:#}"), running: own_version().to_string(), rolled_back: false };
-                    let _ = write_record(&path, &Record { progress: failed, ..started });
-                    self.changed.notify_one();
-                    return Err(RpcError::internal(error));
-                }
-            }
+            Method::Installer => self.begin(record, &version, &agreed, false).map_err(RpcError::internal)?,
             Method::App => {
+                let started = Record { from: Some(own_version().to_string()), helper_pid: None, ..record };
                 write_record(&path, &Record { progress: Progress::AppUpdating { version: Some(version.clone()), since: now, step: None }, ..started }).map_err(RpcError::internal)?;
                 self.sink.emit(REQUESTED_EVENT, &json!({ "version": version }));
             }
@@ -609,7 +836,7 @@ impl MachineUpdates {
     /// `terminalx-serve update --apply <version> --status <file>`, in a
     /// session of its own so neither the handover's exec nor the service
     /// manager stopping this process ends it.
-    fn start_helper(&self, version: &str, stop: &[String]) -> Result<()> {
+    fn start_helper(&self, version: &str, stop: &[String], unasked: bool) -> Result<()> {
         let helper = self.env.helper.as_deref().context("this runtime cannot tell where its own binary is")?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(self.env.data_dir.join("run").join("machine-update.log")).context("open the update log")?;
         let mut command = std::process::Command::new(helper);
@@ -626,6 +853,9 @@ impl MachineUpdates {
             .stderr(log);
         for id in stop {
             command.arg("--stop").arg(id);
+        }
+        if unasked {
+            command.arg("--unasked");
         }
         #[cfg(unix)]
         {
@@ -703,10 +933,37 @@ mod tests {
         let mut handed = Record { progress: Progress::CleaningUp { version: running.into(), since: 0 }, from: Some("0.0.1".into()), helper_pid: Some(7), ..Record::default() };
         assert!(settle(&mut handed, running, 10, |_| false));
         assert_eq!(handed.progress, Progress::Updated { from: "0.0.1".into(), to: running.into(), at: 10 });
+        // The helper went with the new version, and the one before runs again.
+        for progress in [Progress::HandingOver { version: "99.0.0".into(), since: 0 }, Progress::CleaningUp { version: "99.0.0".into(), since: 0 }] {
+            let mut back = Record { progress, from: Some(running.into()), helper_pid: Some(7), ..Record::default() };
+            assert!(settle(&mut back, running, 10, |_| false));
+            assert!(matches!(&back.progress, Progress::Failed { version, rolled_back: true, .. } if version == "99.0.0"), "{back:?}");
+        }
         // Written by the runtime before the helper started: given a minute.
         let mut waiting = Record { progress: Progress::Downloading { version: "99.0.0".into(), since: 0 }, ..Record::default() };
         assert!(!settle(&mut waiting, running, HELPER_START_GRACE_MS, |_| false));
         assert!(settle(&mut waiting, running, HELPER_START_GRACE_MS + 1, |_| false));
+    }
+
+    /// A machine that went down in the middle says nothing about the version:
+    /// it is tried again. And the helper's number is somebody else's by now.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_machine_that_restarted_during_an_update_does_not_blame_the_version() {
+        let running = own_version();
+        let day = TRY_AGAIN_MS;
+        let left = |boot: Option<String>| Record { progress: Progress::HandingOver { version: "99.0.0".into(), since: 0 }, from: Some(running.into()), helper_pid: Some(7), boot, ..Record::default() };
+
+        let mut rebooted = left(Some("an earlier boot".into()));
+        assert!(settle(&mut rebooted, running, 10, |_| true), "a living process of that number is not the helper");
+        assert!(matches!(&rebooted.progress, Progress::Failed { rolled_back: false, message, .. } if message.contains("restarted during the update")), "{rebooted:?}");
+        assert!(given_up(&rebooted.progress, "99.0.0", day), "not at once");
+        assert!(!given_up(&rebooted.progress, "99.0.0", 10 + day), "but a day later");
+
+        let mut same = left(crate::startup::boot::id());
+        assert!(!settle(&mut same.clone(), running, 10, |_| true), "in the same boot a living helper is left alone");
+        assert!(settle(&mut same, running, 10, |_| false));
+        assert!(matches!(same.progress, Progress::Failed { rolled_back: true, .. }), "in the same boot it was the version: {same:?}");
     }
 
     #[test]
@@ -743,5 +1000,105 @@ mod tests {
         assert!(report(dir.path(), &json!({ "phase": "flying" })).is_err());
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600, "owner only");
+    }
+
+    /// A server at `versions/<own>`, with a newer version signed (or not).
+    fn server(auto: fn() -> Option<bool>, blockers: fn() -> Vec<Blocker>, at_work: fn() -> Vec<Blocker>, check: fn(&semver::Version) -> Result<Option<semver::Version>>) -> (tempfile::TempDir, MachineUpdates) {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, data) = (dir.path().join("root"), dir.path().join("data"));
+        std::fs::create_dir_all(root.join("versions").join(own_version())).unwrap();
+        std::fs::create_dir_all(data.join("run")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(Path::new("versions").join(own_version()), root.join("current")).unwrap();
+        // Stands for the helper: it says what it was asked for.
+        let helper = dir.path().join("helper");
+        std::fs::write(&helper, format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", dir.path().join("asked").display())).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let env = Environment { data_dir: data, install_root: Some(root), has_window: false, helper: Some(helper), blockers, at_work, auto, set_auto: |_| Ok(()), check };
+        (dir, MachineUpdates::new(env, Arc::new(crate::sink::BroadcastSink::new(4))))
+    }
+
+    fn newer(_: &semver::Version) -> Result<Option<semver::Version>> {
+        Ok(Some(semver::Version::new(9, 9, 9)))
+    }
+
+    fn a_turn() -> Vec<Blocker> {
+        vec![Blocker::of(&json!({ "kind": "turn", "sessionId": "s", "tabId": "t", "harness": "claude" }))]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_where_nothing_goes_on_takes_a_newer_version_by_itself() {
+        let (dir, updates) = server(|| Some(true), Vec::new, Vec::new, newer);
+        assert_eq!(updates.keep_up(), Kept::Started("9.9.9".into()));
+        let asked = dir.path().join("asked");
+        for _ in 0..500 {
+            if asked.exists() && !std::fs::read_to_string(&asked).unwrap().is_empty() { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = std::fs::read_to_string(asked).unwrap();
+        assert!(asked.starts_with("update --apply 9.9.9 ") && asked.contains(" --unasked "), "{asked}");
+        assert!(!asked.contains("--stop"), "nothing is stopped for it");
+        // Only one at a time.
+        assert_eq!(updates.keep_up(), Kept::Nothing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_waits_for_work_a_handover_would_carry_and_for_work_it_would_cut() {
+        for (blockers, at_work) in [(a_turn as fn() -> Vec<Blocker>, Vec::new as fn() -> Vec<Blocker>), (Vec::new, a_turn)] {
+            let (dir, updates) = server(|| Some(true), blockers, at_work, newer);
+            assert_eq!(updates.keep_up(), Kept::Waits(Waits::Work));
+            assert!(!dir.path().join("asked").exists());
+            let status = updates.status(None, None);
+            assert_eq!(status.waits, Some(Waits::Work));
+            // Whichever it is, it is named.
+            assert_eq!(status.blockers.iter().chain(&status.at_work).map(|work| work.title.as_str()).collect::<Vec<_>>(), ["claude in tab t"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_whose_person_was_not_asked_or_said_no_only_says_there_is_one() {
+        for (auto, said) in [((|| None) as fn() -> Option<bool>, Auto::NeverAsked), (|| Some(false), Auto::Off)] {
+            let (dir, updates) = server(auto, Vec::new, Vec::new, newer);
+            assert_eq!(updates.keep_up(), Kept::Nothing);
+            updates.offer_for_tests(Some("9.9.9"));
+            let status = updates.status(None, None);
+            assert_eq!((status.auto, status.waits), (said, Some(Waits::Off)));
+            assert!(!dir.path().join("asked").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_that_did_not_come_up_is_never_tried_again_by_itself() {
+        let failed = |at: i64, version: &str, rolled_back| Progress::Failed { version: version.into(), at, message: "m".into(), running: own_version().into(), rolled_back };
+        let day = TRY_AGAIN_MS;
+        assert!(given_up(&failed(0, "9.9.9", true), "9.9.9", 100 * day));
+        assert!(given_up(&failed(0, "9.9.9", false), "9.9.9", day - 1));
+        assert!(!given_up(&failed(0, "9.9.9", false), "9.9.9", day), "a download that failed is tried again a day later");
+        assert!(!given_up(&failed(0, "9.9.8", true), "9.9.9", 1), "the next version is another matter");
+        let (dir, updates) = server(|| Some(true), Vec::new, Vec::new, newer);
+        write_record(&updates.env.status_path(), &Record { progress: failed(now_ms(), "9.9.9", true), ..Record::default() }).unwrap();
+        assert_eq!(updates.keep_up(), Kept::Waits(Waits::Failed));
+        assert!(!dir.path().join("asked").exists());
+        assert_eq!(updates.status(None, None).waits, Some(Waits::Failed));
+        // Another version that failed says nothing of this one.
+        write_record(&updates.env.status_path(), &Record { progress: failed(now_ms(), "9.9.8", true), ..Record::default() }).unwrap();
+        assert_eq!(updates.status(None, None).waits, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_says_when_nobody_answered_and_when_it_was_installed_another_way() {
+        let (_dir, updates) = server(|| Some(true), Vec::new, Vec::new, |_| anyhow::bail!("offline"));
+        assert_eq!(updates.keep_up(), Kept::Waits(Waits::Unreachable));
+        assert_eq!(updates.status(None, None).waits, Some(Waits::Unreachable));
+        let (dir, updates) = server(|| Some(true), Vec::new, Vec::new, newer);
+        std::fs::remove_file(dir.path().join("root/current")).unwrap();
+        assert_eq!(updates.keep_up(), Kept::Nothing);
+        assert_eq!(updates.status(None, None).waits, Some(Waits::Foreign));
     }
 }

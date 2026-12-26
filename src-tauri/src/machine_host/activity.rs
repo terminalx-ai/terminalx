@@ -42,6 +42,10 @@ pub enum Kind {
     ProjectRemoved,
     /// `machine.update`. `detail`: the version asked for.
     Update,
+    /// `automations.save`, `.setEnabled`, `.delete`, `.saveAutopilot` or `.leaveTrial`. `detail`: the project's name.
+    AutomationChanged,
+    /// `automations.runNow`. `detail`: the project's name.
+    AutomationRun,
     /// The person revoked it.
     Revoked,
     /// Its credential went unused for 90 days.

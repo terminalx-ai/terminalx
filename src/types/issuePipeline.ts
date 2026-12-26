@@ -136,6 +136,10 @@ export interface IssuePipeline {
   fixChecks?: boolean;
   ciFix?: CiFix | null;
   resolutions?: number;
+  /** Conflict resolver tab for this pipeline, when one was opened. */
+  resolver?: PipelineSessionRef | null;
+  /** Active conflict-resolution reservation holding this checkout until the resolver finishes. */
+  resolution?: { head: string; base: string; baseCommit: string; waitingSince?: string | null } | null;
   /** Carried by a cloud workspace's runtime, which stops at Ready to merge: the merge is made here, with the reader's own `gh`. */
   cloud?: boolean;
   /** Where a cloud workspace's pipeline is, as this desktop placed it; absent for one on this computer. */
@@ -160,6 +164,12 @@ export interface IssuePipeline {
   movedReviews?: number;
   /** The branch moved during a review and is waited on to hold still before the reviewer reads it again (#1018). */
   headWait?: { reviewed: string; head: string; stillSince: string; since: string } | null;
+  /** The passed review whose small findings went to the author before the merge. */
+  mendedRound?: number;
+  /** Somebody wrote to the author meanwhile: its silence no longer sends the reviewed commit on. */
+  personSpoke?: boolean;
+  /** The issue opened for the small findings the merge left open. */
+  followUp?: { identifier: string; url: string; findings: number } | null;
   verdict?: PipelineVerdict | null;
   /** Author-reported local failures, pinned to commits until explicitly passed. */
   failedLocalChecks?: string[];
@@ -229,6 +239,9 @@ export interface StartedIssuePipeline {
   authorBrief: string | null;
 }
 
+/** Fixed once before the merge, written into an issue after it, or left in the review. */
+export type SmallFindings = "mend" | "ticket" | "leave";
+
 /** A project's issue pipeline; stored with the project by the Rust side. */
 export interface IssuePipelineSettings {
   enabled: boolean;
@@ -246,6 +259,8 @@ export interface IssuePipelineSettings {
   resolveConflicts?: boolean;
   /** Sending failed checks to the author without being asked. Absent where the engine cannot (`canFixChecks`). */
   fixChecks?: { enabled: boolean; maxRounds: number; rerunFirst: boolean };
+  /** What becomes of findings too small to hold a merge. Absent where the engine cannot (`canChooseSmallFindings`). */
+  smallFindings?: SmallFindings;
   maxResolutions?: number;
   /** A person merges whatever the switch says. */
   requirePerson: boolean;

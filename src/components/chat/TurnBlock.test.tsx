@@ -146,6 +146,50 @@ describe("a message queued behind the running turn", () => {
     expect(screen.queryByTestId("queued-message")).toBeNull();
     expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
   });
+
+  it("says a live steered message is waiting for the running tool to finish, then shifts to past tense once replied", () => {
+    const runningTool = {
+      kind: "tool" as const,
+      key: "c1",
+      call: { callId: "c1", name: "Bash", toolType: "shell" as const, input: { command: "cargo test" }, seq: 2 },
+    };
+    const steered = { kind: "message" as const, text: "How is it going?", key: "m9", seq: 9 };
+    const waitingTurn: Turn = { ...turn([]), live: true, toolCount: 1, work: [runningTool, steered] };
+    render(<TooltipProvider><TurnBlock turn={waitingTurn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it after the current tool finishes");
+
+    // Between tools (tool finished, no reply yet): present tense at its next step.
+    cleanup();
+    const betweenTools: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 1,
+      work: [
+        { ...runningTool, call: { ...runningTool.call, result: { text: "ok", isError: false } } },
+        steered,
+      ],
+    };
+    render(<TooltipProvider><TurnBlock turn={betweenTools} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it at its next step");
+
+    // Once assistant text follows the steered message, it shifts to past tense.
+    cleanup();
+    const replied: Turn = {
+      ...betweenTools,
+      work: [...betweenTools.work, { kind: "text", key: "a10", seq: 10, text: "Almost done, tests are passing." }],
+    };
+    render(<TooltipProvider><TurnBlock turn={replied} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude read it while it worked");
+
+    // A withdrawn steered message shows its withdrawn notice without claiming it was read mid-turn.
+    cleanup();
+    const withdrawn: Turn = {
+      ...betweenTools,
+      work: [{ ...steered, withdrawn: true }],
+    };
+    render(<TooltipProvider><TurnBlock turn={withdrawn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.queryByTestId("steered-note")).toBeNull();
+  });
 });
 
 // #551: folded away with the tool calls, the message looked as if it was never sent.
@@ -2422,5 +2466,48 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     expect(backBtn.textContent).toContain("Back to Claude Code");
     fireEvent.click(backBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("terminalx-status hiding in chat", () => {
+  it("hides terminalx-status blocks in settled and streaming replies while keeping prose visible", () => {
+    const settled: Turn = {
+      ...turn([]),
+      work: [
+        {
+          kind: "text",
+          key: "a-status",
+          seq: 2,
+          text: "Releasing 0.2.82 is fine.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Team resumed.\"}\n```",
+        },
+      ],
+    };
+    const { container, rerender } = render(
+      <TurnBlock turn={settled} sessionId="s-status" stream={[]} working={false} />,
+    );
+    expect(container.textContent).toContain("Releasing 0.2.82 is fine.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain('"status": "blocked"');
+
+    // While streaming an incomplete status block, hide the trailing fence and JSON without flickering.
+    const liveTurn = { ...turn([]), live: true } as Turn;
+    rerender(
+      <TurnBlock
+        turn={liveTurn}
+        sessionId="s-status"
+        stream={[{
+          kind: "text",
+          ref: { messageId: "m-1", index: 0 },
+          text: "Team is still working.\n\n```terminalx-status\n{\"status\": \"blocked\"",
+          partialJson: "",
+          done: false,
+        }]}
+        working
+        progressing
+      />,
+    );
+    expect(container.textContent).toContain("Team is still working.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain("blocked");
   });
 });

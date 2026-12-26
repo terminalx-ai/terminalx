@@ -48,7 +48,7 @@ import { parkedIn } from "./parked.mjs";
 
 /** The checks CI requires, in the order they were added. */
 export const checks = [
-  "cloud-automations",
+  "cloud-automations", "ticket-runs",
   "changes-review", "merge-conflicts", "diff-options", "settings-navigation", "orchestration", "run-limits", "run-sidebar",
   "orchestrate-start", "readable-panels", "layered-configuration", "sidebar-scroll", "sidebar-order", "sidebar-extras", "working-marks",
   "cloud-session", "cloud-approvals", "cloud-move", "cloud-outbox", "cloud-history", "cloud-sidebar", "cloud-attention", "cloud-sections", "same-name-organizations", "cloud-vms-order", "workspace-sections", "local-sections",
@@ -86,6 +86,7 @@ export const checks = [
   "organization-routes",
   "org-usage-limit",
   "sidebar-hover-stability",
+  "automation-starters",
   "automations-parity",
   "right-panel-parity",
   "ask-question-card",

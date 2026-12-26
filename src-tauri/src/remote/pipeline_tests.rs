@@ -242,6 +242,14 @@ async fn a_session_started_from_an_issue_is_carried_on_by_the_runtime_and_read_a
     let stopped = call(&f.rpc, &manager, "pipeline.act", json!({ "clientRequestId": "request-0004", "pipeline": id, "action": "stop" })).await.unwrap();
     assert_eq!((stopped["pipeline"]["state"].as_str(), stopped["pipeline"]["stopped"].as_bool()), (Some("stopped"), Some(true)));
     assert!(announced(&mut viewer_events).await.iter().any(|heard| heard["state"] == "stopped"));
+    // Resumed from here it is the person's switch, for whose code the folder is on by now.
+    for (key, value) in [("remote", "https://github.com/sam/app.git"), ("merge", "refs/heads/fix")] {
+        crate::git::run(Path::new(&session.cwd), &["config", &format!("branch.{}.{key}", session.branch.as_deref().unwrap()), value]).unwrap();
+    }
+    let waits = || crate::outside_code::a_run_waits(&crate::store::index::get(&session.id).unwrap()).unwrap().is_some();
+    assert!(waits());
+    let resumed = call(&f.rpc, &manager, "pipeline.act", json!({ "clientRequestId": "request-0011", "pipeline": id, "action": "resume" })).await.unwrap();
+    assert_eq!((resumed["pipeline"]["stopped"].as_bool(), waits()), (Some(false), false));
     // A merge is noted only for a commit, and only for this workspace's own pipelines.
     let bad = call(&f.rpc, &manager, "pipeline.noteMerge", json!({ "clientRequestId": "request-0005", "pipeline": id, "commit": "main; rm -rf /" })).await.unwrap_err();
     assert_eq!(bad.0, "invalid_params");
@@ -292,6 +300,75 @@ async fn an_issue_session_in_the_workspace_repository_checkout_carries_its_pipel
     assert_eq!(crate::store::projects::issue_pipeline_settings(&f.root.to_string_lossy()).unwrap().max_rounds, crate::store::projects::IssuePipelineSettings::default().max_rounds);
 }
 
+/// A chat a person opens on a workspace whose agent is at work already.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_on_a_branch_a_run_carries_starts_none_by_default() {
+    let f = fixture();
+    let (manager, _events) = peer(&f.rpc, "desktop", Authority::Manage, &["session/1", "session-cwd/1", "pipeline/1"]).await;
+    let carried = call(&f.rpc, &manager, "session.create", json!({ "clientRequestId": "request-carried-1", "agent": "claude", "useWorktree": true, "issue": issue() })).await.unwrap();
+    let run = carried["pipeline"]["id"].as_str().expect("the issue's own run");
+    let cwd = crate::store::index::get(carried["sessionId"].as_str().unwrap()).unwrap().cwd;
+    let beside = |request: &str, standby: bool| json!({
+        "clientRequestId": request, "agent": "claude", "cwd": cwd, "pipeline": true,
+        "pipelineOptions": { "autoMerge": false, "resolveConflicts": true, "standby": standby },
+    });
+    let opened = call(&f.rpc, &manager, "session.create", beside("request-beside-1", true)).await.unwrap();
+    assert!(opened["sessionId"].is_string() && opened["pipeline"].is_null(), "{}", opened["pipeline"]);
+    assert!(opened["pipelineNote"].as_str().unwrap().contains("Another Autopilot run"), "{}", opened["pipelineNote"]);
+    let runs: Vec<String> = crate::issue_pipeline::store::list().unwrap().into_iter().map(|run| run.id).collect();
+    assert_eq!(runs, [run]);
+    // One that a person asks for there is theirs to start.
+    let asked = call(&f.rpc, &manager, "session.create", beside("request-beside-2", false)).await.unwrap();
+    assert!(asked["pipeline"]["id"].is_string(), "{}", asked["pipelineNote"]);
+}
+
+/// A ticket's session belongs to the workspace and works in its repository; the
+/// one a person opens beside it belongs to the repository, which is a project
+/// of its own. A branch of the same name in another repository is another one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_in_a_tickets_checkout_leaves_the_branch_to_the_ticket() {
+    use crate::session_ops::{create_session_blocking, NewSession};
+    let f = fixture();
+    for name in ["widgets", "gadgets"] {
+        let child = f.root.join(name);
+        std::fs::create_dir(&child).unwrap();
+        git(&child, &["init", "-q", "-b", "main"]);
+        std::fs::write(child.join("index.html"), "<h1>Welcome</h1>\n").unwrap();
+        git(&child, &["add", "-A"]);
+        git(&child, &["commit", "-qm", "init"]);
+        git(&child, &["remote", "add", "origin", &format!("https://github.com/acme/{name}.git")]);
+        git(&child, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&child, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        git(&child, &["switch", "-qc", "terminalx/tickets-1"]);
+    }
+    // As the machine starts it (`cloud_agents::scheduled`).
+    let ticket = create_session_blocking(&BroadcastSink::new(16), NewSession {
+        parent: None, section_id: None, project_path: f.root.to_string_lossy().into_owned(), title: Some("#433".into()),
+        use_worktree: false, on_main: true, checkout_branch: None, checkout_pr: None, base_ref: None, worktree_name: None,
+        issue: Some(serde_json::from_value(issue()).unwrap()), automation: None, cwd: Some(f.root.join("widgets").to_string_lossy().into_owned()),
+        tab: Some(serde_json::from_value(json!({ "harness": "claude" })).unwrap()), orchestrate: false,
+    }).unwrap();
+    let host = f.rpc.pipeline_host().unwrap_or_else(|error| panic!("{}", error.message));
+    let run = crate::issue_pipeline::engine::start_ticket(&host, &ticket.id, &ticket.tabs[0].id, serde_json::from_value(json!({ "runId": "csr_1", "verified": true, "mergeMethod": "squash" })).unwrap(), 3, "Pad it.").unwrap();
+
+    let (manager, _events) = peer(&f.rpc, "desktop", Authority::Manage, &["session/1", "session-repository/1", "pipeline/1"]).await;
+    // As the desktop asks for it (`cloudNewSession.ts`).
+    let beside = |name: &str| json!({
+        "clientRequestId": format!("request-{name}-1"), "agent": "claude", "useWorktree": false, "pipeline": true,
+        "repository": { "identity": format!("github.com/acme/{name}"), "directory": name },
+        "pipelineOptions": { "autoMerge": false, "resolveConflicts": true, "standby": true },
+    });
+    let opened = call(&f.rpc, &manager, "session.create", beside("widgets")).await.unwrap();
+    let session = crate::store::index::get(opened["sessionId"].as_str().unwrap()).unwrap();
+    assert_eq!(session.cwd, ticket.cwd);
+    assert_ne!(session.project_path, ticket.project_path);
+    assert!(opened["pipeline"].is_null(), "{}", opened["pipeline"]);
+    assert!(opened["pipelineNote"].as_str().unwrap().contains("Another Autopilot run"), "{}", opened["pipelineNote"]);
+    let elsewhere = call(&f.rpc, &manager, "session.create", beside("gadgets")).await.unwrap();
+    assert_eq!((&elsewhere["pipeline"]["branch"], &elsewhere["pipeline"]["standby"]), (&json!(run.branch), &json!(true)), "{}", elsewhere["pipelineNote"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_is_held_to_what_a_tracker_gives_and_one_on_the_root_gets_no_pipeline() {
     let f = fixture();
@@ -331,7 +408,7 @@ async fn the_list_of_pipelines_fits_one_frame_newest_first() {
         let mut pipeline: crate::issue_pipeline::Pipeline = serde_json::from_value(json!({
             "id": format!("p{n:03}"), "projectPath": root, "issue": issue(), "branch": "raccoon/433",
             "author": { "sessionId": "s", "tabId": "t" }, "stage": "merge", "state": "merged", "maxRounds": 3,
-            "issueBody": "x".repeat(16 * 1024), "created": format!("2026-10-18T00:{:02}:{:02}Z", n / 60, n % 60), "modified": "2026-10-18T00:00:00Z",
+            "issueBody": "x".repeat(16 * 1024), "task": "Only for the reviewer.", "created": format!("2026-10-18T00:{:02}:{:02}Z", n / 60, n % 60), "modified": "2026-10-18T00:00:00Z",
         }))
         .unwrap();
         for event in 0..200 {
@@ -347,6 +424,7 @@ async fn the_list_of_pipelines_fits_one_frame_newest_first() {
     // The newest are the ones sent.
     assert_eq!(pipelines[0]["id"], "p059");
     assert!(pipelines.iter().all(|pipeline| pipeline.get("issueBody").is_none()));
+    assert!(pipelines.iter().all(|pipeline| pipeline.get("task").is_none()), "the automation's instruction is not sent either");
 }
 
 #[cfg(unix)]

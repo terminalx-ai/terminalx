@@ -40,9 +40,9 @@ function shortCommit(commit: string): string {
   return commit.slice(0, 10);
 }
 
-/** The runtime's pipeline, without what this desktop never shows: the issue's text is the reviewer's. */
+/** The runtime's pipeline, without what this desktop never shows: the issue's text and the automation's instruction are the reviewer's. */
 function kept(raw: RuntimeIssuePipeline): RuntimeIssuePipeline {
-  const { issueBody: _issueBody, ...rest } = raw;
+  const { issueBody: _issueBody, task: _task, ...rest } = raw;
   return rest;
 }
 
@@ -62,6 +62,7 @@ export function cloudPipelineView(raw: RuntimeIssuePipeline, place: { orgId: str
     projectPath: cloudProjectKey(orgId, identity),
     author: { ...pipeline.author, sessionId: session(pipeline.author.sessionId) },
     reviewer: pipeline.reviewer ? { ...pipeline.reviewer, sessionId: session(pipeline.reviewer.sessionId) } : null,
+    resolver: pipeline.resolver ? { ...pipeline.resolver, sessionId: session(pipeline.resolver.sessionId) } : null,
     events: (pipeline.events ?? []).map((event: PipelineEvent) => (event.sessionId ? { ...event, sessionId: session(event.sessionId) } : event)),
     place: { orgId, workspaceId, projectKey: cloudProjectKey(orgId, identity), repository, readAt },
   };

@@ -71,6 +71,10 @@ pub const CLONE_BUDGET: Duration = Duration::from_secs(30 * 60);
 /// given up, so a stalled clone fails the launch long before the budget.
 pub(crate) const LOW_SPEED_LIMIT: &str = "http.lowSpeedLimit=1000";
 pub(crate) const LOW_SPEED_TIME: &str = "http.lowSpeedTime=60";
+/// The pauses before a launch's clone is tried again, all its repositories
+/// together: nobody may be there to start the workspace anew, and a launch
+/// that failed has failed for good.
+pub const CLONE_RETRY: [Duration; 5] = [Duration::from_secs(2), Duration::from_secs(8), Duration::from_secs(20), Duration::from_secs(30), Duration::from_secs(60)];
 /// How often a running clone asks the server whether its create was canceled.
 pub const CANCEL_POLL: Duration = Duration::from_secs(10);
 
@@ -121,6 +125,16 @@ pub fn clone_failure_category(stderr: &str) -> &'static str {
         ACCESS_DENIED
     } else {
         CLONE_FAILED
+    }
+}
+
+/// Whether the same clone may go well in a moment: the transfer broke, or our
+/// server or GitHub was away. What a person has to change first may not.
+fn clone_may_pass(category: &str, detail: &str) -> bool {
+    match category {
+        CLONE_FAILED | CLONE_TIMED_OUT => true,
+        ACCESS_DENIED => crate::cloud_github::no_token_for_now(detail),
+        _ => false,
     }
 }
 
@@ -476,6 +490,8 @@ pub struct Launcher {
     pub root: PathBuf,
     /// How often a running clone asks whether its create was canceled.
     pub cancel_poll: Duration,
+    /// The pauses before a clone is tried again ([`CLONE_RETRY`]).
+    pub clone_retry: Vec<Duration>,
 }
 
 /// What one pass did, for the loop and tests.
@@ -672,9 +688,25 @@ impl Launcher {
                 _ => false,
             }
         };
+        let mut pauses = self.clone_retry.iter();
         for repository in local.iter().filter(|repository| repository.clone.is_some()) {
-            let within = clone_deadline.saturating_duration_since(std::time::Instant::now());
-            match self.checkout.clone_missing(repository, within, &canceled) {
+            let cloned = loop {
+                let within = clone_deadline.saturating_duration_since(std::time::Instant::now());
+                let failed = match self.checkout.clone_missing(repository, within, &canceled) {
+                    Err(CloneError::Failed { category, detail }) if !within.is_zero() && clone_may_pass(category, &detail) => (category, detail),
+                    other => break other,
+                };
+                let Some(pause) = pauses.next() else { break Err(CloneError::Failed { category: failed.0, detail: failed.1 }) };
+                log::warn!("clone {}/{}: {}, trying again in {} s: {}", repository.owner, repository.name, failed.0, pause.as_secs(), failed.1);
+                let until = std::time::Instant::now() + *pause;
+                let mut stopped = false;
+                while !stopped && std::time::Instant::now() < until {
+                    std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()).min(Duration::from_secs(1)));
+                    stopped = canceled();
+                }
+                if stopped { break Err(CloneError::Canceled); }
+            };
+            match cloned {
                 Ok(()) => {}
                 Err(CloneError::Canceled) => {
                     let state = settled.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
@@ -1003,10 +1035,18 @@ const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "bui
 
 /// A Git repository at `root` or up to two levels below it.
 fn contains_repository(root: &Path) -> bool {
+    !repositories_in(root).is_empty()
+}
+
+/// The Git repositories at `root` or up to two levels below it; none is
+/// looked for inside another.
+pub(super) fn repositories_in(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     let mut frontier = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = frontier.pop() {
         if dir.join(".git").exists() {
-            return true;
+            found.push(dir);
+            continue;
         }
         if depth >= 2 {
             continue;
@@ -1022,7 +1062,8 @@ fn contains_repository(root: &Path) -> bool {
             }
         }
     }
-    false
+    found.sort();
+    found
 }
 
 /// Make a folder with no repository a Git repository on `branch`, with an

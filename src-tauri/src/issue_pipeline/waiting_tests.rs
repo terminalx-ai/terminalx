@@ -53,6 +53,7 @@ fn a_reviewer_whose_message_is_held_needs_a_person_and_its_verdict_counts_once_i
     let working = sent(&run, &reviewer);
     assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Review, State::Working, None));
     assert_eq!(working.events.last().unwrap().message, "The message held for the reviewer was sent.");
+    assert_eq!(working.note.as_deref(), Some("The reviewer has its message; waiting for its verdict."));
     run.host.agent(&reviewer, false);
     assert_eq!(run.reviewer(&reviewed(C1, "merge", "[]")).state, State::ReadyToMerge);
     drop(run);
@@ -63,6 +64,27 @@ fn a_reviewer_whose_message_is_held_needs_a_person_and_its_verdict_counts_once_i
     run.host.agent(&reviewer, false);
     turn_failed(&run.host, &reviewer.session_id, &reviewer.tab_id, "Its turn was interrupted.");
     assert_eq!(sent(&run, &reviewer).state, State::NeedsYou);
+}
+
+/// Its turn never began, so nothing but this would ever end the wait.
+#[test]
+fn a_conflict_resolver_whose_message_is_held_needs_a_person_and_goes_on_once_it_is_sent() {
+    let run = Run::start(&github_issue(), false);
+    resolving(&run);
+    let stopped = held(&run, &resolver_tab());
+    assert_eq!((stopped.stage, stopped.state), (Stage::Resolve, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "conflict resolver".into(), detail: HELD.into() }));
+    // The checkout is still its own, whoever comes to look meanwhile.
+    assert_eq!(run.poll().reason, stopped.reason);
+    assert!(run.pipeline().resolution.is_some() && run.host.aborts().is_empty());
+
+    let working = sent(&run, &resolver_tab());
+    assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Resolve, State::Working, None));
+    assert_eq!(working.events.last().unwrap().message, "The message held for the conflict resolver was sent.");
+    run.host.agent(&resolver_tab(), false);
+    run.merge_committed();
+    turn_completed(&run.host, "resolver", "t1", Some(&done("Merged the base.")));
+    assert_eq!(run.pipeline().stage, Stage::Review, "{:?}", run.pipeline().note);
 }
 
 /// The message with the failed check is the one held. Sent at last, it is

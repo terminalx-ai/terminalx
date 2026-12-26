@@ -121,6 +121,22 @@ describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpe
     expect(isSafeWorktreeRelativePath("C:\\Windows\\a.png")).toBe(false);
     expect(isSafeWorktreeRelativePath("")).toBe(false);
   });
+
+  it("omits terminalx-status blocks from search hits and side-question context", () => {
+    const withStatus: AgentEvent[] = [
+      makeEvent(1, { type: "user_message", text: "Status check", queued: false }),
+      makeEvent(2, {
+        type: "assistant_text",
+        text: "Still working on the server change.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Hidden status summary\"}\n```",
+      }),
+    ];
+    expect(buildTranscriptSearchHits(withStatus, "blocked")).toEqual([]);
+    expect(buildTranscriptSearchHits(withStatus, "server change")).toHaveLength(1);
+    const ctx = buildSideQuestionContext(withStatus, [], 400);
+    expect(ctx).toContain("Still working on the server change.");
+    expect(ctx).not.toContain("terminalx-status");
+    expect(ctx).not.toContain("Hidden status summary");
+  });
 });
 
 describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPreview)", () => {

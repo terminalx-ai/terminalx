@@ -97,7 +97,7 @@ pub struct ApplyWorkspaceResult {
 /// Build a strictly non-interactive `git` command scoped to `cwd`.
 fn git_command(cwd: &Path) -> Command {
     let mut cmd = crate::git::git();
-    cmd.current_dir(cwd)
+    cmd.args(crate::git::HOOKS_OFF).current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("SSH_ASKPASS", "")

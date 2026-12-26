@@ -4,15 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
 import { AUTOMATION_INPUT, AUTOMATION_LABEL, AUTOMATION_WARNING_NOTE } from "@/components/automations/automationFormStyles";
-import { githubTriggerError } from "@/lib/cloudSchedules";
+import { GITHUB_EVENTS, githubTriggerError } from "@/lib/cloudSchedules";
+import { TICKET_EVENT, withSaved } from "@/lib/cloudTicketRuns";
 
-export function GithubTriggerEditor({ value, repositories, onChange }: {
-  value: CloudScheduleGithubTrigger;
-  repositories: CloudSelectedRepository[];
-  onChange: (value: CloudScheduleGithubTrigger) => void;
-}) {
-  const error = githubTriggerError(value, repositories);
-  const repositoryOptions = [
+export function repositoryOptions(repositories: CloudSelectedRepository[]) {
+  return [
     { value: "", label: "Choose a selected repository" },
     ...repositories.map((repo, index) => ({
       value: repo.id ?? `__unavailable_repo_${index}`,
@@ -20,6 +16,16 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
       disabled: repo.state !== "accessible" || !repo.id,
     })),
   ];
+}
+
+export function GithubTriggerEditor({ value, repositories, savedEvent = null, onChange }: {
+  value: CloudScheduleGithubTrigger;
+  repositories: CloudSelectedRepository[];
+  /** The event the automation was saved with. One of a newer server stays on offer, so a save does not change it. */
+  savedEvent?: string | null;
+  onChange: (value: CloudScheduleGithubTrigger) => void;
+}) {
+  const error = githubTriggerError(value, repositories, savedEvent);
 
   return (
     <fieldset
@@ -33,7 +39,7 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
             aria-label="GitHub repository"
             value={value.repositoryId}
             onValueChange={(repositoryId) => onChange({ ...value, repositoryId })}
-            options={repositoryOptions}
+            options={repositoryOptions(repositories)}
           />
         </div>
         <div className={AUTOMATION_LABEL}>
@@ -41,12 +47,8 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
           <OnyxSelect
             aria-label="GitHub event"
             value={value.event}
-            onValueChange={(event) => onChange({ ...value, event: event as CloudScheduleGithubTrigger["event"] })}
-            options={[
-              { value: "opened", label: "PR opened" },
-              { value: "pushed", label: "PR or branch pushed" },
-              { value: "merged", label: "PR merged" },
-            ]}
+            onValueChange={(event) => onChange({ ...value, event })}
+            options={withSaved(GITHUB_EVENTS, savedEvent && savedEvent !== TICKET_EVENT ? savedEvent : "opened")}
           />
         </div>
       </div>

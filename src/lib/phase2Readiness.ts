@@ -18,6 +18,7 @@ export const phase2Features = {
   workspaceAccessRequest: "cloud.workspaces.access-request-copy.v1",
   agentLoginAffectedWorkspaces: "cloud.agent-logins.affected-workspaces.v1",
   webhookTrigger: "cloud.automations.webhook-trigger.v1",
+  ticketRuns: "cloud.automations.tickets.v1",
   cloudDesktop: "cloud.desktop.v1",
   agentBrowser: "cloud.desktop.agent-browser.v1",
   workspaceSsh: "cloud.workspaces.ssh.v1",

@@ -139,4 +139,68 @@ describe("sessionAutoResume helpers and Tauri command bridge", () => {
     stop();
     expect(unlisten).toHaveBeenCalledOnce();
   });
+
+  it("D5: arms, snoozes, cancels, and fires client-side remote auto-resume timers without switching accounts", async () => {
+    vi.useFakeTimers();
+    try {
+      const mod = await import("./sessionAutoResume");
+      mod.resetRemoteSessionAutoResumes();
+
+      const onFire = vi.fn(async () => undefined);
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+
+      const armed = mod.armRemoteSessionAutoResume({
+        sessionId: "cloud:org:ws:s1",
+        tabId: "t1",
+        resetsAtMs: now + 60_000,
+        onFire,
+      });
+      expect(armed.status).toBe("armed");
+      expect(armed.resumeAtMs).toBe(now + 60_000);
+      expect(mod.getRemoteSessionAutoResume("cloud:org:ws:s1", "t1")?.status).toBe("armed");
+
+      // Snooze extends the deadline by 15m and prevents firing at 60s.
+      const snoozed = mod.snoozeRemoteSessionAutoResume("cloud:org:ws:s1", "t1", 120_000);
+      expect(snoozed?.status).toBe("snoozed");
+      expect(snoozed?.snoozeCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onFire).not.toHaveBeenCalled();
+
+      // Advancing past snoozed deadline fires AUTO_RESUME_PROMPT once.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(onFire).toHaveBeenCalledTimes(1);
+      expect(onFire).toHaveBeenCalledWith(mod.AUTO_RESUME_PROMPT);
+      expect(mod.getRemoteSessionAutoResume("cloud:org:ws:s1", "t1")?.status).toBe("dispatched");
+      expect(mod.getRemoteSessionAutoResume("cloud:org:ws:s1", "t1")?.attemptsUsed).toBe(1);
+
+      // Cancel stops a newly armed timer from firing.
+      const onFire2 = vi.fn(async () => undefined);
+      mod.armRemoteSessionAutoResume({
+        sessionId: "cloud:org:ws:s1",
+        tabId: "t2",
+        resetsAtMs: Date.now() + 30_000,
+        onFire: onFire2,
+      });
+      const cancelled = mod.cancelRemoteSessionAutoResume("cloud:org:ws:s1", "t2");
+      expect(cancelled?.status).toBe("cancelled");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onFire2).not.toHaveBeenCalled();
+
+      // canFire returning false skips sending when the tab recovered early.
+      const onFire3 = vi.fn(async () => undefined);
+      mod.armRemoteSessionAutoResume({
+        sessionId: "cloud:org:ws:s1",
+        tabId: "t3",
+        resetsAtMs: Date.now() + 10_000,
+        onFire: onFire3,
+        canFire: () => false,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(onFire3).not.toHaveBeenCalled();
+      expect(mod.getRemoteSessionAutoResume("cloud:org:ws:s1", "t3")?.status).toBe("cancelled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
