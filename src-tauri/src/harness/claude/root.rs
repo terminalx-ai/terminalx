@@ -46,6 +46,15 @@ pub fn refuses_bypass(cwd: &Path, start: Start) -> bool {
         && !(start == Start::Terminal && login_shell_declares_sandbox(cwd))
 }
 
+/// Whether `output`, the last a CLI printed, says that it refused bypass mode.
+/// Only a line that begins with it counts, not a chat about it.
+pub fn refused_bypass(output: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim();
+        line.strip_prefix("Error: ").unwrap_or(line).starts_with("--dangerously-skip-permissions cannot be used with root/sudo privileges")
+    })
+}
+
 fn declares_sandbox(value: impl Fn(&str) -> Option<String>) -> bool {
     value("IS_SANDBOX").is_some_and(|value| value == "1")
         || value("CLAUDE_CODE_BUBBLEWRAP").is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -141,6 +150,14 @@ mod tests {
         for no in ["", "0", "true", "TRUE", "yes", "on"] { assert!(!declared("IS_SANDBOX", no), "IS_SANDBOX={no}"); }
         for yes in ["1", "true", "TRUE", "yes", "on"] { assert!(declared("CLAUDE_CODE_BUBBLEWRAP", yes), "CLAUDE_CODE_BUBBLEWRAP={yes}"); }
         for no in ["", "0", "false", "x"] { assert!(!declared("CLAUDE_CODE_BUBBLEWRAP", no), "CLAUDE_CODE_BUBBLEWRAP={no}"); }
+    }
+
+    #[test]
+    fn the_refusal_is_known_by_the_line_the_cli_prints() {
+        let printed = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
+        assert!(refused_bypass(printed) && refused_bypass(&format!("a warning\nError: {printed}\n")));
+        assert!(!refused_bypass("Error: settings.json line 14: Unexpected token }"));
+        assert!(!refused_bypass(&format!("The ticket is about \"{printed}\", which Claude prints.")));
     }
 
     #[test]

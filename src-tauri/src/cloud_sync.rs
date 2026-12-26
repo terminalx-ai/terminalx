@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use notify::RecursiveMode;
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{new_debouncer_opt, Config, DebounceEventResult, Debouncer};
 use serde::{Deserialize, Serialize};
 
 use crate::cloud_mirror::{etag, Mirror};
+use crate::file_changes::Changes;
 use crate::mirror_rules::{upload_forbidden, LocalIgnore};
 
 const QUEUE_FILE: &str = "upload-queue.json";
@@ -480,7 +481,7 @@ pub fn scan_local_into_queue(mirror: &Mirror) -> Result<UploadQueue> {
 }
 
 struct ActiveWatcher {
-    _debouncer: Debouncer<notify::RecommendedWatcher>,
+    _debouncer: Debouncer<Changes>,
 }
 
 /// Manages live debounced filesystem watchers for writable synced cloud workspaces.
@@ -514,7 +515,7 @@ impl SyncWatchers {
         let org = org_id.to_string();
         let ws = ws_id.to_string();
         let callback_home = home.clone();
-        let mut debouncer = new_debouncer(debounce.unwrap_or(DEFAULT_DEBOUNCE), move |result: DebounceEventResult| {
+        let mut debouncer = new_debouncer_opt::<_, Changes>(Config::default().with_timeout(debounce.unwrap_or(DEFAULT_DEBOUNCE)), move |result: DebounceEventResult| {
             let Ok(events) = result else { return };
             let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
             if paths.is_empty() {

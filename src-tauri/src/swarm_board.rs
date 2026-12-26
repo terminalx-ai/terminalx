@@ -3895,6 +3895,13 @@ impl SwarmManager {
         Ok(true)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_last_active_for_tests(&self, swarm_id: &str, name: &str, at: chrono::DateTime<Utc>) {
+        let mut swarms = self.swarms.write().unwrap();
+        let member = swarms.get_mut(swarm_id).unwrap().plan.members.iter_mut().find(|m| m.name == name).unwrap();
+        member.last_active_at = Some(at.to_rfc3339());
+    }
+
     /// Remember (or forget) that a killed remote worker's agent still has to be stopped.
     pub fn set_stop_pending(&self, swarm_id: &str, member_id: &str, pending: bool) -> Result<()> {
         let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());

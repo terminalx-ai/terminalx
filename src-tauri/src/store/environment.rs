@@ -616,7 +616,7 @@ pub(crate) fn start(lifetime: &std::sync::Arc<crate::local_runtime::Lifetime>) -
             let watched_root = super::root().ok();
             let mut os_watcher = watched_root.as_ref().and_then(|root| {
                 let tx = tx.clone();
-                let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+                let mut watcher = crate::file_changes::watcher(move |res: notify::Result<Event>| {
                     let relevant = match res {
                         Ok(event) => {
                             event.need_rescan()

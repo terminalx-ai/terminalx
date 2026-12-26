@@ -902,10 +902,10 @@ impl SessionManager {
         let mut crashed_mid_turn = false;
         if let Some(exit) = early {
             // If a corrupted `--resume <id>` crashed immediately on startup (and
-            // not because sign-in was refused), automatically fall back once to
+            // not because sign-in or the mode was refused), automatically fall back once to
             // a fresh session by clearing `provider_session_id` so retrying or
             // resending never loops on the broken resume file.
-            if !exit.sign_in_refused && was_resuming && self.claim_resume_fallback(&rt.key()) {
+            if !exit.sign_in_refused && !exit.mode_refused && was_resuming && self.claim_resume_fallback(&rt.key()) {
                 let agent = crate::harness::display_name(&rt.harness);
                 if let Err(error) = index::update_tab(&session, &tab, |t| {
                     t.provider_session_id = None;

@@ -335,6 +335,9 @@ pub fn sign_in_refused(text: &str) -> bool {
 pub struct EarlyExit {
     pub detail: Option<String>,
     pub sign_in_refused: bool,
+    /// Claude Code does not work in the chosen mode as root. The conversation
+    /// it was to resume is whole.
+    pub mode_refused: bool,
 }
 
 impl EarlyExit {
@@ -352,7 +355,7 @@ impl EarlyExit {
         let plain = plain_text(text);
         let lines: Vec<&str> = plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         let tail = lines[lines.len().saturating_sub(Self::LINES)..].join("\n");
-        Self { detail: detail(&tail), sign_in_refused: sign_in_refused(&tail) }
+        Self { detail: detail(&tail), sign_in_refused: sign_in_refused(&tail), mode_refused: crate::harness::claude::root::refused_bypass(&tail) }
     }
 
     /// What it leaves the tab needing.

@@ -832,6 +832,8 @@ jobs:
         run: ../target/debug/terminalx-serve --data-dir "$RUNNER_TEMP/serve" --project-root "$GITHUB_WORKSPACE" --runtime-kind cloud-workspace --self-test
       - name: Self-test under the cloud workspace unit's sandbox (ProtectHome, own user)
         run: bash scripts/remote-runtime/cloud-unit-self-test.sh src-tauri/target/debug/terminalx-serve
+      - name: A server nobody uses leaves the processor alone
+        run: bash scripts/remote-runtime/idle-processor-time.sh src-tauri/target/debug/terminalx-serve
       - name: Leave this crate's own output out of the cache
         id: clean
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}
