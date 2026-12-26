@@ -346,6 +346,11 @@ pub fn run(host: &dyn Host, session: &str, action_id: &str, options: RunOptions)
 /// Claim a workspace's one start of its "Run after setup" actions. The claim
 /// is a file created only if it does not exist yet, so a rerun of setup, a
 /// second runtime or a repeated event never starts them again.
+/// The names of a project's "Run after setup" actions.
+pub(crate) fn names_after_setup(project: &str) -> Vec<String> {
+    project_actions(project).unwrap_or_default().into_iter().filter(|action| action.run_after_setup).map(|action| action.name).collect()
+}
+
 fn claim_after_setup(session: &str) -> Result<bool> {
     let dir = store::session_dir(session)?;
     match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("after-setup-actions")) {
@@ -360,6 +365,8 @@ fn claim_after_setup(session: &str) -> Result<bool> {
 /// order, once per workspace. Failures are logged, never reported as a setup
 /// failure.
 pub fn after_setup(manager: &SessionManager, session: &str) {
+    // On another repository's code they wait with the setup. Whatever cannot be read waits too.
+    if store::index::get(session).map_or(true, |entry| crate::outside_code::held(&entry)) { return }
     match claim_after_setup(session) {
         Ok(true) => {}
         Ok(false) => return,

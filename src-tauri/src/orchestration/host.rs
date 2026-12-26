@@ -314,6 +314,9 @@ fn base_checkout(repo: &Path, root: &Path, project: &str, base: &str, commit: &s
     let held = hold_base(project);
     let fork = crate::git::run(repo, &["merge-base", base, commit]).context("find where the result forks from its base")?;
     let fork = fork.trim();
+    // Another repository's code: its hooks do not run by themselves here either.
+    let outside = crate::git::setup_waits(repo) || !matches!(crate::outside_code::of_branch(repo, base), Ok(None));
+    let hooks: &[&str] = if outside { &["-c", "core.hooksPath=/dev/null"] } else { &[] };
     let dir = base_dir(root, project);
     let ours = crate::git::run(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok();
     let theirs = crate::git::run(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).context("read the project's repository")?;
@@ -323,9 +326,9 @@ fn base_checkout(repo: &Path, root: &Path, project: &str, base: &str, commit: &s
         }
         std::fs::create_dir_all(root)?;
         let _ = crate::git::run(repo, &["worktree", "prune"]);
-        crate::git::run(repo, &["worktree", "add", "--detach", "--force", &dir.to_string_lossy(), fork]).context("add the base checkout")?;
+        crate::git::run(repo, &[hooks, &["worktree", "add", "--detach", "--force", &dir.to_string_lossy(), fork]].concat()).context("add the base checkout")?;
     } else {
-        crate::git::run(&dir, &["checkout", "--detach", "--force", fork]).context("check out the base commit")?;
+        crate::git::run(&dir, &[hooks, &["checkout", "--detach", "--force", fork]].concat()).context("check out the base commit")?;
         // What a command left there before goes; what is ignored (build output) stays.
         crate::git::run(&dir, &["clean", "-fdq"]).context("clean the base checkout")?;
     }

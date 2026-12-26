@@ -282,6 +282,7 @@ pub mod keep_awake;
 pub mod power;
 pub mod process_safety;
 mod project_start;
+mod prove;
 mod project_templates;
 mod pty;
 /// Private inherited-descriptor helper, dispatched before application threads.
@@ -311,6 +312,7 @@ mod sidebar_activity;
 mod session_archive;
 mod session_usage;
 mod session_issue;
+mod outside_code;
 mod outside_work;
 mod session_names;
 mod session_title;
@@ -836,6 +838,8 @@ pub fn run() {
             configuration_commands::configuration_review,
             configuration_commands::codex_project_left_out,
             configuration_commands::codex_project_review,
+            configuration_commands::outside_code_in_folder,
+            configuration_commands::outside_code_review,
             agent_login_commands::agent_login_status,
             agent_login_commands::agent_login_save_key,
             agent_login_commands::agent_login_remove_key,
@@ -1725,6 +1729,7 @@ pub fn run() {
             commands::issue_set_title,
             commands::issue_set_description,
             commands::issue_create,
+            commands::issue_labels_ensure,
             commands::issue_templates,
             commands::linear_status,
             commands::linear_set_api_key,

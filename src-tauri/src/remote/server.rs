@@ -517,6 +517,7 @@ fn setup_wire(setup: &crate::workspace_setup::Setup) -> Value {
         "exitCode": setup.exit_code,
         "error": setup.error,
         "hasPane": setup.has_pane,
+        "waits": setup.waits,
     })
 }
 
@@ -4572,6 +4573,12 @@ impl WorkspaceRpc {
         use crate::issue_pipeline::engine::{self, Action};
         let pipeline = self.own_pipeline(&params)?;
         let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review or refresh"))?;
+        // The person's switch for its session, as where the run is.
+        if matches!(action, Action::Resume) {
+            if let Ok(manager) = self.manager() {
+                crate::issue_pipeline::auto_pr::asked_by_a_person(manager, &pipeline.author.session_id).map_err(RpcError::internal)?;
+            }
+        }
         let host = self.pipeline_host()?;
         let acted = engine::act(&host, &pipeline.id, action).map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
         Ok(json!({ "pipeline": pipeline_on_the_wire(json!(acted)) }))

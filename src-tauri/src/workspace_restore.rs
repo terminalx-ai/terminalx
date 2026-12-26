@@ -319,6 +319,10 @@ fn restore_with(
             if git::head_commit(&checkout.path).as_deref() != Some(&expected.commit) || git::current_branch(&checkout.path).as_deref() != branch {
                 bail!("The branch moved during restoration. Nothing was restored; review it again.");
             }
+            // Another repository's code whose setup nobody has started comes back as it was: with its hooks off.
+            if after_stop.iter().any(|entry| expected.session_ids.contains(&entry.id) && crate::outside_code::held(entry)) {
+                git::hooks_off(&checkout.path)?;
+            }
             commit_sessions(expected, &removed, branch)
         })();
         match result {

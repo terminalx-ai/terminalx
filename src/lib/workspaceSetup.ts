@@ -10,6 +10,8 @@ export interface WorkspaceSetup {
   exitCode: number | null;
   error: string | null;
   hasPane: boolean;
+  /** What waits on another repository's code until a person runs the setup. */
+  waits?: { from: string; files: string[]; moreFiles: number; actions: string[] };
 }
 
 /**

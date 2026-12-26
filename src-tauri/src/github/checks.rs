@@ -46,6 +46,14 @@ pub fn map_check(pr_url: &str, details_url: &str) -> Option<ActionsCheck> {
     Some(ActionsCheck { run_id, job_id })
 }
 
+/// `owner/name` of the repository a pull request is in, on github.com. Asked
+/// for by that name, `gh` goes to its default host: another server's
+/// repository could be a stranger's of the same name.
+pub(crate) fn github_com_repository(pr_url: &str) -> Result<String> {
+    let repository = repository(pr_url)?;
+    repository.strip_prefix("github.com/").map(str::to_owned).with_context(|| format!("Issues are opened on github.com only, and this pull request is in {repository}"))
+}
+
 fn repository(pr_url: &str) -> Result<String> {
     let identity = crate::pr_associations::identity(pr_url)?;
     let url = url::Url::parse(&identity)?;

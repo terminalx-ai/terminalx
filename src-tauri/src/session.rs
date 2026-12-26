@@ -3292,6 +3292,7 @@ impl SessionManager {
                 self.mint_tab_control_token(session_id, tab_id, &launch_id, Some(permission_mode));
             env.insert("RACCOON_SESSION_ID".to_string(), session_id.to_string());
             env.insert("RACCOON_TAB_ID".to_string(), tab_id.to_string());
+            env.extend(crate::outside_code::starting(session_id, tab_id, Path::new(cwd)));
             env.insert(crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token);
             env.insert(crate::hooks::TOKEN_ENV.to_string(), launch_id);
         }
@@ -4163,17 +4164,18 @@ impl SessionManager {
                 log::warn!("note in the run that the project's Codex settings are left out: {error:#}");
             }
         }
-        self.say_codex_project(&mut rt_arc.lock().unwrap(), word);
+        self.say_codex_project(&mut rt_arc.lock().unwrap(), word, Path::new(cwd));
         project::arguments(Path::new(cwd), home, word)
     }
 
     /// Tell the reader where `word` leaves the project's own Codex settings
     /// out: once for as long as it stays so, not at every start.
-    fn say_codex_project(&self, rt: &mut TabRuntime, word: codex::project::Word) {
+    fn say_codex_project(&self, rt: &mut TabRuntime, word: codex::project::Word, cwd: &Path) {
         use codex::project;
         if word != project::Word::Untrusted { rt.codex_project_left_out = false; }
         else if !std::mem::replace(&mut rt.codex_project_left_out, true) {
-            self.publish(rt, Payload::Status { text: project::NOT_USED.into(), handoff: None }, None);
+            let text = project::waits(cwd).unwrap_or(project::NOT_USED);
+            self.publish(rt, Payload::Status { text: text.into(), handoff: None }, None);
         }
     }
 
@@ -4760,9 +4762,14 @@ impl SessionManager {
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
                 TurnStatus::Aborted => {
-                    let message = detail
-                        .or(final_text)
-                        .unwrap_or_else(|| "The automation turn was interrupted.".to_string());
+                    // A detail says how its process ended. Without one a person stopped it, and
+                    // that is said before the agent's own last words: a pipeline goes on after a
+                    // turn that broke, not after one a person stopped.
+                    let message = match (detail, final_text) {
+                        (Some(detail), _) => detail,
+                        (None, Some(text)) => format!("The automation turn was interrupted. {text}"),
+                        (None, None) => "The automation turn was interrupted.".to_string(),
+                    };
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
             }
@@ -6423,7 +6430,10 @@ impl SessionManager {
         };
         use crate::issue_pipeline::auto_pr::Choice;
         Ok(match method {
-            "attach" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?),
+            "attach" => {
+                crate::issue_pipeline::auto_pr::asked_by_a_person(self, string("sessionId")?)?;
+                started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?)
+            }
             "startAgent" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false), crate::issue_pipeline::SwitchActor::SelfUi { session_id: params["caller"]["session"].as_str().map(str::to_owned), tab_id: params["caller"]["tab"].as_str().map(str::to_owned) })?),
             // A name of its own: a runtime from before it refuses, where it would start a run that asks for a report at every turn.
             "standBy" => {
@@ -6442,6 +6452,11 @@ impl SessionManager {
                 kept(engine::set_resolve_conflicts_by(&host,string("id")?,value,crate::issue_pipeline::SwitchActor::Person)?, Choice { resolve_conflicts: Some(value), ..Default::default() })?
             }
             "act" => {
+                // Resuming one is the person's switch for its session, said before it goes on.
+                if params["action"].as_str() == Some("resume") {
+                    let run = crate::issue_pipeline::store::get(string("id")?)?;
+                    crate::issue_pipeline::auto_pr::asked_by_a_person(self, &run.author.session_id)?;
+                }
                 let acted = engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?;
                 let on = match params["action"].as_str() { Some("stop") => Some(false), Some("resume") => Some(true), _ => None };
                 kept(acted, Choice { on, ..Default::default() })?
@@ -8583,6 +8598,7 @@ impl SessionManager {
             (crate::hooks::CONTROL_SOCKET_ENV.to_string(), self.control.socket.to_string_lossy().into_owned()),
             (crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token),
         ]);
+        env.extend(crate::outside_code::starting(&rt.session_id, &rt.tab_id, Path::new(cwd)));
         // A cloud workspace's agent credentials (`cloud_grants`). Only Cursor
         // runs this way, and its grant only sets a variable. A person-added
         // agent gets none, even when its program has a known agent's name.
@@ -8792,6 +8808,7 @@ impl SessionManager {
         }
         let received = Received::now(pressed_at);
         self.prepare_baseline(session_id, tab_id);
+        self.ready_for_a_message(session_id, tab_id)?;
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let admitted = received.at.elapsed();
         if from.require_live_portfolio_manager {
@@ -8918,6 +8935,7 @@ impl SessionManager {
         permit: crate::local_runtime::mobile::WritePermit) -> Result<SendOutcome> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.prepare_baseline(session_id, tab_id);
+        self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
             let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
@@ -9099,6 +9117,7 @@ impl SessionManager {
         // Admission precedes sharing, device grants and tab revisions. Delete
         // and stop-all hold admission while invalidating those same permits.
         self.prepare_baseline(session_id, tab_id);
+        self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
             let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
@@ -9115,6 +9134,8 @@ impl SessionManager {
     /// Caller acquires checkout admission before sharing/attachment authority.
     pub(crate) fn send_shared_admitted(&self, admission: &crate::issue_pipeline::admission::Admitted, session_id: &str, tab_id: &str, text: String, author: crate::local_sharing::Person, connection: crate::local_sharing::WritePermit) -> Result<SendOutcome> {
         let _privacy = connection.privacy.scope()?;
+        // The stop would wait for the admission held here, and it is not a guest's to make.
+        if !self.in_a_turn(session_id, tab_id) && self.folder_answers_otherwise(session_id, tab_id) { bail!(crate::outside_code::HOST_FIRST); }
         self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(author), shared_connection: Some(connection) }, Vec::new(), None, crate::recovery_log::Origin::Share)
     }
 
@@ -9123,6 +9144,7 @@ impl SessionManager {
     /// `author`, never as the owner's words. `card` says what the message is (PRO-539): the window draws it from
     /// those fields, and nothing of it reaches the agent. A stopped tab starts, as any send starts it.
     pub(crate) fn send_from_bot(&self, session_id: &str, tab_id: &str, text: String, author: crate::local_sharing::Person, card: Option<crate::events::BotMessage>) -> Result<SendOutcome> {
+        self.ready_for_a_message(session_id, tab_id)?;
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         self.send_admitted(&admission, session_id, tab_id, Self::bot_prompt(text, author, card), Vec::new(), None, crate::recovery_log::Origin::Programmatic)
     }
@@ -9143,6 +9165,7 @@ impl SessionManager {
         images: Vec<ImageInput>, receipt: Option<DeliveryReceipt>,
     ) -> Result<SendOutcome> {
         self.prepare_baseline(session_id, tab_id);
+        self.ready_for_a_message(session_id, tab_id)?;
         let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         let origin = if receipt.is_some() { crate::recovery_log::Origin::Continuation } else { crate::recovery_log::Origin::Programmatic };
         let outcome = self.send_admitted(&admission, session_id, tab_id, prompt, images, receipt, origin);
@@ -9238,6 +9261,8 @@ impl SessionManager {
         let found = found_and_rev.map(|(open, pending, _)| (open, pending));
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
         let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
+        // Before the delivery: the turn it is sent into may end meanwhile.
+        if by_person { self.observer.person_sent(session_id, tab_id); }
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -11289,6 +11314,9 @@ impl SessionManager {
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.auto_resume.on_session_stopped(session_id, tab_id);
+        // Before it ends, as with a message: from then on it only looks quiet.
+        // Ending the whole runtime is no word about any one agent.
+        if !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { self.observer.person_sent(session_id, tab_id); }
         // Stop the agent and detach transcript tails BEFORE revoking tab secret
         // handles so in-flight transcript readers still scrub lent OAuth tokens.
         let res = self.stop_with(session_id, tab_id, false);
@@ -11307,6 +11335,13 @@ impl SessionManager {
     /// ([`Self::start_on_open`]). A terminal, and an agent a person started by
     /// hand in one, are never stopped (#696).
     pub fn stop_if_idle(&self, session_id: &str, tab_id: &str, note: &str, quiet: Duration) -> Result<AgentStop> {
+        self.stop_idle(session_id, tab_id, note, quiet, false, Some("The agent stopped before the automation run completed."))
+    }
+
+    /// [`Self::stop_if_idle`]; `lost` is what the automation run it works for
+    /// ends with. `None` where the run goes on, with the agent's next start.
+    /// `anyway` stops one that is busy with something other than a turn too.
+    fn stop_idle(&self, session_id: &str, tab_id: &str, note: &str, quiet: Duration, anyway: bool, lost: Option<&str>) -> Result<AgentStop> {
         let Ok(session) = index::get(session_id) else { return Ok(AgentStop::NotRunning) };
         let Some(tab) = session.tab(tab_id) else { return Ok(AgentStop::NotRunning) };
         if tab.is_terminal() || tab.by_hand() {
@@ -11320,8 +11355,9 @@ impl SessionManager {
         if !self.is_running(session_id, tab_id) {
             return Ok(AgentStop::NotRunning);
         }
-        if self.has_active_swarm_work(session_id, tab_id)
-            || self.idle_for(session_id, tab_id, Instant::now()).is_none_or(|idle| idle < quiet)
+        if (self.has_active_swarm_work(session_id, tab_id)
+            || self.idle_for(session_id, tab_id, Instant::now()).is_none_or(|idle| idle < quiet))
+            && (!anyway || self.in_a_turn(session_id, tab_id))
         {
             return Ok(AgentStop::Busy);
         }
@@ -11329,12 +11365,46 @@ impl SessionManager {
             log::warn!("note in {session_id}:{tab_id} before stopping its agent: {error:#}");
         }
         self.stop_with(session_id, tab_id, true)?;
-        self.observer.automation_execution_lost(session_id, tab_id, "The agent stopped before the automation run completed.");
+        if let Some(lost) = lost { self.observer.automation_execution_lost(session_id, tab_id, lost); }
         // Kept with the tab, so a runtime started since knows it too.
         if let Err(error) = index::set_parked(session_id, tab_id, true) {
             log::warn!("mark {session_id}:{tab_id} as stopped for sitting idle: {error:#}");
         }
         Ok(AgentStop::Stopped)
+    }
+
+    /// Whether the tab's running agent was started with another answer to
+    /// whose code its folder is on than it would get now.
+    fn folder_answers_otherwise(&self, session_id: &str, tab_id: &str) -> bool {
+        self.is_running(session_id, tab_id) && index::get(session_id).ok().and_then(|session| session.tab(tab_id)
+            .map(|tab| crate::outside_code::answers_otherwise(session_id, tab_id, Path::new(tab.effective_cwd(&session.cwd))))).unwrap_or(false)
+    }
+
+    fn in_a_turn(&self, session_id: &str, tab_id: &str) -> bool {
+        self.runtime(session_id, tab_id).is_ok_and(|rt| rt.lock().unwrap().turn_open_for_prompts())
+    }
+
+    /// Before a message goes in: an agent keeps the project's settings and the
+    /// hooks it was started with. Where what may run in its folder changed
+    /// since, it is stopped, and the message starts it anew. One in the middle
+    /// of a turn goes on; the next message asks again. `false` where it has
+    /// something else open: it gets no message then, unless a person `pressed`
+    /// for this one, which stops it all the same.
+    ///
+    /// An automation's run goes on with that message, unless its turn had ended
+    /// and it waited for a command left running, which the stop ends.
+    fn start_anew_on_another_answer(&self, session_id: &str, tab_id: &str, pressed: bool) -> Result<bool> {
+        if self.in_a_turn(session_id, tab_id) || !self.folder_answers_otherwise(session_id, tab_id) { return Ok(true); }
+        let lost = (crate::automations::waits_for_work_left_running(session_id, tab_id) && self.background_work(session_id, tab_id).is_some())
+            .then_some(crate::outside_code::RUN_LOST);
+        let stopped = self.stop_idle(session_id, tab_id, crate::outside_code::STARTS_ANEW, Duration::ZERO, pressed, lost)?;
+        Ok(stopped != AgentStop::Busy || self.in_a_turn(session_id, tab_id))
+    }
+
+    /// The same for a message that cannot be held: it is refused.
+    pub(crate) fn ready_for_a_message(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        if !self.start_anew_on_another_answer(session_id, tab_id, false)? { bail!(crate::outside_code::STILL_AT_WORK); }
+        Ok(())
     }
 
     /// How long a tab's running agent has had nothing to do
@@ -13659,6 +13729,7 @@ impl SessionManager {
             (crate::hooks::CONTROL_TOKEN_ENV.to_string(), scoped_token),
         ];
         let tab_cwd = tab.effective_cwd(&entry.cwd);
+        env.extend(crate::outside_code::starting(&rt.session_id, &rt.tab_id, Path::new(tab_cwd)));
         // A run's worker never pushes (`orchestration::guard`): every git its
         // agent starts, in a script as much as on a command line, reads a
         // configuration that sends a push nowhere. Without it the worker
@@ -14284,7 +14355,7 @@ impl SessionManager {
                 _ => project::word(Path::new(tab_cwd), Some(&home)),
             };
             let now = word();
-            self.say_codex_project(rt, now);
+            self.say_codex_project(rt, now, Path::new(tab_cwd));
             let said = project::arguments(Path::new(tab_cwd), Some(&home), now);
             let given = [crate::outside_work::codex_configuration(&codex_stdio::shell_words(route_args)), said.clone()].concat();
             let held = crate::outside_work::codex_args(launcher.program(), Path::new(tab_cwd), Some(&home), &given)?;

@@ -112,6 +112,8 @@ export function checkoutRefusalNotice(error: unknown): string | null {
 /** Request-only refusals preserve the composer without failing the running turn. */
 export function requestRefusalNotice(error: unknown): string | null {
   if (isBusyRefusal(error)) return BUSY_NOTICE;
+  const otherCode = otherCodeNotice(error);
+  if (otherCode) return otherCode;
   const message = error instanceof Error ? error.message : String(error);
   const command = unsupportedCommandNotice(message);
   if (command) return command;
@@ -134,6 +136,17 @@ const HEADLESS_ANTIGRAVITY_LOGIN_PATTERN =
 /** True when raw agent output instructs the user to run headless Antigravity CLI login on a remote host. */
 export function isHeadlessAntigravityLoginText(text: string): boolean {
   return HEADLESS_ANTIGRAVITY_LOGIN_PATTERN.test(text);
+}
+
+/**
+ * The folder holds other code than the agent was started with, and it cannot start anew yet (`STILL_AT_WORK` in
+ * `outside_code.rs`). Nothing went wrong: the words say what to do, and are shown whether or not a turn runs.
+ */
+const OTHER_CODE_IN_FOLDER = /^What may run in this folder has changed since the agent started, and it still has something open/;
+
+export function otherCodeNotice(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  return OTHER_CODE_IN_FOLDER.test(message) ? message : null;
 }
 
 const SIGNED_OUT_PATTERN =

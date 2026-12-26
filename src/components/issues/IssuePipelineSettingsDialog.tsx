@@ -7,7 +7,7 @@ import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
 import { automationInput } from "@/lib/automationInput";
 import { updateAutomation, useAutomationStore } from "@/lib/automations";
-import { canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
+import { canChooseSmallFindings, canFixChecks, cloudPipelineSettings, fixChecksOf, pipelineMode, pipelineModePatch, pipelineSettings, switchChoiceOf, switchDefaultOf, trialSessionsOf, trialSummary, useIssuePipelines, type PipelineMode, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useModels } from "@/lib/models";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
@@ -15,7 +15,7 @@ import { leaveMachineTrial, saveMachineAutopilot, useMachineAutomations } from "
 import { useMachineConnections } from "@/lib/machineConnections";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
 import type { Automation } from "@/types/automations";
-import type { IssuePipelineSettings } from "@/types/issuePipeline";
+import type { IssuePipelineSettings, SmallFindings } from "@/types/issuePipeline";
 import type { Project } from "@/types/session";
 import { isMachineKey, parseMachineKey, type CloudProject } from "@/types/target";
 
@@ -87,6 +87,11 @@ const MODE_WORDS: Record<PipelineMode, string> = {
   trial: "Trial records what Auto would have done, then stops at Ready to merge. A project you add starts in Trial, also one you removed and added again.",
   auto: "It merges once reviewed, with its checks passed.",
 };
+const SMALL_FINDINGS: { value: SmallFindings; label: string; words: string }[] = [
+  { value: "mend", label: "Fix first", words: "The author fixes them once before the merge, and the fix is reviewed. What a ticket's run leaves open goes into a follow-up ticket." },
+  { value: "ticket", label: "Open a ticket", words: "The pull request is merged as it is, and they go into a follow-up ticket." },
+  { value: "leave", label: "Leave them", words: "They stay in the review on the pull request, and nothing follows." },
+];
 const TRIAL_PROJECT_HELD = "This project is in Trial. Leave Trial first.";
 
 /** A titled group of the dialog's rows. */
@@ -349,6 +354,10 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
           </Section>
 
           <Section title="Before the merge">
+          {canChooseSmallFindings(project.issuePipeline) && (
+            <SettingRow disabled={off} label="Small findings" description={`The review found something too small to hold the merge. ${SMALL_FINDINGS.find((choice) => choice.value === (settings.smallFindings ?? "mend"))?.words ?? ""}${(settings.smallFindings ?? "mend") === "mend" && settings.maxRounds < 3 ? " It needs 3 review rounds: with fewer they are not fixed first." : ""}`}
+              control={<Segmented<SmallFindings> aria-label="Small findings" disabled={off} value={settings.smallFindings ?? "mend"} onChange={(smallFindings) => void save({ smallFindings })} options={SMALL_FINDINGS.map(({ value, label }) => ({ value, label }))} />} />
+          )}
           <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
             control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
           <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="They run as they are in the change itself. Required GitHub checks and repository rules still apply. Requires a local check command."

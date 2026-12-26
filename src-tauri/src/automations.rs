@@ -75,6 +75,7 @@ pub fn source_preview(project_path: &Path, source: &AutomationEventSource) -> Re
 }
 
 pub mod precheck;
+pub mod upkeep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -255,6 +256,9 @@ pub struct Automation {
     pub event_trigger: Option<AutomationEventTrigger>,
     #[serde(default)]
     pub pipeline: Option<crate::issue_pipeline::LaunchOptions>,
+    /// The tickets its runs may open for what they find (`upkeep`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<upkeep::AutomationTickets>,
     pub created: String,
     pub modified: String,
     #[serde(flatten, default)]
@@ -304,6 +308,9 @@ pub struct AutomationInput {
     pub event_trigger: Option<Option<AutomationEventTrigger>>,
     #[serde(default)]
     pub pipeline: Option<crate::issue_pipeline::LaunchOptions>,
+    /// Absent (a client that does not know it) keeps the stored one; `null` removes it.
+    #[serde(default, deserialize_with = "sources::present", skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<Option<upkeep::AutomationTickets>>,
 }
 
 fn yes() -> bool {
@@ -381,6 +388,11 @@ pub fn definition_from_input(
         sources::validate(trigger, input.issue_trigger.is_some(), input.workspace)?;
     }
     let reads_jira = matches!(event_trigger.as_ref().map(|trigger| &trigger.source), Some(sources::AutomationEventSource::JiraIssue(_)));
+    let tickets = match input.tickets {
+        Some(given) => given,
+        None => existing.and_then(|existing| existing.tickets.clone()),
+    };
+    let tickets = tickets.map(|tickets| upkeep::checked(tickets, input.workspace, input.issue_trigger.is_some() || event_trigger.is_some(), input.pipeline.as_ref().is_some_and(|options| options.automates()))).transpose()?;
     if let Some(minutes) = input.run_timeout_minutes {
         if !(1..=1440).contains(&minutes) {
             bail!("Run timeout must be between 1 and 1440 minutes.");
@@ -441,6 +453,7 @@ pub fn definition_from_input(
         }),
         // Autopilot carries no Jira issue, and a run asked to start it there would only fail.
         pipeline: input.pipeline.filter(|_| !reads_jira),
+        tickets,
         created: existing
             .map(|value| value.created.clone())
             .unwrap_or_else(|| stamp.clone()),
@@ -582,6 +595,13 @@ pub struct AutomationRun {
     /// What to know about its ticket and the other computers and cloud machines that watch it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_note: Option<String>,
+    /// The tickets it opened for what it found, and what became of the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<upkeep::RunTickets>,
+    /// It was started to look for work to open tickets for, as its automation
+    /// was set up then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_upkeep: bool,
     /// A person wrote in one of its conversations, or answered one there. After
     /// a restart it is theirs to go on with (`taken_up`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -865,6 +885,8 @@ pub(crate) fn new_run(
 ) -> AutomationRun {
     let now = index::now();
     AutomationRun {
+        tickets: None,
+        for_upkeep: false,
         run_id: uuid::Uuid::now_v7().to_string(),
         run_number: 0,
         automation_id: automation_id.to_string(),
@@ -1266,11 +1288,15 @@ fn start_run(
         crate::bots::duties::Bound::Refused(why) => return end_pending(app, &automation.id, run, AutomationRunStatus::Cancelled, why),
     };
     let duty = crate::bots::duties::is_duty(automation);
+    let outside = upkeep::outside(automation, outside);
     emit_run(app, &run);
     let started_at = run.started_at.clone().unwrap_or_else(index::now);
     update_summary_for_run(app, &automation.id, &run, &started_at);
     // The first check runs before any session exists (PRO-484).
     let Some(prompt) = precheck::gate(app, automation, &mut run, prompt)? else {
+        return Ok(run);
+    };
+    let Some(prompt) = upkeep::gate(app, automation, &mut run, prompt)? else {
         return Ok(run);
     };
     // Paused, deleted or switched off while its check ran: it does no work.
@@ -1662,6 +1688,14 @@ fn session_automation(
     Some((entry.clone(), entry.automation?))
 }
 
+/// Whether the tab's run has had its last turn and waits only for what that
+/// turn left running.
+pub(crate) fn waits_for_work_left_running(session_id: &str, tab_id: &str) -> bool {
+    let Some((_, stamp)) = session_automation(session_id, tab_id) else { return false };
+    automation_store::list_runs(&stamp.id).unwrap_or_default().iter()
+        .any(|run| run.run_id == stamp.run_id && !run.status.is_terminal() && run.deferred_completion.is_some())
+}
+
 pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
     let Some((_, stamp)) = session_automation(session_id, tab_id) else {
         return;
@@ -1746,6 +1780,8 @@ fn edit_issue_labels(
         .into_iter()
         .map(|label| label.id.unwrap_or(label.name))
         .collect();
+    // One the repository does not have yet would refuse the whole change.
+    crate::issue_ops::github::ensure_labels(cwd, repo, add)?;
     let labels = labels_after(current, add, remove);
     crate::issue_ops::set_labels(&target, &id, &labels)?;
     Ok(())
@@ -2229,6 +2265,7 @@ fn finish_from_hook(
         update_summary_for_run(app, &stamp.id, &run, &ended_at);
         archive_finished_run(app, &run);
         crate::bots::duties::ended(app, &run);
+        upkeep::ended(app, &run);
         if run.awaits_pipeline.is_some() {
             // The first turn is not the end of the work: its issue hears when Autopilot is done with it.
             track_carried(&stamp.id, &stamp.run_id);
@@ -2998,6 +3035,10 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
     std::thread::Builder::new()
         .name("automation-scheduler".into())
         .spawn(move || {
+            match automation_store::list() {
+                Ok(automations) => upkeep::recover(&app, &automations),
+                Err(error) => log::warn!("tickets of runs from before the restart: {error:#}"),
+            }
             let mut ticks = 0u8;
             loop {
                 if ticks == 0 {
@@ -3056,6 +3097,7 @@ mod tests {
 
     fn automation() -> Automation {
         Automation {
+            tickets: None,
             id: "auto-1".into(),
             name: "Review".into(),
             enabled: true,
@@ -4178,6 +4220,12 @@ mod tests {
             ("the owner's own pull request", event(WakeSubject::PullRequest(Box::new(pull_request("octo")), PullRequestEvent::Opened)), None),
         ].into_iter().map(|(road, run, expected)| (road, run.map(|run| run.session_id), expected)).collect();
         roads.push(("a cloud workspace's ticket", cloud_ticket(&host, &watch.project_path), Some("#12")));
+        let looks = Automation { id: "auto-upkeep".into(), issue_trigger: None, tickets: Some(upkeep::AutomationTickets { repo: "acme/widgets".into(), labels: vec!["upkeep".into()], max_open: 99 }), ..watch.clone() };
+        automation_store::insert(looks.clone()).unwrap();
+        for (road, trigger) in [("the clock, to look for upkeep", AutomationTrigger::Scheduled), ("a person, to look for upkeep", AutomationTrigger::Manual)] {
+            let run = upkeep::with_known(fixture_issues(), || dispatch(&host, &looks.id, trigger, None));
+            roads.push((road, run.map(|run| run.session_id), Some("tickets labelled upkeep")));
+        }
         let mut servers = std::collections::BTreeMap::new();
         for (road, session, _) in &roads {
             let Ok(Some(session)) = session else { continue };

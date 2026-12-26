@@ -30,10 +30,12 @@ export function automates(launch: PipelineLaunch | null | undefined): launch is 
  * Where the launch switches start until someone changes them. On, unless the
  * project turned them off, for a session a person starts (`"session"`) or
  * starts from an issue (`"issue"`); off for work nobody is at (`"unattended"`:
- * an automation on something other than a ticket); or the switches a pipeline
- * the launch carries on already holds.
+ * an automation on something other than a ticket); off as a whole, with its
+ * switches as they would be, until the person turns it on, for a session on
+ * another repository's code (`"outside"`); or the switches a pipeline the
+ * launch carries on already holds.
  */
-export type PipelineLaunchStart = "issue" | "session" | "unattended" | PipelineLaunch;
+export type PipelineLaunchStart = "issue" | "session" | "outside" | "unattended" | PipelineLaunch;
 
 /** The launch as a request carries it: without what only this window needs. */
 export function launchOptions({ autoMerge, resolveConflicts, trial, fixChecks }: PipelineLaunch) {
@@ -55,9 +57,9 @@ export function usePipelineLaunch(projectPath: string | null, settings: IssuePip
     resolveConflicts: usable && value.resolveConflicts,
     ...(trial ? { trial: trial === "held" || (usable && !!value.trial) } : {}),
   };
-  const standby = start === "session" && usable;
+  const standby = (start === "session" || start === "outside") && usable;
   // Untouched, a project where a person merges still has its pull requests opened and reviewed.
-  const on = value.on ?? (automates(switches) || (!made && settings.requirePerson));
+  const on = value.on ?? (start !== "outside" && (automates(switches) || (!made && settings.requirePerson)));
   // For whatever session this ends in, which may be another than the one it was read from.
   const kept = { ...before, ...made?.kept };
   return {

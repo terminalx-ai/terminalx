@@ -297,8 +297,12 @@ fn a_home_that_a_start_clears_is_the_readers_own() {
 fn the_word_names_the_whole_folder_and_is_known_again() {
     let _store = store::temp_home();
     let w = world();
-    let odd = w.repo.join(r#"a "quoted".name"#);
+    // Windows takes no double quote in a name; there it is the backslashes of
+    // the path itself that have to be written with care.
+    let odd = w.repo.join(if cfg!(windows) { "a 'quoted' [and] {more}.name" } else { r#"a "quoted".name"# });
     std::fs::create_dir_all(&odd).unwrap();
+    // Spelled as the system spells it, with one kind of slash.
+    let odd = real(&odd);
     for (word, level) in [(Word::Trusted, "trusted"), (Word::Untrusted, "untrusted")] {
         let args = arguments(&odd, Some(&w.home), word);
         let table: toml::Table = said(&args, &odd).unwrap().parse().unwrap();

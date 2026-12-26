@@ -117,6 +117,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "login" => login::run(rest),
         "logout" => login::run_logout(rest),
         "update" => update::run(rest),
+        "prove" => crate::prove::run(rest),
         _ => return None,
     };
     Some(code)
@@ -140,8 +141,11 @@ Commands on a headless server:
   login | logout                     Sign in to your TerminalX account with a
                                      device code, for the relay route
   update                             Install the newest signed runtime
+  prove --check <command> --breaks <file.json> [--setup <command>] [--minutes <n>]
+                                     Break each rule in a fresh copy of the
+                                     commit, and say whether the check notices
 
-Each takes --data-dir <dir>; the default is ~/.terminalx/data.";
+Each but prove takes --data-dir <dir>; the default is ~/.terminalx/data.";
 
 /// `--data-dir <dir>` (or `--data-dir=<dir>`) from a command's arguments,
 /// and the arguments left over.

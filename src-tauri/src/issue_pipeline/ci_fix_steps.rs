@@ -664,7 +664,7 @@ impl Step<'_> {
         if !same_commit(&workspace.head, &head) {
             return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: the checkout moved to {} while it was being read.", short(&workspace.head)), Some(workspace.head));
         }
-        if self.halted() { return Ok(()); }
+        if self.may_not_push()? { return Ok(()); }
         if !by_person && !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), Some(head)); }
         if let Err(error) = self.host.push_commit(&self.cwd, &self.p.branch, &pr.head, &head) {
             return self.stop_fixing("failed", format!("CI fix {round} could not be pushed: {}", sentence(&format!("{error:#}"))), Some(head));

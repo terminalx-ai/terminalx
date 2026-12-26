@@ -2842,10 +2842,13 @@ export const botsApi = {
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
 };
 
+/** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
-  return String(e);
+  if (e !== null && e !== undefined && typeof e !== "object") return String(e);
+  const { message, code } = (e ?? {}) as { message?: unknown; code?: unknown };
+  if (typeof message === "string" && message) return message;
+  return typeof code === "string" && code ? `Something went wrong (${code}).` : "Something went wrong, and nothing says what.";
 }
 
 // ---- status bar
@@ -4253,6 +4256,8 @@ export const issues = {
   linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
+  /** Makes sure a repository has these labels, with this computer's own `gh`. */
+  ensureLabels: (projectPath: string, repo: string, labels: string[]) => invoke<void>("issue_labels_ensure", { projectPath, repo, labels }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
   githubIdentity: (projectPath: string, refresh = false) => invoke<GithubIdentity>("github_identity", { projectPath, refresh }),
 };

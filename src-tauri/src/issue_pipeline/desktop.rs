@@ -57,6 +57,15 @@ pub fn answered(app: &AppHandle, session_id: &str, tab_id: &str) {
     off_thread(app, move |host| engine::answered(host, &session_id, &tab_id));
 }
 
+/// A person is writing to a tab, or its agent is being stopped: its pipeline takes the agent's silence for nothing then.
+pub fn person_sent(app: &AppHandle, session_id: &str, tab_id: &str) {
+    if !store::takes_part(session_id, tab_id) {
+        return;
+    }
+    let (session_id, tab_id) = (session_id.to_string(), tab_id.to_string());
+    off_thread(app, move |host| engine::person_sent(host, &session_id, &tab_id));
+}
+
 /// A message for a tab waits in its held queue: its pipeline waits on a person.
 pub fn message_held(app: &AppHandle, session_id: &str, tab_id: &str, why: &str) {
     if !store::takes_part(session_id, tab_id) {

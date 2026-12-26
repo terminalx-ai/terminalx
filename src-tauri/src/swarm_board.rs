@@ -5494,7 +5494,7 @@ fn git_in_dir(dir: &Path) -> Command {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git_in_dir(dir).args(args).output().ok()?;
+    let out = git_in_dir(dir).args(crate::git::hooks_for(dir, args)).args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -5574,7 +5574,7 @@ fn resolve_branch_base(repo: &Path, requested: Option<&str>) -> Result<String> {
         .ok_or_else(|| anyhow!("'{}' has no commit to branch from", repo.display()))
 }
 
-fn prepare_worker_workspace(
+pub(crate) fn prepare_worker_workspace(
     swarm_id: &str,
     handle: &str,
     root_dir: &str,
@@ -5624,8 +5624,14 @@ fn prepare_worker_workspace(
             }
             if let Some(base) = base {
                 let branch = swarm_branch_name(swarm_id, handle);
+                // From a workspace whose hooks wait for a person, or from a branch with another
+                // repository's code: they are off in the worker's worktree too.
+                let hooks_off = crate::git::setup_waits(repo)
+                    || request.base_ref.as_deref().is_some_and(|base| !matches!(crate::outside_code::of_branch(repo, base.trim()), Ok(None)));
+                let hooks: &[&str] = if hooks_off { &["-c", "core.hooksPath=/dev/null"] } else { &[] };
                 // `-b` refuses an existing branch, so a branch made here is always the swarm's own.
                 let branch_attempt = git_in_dir(repo)
+                    .args(hooks)
                     .args(["worktree", "add", "-b", &branch])
                     .arg(&target)
                     .arg(&base)
@@ -5634,6 +5640,7 @@ fn prepare_worker_workspace(
                 let created = match branch_attempt {
                     Ok(out) if out.status.success() => true,
                     _ => git_in_dir(repo)
+                        .args(hooks)
                         .args(["worktree", "add", "--detach"])
                         .arg(&target)
                         .arg(&base)
@@ -5643,6 +5650,7 @@ fn prepare_worker_workspace(
                 };
 
                 if created {
+                    if hooks_off { crate::git::hooks_off(&target).context("Git hooks could not be turned off in the worker's worktree")?; }
                     return Ok(Some(target.to_string_lossy().into_owned()));
                 }
             }
@@ -5808,6 +5816,7 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     }
     // No `--force`: git checks once more and refuses a worktree it finds changed.
     let removed = git_in_dir(&owner_repo)
+        .args(crate::git::HOOKS_OFF)
         .args(["worktree", "remove"])
         .arg(target)
         .output()

@@ -26,6 +26,7 @@ import {
   hasFilters,
   NO_FILTERS,
   toggleFilter,
+  type ColumnId,
   type DashboardState,
   type DashboardFilters,
   type DashboardSort,
@@ -42,6 +43,15 @@ import { useDashboardPrs } from "@/lib/dashboardPrs";
 import { pipelineStatusText } from "./AutopilotCard";
 import { SessionTable, type SessionPlace, type SessionTableRow, type SessionTableHandle } from "./SessionTable";
 import { ActiveNow, PeopleChip, type OverviewPerson, DisplayMenu, FilterChip, InclusionChip, NewSessionButton, SearchField, SortChip } from "./OverviewToolbar";
+import { TicketCard, ticketOpens } from "./TicketCard";
+import { TicketDay } from "./TicketDay";
+import { TicketTable } from "./TicketTable";
+import { overviewTickets, ticketMatches, ticketRepository, ticketSessions, ticketSummary, ticketTitle, type TicketView } from "./overviewTickets";
+import { useLastLooked } from "./useLastLooked";
+import { Segmented } from "@/components/ui/controls";
+import { openExternalWebUrl } from "@/lib/externalUrl";
+import { dismissTicket, useTickets } from "@/lib/tickets";
+import type { TicketPlace } from "@terminalx/portable/tickets";
 import { cn } from "@/lib/cn";
 import { isCloudDashboardSession, openCloudSession, attentionTab, useCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
 import { isMachineDashboardSession, machineAttentionTab, openMachineSession, useMachineDashboard, type MachineDashboardSession } from "@/lib/machineDashboard";
@@ -66,6 +76,21 @@ function openCard(session: CardSession) {
   // A machine card opens its session in the machine's view.
   else if (isMachineDashboardSession(session)) openMachineSession(session.key);
   else selectSession(session.id);
+}
+
+/** What a column holds: a session, or a ticket in place of the sessions that work on it. */
+type BoardEntry = { id: string; at: string } & ({ ticket: TicketView<CardSession>; session?: undefined } | { session: CardSession; ticket?: undefined });
+
+function openTicket(view: TicketView<CardSession>) {
+  if (view.session) openCard(view.session);
+  else {
+    const url = ticketOpens(view)?.url;
+    if (url) void openExternalWebUrl(url);
+  }
+}
+
+function ticketPlaceOf({ kind, id }: TicketPlace): Exclude<Place, "all"> {
+  return kind === "here" ? "local" : kind === "cloud" ? "cloud" : machineSectionKey(id);
 }
 
 /** The All machines menu's choice: every session, this Mac's, the cloud's, or one machine's (`machine:<id>`). */
@@ -129,7 +154,7 @@ export function AgentDashboard() {
   const everywhere = useMemo<CardSession[]>(() => [
     ...withPipelines(store.sessions.map((session) => ({ ...session, ownerId: localOwner, rowStatus: localFacts[session.id] ?? session.rowStatus })), pipelines),
     ...visibleCloud,
-    ...(hasPairedMachines ? machineSessions : []),
+    ...(hasPairedMachines ? withPipelines(machineSessions, pipelines) : []),
   ], [store.sessions, visibleCloud, hasPairedMachines, machineSessions, localOwner, localFacts, pipelines]);
   const sessions = useMemo(() => (place === "all" ? everywhere : everywhere.filter((session) => placeOf(session) === place)), [everywhere, place]);
   // The menu's counts: sessions with an agent that are not archived, wherever the other filters stand.
@@ -216,8 +241,12 @@ export function AgentDashboard() {
     const id = cloudOwners.get(row.id)?.userId ?? row.ownerId;
     return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
   })) : owners;
+  const tickets = useTickets();
+  const [only, setOnly] = useState<"everything" | "tickets">("everything");
+  const ticketsOnly = tickets.inUse && only === "tickets";
   const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
     ownerFilter: teamPresenceReady ? "internal" : "external",
+    counts: !ticketsOnly,
   });
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation && !automationStaysInSight(session));
   const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
@@ -228,11 +257,45 @@ export function AgentDashboard() {
     setPlace("all");
     team.clearScope();
   };
-  const filtered = team.rows;
-  const buckets = useMemo(() => ({
-    ...bucketSessions(filtered),
-    archived: filtered.filter((s) => s.archived).sort((a, b) => b.modified.localeCompare(a.modified)),
-  }), [filtered]);
+  // Tickets of every place, each in place of the sessions that work on it.
+  const lookedAt = useLastLooked();
+  const [earlierDays, setEarlierDays] = useState(false);
+  const today = new Date().toDateString();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day files them anew
+  const now = useMemo(() => new Date(), [today, tickets]);
+  const allTickets = useMemo(() => overviewTickets(tickets.cards, everywhere, { now, lookedAt, earlier: ticketsOnly && earlierDays }), [tickets, everywhere, now, lookedAt, ticketsOnly, earlierDays]);
+  const ticketPlaceName = useCallback((at: TicketPlace) => {
+    if (at.kind === "here") return ThisComputer;
+    if (at.kind === "machine") return machineById.get(at.id)?.name ?? "A paired machine";
+    const org = status.state === "signed-in" ? status.organizations?.find((each) => each.id === at.id)?.name : null;
+    return org ? `Cloud · ${org}` : "Cloud";
+  }, [machineById, status]);
+  const ticketMachine = useCallback((at: TicketPlace) => (at.kind === "machine" ? machineById.get(at.id) ?? null : null), [machineById]);
+  const shownTickets = useMemo(() => {
+    if (filters.archived === "only") return [];
+    // A ticket passes by any run on it. A project, an agent or a person is a session's to have, so there it passes by one of its sessions; without any, only while nobody asks for one.
+    const narrowed = team.scoped || pathFilters.projects.length > 0 || pathFilters.harnesses.length > 0 || (showLegacyPeople && preferences.owners.length > 0);
+    const passing = new Set(filterSessions(everywhere, { query: "", filters: { ...pathFilters, columns: [], automations: "show", archived: "show" }, projectName })
+      .filter((session) => !usesLegacyPeople(session) || !preferences.owners.length || preferences.owners.includes(cloudOwners.get(session.id)?.userId ?? session.ownerId ?? "")).map((session) => session.id));
+    const inView = team.scoped ? new Set(team.rows.map((session) => session.id)) : passing;
+    // A branch or a title is the session's: a search that finds it finds the ticket that stands for it.
+    const found = new Set(query.trim() ? filterSessions(everywhere, { query, filters: { ...NO_FILTERS, automations: "show", archived: "show" }, projectName }).map((session) => session.id) : []);
+    return allTickets.views.filter(({ ticket, column }) => (place === "all" || [ticket, ...ticket.others].some((run) => ticketPlaceOf(run.place) === place))
+      && (!filters.columns.length || filters.columns.includes(column))
+      && (!narrowed || ticketSessions(ticket).some((id) => passing.has(id) && inView.has(id)))
+      && (ticketMatches(ticket, ticketPlaceName, query) || ticketSessions(ticket).some((id) => found.has(id))));
+  }, [allTickets, everywhere, filters, pathFilters, showLegacyPeople, preferences.owners, projectName, usesLegacyPeople, cloudOwners, place, ticketPlaceName, query, team.scoped, team.rows]);
+  const hiddenOrganizations = useMemo(() => [...new Set(allTickets.views.flatMap(({ ticket: { place: at } }) => (at.kind === "cloud" && !visibleIds.has(at.id) ? [ticketPlaceName(at).replace(/^Cloud · /, "")] : [])))], [allTickets, visibleIds, ticketPlaceName]);
+  const filtered = useMemo(() => (ticketsOnly ? [] : filters.archived === "only" ? team.rows : team.rows.filter((session) => !allTickets.folded.has(session.id))), [ticketsOnly, filters.archived, team.rows, allTickets]);
+  const buckets = useMemo(() => {
+    const sessions = { ...bucketSessions(filtered), archived: filtered.filter((s) => s.archived).sort((a, b) => b.modified.localeCompare(a.modified)) };
+    const entries = (id: DashboardState): BoardEntry[] => {
+      const cards = sessions[id].map((session): BoardEntry => ({ id: session.id, at: session.modified, session }));
+      const own = shownTickets.filter((view) => view.column === id).map((ticket): BoardEntry => ({ id: ticket.id, at: new Date(ticket.at).toISOString(), ticket }));
+      return own.length ? [...own, ...cards].sort((a, b) => b.at.localeCompare(a.at)) : cards;
+    };
+    return { needs: entries("needs"), working: entries("working"), done: entries("done"), "not-started": entries("not-started"), archived: entries("archived") } satisfies Record<DashboardState, BoardEntry[]>;
+  }, [filtered, shownTickets]);
   const archivedState = DASHBOARD_STATES.filter((state) => state.id === "archived");
   const boardColumns = filters.archived === "only" ? archivedState : filters.archived === "show" ? [...COLUMNS, ...archivedState] : COLUMNS;
   const shown = useMemo(() => ({ ...buckets, done: buckets.done.slice(0, doneLimit) }), [buckets, doneLimit]);
@@ -274,7 +337,7 @@ export function AgentDashboard() {
 
   const workspaceByPath = useMemo(() => new Map(Object.values(store.workspaces ?? {}).flat().map((workspace) => [workspace.path, workspace])), [store.workspaces]);
   const harnessNames = useMemo(() => new Map(store.harnesses.map((harness) => [harness.id, harness.name])), [store.harnesses]);
-  const tableRows = useMemo<SessionTableRow[]>(() => preferences.view === "table" ? sortDashboardRows(filtered.map((session) => {
+  const tableRows = useMemo<SessionTableRow[]>(() => preferences.view === "table" ? sortDashboardRows<SessionTableRow>(filtered.map((session): SessionTableRow => {
     const local = !isCloudDashboardSession(session) && !isMachineDashboardSession(session);
     const at: SessionPlace = isCloudDashboardSession(session) ? { kind: "cloud" }
       : isMachineDashboardSession(session) ? { kind: "machine", machine: machineById.get(session.machineId) ?? null } : { kind: "local" };
@@ -314,16 +377,34 @@ export function AgentDashboard() {
       updated: isCloudDashboardSession(session) ? cloudLastActive(catalog.orgs[session.orgId]?.workspaces.find((item) => item.workspace.id === session.workspaceId)?.workspace.lastActivityAt) : session.lastMessageAt ?? session.modified,
       created: session.created ?? null,
     };
-  }), sort) : [], [filtered, workspaceByPath, harnessNames, prs, cloudOwners, owners, projectName, sort, preferences.view, showWhere, machineById, catalog, readyOrgs]);
+  }).concat(shownTickets.map((view): SessionTableRow => ({
+    id: view.id, pipeline: ticketSummary(view), needsPerson: view.column === "needs", status: view.headline.label, name: ticketTitle(view.ticket),
+    project: ticketRepository(view.ticket)?.split("/").at(-1) ?? null,
+    ...(showWhere ? { where: ticketPlaceName(view.ticket.place), place: view.ticket.place.kind === "machine" ? { kind: "machine", machine: ticketMachine(view.ticket.place) } : { kind: view.ticket.place.kind === "cloud" ? "cloud" : "local" } } : {}),
+    branch: null, agent: null, pr: view.ticket.pr?.number ?? null, prs: view.ticket.pr?.url ? [{ number: view.ticket.pr.number, url: view.ticket.pr.url }] : [],
+    additions: null, deletions: null, changes: null, owner: null, updated: view.at ? new Date(view.at).toISOString() : null, created: view.ticket.takenAt ? new Date(view.ticket.takenAt).toISOString() : null,
+  }))), sort) : [], [shownTickets, ticketPlaceName, ticketMachine, filtered, workspaceByPath, harnessNames, prs, cloudOwners, owners, projectName, sort, preferences.view, showWhere, machineById, catalog, readyOrgs]);
+
+  const ticketRows = useMemo(() => {
+    const rank: ColumnId[] = ["needs", "working", "not-started", "done"];
+    return [...shownTickets].sort((a, b) => rank.indexOf(a.column) - rank.indexOf(b.column) || b.at - a.at);
+  }, [shownTickets]);
+  const openRow = (id: string) => {
+    const ticket = shownTickets.find((view) => view.id === id);
+    if (ticket) return openTicket(ticket);
+    const session = filtered.find((s) => s.id === id);
+    if (session) openCard(session);
+  };
 
   // Keep selection by identity when rows reorder, filters change, or the view switches.
   const move = (dColumn: number, dRow: number) => {
     if (overlayIsOpen()) return false;
     if (preferences.view === "table") {
       if (!dRow) return false;
-      const index = tableRows.findIndex((row) => row.id === cursor);
-      const next = index < 0 ? 0 : Math.max(0, Math.min(tableRows.length - 1, index + dRow));
-      const id = tableRows[next]?.id ?? null;
+      const rows: readonly { id: string }[] = ticketsOnly ? ticketRows : tableRows;
+      const index = rows.findIndex((row) => row.id === cursor);
+      const next = index < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, index + dRow));
+      const id = rows[next]?.id ?? null;
       setCursor(id);
       if (id) tableNavigation.current?.focusRow(id);
       return true;
@@ -364,10 +445,9 @@ export function AgentDashboard() {
   useHotkey("enter", (event) => {
     // Native buttons (sort, view, links) retain Enter even with a row selected.
     if (overlayIsOpen() || (event.target instanceof Element && event.target.closest("button, a"))) return false;
-    const candidates = preferences.view === "table" ? filtered : boardColumns.flatMap(({ id }) => shown[id]);
-    const session = candidates.find((s) => s.id === cursor);
-    if (!session) return false;
-    openCard(session);
+    const candidates: readonly { id: string }[] = preferences.view === "table" ? [...filtered, ...shownTickets] : boardColumns.flatMap(({ id }) => shown[id]);
+    if (!cursor || !candidates.some((entry) => entry.id === cursor)) return false;
+    openRow(cursor);
     return true;
   });
 
@@ -382,6 +462,7 @@ export function AgentDashboard() {
     <div className="@container flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-hairline px-4 py-2.5 @min-[1100px]:gap-1.5">
         <SearchField inputRef={searchRef} query={query} onQuery={setQuery} />
+        {tickets.inUse && <Segmented aria-label="Show" value={only} onChange={setOnly} options={[{ value: "everything", label: "Everything" }, { value: "tickets", label: "Tickets" }]} />}
         <div className="order-3 flex w-full flex-wrap items-center gap-1.5 @min-[1100px]:order-none @min-[1100px]:w-auto @min-[1100px]:flex-nowrap">
         {showLegacyPeople && <PeopleChip people={people} selected={preferences.owners} onChange={(owners) => setPreferences({ ...preferences, owners })} />}
         {teamPresenceReady && team.controls}
@@ -486,24 +567,41 @@ export function AgentDashboard() {
         </div>
       </header>
 
+      {tickets.inUse && <TicketDay views={allTickets.views.filter(({ ticket }) => ticket.column !== "done" || ticket.endedAt === null || ticket.endedAt >= startOfDay(now))} unread={tickets.unread} hidden={hiddenOrganizations} placeName={ticketPlaceName} now={now}>
+        {ticketsOnly && (allTickets.earlier > 0 || earlierDays) && <button type="button" aria-pressed={earlierDays} className="text-info hover:underline focus-visible:outline focus-visible:outline-ring" onClick={() => setEarlierDays((on) => !on)}>{earlierDays ? "Only today" : `${allTickets.earlier} from earlier days`}</button>}
+      </TicketDay>}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col @min-[600px]:flex-row">
       {team.views}
-      {preferences.view === "table" ? (
+      {preferences.view === "table" && ticketsOnly ? (
+        <TicketTable navigationRef={tableNavigation} rows={ticketRows} selectedId={cursor} onFocus={setCursor} onOpen={openRow} placeName={ticketPlaceName} machineOf={ticketMachine} now={now} />
+      ) : preferences.view === "table" ? (
         <SessionTable navigationRef={tableNavigation} containerRef={tableRef} rows={tableRows} hiddenColumns={preferences.hiddenColumns} sort={sort} where={showWhere} compact={preferences.compact}
           onSort={(column) => setPreferences({ ...preferences, sort: nextDashboardSort(sort, column) })}
           selectedId={cursor} onFocus={setCursor}
-          onOpen={(id) => {
-            const session = filtered.find((s) => s.id === id);
-            if (session) openCard(session);
-          }}
+          onOpen={openRow}
           loading={loading}
         />
       ) : <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin px-4 pt-3 pb-4 @min-[1000px]:overflow-x-auto @min-[1000px]:overflow-y-hidden">
         <div className="flex flex-col gap-4 @min-[1000px]:h-full @min-[1000px]:flex-row @min-[1000px]:gap-3">
           {boardColumns.map((c) => (
             <Column key={c.id} id={c.id} label={c.label} count={buckets[c.id].length} loading={loading} clearScope={c.id === "working" && scoped ? clearScope : undefined}>
-              {shown[c.id].map((s) =>
-                isMachineDashboardSession(s) ? (
+              {shown[c.id].map(({ ticket, session: s }) =>
+                ticket ? (
+                  <TicketCard
+                    key={ticket.id}
+                    view={ticket}
+                    placeName={ticketPlaceName(ticket.ticket.place)}
+                    machine={ticketMachine(ticket.ticket.place)}
+                    now={now}
+                    otherPlaces={[...new Set(ticket.ticket.others.filter((run) => ticketPlaceName(run.place) !== ticketPlaceName(ticket.ticket.place)).map((run) => ticketPlaceName(run.place)))]}
+                    onDismiss={() => dismissTicket(ticket.ticket.id)}
+                    focused={cursor === ticket.id}
+                    tabbable={tabbableCardId === ticket.id}
+                    focusSignal={boardFocusSignal}
+                    onFocus={() => setCursor(ticket.id)}
+                    onOpen={() => openTicket(ticket)}
+                  />
+                ) : isMachineDashboardSession(s) ? (
                   <MachineAgentCard
                     key={s.id}
                     session={s}
@@ -589,6 +687,10 @@ function TeamArtifactsFrame({ children }: { children: ReactNode }) {
         )}
     </div>
   );
+}
+
+function startOfDay(now: Date): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
 /** A workspace's reported last activity as the table's time, or null when it reports none. */

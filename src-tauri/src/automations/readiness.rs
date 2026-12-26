@@ -29,10 +29,14 @@ pub(crate) struct Need {
     pub mode: String,
     /// It reads GitHub, or Autopilot carries its work to a pull request there.
     pub github: bool,
+    /// Its work is code, for a branch on GitHub. One that only opens tickets needs no more than `gh`.
+    pub pushes: bool,
     /// Autopilot carries its work on.
     pub autopilot: bool,
     /// A ticket starts it, on whatever tracker.
     pub tickets: bool,
+    /// It works on text from outside with no person looking at that first.
+    pub unasked: bool,
 }
 
 impl Need {
@@ -41,7 +45,21 @@ impl Need {
         let event = matches!(source, Some(AutomationEventSource::GithubIssue(_) | AutomationEventSource::GithubPullRequest(_)));
         let tickets = input.issue_trigger.is_some() || matches!(source, Some(AutomationEventSource::GithubIssue(_) | AutomationEventSource::LinearIssue(_) | AutomationEventSource::JiraIssue(_)));
         let autopilot = input.pipeline.as_ref().is_some_and(|options| options.automates());
-        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: input.issue_trigger.is_some() || event || autopilot, autopilot, tickets }
+        let pushes = input.issue_trigger.is_some() || event || autopilot;
+        let upkeep = matches!(input.tickets, Some(Some(_)));
+        Self { project: input.project_path.clone().into(), harness: input.harness.clone(), mode: input.mode.clone(), github: pushes || upkeep, pushes, autopilot, tickets, unasked: input.issue_trigger.is_some() || upkeep }
+    }
+
+    /// Whether it would start an agent on outside text that cannot be held to
+    /// its own tools, and that nobody approved: each of its runs would end at once.
+    pub fn is_refused_its_agent(&self) -> bool {
+        self.unasked && !crate::outside_work::AGENTS.contains(&self.harness.as_str())
+    }
+
+    /// The same for what another computer sets up here, which may start no
+    /// other agent from a ticket even where a person approves each.
+    pub fn is_refused_from_elsewhere(&self) -> bool {
+        self.is_refused_its_agent() || self.starts_other_agents_from_tickets()
     }
 
     /// Whether tickets would start another agent than [`TICKET_AGENTS`].
@@ -82,6 +100,9 @@ pub(crate) struct Report {
     /// The project's repository on GitHub, `owner/name`, where it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    /// This runtime can open tickets for what a run finds. One from before
+    /// that leaves it out, and would save such an automation without them.
+    pub tickets: bool,
     pub items: Vec<Item>,
 }
 
@@ -137,7 +158,7 @@ pub(crate) fn report(need: &Need) -> Report {
 /// tickets start only [`TICKET_AGENTS`].
 pub(crate) fn report_from_elsewhere(need: &Need) -> Report {
     let mut report = report(need);
-    if need.starts_other_agents_from_tickets() {
+    if need.starts_other_agents_from_tickets() && !report.items.iter().any(|item| item.id == "ticketAgent") {
         report.ready = false;
         report.items.push(Item { id: "ticketAgent", standing: Standing::Missing, text: "On another machine only Claude Code, Codex and Gemini can work on tickets by themselves so far.".into(), commands: Vec::new() });
     }
@@ -155,6 +176,9 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
         Agent::SignedOut => item("agent", missing, &format!("{agent} is not signed in."), sign_in),
         Agent::Unknown => item("agent", unknown, &format!("Whether {agent} is signed in could not be told."), &[]),
     }];
+    if need.is_refused_its_agent() {
+        items.push(item("ticketAgent", missing, "Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
+    }
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
         items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));
     }
@@ -171,21 +195,23 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
             Gh::SignedOut => item("gh", missing, "The GitHub CLI is not signed in. Automations use its sign-in, not a token saved in Settings.", &["gh auth login"]),
             Gh::Unknown => item("gh", unknown, "Whether the GitHub CLI is signed in could not be told: GitHub did not answer.", &["gh auth status"]),
         });
-        items.push(match github.push {
-            Push::Allowed => item("gitPush", ready, "Git can push to this repository.", &[]),
-            Push::Refused => item("gitPush", missing, "Git cannot push to this repository.", &["gh auth setup-git"]),
-            Push::NoRemote => item("gitPush", missing, "This project has no remote repository to push to.", &[]),
-            Push::Unknown => item("gitPush", unknown, "Whether git can push to this repository could not be told.", &[]),
-        });
-        let mut commands = Vec::new();
-        if !github.name { commands.push("git config --global user.name \"Your Name\""); }
-        if !github.email { commands.push("git config --global user.email \"you@example.com\""); }
-        items.push(if commands.is_empty() { item("gitIdentity", ready, "Git has a name and an email address for commits.", &[]) }
-            else { item("gitIdentity", missing, "Git has no name or email address for commits.", &commands) });
-        items.push(if github.account { item("account", ready, "Signed in to TerminalX.", &[]) }
-            else { item("account", Standing::Advice, "Not signed in to TerminalX, so another computer or cloud machine may start the same ticket.", &["terminalx-serve login"]) });
+        if need.pushes {
+            items.push(match github.push {
+                Push::Allowed => item("gitPush", ready, "Git can push to this repository.", &[]),
+                Push::Refused => item("gitPush", missing, "Git cannot push to this repository.", &["gh auth setup-git"]),
+                Push::NoRemote => item("gitPush", missing, "This project has no remote repository to push to.", &[]),
+                Push::Unknown => item("gitPush", unknown, "Whether git can push to this repository could not be told.", &[]),
+            });
+            let mut commands = Vec::new();
+            if !github.name { commands.push("git config --global user.name \"Your Name\""); }
+            if !github.email { commands.push("git config --global user.email \"you@example.com\""); }
+            items.push(if commands.is_empty() { item("gitIdentity", ready, "Git has a name and an email address for commits.", &[]) }
+                else { item("gitIdentity", missing, "Git has no name or email address for commits.", &commands) });
+            items.push(if github.account { item("account", ready, "Signed in to TerminalX.", &[]) }
+                else { item("account", Standing::Advice, "Not signed in to TerminalX, so another computer or cloud machine may start the same ticket.", &["terminalx-serve login"]) });
+        }
     }
-    Report { repository: None, ready: items.iter().all(|item| item.standing != Standing::Missing), items }
+    Report { repository: None, tickets: true, ready: items.iter().all(|item| item.standing != Standing::Missing), items }
 }
 
 /// Settings that cannot be read are taken for a person's: nothing merges then either.

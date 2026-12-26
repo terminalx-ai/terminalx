@@ -180,12 +180,22 @@ export interface Automation {
   issueTrigger?: AutomationIssueTrigger | null;
   /** A Linear issue or pull request source; never set with issueTrigger. */
   eventTrigger?: AutomationEventTrigger | null;
+  /** The tickets its runs may open for what they find. TerminalX opens them, never more than `maxOpen` at once. Only on a schedule. */
+  tickets?: AutomationTickets | null;
   /** One that runs on a paired machine (`@/lib/machineAutomations`). Its `id`, `projectPath` and `sessionId` are then keys, never a path here. */
   machine?: MachinePlace | null;
   /** A bot's duty (PRO-471): listed on its bot's Duties tab, not on the Automations page. */
   bot?: import("@/types/botDuties").DutyOwner | null;
   created: string;
   modified: string;
+}
+
+export interface AutomationTickets {
+  /** `owner/name` */
+  repo: string;
+  /** Given to every ticket; the first one counts them. */
+  labels: string[];
+  maxOpen: number;
 }
 
 /** Which machine an automation runs on, and what that machine calls it. */
@@ -202,6 +212,8 @@ export interface AutomationReadiness {
   ready: boolean;
   /** `owner/name` on GitHub, where the project has one. */
   repository?: string;
+  /** It can open tickets for what a run finds. A runtime from before that leaves it out. */
+  tickets?: boolean;
   items: {
     id: string;
     /** Only `missing` keeps the automation switched off. */
@@ -291,6 +303,13 @@ export interface AutomationRun {
   reported?: AutomationReported | null;
   /** What to know about its ticket and the other computers and cloud machines that watch it. */
   ticketNote?: string | null;
+  /** The tickets it opened for what it found, and what became of the rest. */
+  tickets?: {
+    opened: { identifier: string; title: string; url: string }[];
+    /** Found, and about security or not said not to be: no ticket tells it. */
+    kept?: string[];
+    note: string;
+  } | null;
   /** The Autopilot run that carries its ticket on, until that comes out. */
   awaitsPipeline?: string | null;
   repeatCount: number;

@@ -53,6 +53,7 @@ import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { parseCloudWorkspaceKey, type CloudProject } from "@/types/target";
 import { AddRepositoryDialog, NewBlankProjectDialog } from "./cloud/AddCloudProject";
 import { ArchivedWorkspaces } from "./cloud/CloudProjectRows";
+import { FinishedCloudTickets } from "./cloud/FinishedCloudTickets";
 import { ListSection } from "./SessionSidebar";
 import { SsoSignInModal } from "@/components/account/SsoSignInModal";
 
@@ -434,7 +435,7 @@ function OrganizationSection({
   );
 }
 
-/** An organization's projects: the reader's sections first, then the projects in none, then the archive. */
+/** An organization's projects: the reader's sections first, then the projects in none, then the tickets that ended today, then the archive. */
 function OrgProjects({
   orgId,
   projects: all,
@@ -462,6 +463,7 @@ function OrgProjects({
     {filtered && !projects.length && !visibleArchived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-filtered-empty">{empty}</p>}
     {!all.length && !archived.length && <p className="px-2 py-1 text-xs text-faint" data-testid="cloud-org-empty">{emptyOrgText(mayCreate)}</p>}
     <CloudWorkspaceSections orgId={orgId} projects={all} sections={sections} filtered={filtered} onLifecycle={onLifecycle} />
+    {!filtered && <FinishedCloudTickets orgId={orgId} projects={all} />}
     {visibleArchived.length > 0 && <ArchivedWorkspaces orgId={orgId} nodes={visibleArchived} onLifecycle={onLifecycle} />}
   </>;
 }

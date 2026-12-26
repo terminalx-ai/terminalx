@@ -809,6 +809,25 @@ impl Host for LocalHost {
         details.ok()?.body
     }
 
+    fn open_issue(&self, cwd: &Path, pr_url: &str, beside: Option<&IssueRef>, title: &str, body: &str) -> Result<(String, String)> {
+        use crate::issue_ops::{create, IssueCreate, Target};
+        // The workspace's token is not the reader's, and may only read issues.
+        if self.cloud() {
+            bail!("A cloud workspace opens no issues.");
+        }
+        let (target, team_id) = match beside.filter(|issue| issue.provider == "linear") {
+            Some(issue) => {
+                let key = linear_key()?;
+                let team = crate::issues::linear_details(&key, &issue.id)?.team.context("Linear did not say which team the issue belongs to")?;
+                (Target::Linear { key }, Some(team.id))
+            }
+            None => (Target::Github { cwd: cwd.to_path_buf(), repo: crate::github::checks::github_com_repository(pr_url)? }, None),
+        };
+        let input = IssueCreate { team_id, title: title.to_string(), description: body.to_string(), ..Default::default() };
+        let opened = create(&target, &input)?;
+        Ok((opened.issue.identifier, opened.issue.url))
+    }
+
     fn move_to_review(&self, issue: &IssueRef) -> Result<Option<String>> {
         // The Linear key is the reader's and stays on their computer: a cloud
         // workspace's desktop makes the move when it sees the pull request,

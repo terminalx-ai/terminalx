@@ -74,6 +74,15 @@ fn a_session_no_automation_started_for_a_ticket_asks_as_before() {
     assert_eq!(ticket.answered(json!({"automation": another})), nobody, "of a run that is not known");
 }
 
+#[test]
+fn a_run_by_the_clock_is_answered_for_only_when_it_looks_for_upkeep() {
+    let ticket = Ticket::started();
+    assert_eq!(ticket.answered(json!({"issue": null})), (false, false));
+    automation_store::replace_run("watch", "run-1", |run| { run.for_upkeep = true; Ok(()) }).unwrap();
+    assert_eq!(ticket.answered(json!({"issue": null})), (true, false), "and no tab a person opened beside it");
+    assert_eq!(ticket.answered(json!({"issue": null, "cwd": ticket.dir.path()})), (false, false), "nor in the project's own folder");
+}
+
 /// The CLI would take it for every worktree of the project, and for the
 /// person's own `claude` there.
 #[test]

@@ -138,6 +138,11 @@ impl SessionObserver for RuntimeObserver {
         });
     }
 
+    fn person_sent(&self, session_id: &str, tab_id: &str) {
+        let (session, tab) = (session_id.to_string(), tab_id.to_string());
+        self.off_thread(session_id, tab_id, move |host| engine::person_sent(host, &session, &tab));
+    }
+
     fn message_held(&self, session_id: &str, tab_id: &str, why: &str) {
         if let Some(host) = self.local_automations.get() {
             crate::automations::message_held(host, session_id, tab_id, why);
@@ -273,6 +278,9 @@ mod tests {
             merge_check: None,
             review_pending_since: None,
             findings_sent_round: 0,
+            mended_round: 0,
+            person_spoke: false,
+            follow_up: None,
             moved_reviews: 0,
             head_wait: None,
             verdict: None,
@@ -384,6 +392,73 @@ mod tests {
         observer.message_held("runs", "own", why);
         assert_eq!(runs()[0], before[0]);
         assert_eq!(runs()[1], ("running".into(), "failed".into(), Some(format!("{why}, so the message for the agent was held, not sent."))));
+    }
+
+    /// The whole way: the agent is stopped where every Stop stops it, and the
+    /// poller looks at an author that has been quiet for long enough.
+    #[test]
+    fn a_reviewed_commit_whose_author_was_stopped_is_not_merged_by_itself() {
+        let _home = crate::store::temp_home();
+        let checkout = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::git::run(checkout.path(), args).unwrap();
+        git(&["init", "-q", "-b", "raccoon/433"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "Pad the hours"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let entry: crate::store::index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "author", "projectPath": checkout.path(), "cwd": checkout.path(), "title": "Issue",
+            "created": "2026-11-14T00:00:00Z", "modified": "2026-11-14T00:00:00Z",
+            "tabs": [{"id": "t1", "harness": "claude", "model": "opus", "created": "2026-11-14T00:00:00Z"}]
+        })).unwrap();
+        crate::store::index::save(&[entry]).unwrap();
+        let mut p = pipeline();
+        p.cloud = false;
+        p.auto_merge = true;
+        p.project_path = checkout.path().to_str().unwrap().into();
+        p.pr = Some(crate::issue_pipeline::PrLink { number: 7, url: "https://github.com/acme/api/pull/7".into(), base: "main".into() });
+        p.stage = Stage::Address;
+        p.round = 1;
+        p.mended_round = 1;
+        p.review_commit = Some(head.clone());
+        p.verdict = Some(serde_json::from_value(serde_json::json!({
+            "commit": head, "decision": "merge", "securityPass": "clean", "round": 1,
+            "findings": [{"severity": "low", "title": "Name could be clearer"}],
+            "at": (chrono::Utc::now() - chrono::TimeDelta::minutes(20)).to_rfc3339(),
+        })).unwrap());
+        store::insert(&p).unwrap();
+        let start = || {
+            let sink = Arc::new(BroadcastSink::new(16));
+            let observer = Arc::new(RuntimeObserver::default());
+            let manager = crate::session::SessionManager::new(
+                sink.clone(), observer.clone(), Arc::new(crate::harness::host::Host::new()),
+                Arc::new(crate::pty::Terminals::new()), Arc::new(Default::default()), Arc::new(Default::default()),
+                crate::hooks::prepare_control().unwrap(),
+            );
+            let host = Arc::new(LocalHost::new(sink, manager.clone()));
+            observer.attach(host.clone());
+            (manager, observer, host)
+        };
+
+        // The whole runtime ends, and its agents with it: no word about this one.
+        let (manager, observer, _) = start();
+        manager.begin_shutdown();
+        manager.stop("author", "t1").unwrap();
+        observer.finish_started();
+        assert!(!store::get(&p.id).unwrap().person_spoke);
+
+        let (manager, observer, host) = start();
+        manager.stop("author", "t1").unwrap();
+        observer.finish_started();
+        assert!(store::get(&p.id).unwrap().person_spoke);
+        // Idle only since now, for all this look can know.
+        engine::poll(&*host);
+        let waited_for = store::get(&p.id).unwrap();
+        assert_eq!((waited_for.stage, waited_for.state), (Stage::Address, State::Working), "{:?}", waited_for.note);
+        assert!(engine::idle_for_longer(&p.id, chrono::TimeDelta::minutes(3)));
+        engine::poll(&*host);
+        let after = store::get(&p.id).unwrap();
+        assert_eq!((after.stage, after.state), (Stage::Address, State::NeedsYou), "{:?}", after.note);
+        assert!(matches!(&after.reason, Some(StopReason::SessionStopped { detail, .. }) if detail.contains("15 minutes")), "{:?}", after.reason);
+        assert!(after.merge_requested.is_none() && after.merged.is_none());
     }
 
     #[test]

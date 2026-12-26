@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { errorMessage } from "@/lib/api";
-import { autoPrLeftToAutomation, autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
+import { autoPrLeftToPerson, autoPrStoppedBecause, autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
 import { chooseAutoPr } from "@/lib/autoPrChoices";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
@@ -230,6 +230,7 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
         resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(() => setPipelineResolveConflicts(pipeline.id, resolveConflicts)) }}
         merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(() => setPipelineAutoMerge(pipeline.id, autoMerge)), locked: mergeLocked }}
         note={pipeline.note}
+        off={autoPrStoppedBecause(pipeline)}
         status={statusOf(pipeline)}
         busy={busy}
         error={error}
@@ -245,7 +246,7 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
       on={auto.on}
       onToggle={(on) => run(() => chooseAutoPr(session.id, { on }))}
       unavailable={unavailable}
-      off={autoPrLeftToAutomation(session)}
+      off={autoPrLeftToPerson(session)}
       resolve={{ on: auto.resolveConflicts, onChange: (resolveConflicts) => run(() => chooseAutoPr(session.id, { resolveConflicts })) }}
       merge={{ on: auto.autoMerge, onChange: (autoMerge) => run(() => chooseAutoPr(session.id, { autoMerge })), locked: mergeLocked }}
       error={error ?? (auto.on && auto.refused ? `It could not start: ${auto.refused}` : null)}

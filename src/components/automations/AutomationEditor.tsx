@@ -37,7 +37,8 @@ import {
   zonedWallParts,
 } from "@/lib/automationSchedule";
 import promptTokens from "@/lib/automationPromptTokens.json";
-import { createAutomation, updateAutomation } from "@/lib/automations";
+import { createAutomation, updateAutomation, useAutomationStore } from "@/lib/automations";
+import { labelProblem, takerOf, UPKEEP_LABEL } from "@/lib/automationStarters";
 import { deleteAutomationDraft, saveAutomationDraft, type AutomationDraft } from "@/lib/automationDrafts";
 import { chooseInApp, confirmInApp } from "@/lib/confirm";
 import { showError } from "@/lib/errorToasts";
@@ -123,6 +124,8 @@ export interface AutomationEditorPrefill {
   repo: string;
   query: string;
   label?: string;
+  /** Everything a short form has settled already: the editor starts from it. */
+  input?: AutomationInput;
 }
 
 /**
@@ -277,10 +280,12 @@ function initialInput(
       runTimeoutMinutes: source.runTimeoutMinutes ?? null,
       issueTrigger: source.issueTrigger ?? null,
       eventTrigger: source.eventTrigger ?? null,
+      tickets: source.tickets ?? null,
       // One saved without the switches runs without Autopilot, so they are shown off, not at what a new one starts with.
       pipeline: source.pipeline ?? { autoMerge: false, resolveConflicts: false },
     };
   }
+  if (prefill?.input) return prefill.input;
   if (draft) {
     return {
       ...draft.input,
@@ -449,14 +454,14 @@ export function AutomationEditor({
   );
   const isGit = !place.projects.find((project) => project.path === input.projectPath)?.folder;
   useEffect(() => {
-    if (!isGit && (input.workspace !== "session" || input.issueTrigger || input.eventTrigger)) {
+    if (!isGit && (input.workspace !== "session" || input.issueTrigger || input.eventTrigger || input.tickets)) {
       setInput((current) => {
-        const next = { ...current, workspace: "session" as const, sessionId: null, issueTrigger: null, eventTrigger: null, reuseSession: false };
+        const next = { ...current, workspace: "session" as const, sessionId: null, issueTrigger: null, eventTrigger: null, tickets: null, reuseSession: false };
         if (!userEditedRef.current) baselineRef.current = JSON.stringify(next);
         return next;
       });
     }
-  }, [isGit, input.workspace, input.issueTrigger, input.eventTrigger]);
+  }, [isGit, input.workspace, input.issueTrigger, input.eventTrigger, input.tickets]);
 
   const polled = !!input.issueTrigger || !!input.eventTrigger;
   const triggerKind: TriggerKind =
@@ -497,6 +502,8 @@ export function AutomationEditor({
     value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : chosen ?? pipelineChoice.value,
     change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(chosen ?? pipelineChoice.value), ...value } }),
   };
+  // One that opens tickets changes no code, so Autopilot has nothing to carry on (`automations/upkeep.rs`).
+  const launchValue = input.tickets ? { autoMerge: false, resolveConflicts: false } : pipelineLaunch.value;
   const selection = useSessionAgent(place.harnesses, here, place.client, {
     value: { harness: input.harness, model: input.model, effort: input.effort ?? null, permissionMode: input.mode },
     onChange: (next) => patch({ harness: next.harness, model: next.model, effort: next.effort, mode: next.permissionMode }),
@@ -504,7 +511,7 @@ export function AutomationEditor({
     allowDefaultEffort: true,
     bypassWarning: true,
   });
-  const readiness = useAutomationReadiness({ ...input, pipeline: pipelineLaunch.value }, open && !place.unavailable);
+  const readiness = useAutomationReadiness({ ...input, pipeline: launchValue }, open && !place.unavailable);
   // One that is on already is not switched off by what is missing now.
   const held = readiness.held && !automation?.enabled;
   const enabled = input.enabled && !held;
@@ -519,7 +526,7 @@ export function AutomationEditor({
     setPlaceId(id);
     // Linear and Jira are read with this computer's own keys.
     const elsewhere = id !== HERE && (input.eventTrigger?.source.kind === "linearIssue" || input.eventTrigger?.source.kind === "jiraIssue");
-    patch({ projectPath: "", sessionId: null, harness: "", model: "", effort: null, ...(input.issueTrigger ? { issueTrigger: { ...input.issueTrigger, repo: "" } } : {}), ...(elsewhere ? { eventTrigger: null } : {}) });
+    patch({ projectPath: "", sessionId: null, harness: "", model: "", effort: null, ...(input.tickets ? { tickets: { ...input.tickets, repo: "" } } : {}), ...(input.issueTrigger ? { issueTrigger: { ...input.issueTrigger, repo: "" } } : {}), ...(elsewhere ? { eventTrigger: null } : {}) });
   };
   const patchSchedule = (next: Partial<AutomationSchedule>) => {
     userEditedRef.current = true;
@@ -554,6 +561,19 @@ export function AutomationEditor({
     };
   }, [open, here, input.projectPath, !!input.issueTrigger, input.issueTrigger?.repo]);
 
+  // For the tickets a scheduled run may open.
+  const [found, setFound] = useState<{ projectPath: string; repo: string | null } | null>(null);
+  const foundRepo = found?.projectPath === input.projectPath ? found.repo : null;
+  useEffect(() => {
+    if (!open || !here || polled || !input.projectPath) return;
+    let live = true;
+    const { projectPath } = input;
+    issuesApi.githubRepo(projectPath).then((repo) => live && setFound({ projectPath, repo }), () => {});
+    return () => {
+      live = false;
+    };
+  }, [open, here, polled, input.projectPath]);
+
   // A machine says itself which repository its project has.
   const repository = here ? null : (readiness.report?.repository ?? null);
   const pullRequestRepo = input.eventTrigger?.source.kind === "githubPullRequest" ? input.eventTrigger.source.repo : null;
@@ -564,6 +584,18 @@ export function AutomationEditor({
       setInput((current) => (current.eventTrigger?.source.kind === "githubPullRequest" ? { ...current, eventTrigger: { ...current.eventTrigger, source: { ...current.eventTrigger.source, repo: repository } } } : current));
     }
   }, [open, repository, !!input.issueTrigger, input.issueTrigger?.repo, pullRequestRepo]);
+
+  // Tickets go where the project is, until somebody names another repository.
+  const ticketsRepo = input.tickets?.repo;
+  const ownRepo = repository ?? foundRepo;
+  useEffect(() => {
+    if (!open || ticketsRepo !== "" || !ownRepo) return;
+    setInput((current) => (current.tickets && !current.tickets.repo ? { ...current, tickets: { ...current.tickets, repo: ownRepo } } : current));
+  }, [open, ticketsRepo, ownRepo]);
+  const known = useAutomationStore().automations;
+  const ticketTaker = input.tickets ? takerOf(known.filter((each) => each.enabled && each.id !== automation?.id), input.tickets.repo, input.tickets.labels) : undefined;
+  // A runtime from before this would leave them out, and look for nothing.
+  const canOpenTickets = here || !!readiness.report?.tickets;
 
   useEffect(() => {
     const trigger = input.issueTrigger;
@@ -598,7 +630,7 @@ export function AutomationEditor({
   // is the reader's choice and is never reset here.
   const setTriggerKind = (kind: TriggerKind) => {
     if (kind === triggerKind) return;
-    const polledRun = { workspace: "newWorktree" as const, sessionId: null, reuseSession: false };
+    const polledRun = { workspace: "newWorktree" as const, sessionId: null, reuseSession: false, tickets: null };
     if (kind === "schedule") patch({ issueTrigger: null, eventTrigger: null });
     else if (kind === "issues") patch({ ...polledRun, issueTrigger: defaultIssueTrigger(), eventTrigger: null });
     else if (kind === "linear") patch({ ...polledRun, issueTrigger: null, eventTrigger: defaultLinearTrigger() });
@@ -704,6 +736,12 @@ export function AutomationEditor({
       if (!input.issueTrigger.query.trim()) issues.push("Enter an issue search query");
       if (!runsPerDayValid(input.issueTrigger.maxRunsPerDay)) issues.push("Fix the daily run limit");
     }
+    if (input.tickets && !canOpenTickets && readiness.report) issues.push(`${place.name} needs an update before it can open tickets`);
+    if (input.tickets) {
+      if (!isValidGithubRepo(input.tickets.repo)) issues.push("Enter the tickets' repository as owner/name");
+      const wrong = input.tickets.labels.length ? input.tickets.labels.map((label) => labelProblem(label)).find(Boolean) : "Give the tickets a label";
+      if (wrong) issues.push(wrong);
+    }
     if (input.eventTrigger && !eventTriggerReady(input.eventTrigger)) {
       const kind = input.eventTrigger.source.kind;
       issues.push(
@@ -717,14 +755,14 @@ export function AutomationEditor({
       );
     }
     return issues;
-  }, [input, place.unavailable, place.name, autopilotUnread, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
+  }, [input, place.unavailable, place.name, autopilotUnread, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid, canOpenTickets, readiness.report]);
 
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
 
   const saveDraft = () => {
     if (saving || automation) return;
-    const current = { ...input, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
+    const current = { ...input, pipeline: launchValue, model: selection.modelId, effort: selection.effort };
     const savedDraft = saveAutomationDraft(current, draft?.id ?? null);
     userEditedRef.current = false;
     baselineRef.current = JSON.stringify(input);
@@ -810,7 +848,7 @@ export function AutomationEditor({
     setSaving(true);
     setError(null);
     try {
-      const validated = { ...input, enabled, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
+      const validated = { ...input, enabled, pipeline: launchValue, model: selection.modelId, effort: selection.effort };
       const saved = automation ? await updateAutomation(automation.id, validated, ...(automation.machine ? [automation.machine.revision] : [])) : await createAutomation(validated);
       if (!automation && draft) {
         deleteAutomationDraft(draft.id);
@@ -957,13 +995,14 @@ export function AutomationEditor({
           onValueChange={(projectPath) => {
             patch({ projectPath, sessionId: null });
             if (input.issueTrigger) patchIssueTrigger({ repo: "" });
+            if (input.tickets) patch({ tickets: { ...input.tickets, repo: "" } });
             if (input.eventTrigger?.source.kind === "githubPullRequest") {
               patch({ eventTrigger: { ...input.eventTrigger, source: { ...input.eventTrigger.source, repo: "" } } });
             }
           }}
           options={projectOptions}
         />
-        <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
+        <SessionAgentControls selection={selection} pipeline={input.tickets ? undefined : pipelineLaunch} disabled={saving} />
         {/* This computer's projects have it in their own menu. */}
         {!here && isGit && pipelineProject?.issuePipeline && !leadsToAutopilot(readiness) && <Button type="button" variant="ghost" size="sm" disabled={!!place.unavailable} onClick={() => setAutopilotOpen(true)}>Autopilot settings</Button>}
       </div>
@@ -1399,6 +1438,53 @@ export function AutomationEditor({
           <span className="mt-1 block text-2xs font-normal text-destructive">Write the instructions the agent will run.</span>
         )}
       </section>
+
+      {/* Section: tickets for what a scheduled run finds */}
+      {!polled && isGit && (canOpenTickets || input.tickets) && (
+        <section className="mt-6" aria-label="Tickets">
+          <div className="flex flex-col gap-3.5 rounded-2xl border border-hairline bg-card/40 p-4">
+            <label className="flex items-center justify-between gap-3 text-xs">
+              <span className="min-w-0">
+                <span className="block font-medium text-foreground">Open tickets for what it finds</span>
+                <span className="text-faint">The agent proposes, and TerminalX opens them. It changes no code, and is told which tickets are there already.</span>
+              </span>
+              <Switch
+                aria-label="Open tickets for what it finds"
+                checked={!!input.tickets}
+                onCheckedChange={(on) => patch({ tickets: on ? { repo: ownRepo ?? "", labels: [UPKEEP_LABEL], maxOpen: 3 } : null })}
+              />
+            </label>
+            {input.tickets && (
+              <div className="automation-editor-grid grid gap-x-4 gap-y-3.5">
+                <label className={AUTOMATION_LABEL}>
+                  Repository
+                  <input
+                    value={input.tickets.repo}
+                    aria-invalid={!isValidGithubRepo(input.tickets.repo) || undefined}
+                    onChange={(event) => patch({ tickets: { ...input.tickets!, repo: event.target.value } })}
+                    className={`${AUTOMATION_INPUT} font-mono`}
+                    placeholder="owner/repo"
+                  />
+                </label>
+                <label className={AUTOMATION_LABEL}>
+                  Labels
+                  <LabelListInput value={input.tickets.labels} onChange={(labels) => patch({ tickets: { ...input.tickets!, labels } })} placeholder={UPKEEP_LABEL} />
+                </label>
+                <label className={AUTOMATION_LABEL}>
+                  Open at once, at most
+                  <BoundedNumberInput min={1} max={10} value={input.tickets.maxOpen} onChange={(maxOpen) => patch({ tickets: { ...input.tickets!, maxOpen } })} />
+                </label>
+                <p className="col-span-2 text-xs text-faint">The first label counts them. While that many are open, a run ends before an agent starts.</p>
+                {ticketTaker && (
+                  <div role="note" className={AUTOMATION_WARNING_NOTE}>
+                    “{ticketTaker.name}” starts on these tickets by itself, so an agent works on them before anybody has read them.{ticketTaker.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Progressive disclosure: More options (Templates, First check, Archiving, Starts, Advanced) */}
       <details

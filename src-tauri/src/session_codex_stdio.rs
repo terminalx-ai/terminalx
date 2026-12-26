@@ -694,6 +694,7 @@ impl SessionManager {
             (crate::hooks::CONTROL_SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()),
             (crate::hooks::CONTROL_TOKEN_ENV.into(), scoped_token),
         ]);
+        env.extend(crate::outside_code::starting(session, tab, Path::new(cwd)));
         // A cloud workspace's credential, route and configuration, from one
         // grant snapshot like a terminal launch's; read here, off every lock,
         // because the first grant sync may still be on its way.

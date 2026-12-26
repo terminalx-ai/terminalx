@@ -5,6 +5,7 @@ import {
   resolveUnifiedRpcClient,
   type UnifiedWorkspaceRoutingInput,
 } from "@/lib/unifiedWorkspace";
+import type { Automation } from "@/types/automations";
 
 export const AUTOMATION_REVIEWS_CAPABILITY = "automation-reviews/1" as const;
 
@@ -19,6 +20,15 @@ export const AUTOMATION_REVIEW_PENDING_EVENT = "automation_review_pending" as co
  * `src-tauri/src/outside_work.rs`); a test compares the two.
  */
 export const AGENTS_HELD_TO_OWN_TOOLS: readonly string[] = ["claude", "codex", "gemini"];
+
+/**
+ * An automation of this computer that is on and starts nothing: it takes
+ * tickets, or looks for upkeep, with an agent that may not do that by itself.
+ * On a machine it depends on the TerminalX there, which this one cannot know.
+ */
+export function isRefusedItsAgent(automation: Automation): boolean {
+  return automation.enabled && !automation.machine && Boolean(automation.issueTrigger || automation.tickets) && !AGENTS_HELD_TO_OWN_TOOLS.includes(automation.harness);
+}
 
 /** Trust classification of the actor/source that triggered an automation run. */
 export type TriggerTrust = "owner" | "untrusted";

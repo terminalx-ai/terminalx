@@ -1019,6 +1019,7 @@ fn save(sink: &dyn EventSink, bot: &Bot, existing: Option<&Automation>, mut inpu
             issue_trigger: None,
             event_trigger: Some(wake.clone()),
             pipeline: None,
+            tickets: Some(None),
         },
         existing,
         now,

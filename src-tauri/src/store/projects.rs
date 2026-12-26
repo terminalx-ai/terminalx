@@ -362,6 +362,10 @@ pub struct IssuePipelineSettings {
     /// How many reviews a pull request gets before it is left to a person.
     #[serde(deserialize_with = "review_rounds")]
     pub max_rounds: u32,
+    /// What becomes of findings too small to hold a merge: `mend`, `ticket`
+    /// or `leave`. Absent or unknown is `mend` ([`SmallFindings`]).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "text_or_none")]
+    pub small_findings: Option<String>,
     /// `merge`, `squash` or `rebase`.
     #[serde(deserialize_with = "merge_method")]
     pub merge_method: String,
@@ -388,6 +392,29 @@ pub struct IssuePipelineSettings {
 /// A choice saved as an empty string is no choice.
 fn blank_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
+}
+
+/// Findings of low severity never hold a merge, so without this they would be
+/// merged and forgotten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmallFindings {
+    /// Sent to the author once before the merge. What is still open after
+    /// that goes into a follow-up issue.
+    Mend,
+    /// Merged as they are, and put into a follow-up issue.
+    Ticket,
+    /// Only in the review on the pull request.
+    Leave,
+}
+
+impl SmallFindings {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mend => "mend",
+            Self::Ticket => "ticket",
+            Self::Leave => "leave",
+        }
+    }
 }
 
 /// Fixing failed checks without being asked.
@@ -458,6 +485,7 @@ impl Default for IssuePipelineSettings {
             max_resolutions: 3,
             require_person: false,
             max_rounds: DEFAULT_REVIEW_ROUNDS,
+            small_findings: None,
             merge_method: "merge".into(),
             protected: ProtectedCategories::default(),
             ignored_checks: Vec::new(),
@@ -471,6 +499,14 @@ impl Default for IssuePipelineSettings {
 }
 
 impl IssuePipelineSettings {
+    pub fn small_findings(&self) -> SmallFindings {
+        match self.small_findings.as_deref() {
+            Some("ticket") => SmallFindings::Ticket,
+            Some("leave") => SmallFindings::Leave,
+            _ => SmallFindings::Mend,
+        }
+    }
+
     /// What a project starts with when it is first added: Trial. Nothing else
     /// puts a project in it but a person, so reading, saving or updating
     /// never changes one that was there before.
@@ -511,6 +547,8 @@ impl IssuePipelineSettings {
         if self.in_trial() { self.auto_merge = Some(false); }
         if self.fix_checks.is_none() { self.fix_checks = current.fix_checks.clone(); }
         self.fix_checks = self.fix_checks.filter(|fix| *fix != FixChecks::default());
+        if self.small_findings.is_none() { self.small_findings = current.small_findings.clone(); }
+        self.small_findings = self.small_findings.filter(|choice| choice != SmallFindings::Mend.name());
         Ok(self)
     }
 
@@ -551,9 +589,10 @@ impl IssuePipelineSettings {
     }
 }
 
-/// A project as a screen is given it: `fixChecks` is always there, whether or
-/// not anybody chose. A screen offers fixing failed checks only then, since an
-/// app that cannot do it leaves it out. The store keeps a choice alone.
+/// A project as a screen is given it: `fixChecks` and `smallFindings` are
+/// always there, whether or not anybody chose. A screen offers either only
+/// then, since an app that cannot do it leaves it out. The store keeps a
+/// choice alone.
 pub fn shown(mut project: Project) -> Project {
     let settings = shown_settings(project.issue_pipeline.take().unwrap_or_default());
     project.issue_pipeline = Some(settings);
@@ -563,6 +602,7 @@ pub fn shown(mut project: Project) -> Project {
 /// [`shown`], for the settings alone.
 pub fn shown_settings(mut settings: IssuePipelineSettings) -> IssuePipelineSettings {
     settings.fix_checks = Some(settings.fix_checks());
+    settings.small_findings = Some(settings.small_findings().name().into());
     settings
 }
 
@@ -1602,6 +1642,26 @@ mod tests {
         std::fs::write(holds_path().unwrap(), "not JSON").unwrap();
         remove(&project.path).unwrap();
         assert!(add(path).unwrap().issue_pipeline.unwrap().in_trial());
+    }
+
+    #[test]
+    fn small_findings_are_mended_until_chosen_otherwise_always_shown_and_stored_only_once_chosen() {
+        let _home = crate::store::temp_home();
+        let (_dir, project) = added();
+        let stored = || std::fs::read_to_string(file_path().unwrap()).unwrap();
+        let sent = serde_json::to_value(shown(project.clone())).unwrap();
+        assert_eq!(sent["issuePipeline"]["smallFindings"], "mend");
+        save_pipeline(&project.path, sent["issuePipeline"].clone()).unwrap();
+        assert!(!stored().contains("smallFindings"));
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "smallFindings": "ticket" })).unwrap().small_findings(), SmallFindings::Ticket);
+        // An older app's save leaves it out, and it stays.
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "maxRounds": 4 })).unwrap().small_findings(), SmallFindings::Ticket);
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "smallFindings": "mend" })).unwrap().small_findings(), SmallFindings::Mend);
+        assert!(!stored().contains("smallFindings"));
+        for odd in [serde_json::json!("later"), serde_json::json!(null), serde_json::json!(3)] {
+            let settings: IssuePipelineSettings = serde_json::from_value(serde_json::json!({ "requirePerson": true, "smallFindings": odd })).unwrap();
+            assert_eq!((settings.small_findings(), settings.require_person), (SmallFindings::Mend, true), "{odd}");
+        }
     }
 
     #[test]

@@ -35,10 +35,11 @@ import {
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { AutomationPendingReviewsPanel, useAutomationPendingReviews } from "./AutomationPendingReviewsPanel";
-import { formatPendingReviewLoadErrors, type AutomationReviewsRemoteOptions } from "@/lib/automationReviews";
+import { formatPendingReviewLoadErrors, isRefusedItsAgent, type AutomationReviewsRemoteOptions } from "@/lib/automationReviews";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { ResidentPersonasSection } from "./ResidentPersonasSection";
-import { AutomationEditor } from "@/components/automations/AutomationEditor";
+import { AutomationEditor, type AutomationEditorPrefill } from "@/components/automations/AutomationEditor";
+import { AutomationStarterDialog, AutomationStarters, type StarterKind } from "@/components/automations/AutomationStarters";
 import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
 import { shownOnAutomations } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
@@ -226,6 +227,7 @@ function needsAttention(
     automation.lastOutcome === "timedOut" ||
     Boolean(pollState?.lastPollError) ||
     Boolean(pollState?.notice) ||
+    isRefusedItsAgent(automation) ||
     pendingReviewCount > 0
   );
 }
@@ -285,6 +287,9 @@ export function AutomationsView({
   const [editing, setEditing] = useState<Automation | null | undefined>(undefined);
   const [duplicating, setDuplicating] = useState<Automation | null>(null);
   const [editingDraft, setEditingDraft] = useState<AutomationDraft | null>(null);
+  /** The one-sentence form that is open, and what the whole editor starts from after its "All settings". */
+  const [starter, setStarter] = useState<StarterKind | null>(null);
+  const [prefill, setPrefill] = useState<AutomationEditorPrefill | null>(null);
   const drafts = useAutomationDrafts();
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -596,12 +601,14 @@ export function AutomationsView({
         automation={duplicating || editingDraft ? null : (editing ?? null)}
         duplicateFrom={duplicating}
         draft={editingDraft}
+        prefill={prefill ?? undefined}
         cloudPlaces={organizationId ? orgCloudWorkspaces.map((ws) => ({ id: `cloud:${ws.id}`, name: `Cloud · ${ws.name.trim() || ws.id}`, open: () => openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud workspace" }) })) : []}
         onOpenChange={(open) => {
           if (!open) {
             setEditing(undefined);
             setDuplicating(null);
             setEditingDraft(null);
+            setPrefill(null);
           }
         }}
         onSaved={(automation) => {
@@ -609,6 +616,7 @@ export function AutomationsView({
           setEditing(undefined);
           setDuplicating(null);
           setEditingDraft(null);
+          setPrefill(null);
         }}
       />
     );
@@ -726,6 +734,16 @@ export function AutomationsView({
             <p role="note" className="mt-3 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-muted-foreground">
               {place.name} is not connected. {heard(place)}. The automation goes on there. {selected.prompt ? `What shows here is from the last connection; it can be changed once ${place.name} is back.` : `Its instructions show, and it can be changed, once ${place.name} is back.`}
             </p>
+          )}
+
+          {isRefusedItsAgent(selected) && (
+            <div role="note" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-foreground">
+              <CircleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
+              <span className="min-w-0 flex-1 basis-60 break-words">
+                {agentOf(selected.id)?.name} is not started on tickets, so every run ends at once. Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there.
+              </span>
+              <Button variant="secondary" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>Choose another agent</Button>
+            </div>
           )}
 
           <AutomationPendingReviewsPanel
@@ -879,6 +897,8 @@ export function AutomationsView({
   }
 
   const isSignedOut = !organizationId && account.status.state !== "signed-in";
+  const none = automationStore.automations.length === 0;
+  const starters = <AutomationStarters heading={none ? "Start with one of these" : "Set up another"} onChoose={setStarter} />;
 
   return (
     <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
@@ -961,7 +981,7 @@ export function AutomationsView({
             }}
             className="mb-4"
           />
-          {organizationId ? (
+          {organizationId ? (<>
             <OrganizationAutomationsList
               organizationId={organizationId}
               listVersion={listVersion}
@@ -983,7 +1003,8 @@ export function AutomationsView({
               localLoading={!automationStore.loaded}
               onSelectLocal={setSelectedId}
             />
-          ) : (
+            <div className="mt-6">{starters}</div>
+          </>) : (
             <div className="space-y-4">
             {isSignedOut && (
               <div
@@ -1074,11 +1095,14 @@ export function AutomationsView({
                 <ProcessingMark tone="current" decorative className="size-4" /> Reading automations…
               </div>
             ) : automationStore.automations.length === 0 ? (
-              <div className="pt-8 space-y-1.5" data-testid="automations-empty-state">
-                <h2 className="text-base font-medium text-foreground">No automations yet</h2>
-                <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-                  Run a prompt on a schedule, like a morning summary of yesterday’s changes. Runs show up here.
-                </p>
+              <div className="space-y-6 pt-6" data-testid="automations-empty-state">
+                <div className="space-y-1.5">
+                  <h2 className="text-base font-medium text-foreground">No automations yet</h2>
+                  <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                    An automation starts an agent for a ticket, on a pull request, or on a schedule, like a morning summary of yesterday’s changes. Runs show up here.
+                  </p>
+                </div>
+                {starters}
               </div>
             ) : (
               <div className="pt-2">
@@ -1258,6 +1282,12 @@ export function AutomationsView({
                                       <span className="truncate">{pollState.lastPollError}</span>
                                     </div>
                                   )}
+                                  {isRefusedItsAgent(automation) && (
+                                    <div className="mt-1 flex items-center gap-1 text-2xs text-foreground">
+                                      <CircleAlert aria-hidden className="size-3 shrink-0 text-warning" />
+                                      <span className="min-w-0 break-words">{agentOf(automation.id)?.name} is not started on tickets. Choose another agent.</span>
+                                    </div>
+                                  )}
                                   {!pollState?.lastPollError && pollState?.notice && (
                                     <div className="mt-1 truncate text-2xs text-faint">{pollState.notice}</div>
                                   )}
@@ -1363,10 +1393,24 @@ export function AutomationsView({
             {automationStore.loaded && automationStore.automations.length > 0 && (
               <ResidentPersonasSection />
             )}
+            {automationStore.loaded && !none && <div className="pt-4">{starters}</div>}
             </div>
           )}
         </div>
       </div>
+      {starter && (
+        <AutomationStarterDialog
+          kind={starter}
+          automations={owned}
+          onOpenChange={(open) => !open && setStarter(null)}
+          onSaved={(automation) => setSelectedId(automation.id)}
+          onAllSettings={(input) => {
+            setStarter(null);
+            setPrefill({ projectPath: input.projectPath, repo: "", query: "", input });
+            setEditing(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1601,7 +1645,7 @@ function RunTableRows({
             >
               Open PR <ExternalLink className="size-3" />
             </button>
-          ) : run.error ? (
+          ) : run.error && run.status !== "skippedPrecheck" ? (
             <span className="font-medium text-destructive">Error</span>
           ) : run.status === "skippedPrecheck" && run.precheck ? (
             <button
@@ -1694,7 +1738,7 @@ function RunDetails({ run }: { run: AutomationRun }) {
         )}
       </div>
       {run.status === "skippedPrecheck" ? (
-        <div className="text-xs text-muted-foreground">Nothing new: the first check printed nothing, so no session started and no model was called.</div>
+        <div className="text-xs text-muted-foreground">{run.error ?? "Nothing new: the first check printed nothing, so no session started and no model was called."}</div>
       ) : run.finalMessage ? (
         <div>
           <div className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">Output snapshot</div>
@@ -1709,7 +1753,39 @@ function RunDetails({ run }: { run: AutomationRun }) {
       )}
       {run.precheck && <PrecheckDetails run={run} />}
       {run.ticketNote && <div className="mt-2 text-2xs text-muted-foreground">{run.ticketNote}</div>}
+      {run.tickets && <RunTickets tickets={run.tickets} />}
       {run.finalMessage && run.error && <div className="mt-2 text-2xs text-destructive">{run.error}</div>}
+    </div>
+  );
+}
+
+/** The tickets a run opened for what it found, and what became of the rest. */
+function RunTickets({ tickets }: { tickets: NonNullable<AutomationRun["tickets"]> }) {
+  return (
+    <div data-testid="run-tickets" className="mt-3 text-xs">
+      <p className="text-muted-foreground">{tickets.note}</p>
+      {tickets.opened.length > 0 && (
+        <ul className="mt-1.5 flex flex-col gap-1">
+          {tickets.opened.map((ticket) => (
+            <li key={ticket.url}>
+              <button type="button" className="text-left text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openExternalWebUrl(ticket.url)}>
+                <span className="text-muted-foreground">{ticket.identifier}</span> {ticket.title}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!!tickets.kept?.length && (
+        <div role="note" className="mt-2 rounded-lg border border-hairline bg-well/80 px-2.5 py-2">
+          <p className="flex items-start gap-1.5 text-foreground">
+            <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
+            <span className="min-w-0 break-words">Kept from GitHub, because it may be about security and others can read a ticket. The run's reply says more.</span>
+          </p>
+          <ul className="mt-1.5 flex flex-col gap-1 pl-4.5 text-muted-foreground">
+            {tickets.kept.map((title) => <li key={title} className="break-words">{title}</li>)}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
