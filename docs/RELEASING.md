@@ -609,8 +609,9 @@ sign: the key stays on the owner's machine, never on GitHub. Each release is
 published unsigned and offered to headless servers only once it is signed.
 Releases without a signature are skipped; the cloud server does not use it.
 
-After the release workflow publishes, sign the release from a checkout of
-`main`:
+**Signing is the last step of every app release.** Until it is done a server
+stays on the version signed before, and a new server gets that one. Sign once
+the Linux jobs on the release's commit are green, from a checkout of `main`:
 
 ```sh
 scripts/release/sign-runtime.py                 # the newest runtime prerelease
@@ -639,6 +640,12 @@ the newest signed release, but deletes unsigned ones beyond the newest 10.
 Only the signature is uploaded. If a release's assets do not match its
 `SHA256SUMS`, the script refuses to sign it. Do not sign it by hand: publish a
 new release.
+
+A server never goes down a version. Each runtime writes its version into the
+data directory (`written-by.json`), an older one exits with 78 there, and the
+installer refuses one that is older than the data or than a setting in use
+there. So a release that must be withdrawn is followed by a newer one, never
+by the one before.
 
 #### The signing key
 

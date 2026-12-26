@@ -58,12 +58,15 @@ Options:
   --idle-grace-seconds N Local runtime idle grace (1–3600; default 60)
   --log-file <file>      Keep the log in <file>, with its stdout and stderr,
                          moving it to <file>.1 when it reaches 8 MB
+  --service              Started by the user service: wait while another
+                         runtime serves the data directory
   -V, --version          Print the version
   -h, --help             Print this help
 
 A cloud-workspace runtime bootstraps from $TERMINALX_CLOUD_WORKSPACE_BOOTSTRAP_ORIGIN
 and $TERMINALX_CLOUD_WORKSPACE_BOOTSTRAP_TOKEN_PATH when they are set. It exits
-with 3 when the server rejects the token or credential for good.
+with 3 when the server rejects the token or credential for good. A runtime
+older than the one that wrote its data directory exits with 78.
 
 The agent CLIs' hooks call back into this binary as `terminalx-serve hook
 <Event>` and `terminalx-serve statusline`; Git and the `gh` shim of a cloud
@@ -94,6 +97,8 @@ pub struct Options {
     pub self_test: bool,
     pub relay_link: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
+    /// The user service started it (`serve_cli::service`).
+    pub service: bool,
     /// A handover record: this process was the runtime it replaces, and
     /// takes over what that one ran (#765).
     pub adopt: Option<PathBuf>,
@@ -104,6 +109,12 @@ impl Options {
     /// relay (`machine/1`, PRO-340): a relay link and no project root.
     pub fn serves_machine(&self) -> bool {
         self.runtime_kind == RuntimeKind::Local && self.relay_link.is_some() && self.project_root.is_none()
+    }
+
+    /// A machine without the app: its version is neither the app's nor a
+    /// cloud workspace's, so an older one can come to run on newer data.
+    fn keeps_a_server(&self) -> bool {
+        self.runtime_kind == RuntimeKind::Local && !self.self_test && std::env::var("TERMINALX_LOCAL_DESKTOP").as_deref() != Ok("1")
     }
 
     /// Whether this runtime carries its computer's own work (issue
@@ -123,7 +134,7 @@ enum Command {
 
 fn parse(args: &[String]) -> Result<Command> {
     let mut options =
-        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, adopt: None };
+        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, service: false, adopt: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -152,6 +163,7 @@ fn parse(args: &[String]) -> Result<Command> {
             "--log-file" => options.log_file = Some(PathBuf::from(value(flag)?)),
             "--adopt" => options.adopt = Some(PathBuf::from(value(flag)?)),
             "--self-test" if inline.is_none() => options.self_test = true,
+            "--service" if inline.is_none() => options.service = true,
             "--idle-grace-seconds" => {
                 options.idle_grace_seconds = value(flag)?.parse().context("idle grace must be seconds from 1 to 3600")?;
                 if !(1..=3600).contains(&options.idle_grace_seconds) { bail!("idle grace must be seconds from 1 to 3600"); }
@@ -237,6 +249,7 @@ pub fn main() -> i32 {
     }
     logger.init();
     crate::local_runtime::fd_limit::raise_nofile_limit();
+    let service = options.service;
     #[cfg(all(target_os = "macos", feature = "local-ui"))]
     let outcome = if options.runtime_kind == RuntimeKind::Local && !options.self_test
         && std::env::var("TERMINALX_LOCAL_DESKTOP").as_deref() == Ok("1")
@@ -251,6 +264,10 @@ pub fn main() -> i32 {
             log::error!("terminalx-serve: {error:#}");
             if error.downcast_ref::<crate::cloud_bootstrap::Rejected>().is_some() {
                 crate::cloud_bootstrap::REJECTED_EXIT_CODE
+            } else if error.is::<crate::data_version::Newer>() {
+                // launchd starts a service again after any failure, and has no
+                // code that says otherwise: there it ends as one that is done.
+                if cfg!(target_os = "macos") && service { 0 } else { crate::data_version::REFUSED_EXIT_CODE }
             } else {
                 1
             }
@@ -283,6 +300,52 @@ struct Runtime {
     guest: Option<Arc<crate::local_vm::guest::Guest>>,
     #[cfg(unix)]
     vm_supervisor: Option<crate::local_vm::supervisor::Supervisor>,
+}
+
+/// Become the program this service is started from, when that is another
+/// version by now. Returns when it is not.
+fn start_what_is_installed_now() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut args = std::env::args_os();
+        let program = args.next().map(PathBuf::from).filter(|program| program.is_absolute());
+        let Some(program) = program else { return Ok(()) };
+        let said = std::process::Command::new(&program).arg("--version").stdin(std::process::Stdio::null()).output();
+        let own = format!("terminalx-serve {}", env!("CARGO_PKG_VERSION"));
+        if said.is_ok_and(|said| said.status.success() && String::from_utf8_lossy(&said.stdout).trim() != own) {
+            log::info!("{} is another version now; it takes this service's place", program.display());
+            return Err(std::process::Command::new(&program).args(args).exec()).with_context(|| format!("start {}", program.display()));
+        }
+    }
+    Ok(())
+}
+
+/// How many turns of the main loop (250 ms) lie between two looks for a
+/// service that waits.
+const MAKE_WAY_EVERY: u32 = 120;
+
+/// Whether this runtime, which no service started, ends now so that the
+/// installed service takes its place: one at least as new waits, no agent
+/// works or asks, no terminal is open, and nothing else would be cut short.
+fn makes_way(data: &std::path::Path, manager: &crate::session::SessionManager) -> bool {
+    let Ok(own) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else { return false };
+    crate::data_version::may_take_over(data, &own, crate::remote::machine_update::helper_alive)
+        && !manager.has_active_ptys()
+        && !manager.has_active_structured_agents()
+        && !manager.has_background_work()
+        && crate::issue_pipeline::engine::holding() == 0
+        && nothing_would_be_cut()
+}
+
+#[cfg(unix)]
+fn nothing_would_be_cut() -> bool {
+    crate::local_runtime::handover::unadoptable().is_empty() && crate::local_runtime::handover::at_work().is_empty()
+}
+
+#[cfg(not(unix))]
+fn nothing_would_be_cut() -> bool {
+    false
 }
 
 fn run(options: Options) -> Result<()> {
@@ -331,12 +394,33 @@ fn run(options: Options) -> Result<()> {
     };
     #[cfg(not(unix))]
     let mut adopted: Option<std::convert::Infallible> = None;
-    let _owner = match (&mut adopted, options.runtime_kind) {
+    let mut waited = false;
+    let owner = match (&mut adopted, options.runtime_kind) {
         #[cfg(unix)]
         (Some(adopted), _) => Some(crate::local_runtime::Owner::adopt(adopted.owner()?)?),
+        (_, RuntimeKind::Local) if options.service => {
+            let (owner, had_to_wait) = crate::local_runtime::Owner::acquire_when_free(&data_dir)?;
+            waited = had_to_wait;
+            Some(owner)
+        }
         (_, RuntimeKind::Local) => Some(crate::local_runtime::Owner::acquire(&data_dir)?),
         _ => None,
     };
+    // Before anything opens a store: an older runtime ends here, and the
+    // stores are copied for a newer one. After the wait above, since another
+    // version may have run meanwhile.
+    if options.keeps_a_server() && !guest_mode {
+        if let Err(refused) = crate::data_version::open(&data_dir, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?) {
+            // While it waited an update may have put the right program where
+            // the service starts it from: let that one take this place.
+            drop(owner);
+            if waited && refused.is::<crate::data_version::Newer>() {
+                start_what_is_installed_now()?;
+            }
+            return Err(refused);
+        }
+    }
+    let _owner = owner;
     // The identity comes first: nothing is served until the runtime knows
     // which workspace it is, and a rejected token stops here.
     let cloud = match options.runtime_kind {
@@ -461,6 +545,8 @@ fn run(options: Options) -> Result<()> {
     let outcome = if options.self_test {
         self_test(&runtime, &tokio)
     } else {
+        let loose = options.keeps_a_server() && !options.service && !guest_mode;
+        let mut looked: u32 = 0;
         tokio.block_on(async {
             let signal = wait_for_shutdown_signal();
             tokio::pin!(signal);
@@ -475,6 +561,13 @@ fn run(options: Options) -> Result<()> {
                             runtime.manager.mobile.drain(&runtime.manager);
                             runtime.manager.history_downloads.reap();
                             lifetime.turned();
+                        }
+                        // A copy nobody installed makes way for the service
+                        // that waits, once nothing would be cut short.
+                        looked = looked.wrapping_add(1);
+                        if loose && looked.is_multiple_of(MAKE_WAY_EVERY) && makes_way(&data_dir, &runtime.manager) {
+                            log::info!("nothing goes on here and the installed service waits; it takes over");
+                            break;
                         }
                         if runtime.lifetime.as_ref().is_some_and(|lifetime| lifetime.should_exit_checked(|| {
                             let snapshot = crate::local_runtime::idle::IdleRestSnapshot {
@@ -890,6 +983,15 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         #[cfg(unix)]
         crate::agent_keys::start(lifetime)?;
         lifetime.ready();
+        // The installed service sees to its own version. Asked of its
+        // definition and not of `--service`, which one that was set up by an
+        // earlier version is not started with until this has written it anew.
+        if options.keeps_a_server() && !guest_mode && crate::serve_cli::service::serves_data(&crate::store::root()?) {
+            match crate::remote::machine_update::Environment::of_this_runtime(false) {
+                Ok(environment) => crate::remote::machine_update::start_keeping_up(Arc::new(crate::remote::machine_update::MachineUpdates::new(environment, sink.clone()))),
+                Err(error) => log::warn!("this server does not keep itself up to date: {error:#}"),
+            }
+        }
         if options.runs_local_work() {
             crate::local_runtime::workspaces::start_retention(manager.clone(), lifetime.clone());
         }
@@ -1527,7 +1629,7 @@ mod tests {
         let Some(root) = std::env::var_os("TERMINALX_TEST_SHARING_REPLY_OWNER") else { return };
         run(Options { idle_grace_seconds: 30, project_root: None,
             data_dir: Some(root.into()), runtime_kind: RuntimeKind::Local,
-            self_test: false, relay_link: None, log_file: None, adopt: None }).unwrap();
+            self_test: false, relay_link: None, log_file: None, service: false, adopt: None }).unwrap();
     }
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -1547,6 +1649,7 @@ mod tests {
                 self_test: false,
                 relay_link: None,
                 log_file: None,
+                service: false,
                 adopt: None,
             })
         );

@@ -57,7 +57,7 @@ impl Plan {
 
     /// The command line, executable first.
     pub fn arguments(&self) -> Vec<String> {
-        [&self.executable, Path::new("--data-dir"), &self.data, Path::new("--log-file"), &self.log]
+        [&self.executable, Path::new("--data-dir"), &self.data, Path::new("--log-file"), &self.log, Path::new("--service")]
             .iter()
             .map(|part| part.to_string_lossy().into_owned())
             .collect()
@@ -83,7 +83,9 @@ fn systemd_quote(argument: &str) -> String {
     quoted
 }
 
-/// The systemd user unit for `plan`.
+/// The systemd user unit for `plan`. A runtime that fails five times in ten
+/// minutes stays down, which `service status` says, and one that is too old
+/// for its data is not started again at all.
 pub fn systemd_unit(plan: &Plan) -> String {
     let exec = plan.arguments().iter().map(|argument| systemd_quote(argument)).collect::<Vec<_>>().join(" ");
     format!(
@@ -92,15 +94,19 @@ pub fn systemd_unit(plan: &Plan) -> String {
          Description=TerminalX runtime\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
+         StartLimitIntervalSec=600\n\
+         StartLimitBurst=5\n\
          \n\
          [Service]\n\
          Type=simple\n\
          ExecStart={exec}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
+         RestartPreventExitStatus={refused}\n\
          \n\
          [Install]\n\
-         WantedBy=default.target\n"
+         WantedBy=default.target\n",
+        refused = crate::data_version::REFUSED_EXIT_CODE,
     )
 }
 
@@ -310,6 +316,8 @@ fn dispatch(args: &[String]) -> Result<i32> {
 }
 
 fn install(home: &Path, plan: &Plan) -> Result<i32> {
+    // A service that would refuse to start is not set up over one that runs.
+    crate::data_version::check(&plan.data, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?)?;
     if let Some(logs) = plan.log.parent() {
         #[cfg(unix)]
         {
@@ -319,6 +327,13 @@ fn install(home: &Path, plan: &Plan) -> Result<i32> {
         }
         #[cfg(windows)]
         crate::win::fs::create_private_dir_all(logs).with_context(|| format!("create {}", logs.display()))?;
+    }
+    // A new server is one that keeps itself up to date; one that has
+    // settings already belongs to somebody who is asked in the app.
+    if !plan.data.join("settings.json").exists() {
+        crate::machine_host::private_dir(&plan.data)?;
+        crate::store::write_atomic(&plan.data.join("settings.json"), b"{\"machines\":{\"keepUpToDate\":true}}\n")?;
+        println!("It installs newer signed versions by itself when nothing on it would be cut short; the app has a switch for that on this machine's page.");
     }
     let path = definition_path(home);
     let text = definition(plan);
@@ -378,6 +393,9 @@ fn status(home: &Path, plan: &Plan) -> Result<i32> {
     #[cfg(unix)]
     let state = if cfg!(target_os = "macos") { launchd::state() } else { systemd::state() };
     println!("State      {}", state.describe());
+    if let Some(version) = crate::data_version::who_waits(&plan.data, crate::remote::machine_update::helper_alive) {
+        println!("Waiting    another copy of TerminalX serves this server; terminalx-serve {version} takes over when nothing goes on there");
+    }
     if let Some(boot) = state.boot.as_deref() {
         println!("At boot    {boot}");
     }
@@ -469,6 +487,46 @@ pub fn restart_for(data: &Path) -> Result<bool> {
         launchd::restart(&path)?;
     } else {
         systemd::systemctl(&["restart", UNIT])?;
+    }
+    Ok(true)
+}
+
+/// `definition` as versions before 0.2.83 wrote it.
+fn as_before(definition: &str) -> String {
+    [" \"--service\"", "\t\t<string>--service</string>\n", " --service</Arguments>", "StartLimitIntervalSec=600\n", "StartLimitBurst=5\n", "RestartPreventExitStatus=78\n"]
+        .into_iter()
+        .fold(definition.to_owned(), |text, added| text.replace(added, if added.ends_with("</Arguments>") { "</Arguments>" } else { "" }))
+}
+
+/// Whether the installed service is the one that runs `data`, whatever words
+/// an earlier version put in its definition.
+pub fn serves_data(data: &Path) -> bool {
+    dirs::home_dir().and_then(|home| read_definition(&definition_path(&home)).ok()).is_some_and(|text| serves(&text, data))
+}
+
+/// Write the service's definition anew when this version's differs, for the
+/// next start: an update replaces the program and not the definition. Only
+/// once `current` is this version, after an update that has succeeded: an
+/// older program does not know every argument, and could not be gone back to.
+/// Nothing is started or stopped.
+pub fn refresh_definition(root: &Path, data: &Path) -> Result<bool> {
+    let own = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+    if super::update::installed_version(root).ok() != Some(own) {
+        return Ok(false);
+    }
+    let Some(home) = dirs::home_dir() else { return Ok(false) };
+    let path = definition_path(&home);
+    let Ok(text) = read_definition(&path) else { return Ok(false) };
+    let wanted = definition(&Plan::new(root, data.to_path_buf(), std::env::current_exe()?));
+    // Another data directory's service, and one a person changed, stay: only
+    // what an earlier version wrote, word for word, is replaced.
+    if !serves(&text, data) || text != as_before(&wanted) {
+        return Ok(false);
+    }
+    crate::store::write_atomic(&path, &encode_definition(&wanted)).with_context(|| format!("write {}", path.display()))?;
+    #[cfg(unix)]
+    if !cfg!(target_os = "macos") {
+        systemd::systemctl(&["daemon-reload"])?;
     }
     Ok(true)
 }
@@ -764,18 +822,33 @@ mod tests {
         let plan = Plan::new(root.path(), data.clone(), built);
         let name = if cfg!(windows) { "terminalx-serve.exe" } else { "terminalx-serve" };
         assert_eq!(plan.executable, root.path().join("current").join(name), "an install runs `current`, so an update swaps it");
-        assert_eq!(plan.arguments()[1..], ["--data-dir".to_string(), data.display().to_string(), "--log-file".into(), root.path().join("logs").join("runtime.log").display().to_string()]);
+        assert_eq!(plan.arguments()[1..], ["--data-dir".to_string(), data.display().to_string(), "--log-file".into(), root.path().join("logs").join("runtime.log").display().to_string(), "--service".into()]);
     }
 
     #[test]
     fn the_systemd_unit_starts_at_boot_and_restarts_only_after_a_failure() {
         let unit = systemd_unit(&plan());
-        assert!(unit.contains("ExecStart=\"/home/sam/.terminalx/current/terminalx-serve\" \"--data-dir\" \"/home/sam/.terminalx/data\" \"--log-file\" \"/home/sam/.terminalx/logs/runtime.log\"\n"), "{unit}");
+        assert!(unit.contains("ExecStart=\"/home/sam/.terminalx/current/terminalx-serve\" \"--data-dir\" \"/home/sam/.terminalx/data\" \"--log-file\" \"/home/sam/.terminalx/logs/runtime.log\" \"--service\"\n"), "{unit}");
         assert!(unit.contains("Restart=on-failure\n"));
+        // One that cannot come up stays down, and says so, instead of being tried for ever.
+        assert!(unit.contains("[Unit]\nDescription=TerminalX runtime\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=600\nStartLimitBurst=5\n"), "{unit}");
+        assert!(unit.contains("RestartPreventExitStatus=78\n"), "{unit}");
         assert!(unit.contains("WantedBy=default.target\n"));
         assert!(!unit.contains("allowOperating"), "installing never turns hosting on");
         assert!(serves(&unit, Path::new("/home/sam/.terminalx/data")) || !cfg!(target_os = "linux"), "a unit is what Linux reads");
         assert!(!serves(&unit, Path::new("/srv/other")));
+    }
+
+    /// An update replaces the program, and the definition once: what an
+    /// earlier version wrote is known word for word, what a person changed is not.
+    #[test]
+    fn the_definition_an_earlier_version_wrote_is_known() {
+        let before = as_before(&systemd_unit(&plan()));
+        assert!(before.contains("\"/home/sam/.terminalx/logs/runtime.log\"\nRestart=on-failure\nRestartSec=5\n\n[Install]"), "{before}");
+        assert!(before.contains("Wants=network-online.target\n\n[Service]"), "{before}");
+        assert!(!as_before(&launch_agent(&plan())).contains("--service"));
+        assert!(as_before(&scheduled_task(&plan(), "sam")).contains("runtime.log</Arguments>"));
+        assert_ne!(before.replace("RestartSec=5", "RestartSec=50"), as_before(&systemd_unit(&plan())));
     }
 
     #[test]
@@ -833,7 +906,7 @@ mod tests {
         assert!(task.contains("<RestartOnFailure>"));
         assert!(task.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
         assert!(task.contains(r"<Command>C:\Users\Sam Q\.terminalx\current\terminalx-serve.exe</Command>"));
-        assert!(task.contains(r#"<Arguments>--data-dir &quot;C:\Users\Sam Q\.terminalx\data&quot; --log-file &quot;C:\Users\Sam Q\.terminalx\logs\runtime.log&quot;</Arguments>"#), "{task}");
+        assert!(task.contains(r#"<Arguments>--data-dir &quot;C:\Users\Sam Q\.terminalx\data&quot; --log-file &quot;C:\Users\Sam Q\.terminalx\logs\runtime.log&quot; --service</Arguments>"#), "{task}");
         assert!(!task.contains("allowOperating"), "installing never turns hosting on");
         if cfg!(windows) {
             assert!(serves(&task, Path::new(r"C:\Users\Sam Q\.terminalx\data")));

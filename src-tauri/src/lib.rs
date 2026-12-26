@@ -27,6 +27,7 @@ mod host_command_policy;
 #[cfg(feature = "desktop")]
 mod agent_login_commands;
 pub mod data_privacy;
+mod data_version;
 #[cfg(feature = "desktop")]
 mod updater;
 mod archive_script;
@@ -1829,6 +1830,8 @@ pub fn run() {
             ssh_config_discovery::discover_ssh_config_hosts,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
+            ssh_fleet::commands::server_look,
+            ssh_fleet::commands::server_bring_up,
             ssh_fleet::commands::start_ssh_tunnel,
             ssh_fleet::commands::stop_ssh_tunnel,
             ssh_fleet::commands::list_ssh_tunnels,
@@ -2186,6 +2189,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "machines_remove"
             | "cloud_agent_purge_workspace"
             | "deploy_remote_serve"
+            | "server_look"
+            | "server_bring_up"
             | "start_ssh_tunnel"
             | "stop_ssh_tunnel"
             | "trust_ssh_host_key"

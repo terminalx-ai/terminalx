@@ -1297,6 +1297,7 @@ impl WorkspaceRpc {
         let access = self.machine_access.get().map(|access| access.as_ref() as &dyn machine::MachineAccess);
         match method {
             "machine.updateStatus" => updates.update_status(params, &peer.device_id, access),
+            "machine.setKeepUpToDate" => updates.set_keep_up_to_date(params, &peer.device_id, access),
             _ => updates.update(params, &peer.device_id, access),
         }
     }
@@ -2506,7 +2507,7 @@ impl WorkspaceRpc {
                 Scope::Machine { .. } => machine::projects(),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),
             },
-            "machine.updateStatus" | "machine.update" => self.machine_update_call(peer, method, &params),
+            "machine.updateStatus" | "machine.update" | "machine.setKeepUpToDate" => self.machine_update_call(peer, method, &params),
             "machine.agentSetup" => match &self.scope {
                 Scope::Machine { .. } => self.machine_agent_setup(peer, params),
                 Scope::Workspace { .. } => Err(RpcError::new("method_not_found", "this runtime serves one workspace")),

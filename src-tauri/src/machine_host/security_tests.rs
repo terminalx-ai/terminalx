@@ -441,7 +441,7 @@ async fn a_caller_from_a_public_address_is_refused_under_every_listen_choice_unl
 async fn a_machine_from_before_the_setting_asks_once_about_its_public_address() {
     use crate::listen::{Listen, Plan};
     let rig = rig(TTL);
-    let before = Plan::of(&crate::store::settings::MachinesSettings { allow_operating: true, listen: None, allow_public: None });
+    let before = Plan::of(&crate::store::settings::MachinesSettings { allow_operating: true, listen: None, allow_public: None, keep_up_to_date: None });
     let public: std::net::Ipv4Addr = "203.0.113.7".parse().unwrap();
     {
         let mut state = rig.host.state.lock().unwrap();

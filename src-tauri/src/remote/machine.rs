@@ -67,6 +67,11 @@ pub const MACHINE_8: &str = "machine/8";
 /// any connection (docs/MACHINES.md "As built (PRO-487)").
 pub const MACHINE_9: &str = "machine/9";
 
+/// `machine/10` (#2149): `machine.setKeepUpToDate`, whether a server installs
+/// newer signed versions by itself. `machine.updateStatus` says how it stands
+/// (`auto`, `waits`).
+pub const MACHINE_10: &str = "machine/10";
+
 /// Namespaces a machine connection is never granted: the content key opens
 /// checkpoints the cloud API keeps, the mirror is a cloud workspace's, and
 /// sharing with other people is out of scope (docs/MACHINES.md, Method table).

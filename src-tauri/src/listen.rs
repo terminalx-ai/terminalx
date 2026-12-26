@@ -436,17 +436,17 @@ mod tests {
     #[test]
     fn an_install_from_before_the_setting_keeps_every_interface_and_refuses_public_callers() {
         use crate::store::settings::MachinesSettings;
-        let before = Plan::of(&MachinesSettings { allow_operating: true, listen: None, allow_public: None });
+        let before = Plan::of(&MachinesSettings { allow_operating: true, listen: None, allow_public: None, keep_up_to_date: None });
         assert_eq!((before.choice, before.chosen, before.allow_public, before.public_unanswered), (Listen::All, false, false, true));
         assert!(before.asks_public(&[v4("203.0.113.7")], false), "a public address of its own");
         assert!(before.asks_public(&[v4("10.0.0.4")], true), "behind NAT, once a public caller was refused");
         assert!(!before.asks_public(&[v4("10.0.0.4")], false), "nothing public reaches it");
 
-        let kept = Plan::of(&MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true) });
+        let kept = Plan::of(&MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true), keep_up_to_date: None });
         assert_eq!((kept.chosen, kept.allow_public, kept.public_unanswered), (true, true, false));
         assert!(!kept.asks_public(&[v4("203.0.113.7")], true), "answered: asked once");
 
-        let closed = Plan::of(&MachinesSettings { allow_operating: true, listen: Some(Listen::Relay), allow_public: Some(false) });
+        let closed = Plan::of(&MachinesSettings { allow_operating: true, listen: Some(Listen::Relay), allow_public: Some(false), keep_up_to_date: None });
         assert_eq!(closed.binds(&[v4("203.0.113.7"), v4("192.168.1.20")]), Vec::<Ipv4Addr>::new());
         assert!(!closed.allow_public);
     }

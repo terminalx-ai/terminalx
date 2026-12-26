@@ -10,6 +10,8 @@ pub mod exe_dev_driver;
 pub mod federation;
 pub mod host_key;
 pub mod remote_auth;
+pub mod server_look;
+mod server_install;
 pub mod ssh_askpass;
 pub mod ssh_config;
 pub mod tunnel;

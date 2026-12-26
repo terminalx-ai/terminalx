@@ -454,6 +454,20 @@ mod tests {
         ScheduleKind, SchedulePreset,
     };
 
+    /// A newer version may have written it: what cannot be read is an error,
+    /// never an empty list that the next change writes over it.
+    #[test]
+    fn automations_that_cannot_be_read_are_never_written_over() {
+        let _home = crate::store::temp_home();
+        let path = definitions_path().unwrap();
+        std::fs::write(&path, "written by a newer one").unwrap();
+        assert!(list().is_err());
+        assert!(insert(automation()).is_err());
+        assert!(update("auto-1", |_| Ok(())).is_err());
+        assert!(remove("auto-1").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "written by a newer one");
+    }
+
     fn automation() -> Automation {
         Automation {
             id: "auto-1".into(),
