@@ -2383,7 +2383,7 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     expect(screen.getByText("continue please")).toBeDefined();
   });
 
-  it("shows friendly message and folded Details disclosure on remote Antigravity headless auth failure (A5)", () => {
+  it.each(["cloud:org-1:ws-1:s-1", "machine:m-1:p-1:s-1"])("shows friendly message and folded Details disclosure on remote Antigravity headless auth failure in %s (A5)", (sessionId) => {
     const failedTurn = {
       ...turn([]),
       key: "t-auth",
@@ -2394,7 +2394,7 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     render(
       <TurnBlock
         turn={failedTurn}
-        sessionId="cloud:org-1:ws-1:s-1"
+        sessionId={sessionId}
         stream={[]}
         working={false}
         agent={{ id: "antigravity", name: "Antigravity" }}

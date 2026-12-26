@@ -31,7 +31,7 @@ beforeEach(() => {
     if (command === "machines_inspect_code") return inspectAnswer();
     if (command === "machines_pair") return pairAnswer.promise;
     if (command === "machines_cancel_pairing") return null;
-    if (command === "machines_set_route") return null;
+    if (command === "machines_set_route" || command === "machines_reconnect") return null;
     if (command === "machines_account_list") return { signedIn: false };
     if (command === "discover_ssh_hosts") return [];
     if (command === "machine_name") return { name: "Paresh’s MacBook Pro", chosen: false, computerName: "Paresh’s MacBook Pro" };
@@ -123,6 +123,19 @@ describe("Add a machine (screen 21.04)", () => {
     await act(async () => pairAnswer.resolve({ paired: true, machine: pairedMachine() }));
     await within(dialog).findByText("Paired with Mac mini");
     expect(mocks.invoke).not.toHaveBeenCalledWith("machines_set_route", expect.anything());
+  });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])("connects again after pairing a machine it already knew (%s)", async (alreadyPaired, times) => {
+    inspectAnswer = async () => ({ ...inspected(), alreadyPaired });
+    const { dialog } = open();
+    paste(dialog);
+    await within(dialog).findByText("Waiting for approval on Mac mini…");
+    await act(async () => pairAnswer.resolve({ paired: true, machine: pairedMachine() }));
+    await within(dialog).findByText("Paired with Mac mini");
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "machines_reconnect")).toHaveLength(times);
   });
 
   const refusals: [MachinePairingFailure, string, boolean][] = [
