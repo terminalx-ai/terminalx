@@ -55,11 +55,12 @@ export function FinishedCloudTickets({ orgId, projects }: { orgId: string; proje
 
 function FinishedTicketRow({ ticket, now }: { ticket: TicketCard; now: Date }) {
   const { pr } = ticket;
+  const merged = ticket.headline.tone === "merged";
   const url = pr?.url ?? ticket.issue?.url ?? null;
-  const end = ticketEnd(ticket);
+  // "A person stopped it" tells more than "Ended", where the server said why.
+  const end = !merged && ticket.note ? ticket.note.replace(/\.$/, "") : ticketEnd(ticket);
   const at = ticket.endedAt === null ? null : whenText(ticket.endedAt, now);
   // One that ended without a merge may have left its pull request open: the plain sign says neither.
-  const merged = ticket.headline.tone === "merged";
   const Icon = pr ? (merged ? GitMerge : GitPullRequest) : merged ? CircleCheck : Circle;
   const content = (
     <>
@@ -68,7 +69,10 @@ function FinishedTicketRow({ ticket, now }: { ticket: TicketCard; now: Date }) {
         <span className="min-w-0 flex-1 truncate text-xs">{ticket.issue?.title || ticketTitle(ticket)}</span>
         {pr && <span className="shrink-0 text-2xs tabular-nums text-faint">#{pr.number}</span>}
       </span>
-      <span className="truncate pl-5 text-2xs text-faint">{at ? `${end} · ${at}` : end}</span>
+      <span className="flex min-w-0 gap-1 pl-5 text-2xs text-faint">
+        <span className="min-w-0 truncate">{end}</span>
+        {at && <span className="shrink-0">· {at}</span>}
+      </span>
     </>
   );
   const row = "flex w-full min-w-0 flex-col items-stretch rounded-lg px-2 py-1.5 text-left";

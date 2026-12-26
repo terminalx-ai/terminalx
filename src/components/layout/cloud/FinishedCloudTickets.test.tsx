@@ -51,6 +51,16 @@ it("lists the last one first, and none of yesterday, of another organization, or
   expect(rows()).toEqual(["2", "1"]);
 });
 
+it("says why one ended without a merge where the server knows it", () => {
+  const ended = (number: number, change: object) => ticket(number, `Ticket ${number}`, { phase: "ended", ...change });
+  state.cards = [ended(1, { state: "failed", category: "stopped-by-user" }), ended(2, { state: "failed", category: "pull-request-closed" }), ended(3, { state: "canceled" })];
+  render(<FinishedCloudTickets orgId={ORG} projects={[]} />);
+  const said = (number: number) => screen.getByRole("button", { name: new RegExp(`^#${number} `) }).getAttribute("aria-label");
+  expect(said(1)).toContain("Ticket 1, A person stopped it, ");
+  expect(said(2)).toContain("Ticket 2, Its pull request was closed without a merge, ");
+  expect(said(3)).toContain("Ticket 3, Ended, ");
+});
+
 it("is not there with nothing to show, folds, and stays folded", () => {
   state.cards = [];
   const view = render(<FinishedCloudTickets orgId={ORG} projects={[]} />);
