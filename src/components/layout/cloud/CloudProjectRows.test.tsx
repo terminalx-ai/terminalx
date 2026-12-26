@@ -59,9 +59,10 @@ vi.mock("@/lib/cloudConnections", async (original) => ({
           hasCapability: (cap: string) => cap === "checkpoints/1" && cloudActions.canFork,
           forkAgentTab: cloudActions.forkAgentTab,
           // After a turn the runtime writes its checkpoint, at which no copy can end.
-          subscribeSession: async (_session: string, _tab: string, onEvent: (event: unknown) => void) => {
+          subscribeSession: async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => {
             onEvent({ seq: 11, payload: { type: "turn_completed", status: "ok" } });
             onEvent({ seq: 12, payload: { type: "turn_checkpoint" } });
+            options.onReplayed();
             return () => {};
           },
         } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient)

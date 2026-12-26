@@ -70,7 +70,7 @@ class FakeMachine {
     this.sessions = this.sessions.filter((item) => item.id !== sessionId);
     return { sessionId, deleted: [sessionId] };
   });
-  subscribeSession = vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void) => { onEvent({ seq: 6, payload: { type: "turn_completed", status: "ok" } }); onEvent({ seq: 7, payload: { type: "turn_checkpoint" } }); return () => {}; });
+  subscribeSession = vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => { onEvent({ seq: 6, payload: { type: "turn_completed", status: "ok" } }); onEvent({ seq: 7, payload: { type: "turn_checkpoint" } }); options.onReplayed(); return () => {}; });
   forkAgentTab = vi.fn(async () => ({ sessionId: "s-forked", tabId: "t", note: null, tab: null }));
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   hasCapability(capability: string) {
@@ -317,6 +317,14 @@ describe("a machine's sidebar section (PRO-346)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Session menu for Add read markers" }));
       await screen.findAllByRole("menuitem");
     };
+    // The machine may refuse a copy: its reason stands under the row, and nothing else is opened.
+    const before = sessions.getSessionStore().selectedSessionId;
+    mini.forkAgentTab.mockRejectedValueOnce(new Error("Unknown Claude transcript record 'new-kind'. Nothing was reset."));
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
+    expect(await screen.findByText("Unknown Claude transcript record 'new-kind'. Nothing was reset.")).toBeTruthy();
+    expect(sessions.getSessionStore().selectedSessionId).toBe(before);
+    mini.forkAgentTab.mockClear();
     await open();
     fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
     await waitFor(() => expect(mini.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s-read", tabId: "s-read-tab", endSeq: 6, into: "session" }));

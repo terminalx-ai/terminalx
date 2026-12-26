@@ -9,10 +9,13 @@ import type { AgentEvent } from "@/types/events";
  */
 export async function lastFinishedTurn(client: Pick<WorkspaceRpcClient, "subscribeSession">, sessionId: string, tabId: string): Promise<number> {
   let last = 0;
+  let read = false;
   const stop = await client.subscribeSession(sessionId, tabId, (entry) => {
     const event = entry as AgentEvent;
     if (event.payload?.type === "turn_completed" && event.payload.status === "ok" && !event.subagent) last = event.seq;
-  });
+  }, { onReplayed: () => { read = true; } });
   stop();
+  // It comes back without a word when the connection drops: that is not a chat with nothing in it.
+  if (!read) throw new Error("The connection dropped while the chat was read. Try again.");
   return last;
 }

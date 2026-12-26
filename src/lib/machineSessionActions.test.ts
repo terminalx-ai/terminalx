@@ -3,7 +3,7 @@ import type { MachineSessionRow } from "@/lib/machineCatalog";
 
 const m = vi.hoisted(() => ({
   update: vi.fn(async () => undefined), remove: vi.fn(async () => ({})), showError: vi.fn(), archived: false, working: [] as { status: string }[], noWorktree: false, undo: vi.fn(), confirm: vi.fn(async () => true), welcome: vi.fn(), select: vi.fn(),
-  store: { selectedSessionId: null as string | null, navigationVersion: 1 }, client: null as null | Record<string, unknown>, tabs: [] as unknown[], events: [] as unknown[], stop: vi.fn(),
+  store: { selectedSessionId: null as string | null, navigationVersion: 1 }, client: null as null | Record<string, unknown>, tabs: [] as unknown[], events: [] as unknown[], dropped: false, stop: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)) }));
 vi.mock("@/lib/archiveNotices", () => ({ offerCustomArchiveUndo: m.undo }));
@@ -28,11 +28,12 @@ beforeEach(() => {
   m.store = { selectedSessionId: KEY, navigationVersion: 1 };
   m.tabs = [];
   m.archived = false;
+  m.dropped = false;
   m.working = [];
   m.noWorktree = false;
   // As a runtime writes a chat: after each turn comes its checkpoint.
   m.events = [turn(6), { seq: 7, payload: { type: "turn_checkpoint" } }];
-  m.client = { subscribeSession: vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void) => { m.events.forEach(onEvent); return m.stop; }), forkAgentTab: vi.fn(async () => ({ sessionId: "forked", tabId: "t2" })) };
+  m.client = { subscribeSession: vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => { m.events.forEach(onEvent); if (!m.dropped) options.onReplayed(); return m.stop; }), forkAgentTab: vi.fn(async () => ({ sessionId: "forked", tabId: "t2" })) };
 });
 
 describe("archiving", () => {
@@ -161,6 +162,13 @@ describe("forking", () => {
     m.events = [turn(6), turn(12, "error"), turn(15, "ok", { subagent: { id: "a" } }), { seq: 20, payload: { type: "turn_started" } }];
     await forkMachineSession(ROW, "t");
     expect(m.client!.forkAgentTab).toHaveBeenCalledWith(expect.objectContaining({ endSeq: 6 }));
+  });
+
+  it("does not call a chat empty when the connection drops while it is read", async () => {
+    m.dropped = true;
+    m.events = [];
+    await expect(forkMachineSession(ROW, "t")).rejects.toThrow("The connection dropped while the chat was read. Try again.");
+    expect(m.client!.forkAgentTab).not.toHaveBeenCalled();
   });
 
   it("says so where there is nothing to copy, or no machine to ask", async () => {
