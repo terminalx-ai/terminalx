@@ -20,10 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [first, second, third]
+        name: [without-a-cache]
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -49,19 +49,6 @@ jobs:
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
           cargo nextest --version
-      - name: Restore the cargo cache
-        id: cargo-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            src-tauri/target
-          key: ci-v7-linux-rust-tests-${{ env.CI_CACHE_SCOPE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-            ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
       - name: Room for the compiler
         run: |
           df -h / /mnt || true
@@ -72,7 +59,7 @@ jobs:
           swapon --show
       - name: Build, and say every 15 seconds what memory is left
         working-directory: src-tauri
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           nproc; free -m; swapon --show
           peak() { for p in $(pgrep -x "$1"); do awk '/VmHWM/{print int($2/1024)}' "/proc/$p/status" 2>/dev/null; done | sort -n | tail -1; }
@@ -80,4 +67,4 @@ jobs:
               free -m | awk -v t="$SECONDS" -v r="$(peak rustc)" -v l="$(peak ld.lld)" '/^Mem/{a=$7;u=$3} /^Swap/{s=$3;st=$2} END{print "MEM " t "s available " a " MB, used " u " MB, swap " s " of " st " MB, rustc peak " r " MB, linker peak " l " MB"}'
             done ) & watch=$!
           code=0; cargo nextest archive --locked --lib --archive-file "$RUNNER_TEMP/raccoon-lib-tests.tar.zst" || code=$?
-          kill "$watch"; free -m; echo "exit $code after ${SECONDS}s"; exit "$code"
+          kill "$watch"; free -m; df -h /; echo "exit $code after ${SECONDS}s"; exit "$code"
