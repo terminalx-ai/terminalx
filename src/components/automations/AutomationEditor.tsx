@@ -1477,7 +1477,7 @@ export function AutomationEditor({
                 <p className="col-span-2 text-xs text-faint">The first label counts them. While that many are open, a run ends before an agent starts.</p>
                 {ticketTaker && (
                   <div role="note" className={AUTOMATION_WARNING_NOTE}>
-                    “{ticketTaker.name}” starts on one of these labels, so an agent works on the tickets before anybody has read them.{ticketTaker.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""}
+                    “{ticketTaker.name}” starts on these tickets by itself, so an agent works on them before anybody has read them.{ticketTaker.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""}
                   </div>
                 )}
               </div>

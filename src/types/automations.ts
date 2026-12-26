@@ -304,7 +304,12 @@ export interface AutomationRun {
   /** What to know about its ticket and the other computers and cloud machines that watch it. */
   ticketNote?: string | null;
   /** The tickets it opened for what it found, and what became of the rest. */
-  tickets?: { opened: { identifier: string; title: string; url: string }[]; note: string } | null;
+  tickets?: {
+    opened: { identifier: string; title: string; url: string }[];
+    /** Found, and about security or not said not to be: no ticket tells it. */
+    kept?: string[];
+    note: string;
+  } | null;
   /** The Autopilot run that carries its ticket on, until that comes out. */
   awaitsPipeline?: string | null;
   repeatCount: number;

@@ -70,10 +70,31 @@ export function ticketLabelOf(automation: Pick<Automation, "issueTrigger">, repo
 const LABEL_LIMIT = 50;
 export const TICKET_LABEL_LIMIT = LABEL_LIMIT - "-failed".length;
 
-/** The automation that starts on one of `labels` in `repo`: their tickets are worked on without a person. */
+/** The labels a search asks for (`wanted`: one of each group) and those it leaves out, in lower case. */
+function labelsIn(query: string): { wanted: string[][]; unwanted: string[] } {
+  const wanted: string[][] = [];
+  const unwanted: string[] = [];
+  for (const [, not, list] of query.matchAll(/(?:^|\s)(-?)label:((?:"[^"]*"|[^\s",]+)(?:,(?:"[^"]*"|[^\s",]+))*)/gi)) {
+    const names = [...list!.matchAll(/"([^"]*)"|([^",]+)/g)].map((name) => (name[1] ?? name[2] ?? "").trim().toLowerCase());
+    if (not) unwanted.push(...names);
+    else wanted.push(names);
+  }
+  return { wanted, unwanted };
+}
+
+/**
+ * The automation that starts on tickets with `labels` in `repo`, so that an
+ * agent works on them before a person has read them. One that asks for no
+ * label takes every issue, these too. What else it asks for (an author, a
+ * word) may still leave them out: said once too often is better than not.
+ */
 export function takerOf<T extends Pick<Automation, "issueTrigger">>(automations: T[], repo: string, labels: string[]): T | undefined {
   const names = labels.map((label) => label.trim().toLowerCase());
-  return automations.find((automation) => names.includes(ticketLabelOf(automation, repo)?.toLowerCase() ?? ""));
+  return automations.find(({ issueTrigger: trigger }) => {
+    if (!trigger || trigger.repo.trim().toLowerCase() !== repo.trim().toLowerCase()) return false;
+    const { wanted, unwanted } = labelsIn(trigger.query);
+    return wanted.every((group) => group.some((name) => names.includes(name))) && !unwanted.some((name) => names.includes(name));
+  });
 }
 
 /** An automation that starts on a label alone, so that a ticket with it is sure to be taken. */
@@ -131,7 +152,7 @@ export const UPKEEP_PROMPT = `Look through this repository for upkeep: work nobo
 1. What people and agents are told that is no longer true: a path, command, name or rule in AGENTS.md, CLAUDE.md, CONTRIBUTING.md or the README that does not match the code. Run the commands that are safe to run.
 2. Tests that do not hold: run the project's own check twice on the unchanged code. One that fails, or gives two answers, is a finding.
 3. Rules without a test: something the documentation or a comment promises, and nothing would notice if it broke.
-4. Dependencies with a known security advisory that this code can reach, and dependencies nothing uses.
+4. Dependencies nothing uses, and those with a known security advisory that this code can reach. The second kind is about security: mark it so.
 5. Dead code: something nothing calls any more, checked by searching for its uses, configuration and scripts included.
 6. A TODO whose condition has come true, or a workaround for something that is fixed.
 
