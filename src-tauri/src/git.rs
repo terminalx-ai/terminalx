@@ -358,6 +358,9 @@ pub(crate) fn hooks_for(cwd: &Path, args: &[&str]) -> &'static [&'static str] {
     match subcommand(args) {
         // They say where the hooks are, or work in a folder that is not there yet.
         None | Some("config" | "rev-parse" | "init" | "clone" | "submodule" | "lfs") => &[],
+        // They write neither the index nor a ref, so no hook is theirs. Only together with GIT_NO_LAZY_FETCH
+        // ([`git`]): in a partial clone they would fetch what is missing, and a clean-up after that runs `pre-auto-gc`.
+        Some("cat-file" | "ls-tree" | "ls-remote" | "rev-list" | "merge-base" | "for-each-ref" | "show-ref") => &[],
         // To remove one, Git looks at its state first.
         Some("worktree") => if args.contains(&"add") { &[] } else { OFF },
         Some("commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "pull" | "push" | "fetch" | "checkout" | "switch") => {

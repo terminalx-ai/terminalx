@@ -531,6 +531,12 @@ fn the_app_runs_no_hook_by_looking() {
     f.reset();
     touched(1_100_000_000);
     git::run(&project, &["status", "--short"]).unwrap();
+    // Those that only read are left as they are, since they run none by themselves.
+    touched(1_200_000_000);
+    for args in [&["cat-file", "blob", "HEAD:.gitignore"][..], &["ls-tree", "-r", "HEAD"], &["ls-remote", "."], &["rev-list", "HEAD"], &["merge-base", "HEAD", "theirs"], &["for-each-ref"], &["show-ref"]] {
+        as_agent(&project, &[], args);
+        assert_eq!(f.ran(), "", "{args:?}");
+    }
     git::run(&project, &["add", "hooks"]).unwrap();
     git::run(&project, &["branch", "-q", "another"]).unwrap();
     git::run(&project, &["update-ref", "refs/heads/another", "theirs"]).unwrap();
