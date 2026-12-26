@@ -20,11 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: as-it-is, incremental: "", jobs: "" }
-          - { name: two-jobs, incremental: "", jobs: "2" }
-          - { name: no-incremental, incremental: "0", jobs: "" }
-          - { name: no-incremental-two-jobs, incremental: "0", jobs: "2" }
+        name: [first, second, third]
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -66,15 +62,18 @@ jobs:
           restore-keys: |
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Room for the compiler
+        run: |
+          df -h / /mnt || true
+          sudo fallocate -l 12G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
       - name: Build, and say every 15 seconds what memory is left
         working-directory: src-tauri
         timeout-minutes: 15
-        env:
-          INCREMENTAL: ${{ matrix.incremental }}
-          JOBS: ${{ matrix.jobs }}
         run: |
-          [ -z "$INCREMENTAL" ] || export CARGO_INCREMENTAL="$INCREMENTAL"
-          [ -z "$JOBS" ] || export CARGO_BUILD_JOBS="$JOBS"
           nproc; free -m; swapon --show
           peak() { for p in $(pgrep -x "$1"); do awk '/VmHWM/{print int($2/1024)}' "/proc/$p/status" 2>/dev/null; done | sort -n | tail -1; }
           ( while sleep 15; do
