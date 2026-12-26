@@ -51,7 +51,9 @@ export function progressText(progress: MachineUpdateProgress): string | null {
 /** Why the last update did not finish and what runs now; null when it did not fail. */
 export function updateFailureText(name: string, { progress }: MachineUpdateStatus): string | null {
   if (progress.phase !== "failed") return null;
-  return `The update to ${progress.version} did not finish: ${progress.message.replace(/\.$/, "")}. ${name} runs ${progress.running}${progress.rolledBack ? " again" : ""}.`;
+  const why = `The update to ${progress.version} did not finish: ${progress.message.replace(/\.$/, "")}.`;
+  // Several of the server's own sentences end with what runs now: not said twice.
+  return progress.message.includes(progress.running) ? why : `${why} ${name} runs ${progress.running}${progress.rolledBack ? " again" : ""}.`;
 }
 
 /** This Mac's updater, as one line, while it is doing something the reader asked for. */

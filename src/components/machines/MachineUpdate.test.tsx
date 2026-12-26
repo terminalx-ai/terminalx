@@ -41,6 +41,7 @@ const { MachineChip, machineStateHint } = await import("./connectionStatus");
 const { MachineCard } = await import("./MachinesSettings");
 const { MachinePage } = await import("./MachinePage");
 const { MachineFeatureNotice, MachineHiddenFeatures } = await import("./MachineFeatureNotice");
+const { updateFailureText } = await import("./MachineUpdate");
 const { resetMachineUpdateForTests, useMachineVersion } = await import("@/lib/machineUpdate");
 
 /** A machine's view as its main slot holds it, with the line for what it hides. */
@@ -272,6 +273,14 @@ describe("a hidden feature's place (21.09)", () => {
     );
     expect(container.textContent).toBe("");
   });
+});
+
+it.each([
+  ["it went back to the old one", true, "TerminalX 0.2.34 stopped right after it had taken over; 0.2.33 was started again."],
+  ["the machine restarted", false, "This machine restarted during the update to 0.2.34; TerminalX 0.2.33 is running."],
+])("does not say twice what runs after an update that failed: %s", (_name, rolledBack, message) => {
+  const said = updateFailureText("build-box", updateStatus({ progress: { phase: "failed", version: "0.2.34", at: 1, message, running: "0.2.33", rolledBack } }));
+  expect(said).toBe(`The update to 0.2.34 did not finish: ${message}`);
 });
 
 describe("a machine's view (PRO-354)", () => {
