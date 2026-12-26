@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type { AgentTabInfo, MachineProject, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type { AgentTabInfo, MachineProject, RuntimeIssueRef, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { applyLiveTabs, getCloudAgents, subscribeAllCloudAgents, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
 import type { CloudAgentScope } from "@/lib/cloudAgentApi";
@@ -447,12 +447,24 @@ export function liveMachineClient(machineId: string): WorkspaceRpcClient | null 
  * The answer and the `session.sessions` that follows update the row. Refused
  * while the machine is not connected.
  */
-export async function updateMachineSession(key: string, patch: RuntimeSessionPatch): Promise<void> {
+export function updateMachineSession(key: string, patch: RuntimeSessionPatch): Promise<void> {
+  return changeMachineSession(key, (client, sessionId) => client.updateSession(sessionId, patch));
+}
+
+/** Link a machine session to a tracker's issue, or with `null` take the link away (`session/7`). The machine keeps it with the session. */
+export function linkMachineSessionIssue(key: string, issue: RuntimeIssueRef | null): Promise<void> {
+  return changeMachineSession(key, (client, sessionId) => {
+    if (!client.hasCapability("session/7")) throw new Error("Update TerminalX on that machine to link issues.");
+    return issue ? client.linkSessionIssue(sessionId, issue) : client.unlinkSessionIssue(sessionId);
+  });
+}
+
+async function changeMachineSession(key: string, change: (client: WorkspaceRpcClient, sessionId: string) => Promise<RuntimeSession>): Promise<void> {
   const parsed = parseMachineKey(key);
   if (!parsed?.sessionId) throw new Error("not a machine session");
   const client = liveMachineClient(parsed.machineId);
   if (!client) throw new Error("The machine is not connected");
-  const updated = await client.updateSession(parsed.sessionId, patch);
+  const updated = await change(client, parsed.sessionId);
   const entry = state.machines[parsed.machineId];
   if (entry && isSession(updated)) {
     setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMessageTime(updated, session) : session)) });
