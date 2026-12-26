@@ -41,7 +41,10 @@ fn codex_keeps_model_tape_and_completion_but_no_later_context() {
 #[test]
 fn malformed_or_unknown_records_fail_even_after_selected_turn() {
     for (harness, fixture, id, anchor) in [("claude", CLAUDE, CLAUDE_ID, claude_anchor()), ("codex", CODEX, CODEX_ID, codex_anchor())] {
-        for tail in ["{broken\n", "{\"type\":\"new-format\",\"payload\":{}}\n"] {
+        // For Claude an unknown record is refused when it is a link of the chain
+        // of messages; one that is only a note may pass (see below).
+        let unknown = if harness == "claude" { "{\"type\":\"new-format\",\"uuid\":\"u9\",\"payload\":{}}\n" } else { "{\"type\":\"new-format\",\"payload\":{}}\n" };
+        for tail in ["{broken\n", unknown] {
             assert!(duplicate(harness, &format!("{fixture}\n{tail}"), id, NEW, Some(&anchor)).unwrap_err().to_string().contains("Unknown"));
         }
         assert!(duplicate(harness, fixture, NEW, NEW, Some(&anchor)).is_err());
@@ -136,4 +139,87 @@ fn tolerant_reset_refuses_startup_only_claude_transcript_missing_retained_turns(
         duplicate_for_reset("claude", &broken_fork_transcript, CLAUDE_ID, NEW, Some(&ra)).is_err(),
         "must refuse when cutting before next_user_text leaves zero conversation messages"
     );
+}
+
+const RESET: &str = include_str!("fixtures/claude-reset.jsonl");
+const RESET_ID: &str = "32610000-0000-4000-8000-000000000001";
+const NOTES: [&str; 4] = ["call-started", "api-request-route", "tools-used", "pr-link"];
+
+/// The notes Claude Code 2.1.358 writes between the messages: names and fields
+/// as it writes them, every value invented. `row` is the message they name.
+fn notes(row: &str) -> String {
+    [
+        serde_json::json!({"type": "call-started", "sessionId": RESET_ID, "timestamp": "2026-11-07T10:56:21.000Z", "toolUseId": "toolu_invented", "name": "Read", "input": {"file_path": "/fixture/a.txt"}, "promptUuid": row, "lastRowUuid": row}),
+        serde_json::json!({"type": "api-request-route", "provider": "invented", "credential": "invented", "sessionId": RESET_ID}),
+        serde_json::json!({"type": "tools-used", "tools": ["Read"], "sessionId": RESET_ID}),
+        serde_json::json!({"type": "pr-link", "sessionId": RESET_ID, "prNumber": 1, "prUrl": "https://example.invalid/pull/1", "prRepository": "example/example", "timestamp": "2026-11-07T10:56:21.000Z"}),
+    ]
+    .iter()
+    .map(|note| format!("{note}\n"))
+    .collect()
+}
+
+/// The recorded chat with those notes before, between and after its messages.
+/// Every note names the last message of the chat, which a cut takes away.
+fn chat_with_notes() -> String {
+    let last = records(RESET).iter().rev().find_map(|r| r["uuid"].as_str().map(str::to_owned)).unwrap();
+    let mut out = notes(&last);
+    for line in RESET.lines() {
+        out.push_str(line);
+        out.push('\n');
+        out.push_str(&notes(&last));
+    }
+    out
+}
+
+fn assert_no_notes(out: &str) {
+    for row in records(out) {
+        assert!(!NOTES.contains(&row["type"].as_str().unwrap()), "a note was copied: {row}");
+        assert_eq!(row["sessionId"], NEW);
+    }
+}
+
+fn first_answer() -> Anchor<'static> {
+    Anchor { timestamp: "2026-11-07T10:56:21.941Z", text: "FIRST_RESET_MARKER", message_id: None }
+}
+
+#[test]
+fn a_fork_passes_the_notes_claude_code_writes_between_messages() {
+    let source = chat_with_notes();
+    let out = duplicate("claude", &source, RESET_ID, NEW, Some(&first_answer())).unwrap();
+    assert_no_notes(&out);
+    assert_eq!(out, duplicate("claude", RESET, RESET_ID, NEW, Some(&first_answer())).unwrap(), "the same copy as without the notes");
+    assert!(!out.contains("LATER_RESET_SECRET"));
+
+    let whole = duplicate("claude", &source, RESET_ID, NEW, None).unwrap();
+    assert_no_notes(&whole);
+    assert!(whole.contains("LATER_RESET_SECRET"));
+}
+
+#[test]
+fn a_reset_and_its_undo_leave_those_notes_out() {
+    let source = chat_with_notes();
+    let point = ResetAnchor { assistant: Some(first_answer()), next_user_text: None };
+    let out = duplicate_for_reset("claude", &source, RESET_ID, NEW, Some(&point)).unwrap();
+    assert_no_notes(&out);
+    assert!(out.contains("FIRST_RESET_MARKER") && !out.contains("LATER_RESET_SECRET"));
+
+    let undone = duplicate_for_reset("claude", &source, RESET_ID, NEW, None).unwrap();
+    assert_no_notes(&undone);
+    assert!(undone.contains("LATER_RESET_SECRET"));
+}
+
+#[test]
+fn a_fork_refuses_an_unknown_record_that_belongs_to_the_chain_or_to_another_chat() {
+    for (extra, reason) in [
+        (serde_json::json!({"type": "future", "sessionId": RESET_ID, "uuid": "u9"}), "Unknown Claude transcript record 'future'"),
+        (serde_json::json!({"type": "future", "sessionId": RESET_ID, "parentUuid": null}), "Unknown Claude transcript record 'future'"),
+        (serde_json::json!({"type": "future", "sessionId": RESET_ID, "logicalParentUuid": "u8"}), "Unknown Claude transcript record 'future'"),
+        (serde_json::json!({"type": "future", "sessionId": RESET_ID, "message": {}}), "Unknown Claude transcript record 'future'"),
+        (serde_json::json!({"type": "future", "sessionId": CLAUDE_ID}), "another conversation"),
+    ] {
+        let error = duplicate("claude", &format!("{RESET}\n{extra}\n"), RESET_ID, NEW, Some(&first_answer())).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains("Nothing was copied.") && !error.contains("reset"), "{error}");
+    }
 }
