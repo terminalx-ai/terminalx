@@ -3193,11 +3193,23 @@ impl Client {
         Err(CloudWorkspaceClientError { status: Some(401), ..CloudWorkspaceClientError::local("invalid_access_token", false) })
     }
 
+    fn note_refusal(&self, context: &AccountContext, error: &CloudWorkspaceClientError) {
+        if error.status == Some(401) && error.code == "invalid_access_token" {
+            self.account.note_refused(&context.access_token);
+        }
+    }
+
     /// The server's refusal of a call, which the account hears of when it was the session that was refused.
     fn refusal(&self, context: &AccountContext, status: u16, response: ureq::Response, risk: RequestRisk) -> CloudWorkspaceClientError {
         let error = http_error(status, response, risk);
-        if status == 401 && error.code == "invalid_access_token" { self.account.note_refused(&context.access_token); }
+        self.note_refusal(context, &error);
         error
+    }
+
+    fn bedrock_refusal(&self, context: &AccountContext, status: u16, response: ureq::Response) -> BedrockConnectError {
+        let failure = bedrock_http_error(status, response);
+        self.note_refusal(context, &failure.error);
+        failure
     }
 
     fn normalize_schedule(
@@ -3313,8 +3325,7 @@ impl Client {
 
     #[allow(clippy::too_many_arguments)]
     fn send_url<T: DeserializeOwned>(&self, method: &str, context: &AccountContext, url: Url, body: Option<RequestBody>, idempotency_key: Option<&str>, risk: RequestRisk, limit: u64) -> Result<T, CloudWorkspaceClientError> {
-        self.ensure_not_refused(context)?;
-        let mut request = self.authorized_request(method, context, &url);
+        let mut request = self.authorized_request(method, context, &url)?;
         if let Some(key) = idempotency_key {
             request = request.set("Idempotency-Key", key);
         }
@@ -3336,15 +3347,16 @@ impl Client {
         Ok(url)
     }
 
-    fn authorized_request(&self, method: &str, context: &AccountContext, url: &Url) -> ureq::Request {
-        self.agent
+    fn authorized_request(&self, method: &str, context: &AccountContext, url: &Url) -> Result<ureq::Request, CloudWorkspaceClientError> {
+        self.ensure_not_refused(context)?;
+        Ok(self.agent
             .request(method, url.as_str())
             .set("authorization", &format!("Bearer {}", context.access_token))
             .set("content-type", "application/json")
             .set("X-TerminalX-Cloud-Workspace-Contract", CONTRACT)
             .set("X-TerminalX-Cloud-Workspace-Providers", SUPPORTED_PROVIDERS)
             .set("X-TerminalX-Cloud-Workspace-Idle-Options", "never-v1")
-            .set("X-TerminalX-Cloud-Workspace-Lifecycle", LIFECYCLE)
+            .set("X-TerminalX-Cloud-Workspace-Lifecycle", LIFECYCLE))
     }
 
 }
@@ -3559,10 +3571,9 @@ impl CloudWorkspaceService {
         self.phase2_gate(PHASE2_EVENTS, None, None, "inbox_unavailable")?;
         if !crate::desktop_inbox::valid_cursor(after) || last_event_id.is_some_and(|id| !crate::desktop_inbox::valid_cursor(id)) { return Err(inbox_invalid()); }
         self.inbox_account(RequestRisk::Read, |client, context| {
-            client.ensure_not_refused(context)?;
             let mut url = client.inbox_url(&["stream"])?;
             url.query_pairs_mut().append_pair("after", after).append_pair("presence", "1").append_pair("mentions", "1").append_pair("nudges", "1");
-            let mut request = client.authorized_request("GET", context, &url).set("accept", "text/event-stream");
+            let mut request = client.authorized_request("GET", context, &url)?.set("accept", "text/event-stream");
             if let Some(id) = last_event_id { request = request.set("Last-Event-ID", id); }
             let response = match request.call() {
                 Ok(response) => response,
@@ -4508,6 +4519,8 @@ impl CloudWorkspaceService {
         if !self.account.is_current_in(&authorization.context, authorization.access) {
             return Err(context_changed_error(RequestRisk::Mutation).into());
         }
+        // Fail closed before serializing or sending Bedrock credentials with a refused bearer token.
+        self.client.ensure_not_refused(&authorization.context)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Document<'a> {
@@ -4541,10 +4554,10 @@ impl CloudWorkspaceService {
         ));
         drop(escaped);
         let url = self.client.organization_url(&authorization.context, &["cloud-workspace-credentials", AgentLoginProvider::Claude.as_str()])?;
-        let request = self.client.authorized_request("PUT", &authorization.context, &url);
+        let request = self.client.authorized_request("PUT", &authorization.context, &url)?;
         let login: AgentLogin = match request.send_string(&body) {
             Ok(response) => decode_response(response, RequestRisk::Mutation, RESPONSE_LIMIT_BYTES)?,
-            Err(ureq::Error::Status(status, response)) => return Err(bedrock_http_error(status, response)),
+            Err(ureq::Error::Status(status, response)) => return Err(self.client.bedrock_refusal(&authorization.context, status, response)),
             Err(ureq::Error::Transport(_)) => return Err(transport_error(RequestRisk::Mutation).into()),
         };
         drop(body);
@@ -6041,6 +6054,16 @@ fn bounded_body_limited(
     Ok(bytes)
 }
 
+fn normalize_error_code(status: u16, code: String) -> String {
+    // Half the server's routes name a refused session `unauthorized`. `access_revoked`: the person's access to
+    // the organization ended, and the session with it; its renewal says which one.
+    if status == 401 && matches!(code.as_str(), "unauthorized" | "access_revoked") {
+        "invalid_access_token".into()
+    } else {
+        code
+    }
+}
+
 fn http_error(
     status: u16,
     response: ureq::Response,
@@ -6049,10 +6072,8 @@ fn http_error(
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
     let envelope = bounded_body(response, risk).ok().and_then(|body| serde_json::from_slice::<ErrorEnvelope>(&body).ok());
     let refused = envelope.as_ref().filter(|_| (400..500).contains(&status)).and_then(automation_refusal).map(Box::new);
-    let parsed_code = envelope.map(|envelope| envelope.error)
-        // Half the server's routes name a refused session `unauthorized`. `access_revoked`: the person's access to
-        // the organization ended, and the session with it; its renewal says which one.
-        .map(|code| if status == 401 && matches!(code.as_str(), "unauthorized" | "access_revoked") { "invalid_access_token".into() } else { code })
+    let parsed_code = envelope
+        .map(|envelope| normalize_error_code(status, envelope.error))
         .filter(|code| known_error_code(code));
     if parsed_code.is_none() && matches!(risk, RequestRisk::Create) {
         return create_outcome_unknown();
@@ -6110,7 +6131,11 @@ fn bedrock_http_error(status: u16, response: ureq::Response) -> BedrockConnectEr
     }
     let retry_after_seconds = parse_retry_after(response.header("Retry-After"));
     let envelope = bounded_body(response, RequestRisk::Mutation).ok().and_then(|body| serde_json::from_slice::<Envelope>(&body).ok());
-    let code = envelope.as_ref().map(|envelope| envelope.error.clone()).filter(|code| known_error_code(code)).unwrap_or_else(|| "cloud_workspace_unavailable".into());
+    let code = envelope
+        .as_ref()
+        .map(|envelope| normalize_error_code(status, envelope.error.clone()))
+        .filter(|code| known_error_code(code))
+        .unwrap_or_else(|| "cloud_workspace_unavailable".into());
     let bedrock = envelope
         .and_then(|envelope| envelope.bedrock)
         .filter(|_| code == "cloud_agent_bedrock_test_failed")
@@ -9138,6 +9163,43 @@ mod tests {
         let (_, service) = test_service(&base);
         let failed = service.save_bedrock_login(AgentLoginAuthorization::for_test(context(), None), &keys, zeroize::Zeroizing::new("fake/secret+access+key0".to_string())).unwrap_err();
         assert_eq!((failed.error.code.as_str(), failed.bedrock), ("cloud_agent_bedrock_unavailable", None));
+    }
+
+    #[test]
+    fn a_bedrock_login_tracks_session_refusals_and_sends_no_secret_with_a_refused_token() {
+        let keys = BedrockSettings {
+            auth: BedrockAuth::AwsKeys,
+            region: "eu-central-1".into(),
+            model: "eu.anthropic.claude-opus-5-5".into(),
+            access_key_id: Some("AKIAFAKEFAKEFAKE0000".into()),
+        };
+        for body in [
+            r#"{"error":"invalid_access_token"}"#,
+            r#"{"error":"unauthorized"}"#,
+            r#"{"error":"access_revoked","reason":"member_removed","organizationName":"Acme"}"#,
+        ] {
+            let (base, requests) = serve_each(vec![response("401 Unauthorized", body, "")]);
+            let (account, service) = test_service(&base);
+            let ctx = context();
+            let first = service.save_bedrock_login(
+                AgentLoginAuthorization::for_test(ctx.clone(), None),
+                &keys,
+                zeroize::Zeroizing::new("fake/secret+access+key0".to_string()),
+            ).unwrap_err();
+            assert_eq!((first.error.code.as_str(), first.error.status, first.bedrock), ("invalid_access_token", Some(401), None));
+            assert!(account.is_refused(&ctx.access_token), "{body}");
+
+            // A second attempt with the refused token fails closed locally without transmitting the secret.
+            let second = service.save_bedrock_login(
+                AgentLoginAuthorization::for_test(ctx.clone(), None),
+                &keys,
+                zeroize::Zeroizing::new("must-never-leave-host!".to_string()),
+            ).unwrap_err();
+            assert_eq!((second.error.code.as_str(), second.error.status, second.error.retryable, second.bedrock), ("invalid_access_token", Some(401), false, None));
+            let sent = requests.join().unwrap();
+            assert_eq!(sent.len(), 1, "only the first request should have been sent for {body}");
+            assert!(!sent[0].contains("must-never-leave-host!"));
+        }
     }
 
     #[test]

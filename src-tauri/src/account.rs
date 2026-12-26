@@ -652,14 +652,34 @@ struct Inner {
     last_store_retry: Option<Instant>,
     /// The save-failure message shown in `last_error` so a later retry clears it.
     store_failed_message: Option<String>,
+    /// The access token the server last refused and its recent renewal backoff
+    /// ([`AccountManager::note_refused`]). Kept under `inner` so checks against
+    /// `session` and session-ending clears are atomic.
+    refused: Option<RefusedToken>,
 }
 
 impl Inner {
     /// Change the session in memory. The Keychain follows in
     /// [`AccountManager::store`], after the account lock is released.
     fn set_session(&mut self, session: Option<DesktopSession>) {
+        match &session {
+            None => self.refused = None,
+            Some(next) => {
+                if let Some(refused) = self.refused.as_mut() {
+                    if refused.token.as_ref().is_some_and(|token| token.as_str() != next.access_token) {
+                        refused.token = None;
+                    }
+                }
+            }
+        }
         self.session = session;
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn refused_renewal_due(&self, token: &str, now: Instant) -> bool {
+        self.refused.as_ref().is_some_and(|refused| {
+            refused.token.as_ref().is_some_and(|known| known.as_str() == token) && refused.renew_at <= now
+        })
     }
 }
 
@@ -709,9 +729,6 @@ pub struct AccountManager {
     /// [`Self::flush_pending`], [`Self::shutdown`], and
     /// [`Self::pause_refreshes_and_flush`] coordinate cleanly.
     refresh_activity: (Mutex<RefreshActivity>, Condvar),
-    /// The access token the server last refused, while it is still the
-    /// session's or was a moment ago ([`Self::note_refused`]).
-    refused: Mutex<Option<RefusedToken>>,
     #[cfg(test)]
     store_root: OnceLock<PathBuf>,
     /// Tests: how the account service answers a renewal. Without one it is
@@ -727,7 +744,10 @@ type Renewals = Box<dyn FnMut(&DesktopSession) -> Result<DesktopSession, CloudEr
 /// session ended there. Nothing is sent with it any more; it is renewed, or
 /// the renewal is refused too and the person is signed out.
 struct RefusedToken {
-    token: String,
+    /// The currently refused access token, cleared as soon as rotation replaces
+    /// it so superseded bearer tokens are not retained in memory while backoff
+    /// history (`at`, `tries`) remains active for the same session.
+    token: Option<Zeroizing<String>>,
     at: Instant,
     /// Renewals tried for it and for the refused ones just before it.
     tries: u32,
@@ -819,6 +839,7 @@ impl AccountManager {
     pub(crate) fn set_context_for_test(&self, context: Option<AccountContext>) {
         let mut inner = self.inner.lock().unwrap();
         inner.loaded = true;
+        inner.refused = None;
         inner.generation = context.as_ref().map_or_else(
             || inner.generation.wrapping_add(1),
             |context| context.generation,
@@ -863,7 +884,7 @@ impl AccountManager {
     /// Tests: the wait before the next renewal of a refused token is over.
     #[cfg(test)]
     pub(crate) fn renewal_due_for_test(&self) {
-        if let Some(refused) = self.refused.lock().unwrap().as_mut() { refused.renew_at = Instant::now(); }
+        if let Some(refused) = self.inner.lock().unwrap().refused.as_mut() { refused.renew_at = Instant::now(); }
     }
 
     /// Tests: the member Organizations and whether the server authorizes by membership.
@@ -1133,30 +1154,51 @@ impl AccountManager {
     }
 
     fn note_refused_at(&self, token: &str, now: Instant) {
-        let mut refused = self.refused.lock().unwrap();
-        let tries = match refused.as_ref() {
-            Some(known) if known.token == token => return,
+        let mut inner = self.inner.lock().unwrap();
+        if inner.session.as_ref().is_none_or(|session| session.access_token != token) {
+            return;
+        }
+        let tries = match inner.refused.as_ref() {
+            Some(known) if known.token.as_ref().is_some_and(|known| known.as_str() == token) => return,
             // The token that took the place of a refused one is refused too.
             Some(before) if now.saturating_duration_since(before.at) < REFUSED_RENEW_MAX => before.tries,
             _ => 0,
         };
         log::info!("the account service refused this session before it expired; renewing it");
-        *refused = Some(RefusedToken { token: token.into(), at: now, tries, renew_at: now + refused_renew_wait(tries) });
+        inner.refused = Some(RefusedToken {
+            token: Some(Zeroizing::new(token.into())),
+            at: now,
+            tries,
+            renew_at: now + refused_renew_wait(tries),
+        });
     }
 
     /// Whether the server refused `token`: nothing is sent with it.
     pub(crate) fn is_refused(&self, token: &str) -> bool {
-        self.refused.lock().unwrap().as_ref().is_some_and(|refused| refused.token == token)
+        self.inner
+            .lock()
+            .unwrap()
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.token.as_ref().is_some_and(|known| known.as_str() == token))
     }
 
+    #[cfg(test)]
     fn refused_renewal_due(&self, token: &str, now: Instant) -> bool {
-        self.refused.lock().unwrap().as_ref().is_some_and(|refused| refused.token == token && refused.renew_at <= now)
+        self.inner.lock().unwrap().refused_renewal_due(token, now)
     }
 
     /// `token` is about to be renewed. Under the refresh gate, so whoever
     /// waited for it finds the next one not due yet.
     fn note_renewal_try(&self, token: &str, now: Instant) {
-        if let Some(refused) = self.refused.lock().unwrap().as_mut().filter(|refused| refused.token == token) {
+        if let Some(refused) = self
+            .inner
+            .lock()
+            .unwrap()
+            .refused
+            .as_mut()
+            .filter(|refused| refused.token.as_ref().is_some_and(|known| known.as_str() == token))
+        {
             refused.tries += 1;
             refused.at = now;
             refused.renew_at = now + refused_renew_wait(refused.tries);
@@ -1839,6 +1881,7 @@ impl AccountManager {
                 inner.store_failed_message = None;
                 inner.access_revoked_org = None;
                 inner.session_unreadable = false;
+                inner.refused = None;
                 inner.set_session(Some(session));
             }
             Err(CloudError::SessionRejected) => {
@@ -1874,6 +1917,8 @@ impl AccountManager {
                     && refreshed.cloud.cloud_profile_id == current.cloud.cloud_profile_id
                 {
                     refreshed.capabilities.phase2_readiness = current.capabilities.phase2_readiness.clone();
+                } else {
+                    inner.refused = None;
                 }
                 inner.last_error = None;
                 inner.access_revoked_org = None;
@@ -2072,7 +2117,7 @@ impl AccountManager {
                     Some((generation, token)) => {
                         inner.generation == generation && session.access_token == token
                     }
-                    None => should_refresh(session.expires_at, now_ms()) || self.refused_renewal_due(&session.access_token, Instant::now()),
+                    None => should_refresh(session.expires_at, now_ms()) || inner.refused_renewal_due(&session.access_token, Instant::now()),
                 };
                 due.then(|| (inner.generation, session.clone()))
             })
@@ -4463,12 +4508,105 @@ mod tests {
         // The service cannot be reached: still signed in, and asked once for however many ask here.
         manager.renewal_due_for_test();
         for _ in 0..5 { assert_eq!(manager.context().unwrap().access_token, token); }
-        assert_eq!(manager.refused.lock().unwrap().as_ref().unwrap().tries, 1);
-        // A new token refused as well goes on where the last one was, not from the start.
+        assert_eq!(manager.inner.lock().unwrap().refused.as_ref().unwrap().tries, 1);
+        // A new token that replaces the refused one drops the old bearer token from memory; if
+        // refused as well, it goes on where the last one was, not from the start.
+        manager.renew_with_for_test(&["next"]);
+        manager.renewal_due_for_test();
+        assert_eq!(manager.context().unwrap().access_token, "next");
+        assert!(manager.inner.lock().unwrap().refused.as_ref().unwrap().token.is_none());
         manager.note_refused("next");
-        let refused = manager.refused.lock().unwrap();
-        assert_eq!(refused.as_ref().unwrap().tries, 1);
-        assert!(refused.as_ref().unwrap().renew_at > Instant::now() + Duration::from_secs(20));
+        let inner = manager.inner.lock().unwrap();
+        let refused = inner.refused.as_ref().unwrap();
+        assert_eq!(refused.tries, 2);
+        assert!(refused.renew_at > Instant::now() + Duration::from_secs(50));
+    }
+
+    #[test]
+    fn refused_token_state_clears_on_sign_out_revocation_and_fresh_sign_in() {
+        let refuse_with_backoff = |manager: &AccountManager| -> (u64, DesktopSession) {
+            let token = manager.context().unwrap().access_token;
+            manager.note_refused(&token);
+            manager.renewal_due_for_test();
+            // Transport failure advances tries so a stale backoff would block for 30s instead of 1s.
+            assert_eq!(manager.context().unwrap().access_token, token);
+            assert!(manager.is_refused(&token));
+            assert_eq!(manager.inner.lock().unwrap().refused.as_ref().unwrap().tries, 1);
+            let inner = manager.inner.lock().unwrap();
+            (inner.generation, inner.session.clone().unwrap())
+        };
+
+        // Sign-out drops the refused token and its backoff history.
+        let (manager, _) = signed_in_with_store();
+        let (_, session) = refuse_with_backoff(&manager);
+        assert!(manager.sign_out_for_test());
+        assert!(manager.inner.lock().unwrap().refused.is_none());
+        assert!(!manager.is_refused(&session.access_token));
+
+        // Direct fresh sign-in (such as SSO re-authentication) clears prior refused state so the
+        // new session's first 401 renews after 1 second rather than inheriting the old backoff.
+        let (manager, _) = signed_in_with_store();
+        let (generation, session) = refuse_with_backoff(&manager);
+        let mut fresh = session.clone();
+        fresh.access_token = "fresh-sign-in-token".into();
+        manager.inner.lock().unwrap().signing_in = true;
+        assert!(manager.apply_exchange(generation, Ok(fresh)));
+        assert!(manager.inner.lock().unwrap().refused.is_none());
+        let start = Instant::now();
+        manager.note_refused_at("fresh-sign-in-token", start);
+        assert!(manager.refused_renewal_due("fresh-sign-in-token", start + REFUSED_RENEW_FIRST));
+        assert_eq!(manager.inner.lock().unwrap().refused.as_ref().unwrap().tries, 0);
+
+        // Session-ending refresh outcomes clear refused state too.
+        for outcome in [
+            CloudError::AccessRevoked(Some("Acme".into())),
+            CloudError::SsoRequired { organization_name: Some("Acme".into()), provider_name: Some("Okta".into()) },
+            CloudError::SessionRejected,
+        ] {
+            let (manager, _) = signed_in_with_store();
+            let (generation, session) = refuse_with_backoff(&manager);
+            assert!(manager.apply_refresh(generation, &session, Err(outcome)));
+            assert!(manager.inner.lock().unwrap().refused.is_none());
+            assert!(!manager.is_refused(&session.access_token));
+        }
+
+        // Revocation observed during a role refresh also clears refused state.
+        let (manager, _) = signed_in_with_store();
+        let (_, session) = refuse_with_backoff(&manager);
+        assert!(!manager.refresh_roles_with(true, Instant::now(), |_| Err(CloudError::AccessRevoked(Some("Acme".into())))));
+        assert!(manager.inner.lock().unwrap().refused.is_none());
+        assert!(!manager.is_refused(&session.access_token));
+    }
+
+    #[test]
+    fn a_stale_refusal_never_overwrites_a_newer_token_or_repopulates_after_sign_out() {
+        let (manager, _) = signed_in_with_store();
+        let first = manager.context().unwrap().access_token;
+        let start = Instant::now();
+        manager.note_refused_at(&first, start);
+        manager.renew_with_for_test(&["second"]);
+        manager.renewal_due_for_test();
+        assert_eq!(manager.context().unwrap().access_token, "second");
+
+        // A late 401 for the superseded token does not mark it refused while `second` is active.
+        manager.note_refused_at(&first, start + Duration::from_secs(2));
+        assert!(!manager.is_refused(&first));
+        assert!(!manager.is_refused("second"));
+
+        // Once `second` is refused, a late 401 for `first` must not overwrite or clear `second`.
+        let second_refused_at = start + Duration::from_secs(3);
+        manager.note_refused_at("second", second_refused_at);
+        assert!(manager.is_refused("second"));
+        manager.note_refused_at(&first, second_refused_at + Duration::from_millis(500));
+        assert!(manager.is_refused("second"));
+        assert!(!manager.is_refused(&first));
+        assert!(manager.refused_renewal_due("second", second_refused_at + REFUSED_RENEW_NEXT));
+
+        // After sign-out, a late 401 must not repopulate refused state.
+        assert!(manager.sign_out_for_test());
+        manager.note_refused_at("second", second_refused_at + Duration::from_secs(1));
+        assert!(manager.inner.lock().unwrap().refused.is_none());
+        assert!(!manager.is_refused("second"));
     }
 
     #[test]
