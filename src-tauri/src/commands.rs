@@ -5941,7 +5941,7 @@ const CLOUD_CONTROL_CLOSE: &str = "Close";
 ///
 /// With two buttons the agree label would have to take the cancel slot, and
 /// every dismissal would come back as agreement.
-fn cloud_control_buttons(agree: &str) -> tauri_plugin_dialog::MessageDialogButtons {
+pub(crate) fn cloud_control_buttons(agree: &str) -> tauri_plugin_dialog::MessageDialogButtons {
     tauri_plugin_dialog::MessageDialogButtons::YesNoCancelCustom(CLOUD_CONTROL_REFUSE.to_string(), agree.to_string(), CLOUD_CONTROL_CLOSE.to_string())
 }
 
@@ -5952,7 +5952,7 @@ fn cloud_control_review_buttons(toggle: &str, agree: &str) -> tauri_plugin_dialo
 }
 
 /// Whether the dialog's result is the explicit agree button, and nothing else.
-fn cloud_control_agreed(pressed: &tauri_plugin_dialog::MessageDialogResult, agree: &str) -> bool {
+pub(crate) fn cloud_control_agreed(pressed: &tauri_plugin_dialog::MessageDialogResult, agree: &str) -> bool {
     matches!(pressed, tauri_plugin_dialog::MessageDialogResult::Custom(label)
         if label == agree && label != CLOUD_CONTROL_REFUSE && label != CLOUD_CONTROL_CLOSE)
 }

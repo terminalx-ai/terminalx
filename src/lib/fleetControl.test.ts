@@ -415,3 +415,19 @@ describe("a swarm worker on a paired machine", () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 });
+
+describe("letting a phone in (machine/11)", () => {
+  it("is no swarm's to ask: refused by name, whatever the machine grants", async () => {
+    const { client } = machine();
+    const call = vi.fn();
+    mocks.connections = { m1: { client: { ...client, call } } };
+    const fleet = await load();
+    for (const method of ["machine.phoneCode", "machine.phoneStatus", "machine.phoneAllow", "machine.phoneDecline", "machine.phones", "machine.phoneRemove"]) {
+      const answered = await fleet.answerFleetControl("rpc", rpc(method, { codeId: "c", requestId: "r", fingerprint: "f" }));
+      expect(answered).toMatchObject({ ok: false, error: { message: `Unsupported fleet RPC method '${method}'.` } });
+      expect(await fleet.answerFleetControl(method, {})).toMatchObject({ ok: false, error: { code: "fleet_unsupported" } });
+    }
+    expect(call).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.filter(([command]) => String(command).startsWith("machine_phone"))).toEqual([]);
+  });
+});

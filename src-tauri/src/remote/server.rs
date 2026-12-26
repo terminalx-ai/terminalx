@@ -2393,6 +2393,17 @@ impl WorkspaceRpc {
                 None => Err(RpcError::new("method_not_found", "this runtime does not host paired computers")),
             };
         }
+        // Pairing a phone from a paired computer's page (`machine/11`).
+        if machine::PHONE_PAIRING.contains(&method) {
+            if !self.is_machine() {
+                return Err(RpcError::new("method_not_found", "this runtime serves one workspace"));
+            }
+            let Some(access) = self.machine_access.get() else {
+                return Err(RpcError::new("method_not_found", "this runtime does not host paired computers"));
+            };
+            let caller = peer.clone();
+            return access.phone_pairing(&peer.device_id, peer.id, Box::new(move || caller.disconnected()), method, params).await;
+        }
         // A round trip to the relay, for a paired computer only (`machine/2`).
         if method == "machine.relayAccess" {
             if !self.is_machine() {
@@ -2761,6 +2772,9 @@ impl WorkspaceRpc {
         // connection that ended must not keep the workspace awake.
         *peer.attached.lock().unwrap() = None;
         self.ports.disconnect(peer.id);
+        if let Some(access) = self.machine_access.get() {
+            access.connection_ended(peer.id);
+        }
         #[cfg(any(target_os = "linux", all(test, unix)))]
         self.desktop_ports.disconnect(peer.id);
         if self.peers.lock().unwrap().remove(&peer.id).is_some() {

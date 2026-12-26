@@ -34,6 +34,7 @@ fn saved_device() -> DeviceEntry {
         push_public_key: None,
         notifications_enabled: None,
         notification_filter: None,
+        let_in_by: None,
     }
 }
 

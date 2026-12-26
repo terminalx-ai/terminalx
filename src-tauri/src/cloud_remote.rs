@@ -120,6 +120,8 @@ struct Attached {
 }
 
 pub struct CloudRemote {
+    /// Itself, for the tasks that read its connections.
+    me: std::sync::Weak<Self>,
     account: Arc<AccountManager>,
     service: Arc<CloudWorkspaceService>,
     agents: Arc<CloudAgentClient>,
@@ -132,6 +134,10 @@ pub struct CloudRemote {
     /// here; one thread takes them out and does the work, so the window never
     /// waits on a lock and frames (keystrokes) keep their order.
     outgoing: std::sync::mpsc::Sender<Outgoing>,
+    /// Calls native code made for a person's own step ([`Self::ask_for_person`]),
+    /// by request id: the connection each went over, and who waits. Their
+    /// answers never reach the web view.
+    for_person: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<Value>)>>,
 }
 
 enum Outgoing {
@@ -146,7 +152,7 @@ const KEYS_REQUEST_PREFIX: &str = "keys-";
 impl CloudRemote {
     pub fn new(account: Arc<AccountManager>, service: Arc<CloudWorkspaceService>, agents: Arc<CloudAgentClient>) -> Arc<Self> {
         let (outgoing, queued) = std::sync::mpsc::channel();
-        let remote = Arc::new(Self { account, service, agents, connections: Mutex::new(HashMap::new()), closes: ConnectionCloseLog::new(), outgoing });
+        let remote = Arc::new_cyclic(|me| Self { me: me.clone(), account, service, agents, connections: Mutex::new(HashMap::new()), closes: ConnectionCloseLog::new(), outgoing, for_person: Mutex::default() });
         // Ends when the last `CloudRemote` handle (and so the sender) is gone.
         let weak = Arc::downgrade(&remote);
         std::thread::Builder::new()
@@ -165,6 +171,54 @@ impl CloudRemote {
     /// only when nothing delivers any more.
     fn queue_frame(&self, connection_id: String, frame: Value) -> bool {
         self.outgoing.send(Outgoing::Frame { connection_id, frame }).is_ok()
+    }
+
+    /// One of the calls that let a phone in or put it out (`machine/11`), over
+    /// a paired machine's connection. The web view cannot send them
+    /// ([`cloud_remote_send`]); `machine_phones` does, for the person at the
+    /// machine's page.
+    pub(crate) async fn ask_for_person(&self, connection_id: &str, method: &str, params: Value) -> Result<Value, String> {
+        self.ask_for_person_or(connection_id, method, params).await.map_err(|(_, message)| message)
+    }
+
+    /// [`Self::ask_for_person`], with the machine's code for a refusal; none
+    /// where the machine was not reached.
+    pub(crate) async fn ask_for_person_or(&self, connection_id: &str, method: &str, params: Value) -> Result<Value, (Option<String>, String)> {
+        let lost = |message: &str| (None, message.to_string());
+        const LOST: &str = "The connection to the server was lost. Try again.";
+        let Handle::Machine(supervisor) = self.supervisor(connection_id).map_err(|error| lost(&error))? else { return Err(lost("This is no paired machine.")) };
+        let id = format!("person-{}", uuid::Uuid::new_v4().simple());
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        self.for_person.lock().unwrap().insert(id.clone(), (connection_id.to_string(), answer));
+        if !supervisor.send_for_person(serde_json::json!({ "id": id, "method": method, "params": params })) {
+            self.for_person.lock().unwrap().remove(&id);
+            return Err(lost(LOST));
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(30), answered).await;
+        self.for_person.lock().unwrap().remove(&id);
+        let answer = answer.map_err(|_| lost("The server did not answer in time. Try again."))?.map_err(|_| lost(LOST))?;
+        if answer["ok"] == true {
+            return Ok(answer["result"].clone());
+        }
+        Err((answer["error"]["code"].as_str().map(str::to_string), answer["error"]["message"].as_str().unwrap_or("The server refused.").to_string()))
+    }
+
+    /// Whether `message` answers [`Self::ask_for_person`]; then it is taken.
+    fn answers_person(&self, connection_id: &str, message: &Value) -> bool {
+        let Some(id) = message.get("id").and_then(Value::as_str) else { return false };
+        let mut waiting = self.for_person.lock().unwrap();
+        if waiting.get(id).is_none_or(|(asked_over, _)| asked_over != connection_id) {
+            return false;
+        }
+        if let Some((_, answer)) = waiting.remove(id) {
+            let _ = answer.send(message.clone());
+        }
+        true
+    }
+
+    /// The link of `connection_id` ended: nothing asked over it is answered.
+    fn person_unanswered(&self, connection_id: &str) {
+        self.for_person.lock().unwrap().retain(|_, (asked_over, _)| asked_over != connection_id);
     }
 
     fn deliver(&self, next: Outgoing) {
@@ -339,6 +393,7 @@ impl CloudRemote {
         let id = connection_id.clone();
         let agents = self.agents.clone();
         let closes = self.closes.clone();
+        let remote = self.me.clone();
         tauri::async_runtime::spawn(async move {
             let mut keys_request: Option<String> = None;
             // Whether this connection was granted `keys/1` (fetch keys on it).
@@ -375,8 +430,14 @@ impl CloudRemote {
                             ClientState::Connected { capabilities, .. } => Some(capabilities.as_slice()),
                             _ => None,
                         });
+                        if !matches!(state, ClientState::Connected { .. }) {
+                            if let Some(remote) = remote.upgrade() {
+                                remote.person_unanswered(&id);
+                            }
+                        }
                         RemoteEvent::State { connection_id: id.clone(), state }
                     }
+                    ClientEvent::Message(message) if remote.upgrade().is_some_and(|remote| remote.answers_person(&id, &message)) => continue,
                     // The forwarder's own answers and port data stay native.
                     ClientEvent::Message(message) if ports.on_message(&message) => continue,
                     ClientEvent::Message(message) => match intercept(&message) {
@@ -407,6 +468,9 @@ impl CloudRemote {
                     },
                 };
                 let _ = app.emit(EVENT, payload);
+            }
+            if let Some(remote) = remote.upgrade() {
+                remote.person_unanswered(&id);
             }
             // Detached for good: everything is forgotten, a machine's waiting forwards too.
             ports.shutdown();
@@ -673,6 +737,19 @@ pub async fn cloud_remote_attach(
     Ok(remote.start(&app, Some(identity), Some(workspace_id), source, activation))
 }
 
+/// A call, and not one about a machine's phones: those are a person's step,
+/// asked and sent natively (`machines::phones`), and refused here to whatever
+/// sends through the window, its page as well as a command or an agent's tool.
+fn window_may_send(frame: &Value) -> Result<(), String> {
+    if frame.get("id").and_then(Value::as_str).is_none() || frame.get("method").and_then(Value::as_str).is_none() {
+        return Err("cloud_remote_frame_invalid".into());
+    }
+    if crate::remote::machine_client::lets_a_phone_in(frame) {
+        return Err("a_persons_step".into());
+    }
+    Ok(())
+}
+
 /// Runs on the main thread, in the order the web view sent: it checks the
 /// frame's shape and hands it over (see [`CloudRemote::outgoing`]), touching
 /// no lock. True means accepted for delivery, not delivered: a frame for a
@@ -680,9 +757,7 @@ pub async fn cloud_remote_attach(
 /// (the web view never waited for this answer).
 #[tauri::command]
 pub fn cloud_remote_send(remote: tauri::State<'_, Arc<CloudRemote>>, connection_id: String, frame: Value) -> Result<bool, String> {
-    if frame.get("id").and_then(Value::as_str).is_none() || frame.get("method").and_then(Value::as_str).is_none() {
-        return Err("cloud_remote_frame_invalid".into());
-    }
+    window_may_send(&frame)?;
     Ok(remote.queue_frame(connection_id, frame))
 }
 
@@ -1121,6 +1196,15 @@ mod intercept_tests {
         assert_eq!(intercept(&json!({ "id": "req-1", "ok": true, "result": {} })), Intercept::Forward);
         assert_eq!(intercept(&json!({ "event": "session.tabs", "params": { "tabs": [] } })), Intercept::Forward);
         assert_eq!(intercept(&json!({ "event": "collab.you", "params": { "you": { "role": "viewer" } } })), Intercept::RoleChanged);
+    }
+
+    #[test]
+    fn the_window_sends_any_call_but_those_that_let_a_phone_in() {
+        for method in crate::remote::machine::PHONE_PAIRING {
+            assert_eq!(window_may_send(&json!({ "id": "r1", "method": method, "params": {} })), Err("a_persons_step".into()), "{method}");
+        }
+        assert_eq!(window_may_send(&json!({ "id": "r1", "method": "session.list" })), Ok(()));
+        assert!(window_may_send(&json!({ "method": "session.list" })).is_err() && window_may_send(&json!({ "id": "r1" })).is_err());
     }
 
     #[test]

@@ -964,9 +964,14 @@ async fn request(connection: &mut Connection, method: &str, params: Value) -> Re
     }
 }
 
+/// Whether `frame` is one of the calls about a machine's phones (`machine/11`).
+pub fn lets_a_phone_in(frame: &Value) -> bool {
+    frame["method"].as_str().is_some_and(|method| super::machine::PHONE_PAIRING.contains(&method))
+}
+
 /// What this computer asks for: every namespace it knows, and the machine's.
 pub fn wanted_capabilities() -> Vec<&'static str> {
-    CAPABILITIES.iter().copied().chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9, super::machine::MACHINE_10, super::protocol::AUTOMATIONS]).collect()
+    CAPABILITIES.iter().copied().chain([super::machine::MACHINE, super::machine::MACHINE_2, super::machine::MACHINE_3, super::machine::MACHINE_4, super::machine::MACHINE_5, super::machine::MACHINE_6, super::machine::MACHINE_7, super::machine::MACHINE_8, super::machine::MACHINE_9, super::machine::MACHINE_10, super::machine::MACHINE_11, super::protocol::AUTOMATIONS]).collect()
 }
 
 /// `rpc.hello`, `machine.describe` and, when asked, `machine.relayAccess`.
@@ -1242,8 +1247,20 @@ impl MachineSupervisor {
     }
 
     /// Forward one frame to the machine on the current link. False when not
-    /// connected: the web view resends after the next `connected`.
+    /// connected: the web view resends after the next `connected`. False too
+    /// for the calls that let a phone in: those are a person's, and go only
+    /// through [`Self::send_for_person`].
     pub fn send(&self, frame: Value) -> bool {
+        !lets_a_phone_in(&frame) && self.pass_on(frame)
+    }
+
+    /// A call that lets a phone in or puts one out, for the person at the
+    /// machine's page (`machines::phones`), and nothing else.
+    pub fn send_for_person(&self, frame: Value) -> bool {
+        lets_a_phone_in(&frame) && self.pass_on(frame)
+    }
+
+    fn pass_on(&self, frame: Value) -> bool {
         self.shared.outbound.lock().unwrap().as_ref().is_some_and(|outbound| outbound.send(frame).is_ok())
     }
 

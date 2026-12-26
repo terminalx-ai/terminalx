@@ -54,6 +54,10 @@ pub enum Kind {
     Held,
     /// The person let it reconnect.
     LetBack,
+    /// The person at the computer let a phone in (`machine/11`).
+    PhoneLetIn,
+    /// The person at the computer removed a phone they had let in. `detail`: its name.
+    PhoneRemoved,
     /// A kind a newer build wrote.
     #[serde(other)]
     Other,

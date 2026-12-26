@@ -564,6 +564,7 @@ impl PairingManager {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);
@@ -1297,6 +1298,7 @@ impl PairingManager {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         };
         if let Err(error) = self.registry.add(entry) {
             let _ = self.secrets.delete_device_token(&device_id);

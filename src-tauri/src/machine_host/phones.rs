@@ -14,7 +14,7 @@
 //! shows, and the person answers Allow in that terminal, after comparing the
 //! fingerprint the phone shows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ use tokio_tungstenite::WebSocketStream;
 use crate::control::ControlError;
 use crate::local_runtime::client::{AttachmentIdentity, Build};
 use crate::local_runtime::mobile::model::{
-    AccountMirror, DeviceEntry, DeviceProvenance, DeviceScope, PairingOffer, PairingTransport, RelayPairingOffer, APPROVAL_TTL_MS, OFFER_TTL_MS,
+    AccountMirror, DeviceEntry, DeviceProvenance, DeviceScope, LetInBy, PairingOffer, PairingTransport, RelayPairingOffer, APPROVAL_TTL_MS, OFFER_TTL_MS,
 };
 use crate::local_runtime::mobile::Actor;
 use crate::local_runtime::Lifetime;
@@ -161,9 +161,55 @@ struct Pending {
     outcome: watch::Sender<Approval>,
 }
 
+/// The paired computer that asked for a phone code, and the connection it
+/// asked over (`machine/11`). Only that connection may answer for the code,
+/// and the code ends with it.
+#[derive(Clone, Debug)]
+pub(crate) struct Maker {
+    pub(crate) computer_id: String,
+    /// The computer's name.
+    pub(crate) computer: String,
+    pub(crate) connection: u64,
+}
+
+impl Code {
+    /// Whether `maker` made it, over the same connection; `None` is the
+    /// person at this machine's own terminal.
+    fn made_by(&self, maker: Option<&Maker>) -> bool {
+        match (&self.maker, maker) {
+            (None, None) => true,
+            (Some(made), Some(maker)) => made.computer_id == maker.computer_id && made.connection == maker.connection,
+            _ => false,
+        }
+    }
+
+    /// Whether a code of the computer `maker` may take its place.
+    fn gives_way_to(&self, maker: &Maker) -> bool {
+        self.maker.as_ref().is_some_and(|made| made.computer_id == maker.computer_id)
+    }
+}
+
+/// What [`Phones::asked_by`] says of a code to the computer that made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// No phone has used it yet.
+    Waiting { expires_at: i64 },
+    /// This phone waits for Allow.
+    Phone(PendingPhone),
+    /// It ran out, was replaced, or was never this connection's.
+    Ended,
+}
+
+/// So many codes for paired computers in [`COMPUTER_CODES_WITHIN_MS`], then
+/// none until the oldest is that old: each asks the relay for an invite.
+const COMPUTER_CODES: usize = 10;
+const COMPUTER_CODES_WITHIN_MS: i64 = 10 * 60 * 1000;
+
 /// The live phone pairing code: the unclaimed device it pairs.
 struct Code {
     device_id: String,
+    /// `None`: made by the person at this machine's own terminal.
+    maker: Option<Maker>,
     expires_at: i64,
     relay: bool,
     pending: Option<Pending>,
@@ -176,6 +222,24 @@ struct State {
     /// Open connections per device: their id and how to end them.
     connections: HashMap<String, Vec<(u64, mpsc::UnboundedSender<ConnectionSignal>)>>,
     code: Option<Code>,
+    /// When codes were made for paired computers, oldest first.
+    computer_codes: VecDeque<i64>,
+}
+
+impl State {
+    /// Whether `maker` may make a code now. One a person here or another
+    /// computer made is never ended from a computer: a phone may be using it.
+    fn may_make(&mut self, maker: &Maker, now: i64) -> Result<(), ControlError> {
+        let live = self.code.as_ref().filter(|code| code.pending.is_some() || code.expires_at > now);
+        if live.is_some_and(|code| !code.gives_way_to(maker)) {
+            return Err(ControlError::new("busy", "Someone else is pairing a phone with this machine now. Try again when they are done.", None::<String>));
+        }
+        self.computer_codes.retain(|made| now - made < COMPUTER_CODES_WITHIN_MS);
+        if self.computer_codes.len() >= COMPUTER_CODES {
+            return Err(ControlError::new("busy", "Too many phone codes were made in a short time. Try again in a few minutes.", None::<String>));
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct TrackedPhone {
@@ -450,7 +514,7 @@ impl Phones {
     }
 
     /// Run `work` while no phone pairing code is live, holding the state so
-    /// none is made meanwhile: [`Self::create_code`] adds its device to
+    /// none is made meanwhile: [`Self::create_code_for`] adds its device to
     /// `devices.json` under this same lock. `None` while a code is live.
     pub(super) fn without_pairing<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
         let state = self.state.lock().unwrap();
@@ -703,10 +767,23 @@ impl Phones {
         }
     }
 
-    /// Make a phone pairing code, ending any made before. `port` is the
-    /// direct listener's. Blocking: it writes `devices.json`.
+    #[cfg(test)]
     pub(crate) fn create_code(&self, keypair: &HostKeypair, port: Option<u16>, epoch: u64) -> Result<CreatedPhoneCode, ControlError> {
+        self.create_code_for(keypair, port, epoch, None).map(|(_, created)| created)
+    }
+
+    /// Make a phone pairing code for the person at this machine (`None`) or
+    /// at a paired computer, ending any made before, with its id: what that
+    /// computer names it by. `port` is the direct listener's. Blocking: it
+    /// writes `devices.json`.
+    pub(crate) fn create_code_for(&self, keypair: &HostKeypair, port: Option<u16>, epoch: u64, maker: Option<Maker>) -> Result<(String, CreatedPhoneCode), ControlError> {
         crate::data_privacy::require_network().map_err(|error| ControlError::new("not_enabled", format!("{error:#}"), None::<String>))?;
+        if let Some(maker) = &maker {
+            let mut state = self.state.lock().unwrap();
+            state.may_make(maker, now_ms())?;
+            // Counted before the relay is asked, so a refused one counts too.
+            state.computer_codes.push_back(now_ms());
+        }
         let mut device_id = uuid::Uuid::new_v4().simple().to_string();
         let relay = match self.invite(&device_id, keypair) {
             Ok(relay) => relay,
@@ -726,6 +803,11 @@ impl Phones {
             return Err(ControlError::new("no_address", "This machine has no network address a phone can reach.", None::<String>));
         }
         let endpoints = phone_endpoints(port);
+        // The person at another computer cannot see that this one listens to
+        // itself only: they get the reason, not a code no phone can use.
+        if maker.is_some() && relay.is_none() && !endpoints.iter().any(|endpoint| beyond_this_machine(endpoint)) {
+            return Err(ControlError::new("no_address", "No phone can reach this server: it listens to itself only and is not connected to TerminalX Relay. Choose Tailscale or Local network under Listening and privileges, or sign it in: open a terminal on it and run ~/.terminalx/current/terminalx-serve login", None::<String>));
+        }
         // The v2 wire requires an endpoint even for Relay-only offers.
         let endpoint = endpoints.first().cloned().unwrap_or_else(|| "ws://127.0.0.1:0".into());
         let token = random_token();
@@ -751,6 +833,7 @@ impl Phones {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         };
         let expires_at = relay.as_ref().map(|invite| invite.invite_expires_at)
             .unwrap_or(i64::MAX).min(now_ms() + OFFER_TTL_MS);
@@ -772,14 +855,18 @@ impl Phones {
             if *self.stopped.borrow() != epoch || crate::data_privacy::enabled() {
                 return Err(ControlError::new("not_enabled", "Phone hosting changed. Try pairing again.", None::<String>));
             }
+            // Read again: the person here may have made one meanwhile.
+            if maker.as_ref().is_some_and(|maker| state.code.as_ref().is_some_and(|code| !code.gives_way_to(maker))) {
+                return Err(ControlError::new("busy", "Someone else is pairing a phone with this machine now. Try again when they are done.", None::<String>));
+            }
             self.registry.add(entry).map_err(ControlError::internal)?;
-            let previous = state.code.replace(Code { device_id: device_id.clone(), expires_at, relay: offer.relay.is_some(), pending: None });
+            let previous = state.code.replace(Code { device_id: device_id.clone(), maker, expires_at, relay: offer.relay.is_some(), pending: None });
             drop(state);
             if let Some(previous) = previous {
                 self.end_code(previous);
             }
             (self.changed)();
-            Ok(CreatedPhoneCode { link, expires_at, machine_id: keypair.host_id() })
+            Ok((device_id.clone(), CreatedPhoneCode { link, expires_at, machine_id: keypair.host_id() }))
         })();
         if result.is_err() && offer.relay.is_some() {
             self.retire_invite(&device_id);
@@ -810,14 +897,26 @@ impl Phones {
     }
 
     /// The person allowed the phone waiting with `request_id`: it is pinned
-    /// to the key whose fingerprint they compared. Blocking.
+    /// to the key whose fingerprint they compared. Only for a code made here,
+    /// not one a paired computer made. Blocking.
     pub(crate) fn approve(&self, request_id: &str) -> Result<(), ControlError> {
+        self.allow(None, |pending| pending.request_id == request_id)
+    }
+
+    /// The person at the paired computer `maker` allowed the phone waiting on
+    /// their code `code_id`, having seen `fingerprint`. Void unless all of it
+    /// is still so. Blocking.
+    pub(crate) fn approve_for(&self, maker: &Maker, code_id: &str, request_id: &str, fingerprint: &str) -> Result<(), ControlError> {
+        self.allow(Some(maker), |pending| pending.device_id == code_id && pending.request_id == request_id && pending.fingerprint == fingerprint)
+    }
+
+    fn allow(&self, maker: Option<&Maker>, meant: impl Fn(&PendingPhone) -> bool) -> Result<(), ControlError> {
         let mut state = self.state.lock().unwrap();
         let not_found = || ControlError::new("not_found", "No phone is waiting with that request.", None::<String>);
-        let code = state.code.as_ref().ok_or_else(not_found)?;
-        let pending = code.pending.as_ref().filter(|pending| pending.view.request_id == request_id && pending.view.expires_at > now_ms()).ok_or_else(not_found)?;
+        let code = state.code.as_ref().filter(|code| code.made_by(maker)).ok_or_else(not_found)?;
+        let pending = code.pending.as_ref().filter(|pending| meant(&pending.view) && pending.view.expires_at > now_ms()).ok_or_else(not_found)?;
         self.registry
-            .approve(&pending.view.device_id, &pending.view.fingerprint, &pending.phone_key)
+            .approve_from(&pending.view.device_id, &pending.view.fingerprint, &pending.phone_key, maker.map_or_else(LetInBy::default, |maker| LetInBy { computer_id: Some(maker.computer_id.clone()), computer: Some(maker.computer.clone()) }))
             .map_err(ControlError::internal)?;
         let _ = pending.outcome.send(Approval::Approved);
         // Approved, the device connects as any paired phone: the code is done.
@@ -825,6 +924,44 @@ impl Phones {
         drop(state);
         (self.changed)();
         Ok(())
+    }
+
+    /// What became of the code `code_id` that `maker` made.
+    pub(crate) fn asked_by(&self, maker: &Maker, code_id: &str) -> Asked {
+        let state = self.state.lock().unwrap();
+        let now = now_ms();
+        match state.code.as_ref().filter(|code| code.made_by(Some(maker)) && code.device_id == code_id) {
+            Some(Code { pending: Some(pending), .. }) if pending.view.expires_at > now => Asked::Phone(pending.view.clone()),
+            Some(Code { pending: None, expires_at, .. }) if *expires_at > now => Asked::Waiting { expires_at: *expires_at },
+            _ => Asked::Ended,
+        }
+    }
+
+    /// `maker` did not allow the phone, or gave its code `code_id` up.
+    pub(crate) fn decline_for(&self, maker: &Maker, code_id: &str) {
+        self.end_code_if(|code| code.made_by(Some(maker)) && code.device_id == code_id);
+    }
+
+    /// The connection a computer made its code over ended: nobody is there
+    /// to compare a fingerprint any more.
+    pub(crate) fn connection_ended(&self, connection: u64) {
+        self.end_code_if(|code| code.maker.as_ref().is_some_and(|maker| maker.connection == connection));
+    }
+
+    /// A computer may no longer operate this machine: nor let a phone in.
+    pub(crate) fn computer_ended(&self, computer_id: &str) {
+        self.end_code_if(|code| code.maker.as_ref().is_some_and(|maker| maker.computer_id == computer_id));
+    }
+
+    fn end_code_if(&self, ends: impl Fn(&Code) -> bool) {
+        let ended = {
+            let mut state = self.state.lock().unwrap();
+            if state.code.as_ref().is_some_and(ends) { state.code.take() } else { None }
+        };
+        if let Some(code) = ended {
+            self.end_code(code);
+            (self.changed)();
+        }
     }
 
     /// The person did not allow it: the phone is refused and the code ends.
@@ -1260,6 +1397,16 @@ impl Phones {
 fn phone_endpoints(port: Option<u16>) -> Vec<String> {
     // Only addresses the listen setting binds (PRO-487).
     port.map(|port| crate::direct_endpoints::listening_endpoints(port, "")).unwrap_or_default()
+}
+
+/// Whether a phone could dial `endpoint` at all: not a loopback address.
+pub(super) fn beyond_this_machine(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).ok().is_some_and(|url| match url.host() {
+        Some(url::Host::Ipv4(address)) => !address.is_loopback() && !address.is_unspecified(),
+        Some(url::Host::Ipv6(address)) => !address.is_loopback() && !address.is_unspecified(),
+        Some(url::Host::Domain(name)) => name != "localhost" && !name.ends_with(".localhost"),
+        None => false,
+    })
 }
 
 fn opaque_param<'a>(params: &'a Value, name: &str) -> Result<&'a str> {

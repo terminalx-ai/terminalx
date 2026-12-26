@@ -117,6 +117,7 @@ impl Rig {
                 push_public_key: None,
                 notifications_enabled: None,
                 notification_filter: None,
+                let_in_by: None,
             })
             .unwrap();
     }
@@ -1551,4 +1552,289 @@ async fn restart_completes_durable_revocation_intent_before_phone_admission() {
     restarted.tick(now_ms());
     assert!(DeviceRegistry.find_by_token("token", None).unwrap().is_none());
     restarted.stop();
+}
+
+/// A paired computer's connection to the machine, as `machine/11` sees it.
+struct Desk {
+    rpc: Arc<WorkspaceRpc>,
+    peer: Arc<crate::remote::server::Peer>,
+    _notifications: crate::remote::server::Notifications,
+}
+
+impl Desk {
+    /// A connection of `device_id` with `authority`; nothing says here that
+    /// it was ever paired.
+    async fn caller(rig: &Rig, device_id: &str, authority: crate::remote::protocol::Authority) -> (Self, Value) {
+        let rpc = match &*rig.host.rpc.lock().unwrap() {
+            Rpc::Ready(rpc) => rpc.clone(),
+            _ => panic!("served"),
+        };
+        let (peer, notifications) = crate::remote::server::Peer::new(device_id.into(), authority);
+        let desk = Self { rpc, peer, _notifications: notifications };
+        let hello = desk.call("rpc.hello", json!({ "protocol": "terminalx-workspace-rpc/1", "want": ["machine/1", "machine/11"], "client": { "app": "terminalx-desktop" } })).await;
+        (desk, hello)
+    }
+
+    async fn paired(rig: &Rig, id: &str) -> Self {
+        rig.host.registry().put(registry::PairedComputer {
+            id: id.into(),
+            token_hash: registry::token_hash(id),
+            label: format!("{id}'s Mac"),
+            platform: Some("macos".into()),
+            client_public_key_b64: None,
+            fingerprint: None,
+            approved_at: chrono::Utc::now().timestamp_millis(),
+            last_seen_at: None,
+            relay_device_id: None,
+            next_token_hash: None,
+            disconnected_at: None,
+            other: Default::default(),
+        }).unwrap();
+        Self::again(rig, id).await
+    }
+
+    /// Another connection of the computer `id`.
+    async fn again(rig: &Rig, id: &str) -> Self {
+        let (desk, hello) = Self::caller(rig, id, crate::remote::protocol::Authority::Manage).await;
+        assert!(hello["result"]["capabilities"].as_array().unwrap().contains(&json!("machine/11")), "{hello}");
+        desk
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Value {
+        self.rpc.handle(&self.peer, &json!({ "id": "req", "method": method, "params": params })).await
+    }
+
+    async fn code(&self) -> (String, crate::local_runtime::mobile::model::PairingOffer) {
+        let made = self.call("machine.phoneCode", json!({})).await;
+        assert_eq!(made["ok"], true, "{made}");
+        (made["result"]["codeId"].as_str().unwrap().into(), decode_offer(made["result"]["link"].as_str().unwrap()))
+    }
+
+    /// What the page shows once a phone used the code.
+    async fn asking(&self, code_id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = self.call("machine.phoneStatus", json!({ "codeId": code_id })).await;
+            if status["result"]["state"] == "asking" {
+                return status["result"].clone();
+            }
+            assert_eq!(status["result"]["state"], "waiting", "{status}");
+            assert!(Instant::now() < deadline, "the phone must ask");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+fn refused_with(answer: &Value) -> &str {
+    answer["error"]["code"].as_str().unwrap_or("not refused")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_at_a_paired_computer_lets_a_phone_in_by_the_fingerprint_they_saw() {
+    let rig = Rig::new().await;
+    let desk = Desk::paired(&rig, "desk").await;
+    let (code_id, offer) = desk.code().await;
+    assert_eq!(offer.paired_device_id, code_id);
+    let mut phone = rig.connect(&offer.paired_device_id, &offer.device_token, "invite", [7; 32]).await;
+    let asking = desk.asking(&code_id).await;
+    let (request_id, fingerprint) = (asking["requestId"].clone(), asking["fingerprint"].clone());
+    assert!(fingerprint.as_str().is_some_and(|shown| !shown.is_empty()));
+
+    // Allow counts for this code, this request and this fingerprint only.
+    for (what, answer) in [
+        ("another fingerprint", json!({ "codeId": code_id, "requestId": request_id, "fingerprint": "0000·0000·0000·0000" })),
+        ("another request", json!({ "codeId": code_id, "requestId": "other", "fingerprint": fingerprint })),
+        ("another code", json!({ "codeId": "other", "requestId": request_id, "fingerprint": fingerprint })),
+    ] {
+        assert_eq!(refused_with(&desk.call("machine.phoneAllow", answer).await), "not_found", "{what}");
+    }
+    let unsaid = desk.call("machine.phoneAllow", json!({ "codeId": code_id, "requestId": request_id })).await;
+    assert_eq!(refused_with(&unsaid), "invalid_params", "an answer that does not say what was seen is none");
+    assert!(DeviceRegistry.list().unwrap()[0].approved_at.is_none());
+
+    let allowed = desk.call("machine.phoneAllow", json!({ "codeId": code_id, "requestId": request_id, "fingerprint": fingerprint })).await;
+    assert_eq!(allowed["result"]["allowed"], true, "{allowed}");
+    phone.authenticated().await;
+    let saved = DeviceRegistry.list().unwrap().remove(0);
+    let by = saved.let_in_by.expect("the machine keeps which computer let it in");
+    assert_eq!((by.computer_id.as_deref(), by.computer.as_deref()), (Some("desk"), Some("desk's Mac")));
+    let entries = rig.host.activity().recent().unwrap();
+    let noted = entries.iter().find(|entry| entry.kind == activity::Kind::PhoneLetIn).expect("the activity log says so");
+    assert_eq!(noted.computer.as_deref(), Some("desk's Mac"));
+    assert!(!serde_json::to_string(&entries).unwrap().contains(&offer.device_token), "never the code");
+    // Spent: nothing is left to allow.
+    let status = desk.call("machine.phoneStatus", json!({ "codeId": code_id })).await;
+    assert_eq!(status["result"], json!({ "state": "ended" }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_computer_this_machine_paired_may_let_a_phone_in() {
+    use crate::remote::protocol::Authority;
+    let rig = Rig::new().await;
+    let desk = Desk::paired(&rig, "desk").await;
+    let (code_id, offer) = desk.code().await;
+    let _phone = rig.connect(&offer.paired_device_id, &offer.device_token, "invite", [7; 32]).await;
+    let asking = desk.asking(&code_id).await;
+    let answer = json!({ "codeId": code_id, "requestId": asking["requestId"], "fingerprint": asking["fingerprint"] });
+    rig.pair("paired-phone", "phone-token", false, true);
+
+    // Each says of itself that it is the desktop app; the machine's own record says otherwise.
+    for (who, authority) in [("paired-phone", Authority::Manage), ("a-stranger", Authority::Manage), ("desk", Authority::Participate)] {
+        let (caller, _) = Desk::caller(&rig, who, authority).await;
+        for method in crate::remote::machine::PHONE_PAIRING {
+            let refused = caller.call(method, answer.clone()).await;
+            assert_eq!(refused["ok"], false, "{who} {method}: {refused}");
+        }
+    }
+    // Neither another computer, nor another connection of the same one, nor
+    // this machine's own terminal answers for a code it did not make.
+    let other = Desk::paired(&rig, "other").await;
+    let again = Desk::again(&rig, "desk").await;
+    for (who, caller) in [("another computer", &other), ("another connection", &again)] {
+        assert_eq!(refused_with(&caller.call("machine.phoneAllow", answer.clone()).await), "not_found", "{who}");
+        assert_eq!(caller.call("machine.phoneStatus", answer.clone()).await["result"]["state"], "ended", "{who}");
+        caller.call("machine.phoneDecline", answer.clone()).await;
+    }
+    assert!(rig.phones.approve(asking["requestId"].as_str().unwrap()).is_err());
+    // Nor does the runtime's own socket, which a process here can reach, know any of these calls.
+    for method in crate::remote::machine::PHONE_PAIRING {
+        assert_eq!(rig.host.execute(method, answer.clone()).unwrap_err().code, "unsupported", "{method}");
+    }
+    assert_eq!(desk.asking(&code_id).await["requestId"], asking["requestId"], "it still waits for the person who made it");
+    assert!(DeviceRegistry.list().unwrap().iter().all(|device| device.id != code_id || device.approved_at.is_none()));
+
+    // Disconnected by the person here: its connection may outlive that a moment, its rights do not.
+    rig.host.disconnect("desk").unwrap();
+    assert_eq!(refused_with(&desk.call("machine.phoneAllow", answer).await), "forbidden");
+    assert_eq!(refused_with(&desk.call("machine.phoneCode", json!({})).await), "forbidden");
+    assert!(rig.phones.status().code.is_none(), "its code went with it");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computers_phone_code_ends_with_its_connection_its_removal_and_decline() {
+    let rig = Rig::new().await;
+    for how in ["connection", "removal", "decline"] {
+        let desk = Desk::paired(&rig, "desk").await;
+        let (code_id, offer) = desk.code().await;
+        let mut phone = rig.connect(&offer.paired_device_id, &offer.device_token, "invite", [7; 32]).await;
+        desk.asking(&code_id).await;
+        match how {
+            "connection" => desk.rpc.disconnect(&desk.peer),
+            "removal" => assert!(rig.host.revoke("desk").unwrap()),
+            _ => assert_eq!(desk.call("machine.phoneDecline", json!({ "codeId": code_id })).await["ok"], true),
+        }
+        let refused = phone.read().await.expect("the phone is told");
+        assert_eq!(refused["type"], "pairing_refused", "{how}: {refused}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !DeviceRegistry.list().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "{how}: the unused phone stays behind");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(rig.phones.status().code.is_none(), "{how}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_never_ends_anothers_phone_code_and_cannot_make_codes_without_end() {
+    let rig = Rig::new().await;
+    let (desk, other) = (Desk::paired(&rig, "desk").await, Desk::paired(&rig, "other").await);
+    rig.host.phone_code().unwrap();
+    assert_eq!(refused_with(&desk.call("machine.phoneCode", json!({})).await), "busy", "the person at the machine is pairing");
+    // The person at the machine goes first the other way round.
+    rig.phones.stop();
+    let (first, _) = desk.code().await;
+    assert_eq!(refused_with(&other.call("machine.phoneCode", json!({})).await), "busy", "another computer is pairing");
+    let (second, _) = desk.code().await;
+    assert_ne!(first, second, "its own is made new");
+    assert_eq!(desk.call("machine.phoneStatus", json!({ "codeId": first })).await["result"]["state"], "ended");
+    rig.host.phone_code().unwrap();
+    assert_eq!(desk.call("machine.phoneStatus", json!({ "codeId": second })).await["result"]["state"], "ended");
+
+    rig.phones.stop();
+    let mut made = 2;
+    while desk.call("machine.phoneCode", json!({})).await["ok"] == true {
+        made += 1;
+        assert!(made <= 10, "no end to it");
+    }
+    assert_eq!(made, 10);
+    assert_eq!(refused_with(&desk.call("machine.phoneCode", json!({})).await), "busy");
+    rig.host.phone_code().expect("the person at the machine still can");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_sees_where_each_phone_came_from_and_puts_out_only_its_own() {
+    use crate::local_runtime::mobile::model::LetInBy;
+    let rig = Rig::new().await;
+    let desk = Desk::paired(&rig, "desk").await;
+    let (code_id, offer) = desk.code().await;
+    let mut phone = rig.connect(&offer.paired_device_id, &offer.device_token, "invite", [7; 32]).await;
+    let asking = desk.asking(&code_id).await;
+    let allowed = desk.call("machine.phoneAllow", json!({ "codeId": code_id, "requestId": asking["requestId"], "fingerprint": asking["fingerprint"] })).await;
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    phone.authenticated().await;
+    // One from before origins were kept, one let in here, one from another computer.
+    rig.pair("older", "older-token", false, true);
+    for (id, by) in [("here", LetInBy::default()), ("theirs", LetInBy { computer_id: Some("other".into()), computer: Some("Studio".into()) })] {
+        rig.pair(id, &format!("{id}-token"), false, true);
+        DeviceRegistry.approve_from(id, "0000", "key", by).unwrap();
+    }
+    let listed = desk.call("machine.phones", json!({})).await;
+    let mut from: Vec<(String, String, Value)> = listed["result"]["phones"].as_array().unwrap().iter()
+        .map(|phone| (phone["id"].as_str().unwrap().into(), phone["from"].as_str().unwrap().into(), phone["computer"].clone())).collect();
+    from.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(from, vec![
+        ("theirs".into(), "computer".into(), json!("Studio")),
+        ("here".into(), "here".into(), Value::Null),
+        ("older".into(), "unknown".into(), Value::Null),
+        (code_id.clone(), "you".into(), Value::Null),
+    ]);
+    for id in ["theirs", "here", "older"] {
+        assert_eq!(refused_with(&desk.call("machine.phoneRemove", json!({ "id": id })).await), "forbidden", "{id}");
+    }
+    let other = Desk::paired(&rig, "stranger").await;
+    assert_eq!(refused_with(&other.call("machine.phoneRemove", json!({ "id": code_id })).await), "forbidden");
+    assert_eq!(DeviceRegistry.list().unwrap().len(), 4, "nothing went");
+
+    // Removing the computer alone leaves its phone; the phone goes when asked for.
+    assert_eq!(desk.call("machine.phoneRemove", json!({ "id": code_id })).await["result"]["removed"], true);
+    while phone.read().await.is_some() {}
+    assert!(DeviceRegistry.list().unwrap().iter().all(|device| device.id != code_id));
+    assert!(rig.host.activity().recent().unwrap().iter().any(|entry| entry.kind == activity::Kind::PhoneRemoved));
+    assert_eq!(desk.call("machine.phoneRemove", json!({ "id": code_id })).await["result"]["removed"], false, "gone already");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_is_told_why_instead_of_given_a_code_no_phone_can_use() {
+    let rig = Rig::new().await;
+    let maker = || Some(phones::Maker { computer_id: "desk".into(), computer: "Desk".into(), connection: 1 });
+    let epoch = *rig.phones.stopped().borrow();
+    // No relay, and a listener on itself only.
+    rig.relay.stop();
+    let before = crate::listen::remembered();
+    crate::listen::remember(crate::listen::Plan { choice: crate::listen::Listen::Loopback, ..before });
+    let (phones, key) = (rig.phones.clone(), rig.key.clone());
+    let made = tokio::task::spawn_blocking(move || phones.create_code_for(&key, Some(6768), epoch, maker())).await.unwrap();
+    crate::listen::remember(before);
+    let refused = made.unwrap_err();
+    assert_eq!(refused.code, "no_address");
+    assert!(refused.message.contains("listens to itself only"), "{}", refused.message);
+    assert!(DeviceRegistry.list().unwrap().is_empty() && rig.phones.status().code.is_none(), "nothing is left behind");
+}
+
+#[test]
+fn a_loopback_address_is_none_a_phone_can_use() {
+    for (endpoint, usable) in [("ws://127.0.0.1:0", false), ("ws://127.0.0.1:6768", false), ("ws://[::1]:6768", false), ("ws://localhost:6768", false), ("nonsense", false), ("ws://192.168.1.20:6768", true), ("ws://100.93.49.78:6768", true), ("ws://build-mac.local:6768", true)] {
+        assert_eq!(phones::beyond_this_machine(endpoint), usable, "{endpoint}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_made_while_its_connection_ends_does_not_stay() {
+    let rig = Rig::new().await;
+    let desk = Desk::paired(&rig, "desk").await;
+    // The end was told already when the code comes to be: only the call itself can still see it.
+    desk.rpc.disconnect(&desk.peer);
+    let _ = desk.call("machine.phoneCode", json!({})).await;
+    assert!(rig.phones.status().code.is_none(), "nobody is there to answer for it");
+    assert!(DeviceRegistry.list().unwrap().is_empty());
 }

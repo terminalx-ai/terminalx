@@ -1565,6 +1565,7 @@ impl MachineHost {
     pub fn revoke_computer(&self, id: &str) -> Result<Option<registry::PairedComputer>> {
         let record = self.registry.list()?.into_iter().find(|computer| computer.id == id);
         let removed = self.registry.remove(id)?;
+        self.end_phone_codes_of(id);
         self.close_connections(id);
         if let (true, Some(computer)) = (removed, &record) {
             self.activity.record(activity::Entry::new(activity::Kind::Revoked, Some((&computer.id, &computer.label)), None));
@@ -1606,6 +1607,7 @@ impl MachineHost {
         let held = self.registry.set_disconnected(id, Some(now_ms()))?;
         let paired = held.is_some() || self.registry.list()?.iter().any(|computer| computer.id == id);
         // Held before its connections close, so none comes straight back.
+        self.end_phone_codes_of(id);
         self.close_connections(id);
         if let Some(computer) = held {
             log::info!("machine host: computer {id} was disconnected by the person on this machine");
@@ -2009,6 +2011,12 @@ impl MachineHost {
     /// that is listening and whose phones no window takes.
     #[cfg(unix)]
     fn phone_code(&self) -> Result<Value, ControlError> {
+        self.make_phone_code(None).map(|(_, created)| serde_json::to_value(created).expect("a code serialises"))
+    }
+
+    /// [`Self::phone_code`], for the person here or at a paired computer.
+    #[cfg(unix)]
+    fn make_phone_code(&self, maker: Option<phones::Maker>) -> Result<(String, wire::CreatedPhoneCode), ControlError> {
         let phones = self.served_phones()?.clone();
         let (keypair, port, epoch) = {
             let state = self.state.lock().unwrap();
@@ -2023,7 +2031,114 @@ impl MachineHost {
         let Some(keypair) = keypair else {
             return Err(ControlError::new("not_enabled", "The machine's host key is not ready yet.", None::<String>));
         };
-        phones.create_code(&keypair, port, epoch).map(|created| serde_json::to_value(created).expect("a code serialises"))
+        phones.create_code_for(&keypair, port, epoch, maker)
+    }
+
+    /// The calls of `machine/11` (`remote::machine::PHONE_PAIRING`), for `connection` of the caller
+    /// `device_id`. Who may is read from this machine's own record of paired
+    /// computers, never from what the caller says it is. Blocking.
+    #[cfg(unix)]
+    fn phone_for_computer(&self, device_id: &str, connection: u64, method: &str, params: &Value) -> Result<Value, crate::remote::protocol::RpcError> {
+        use crate::remote::protocol::RpcError;
+        let refused = |error: ControlError| {
+            let code = match error.code.as_str() {
+                "window_takes_phones" => "window_takes_phones",
+                "not_found" => "not_found",
+                "busy" => "busy",
+                "no_address" => "no_address",
+                "internal" => "internal",
+                _ => "unavailable",
+            };
+            RpcError::new(code, error.message)
+        };
+        let computer = self.computer_of(device_id).map_err(RpcError::internal)?
+            .filter(|computer| computer.disconnected_at.is_none())
+            .ok_or_else(|| RpcError::forbidden("Only a computer paired with this machine can let a phone in."))?;
+        let maker = phones::Maker {
+            computer_id: computer.id.clone(),
+            computer: computer.label.clone(),
+            connection,
+        };
+        if method == "machine.phoneCode" {
+            let (code_id, created) = self.make_phone_code(Some(maker)).map_err(refused)?;
+            // Removed or disconnected while the relay was asked: its code was
+            // not there yet to be ended with it.
+            if self.computer_of(device_id).map_err(RpcError::internal)?.is_none_or(|computer| computer.disconnected_at.is_some()) {
+                self.served_phones().map_err(refused)?.computer_ended(&computer.id);
+                return Err(RpcError::forbidden("Only a computer paired with this machine can let a phone in."));
+            }
+            return Ok(json!({ "codeId": code_id, "link": created.link, "expiresAt": created.expires_at }));
+        }
+        let phones = self.served_phones().map_err(refused)?;
+        let text = |name: &str| params[name].as_str().filter(|value| !value.is_empty() && value.len() <= 256).ok_or_else(|| RpcError::invalid(format!("{name} is required")));
+        match method {
+            "machine.phones" => {
+                let listed = crate::phone::registry::DeviceRegistry.list().map_err(RpcError::internal)?;
+                let rows: Vec<Value> = listed
+                    .into_iter()
+                    // A code nobody used is no phone yet; session invitations are the window's.
+                    .filter(|phone| (phone.last_seen_at.is_some() || phone.approved_at.is_some()) && phone.scope != crate::local_runtime::mobile::model::DeviceScope::Session)
+                    .map(|phone| {
+                        let (from, name) = match &phone.let_in_by {
+                            None => ("unknown", None),
+                            Some(by) if by.computer_id.is_none() => ("here", None),
+                            Some(by) if by.computer_id.as_deref() == Some(computer.id.as_str()) => ("you", None),
+                            Some(by) => ("computer", by.computer.clone()),
+                        };
+                        json!({ "id": phone.id, "label": phone.label, "platform": phone.platform, "lastSeenAt": phone.last_seen_at, "from": from, "computer": name })
+                    })
+                    .collect();
+                return Ok(json!({ "phones": rows }));
+            }
+            "machine.phoneRemove" => {
+                let id = text("id")?;
+                if self.phone_route().is_some() {
+                    return Err(refused(window_takes_phones("Remove the phone in TerminalX: Settings → Devices.")));
+                }
+                let phone = crate::phone::registry::DeviceRegistry.list().map_err(RpcError::internal)?.into_iter().find(|phone| phone.id == id);
+                let Some(phone) = phone else { return Ok(json!({ "removed": false })) };
+                // Another's phone, one let in on this machine and one of which nobody knows are not this computer's to end.
+                if phone.let_in_by.as_ref().and_then(|by| by.computer_id.as_deref()) != Some(computer.id.as_str()) {
+                    return Err(RpcError::forbidden("This computer did not let that phone in."));
+                }
+                let removed = phones.revoke(&phone.id).map_err(RpcError::internal)?;
+                if removed {
+                    log::info!("machine host: computer {} removed phone {}", computer.id, phone.id);
+                    self.activity.record(activity::Entry::new(activity::Kind::PhoneRemoved, Some((&computer.id, &computer.label)), Some(&phone.label)));
+                }
+                self.wake.notify_one();
+                return Ok(json!({ "removed": removed }));
+            }
+            _ => {}
+        }
+        let code_id = text("codeId")?;
+        match method {
+            "machine.phoneStatus" => Ok(match phones.asked_by(&maker, code_id) {
+                phones::Asked::Waiting { expires_at } => json!({ "state": "waiting", "expiresAt": expires_at }),
+                phones::Asked::Phone(phone) => json!({ "state": "asking", "requestId": phone.request_id, "fingerprint": phone.fingerprint, "expiresAt": phone.expires_at }),
+                phones::Asked::Ended => json!({ "state": "ended" }),
+            }),
+            "machine.phoneAllow" => {
+                phones.approve_for(&maker, code_id, text("requestId")?, text("fingerprint")?).map_err(refused)?;
+                log::info!("machine host: computer {} let phone {code_id} in", computer.id);
+                self.activity.record(activity::Entry::new(activity::Kind::PhoneLetIn, Some((&computer.id, &computer.label)), None));
+                self.wake.notify_one();
+                Ok(json!({ "allowed": true }))
+            }
+            "machine.phoneDecline" => {
+                phones.decline_for(&maker, code_id);
+                Ok(json!({ "declined": true }))
+            }
+            _ => Err(RpcError::new("method_not_found", "this machine does not serve that")),
+        }
+    }
+
+    /// A computer was removed or disconnected: a phone code it made ends.
+    fn end_phone_codes_of(&self, _computer_id: &str) {
+        #[cfg(unix)]
+        if let Some(phones) = self.phones.get() {
+            phones.computer_ended(_computer_id);
+        }
     }
 
     pub fn execute(&self, command: &str, params: Value) -> Result<Value, ControlError> {
@@ -2363,6 +2478,40 @@ impl crate::remote::machine::MachineAccess for HostAccess {
                 .map_err(|error| if error.code == "not_reachable" { RpcError::new("unavailable", error.message) } else { RpcError::internal(error.message) })?;
             Ok(json!({ "listen": status }))
         })
+    }
+
+    #[cfg(unix)]
+    fn phone_pairing(&self, device_id: &str, connection: u64, ended: crate::remote::machine::Ended, method: &str, params: Value) -> futures_util::future::BoxFuture<'static, Result<Value, crate::remote::protocol::RpcError>> {
+        use crate::remote::protocol::RpcError;
+        let host = self.host.upgrade();
+        let (device_id, method) = (device_id.to_string(), method.to_string());
+        Box::pin(async move {
+            let host = host.ok_or_else(|| RpcError::new("unavailable", "the machine host stopped"))?;
+            tokio::task::spawn_blocking(move || {
+                let answer = host.phone_for_computer(&device_id, connection, &method, &params);
+                // Gone while the code was made: its end found none to end.
+                // Here, since nobody may be left to wait for this answer.
+                if ended() {
+                    if let Some(phones) = host.phones.get() {
+                        phones.connection_ended(connection);
+                    }
+                }
+                answer
+            })
+            .await
+            .map_err(RpcError::internal)?
+        })
+    }
+
+    #[cfg(unix)]
+    fn connection_ended(&self, connection: u64) {
+        let Some(host) = self.host.upgrade() else { return };
+        // It writes `devices.json`, and the caller is the connection's task.
+        MachineHost::off_task(move || {
+            if let Some(phones) = host.phones.get() {
+                phones.connection_ended(connection);
+            }
+        });
     }
 
     fn window_available(&self) -> bool {

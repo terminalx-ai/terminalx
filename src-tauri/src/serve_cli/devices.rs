@@ -97,6 +97,24 @@ struct Phone {
     platform: String,
     last_seen_at: Option<String>,
     connected: bool,
+    let_in_by: Option<crate::local_runtime::mobile::model::LetInBy>,
+}
+
+impl Phone {
+    fn came_from(&self, computer: &str) -> bool {
+        self.let_in_by.as_ref().and_then(|by| by.computer_id.as_deref()) == Some(computer)
+    }
+
+    /// Where the person was who allowed it.
+    fn origin(&self) -> String {
+        match &self.let_in_by {
+            None => "not known".into(),
+            Some(by) => match (&by.computer_id, &by.computer) {
+                (None, _) => "here".into(),
+                (Some(id), name) => name.clone().unwrap_or_else(|| id.clone()),
+            },
+        }
+    }
 }
 
 /// The phones that paired here, and which the runtime serves now.
@@ -115,6 +133,7 @@ fn phones(data: &Path) -> Result<Vec<Phone>> {
             label: device.label,
             platform: device.platform,
             last_seen_at: device.last_seen_at,
+            let_in_by: device.let_in_by,
         })
         .collect())
 }
@@ -175,7 +194,48 @@ fn revoke(data: &Path, id: &str) -> Result<i32> {
         bail!("{} ({id}) was not removed", computer.label);
     }
     println!("Removed {} ({id}). It may not operate this computer until it pairs again.", computer.label);
-    Ok(0)
+    let came: Vec<Phone> = phones(data)?.into_iter().filter(|phone| phone.came_from(id)).collect();
+    phones_after(data, &computer.label, &came, ask_too)
+}
+
+/// The phones let in from a computer that was just removed: asked about, and
+/// removed only on a yes. With nobody to ask they stay, and it is said.
+fn phones_after(data: &Path, computer: &str, phones: &[Phone], ask: impl FnOnce() -> Option<bool>) -> Result<i32> {
+    if phones.is_empty() {
+        return Ok(0);
+    }
+    println!("\n{} let in from {computer} can still reach this computer:", if phones.len() == 1 { "This phone" } else { "These phones" });
+    for phone in phones {
+        println!("  {}  {}", phone.id, phone.label);
+    }
+    if ask() != Some(true) {
+        println!("Nothing more was removed. `terminalx-serve devices revoke <id>` removes one.");
+        return Ok(0);
+    }
+    let mut code = 0;
+    for phone in phones {
+        match revoke_phone(data, phone) {
+            Ok(result) => code = code.max(result),
+            Err(error) => {
+                eprintln!("terminalx-serve devices: {error:#}");
+                code = 1;
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// The person's answer; `None` without a terminal to ask in.
+fn ask_too() -> Option<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return None;
+    }
+    print!("Remove them too? [y/N] ");
+    std::io::stdout().flush().ok()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok()?;
+    Some(matches!(line.trim(), "y" | "Y"))
 }
 
 /// A paired computer's state in the list.
@@ -200,7 +260,7 @@ fn phone_table(phones: &[Phone]) -> String {
     if phones.is_empty() {
         return String::new();
     }
-    let rows: Vec<[String; 4]> = phones
+    let rows: Vec<[String; 5]> = phones
         .iter()
         .map(|phone| {
             let state = if phone.connected {
@@ -211,10 +271,10 @@ fn phone_table(phones: &[Phone]) -> String {
                     None => "never connected".into(),
                 }
             };
-            [phone.id.clone(), phone.label.clone(), phone.platform.clone(), state]
+            [phone.id.clone(), phone.label.clone(), phone.platform.clone(), phone.origin(), state]
         })
         .collect();
-    let header = ["ID", "PHONE", "PLATFORM", "STATE"];
+    let header = ["ID", "PHONE", "PLATFORM", "LET IN FROM", "STATE"];
     columns(&header, &rows)
 }
 
@@ -260,6 +320,7 @@ fn table(hosting: Option<bool>, computers: &[ComputerSummary]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use crate::machine_host::registry::{token_hash, PairedComputer};
 
     fn computer(id: &str, label: &str, connected: bool) -> ComputerSummary {
@@ -338,6 +399,7 @@ mod tests {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         };
         let file = DeviceFile { devices: vec![phone("paired", true, DeviceScope::Driver), phone("unused-code", false, DeviceScope::Driver), phone("invited", true, DeviceScope::Session)] };
         crate::store::write_json(&data.path().join("devices.json"), &file).unwrap();
@@ -347,13 +409,36 @@ mod tests {
         let printed = phone_table(&listed);
         // Columns are padded to their widest cell or header, so compare cells, not spacing.
         let mut lines = printed.lines().filter(|line| !line.trim().is_empty());
-        assert_eq!(lines.next().unwrap().split_whitespace().collect::<Vec<_>>(), ["ID", "PHONE", "PLATFORM", "STATE"], "{printed}");
+        assert_eq!(lines.next().unwrap().split_whitespace().collect::<Vec<_>>(), ["ID", "PHONE", "PLATFORM", "LET", "IN", "FROM", "STATE"], "{printed}");
         let row = lines.next().unwrap();
-        assert!(row.starts_with("paired  Sam's iPhone  ios ") && row.contains(" last seen "), "{printed}");
+        assert!(row.starts_with("paired  Sam's iPhone  ios ") && row.contains(" not known ") && row.contains(" last seen "), "{printed}");
         assert!(lines.next().is_none(), "{printed}");
         assert_eq!(revoke(data.path(), "paired").unwrap(), 0);
         assert!(phones(data.path()).unwrap().is_empty());
         assert_eq!(phone_table(&[]), "", "no phones, no table");
+    }
+
+    #[test]
+    fn a_removed_computers_phones_go_only_on_a_yes() {
+        use crate::local_runtime::mobile::model::LetInBy;
+        let data = tempfile::tempdir().unwrap();
+        let entry = |id: &str, by: Value| json!({
+            "id": id, "label": id, "platform": "ios", "token": crate::relay_e2ee::token_hash(id), "scope": "driver", "provenance": "explicit",
+            "bindingGeneration": 0, "publicKey": "", "createdAt": "2026-11-17T09:00:00Z", "lastSeenAt": "2026-11-17T09:01:00Z", "letInBy": by,
+        });
+        let studio = serde_json::to_value(LetInBy { computer_id: Some("computer-a".into()), computer: Some("Studio".into()) }).unwrap();
+        let file = json!({ "devices": [entry("from-it", studio), entry("from-here", json!({})), entry("older", Value::Null)] });
+        crate::store::write_json(&data.path().join("devices.json"), &file).unwrap();
+        let listed = phones(data.path()).unwrap();
+        assert_eq!(listed.iter().map(Phone::origin).collect::<Vec<_>>(), ["Studio", "here", "not known"]);
+        let its = || phones(data.path()).unwrap().into_iter().filter(|phone| phone.came_from("computer-a")).collect::<Vec<_>>();
+        for answer in [None, Some(false)] {
+            assert_eq!(phones_after(data.path(), "Studio", &its(), || answer).unwrap(), 0);
+            assert_eq!(phones(data.path()).unwrap().len(), 3, "{answer:?} removes nothing");
+        }
+        assert_eq!(phones_after(data.path(), "Studio", &its(), || Some(true)).unwrap(), 0);
+        assert_eq!(phones(data.path()).unwrap().iter().map(|phone| phone.id.clone()).collect::<Vec<_>>(), ["from-here", "older"]);
+        phones_after(data.path(), "Studio", &[], || panic!("nothing to ask about")).unwrap();
     }
 
     #[test]

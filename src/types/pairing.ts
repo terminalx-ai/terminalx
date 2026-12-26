@@ -233,6 +233,8 @@ export interface PairedDevice {
   approvedAt?: string;
   /** Set while at least one connection from this device is live. */
   connection?: PairedDeviceConnection;
+  /** Where the person was who let it in; neither field: at this computer. Absent when that is not known. */
+  letInBy?: { computerId?: string; computer?: string };
   /** How the device reached this Mac the last time it connected. */
   lastSeenTransport?: MobileE2EETransport;
 }

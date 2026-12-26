@@ -72,6 +72,21 @@ pub const MACHINE_9: &str = "machine/9";
 /// (`auto`, `waits`).
 pub const MACHINE_10: &str = "machine/10";
 
+/// `machine/11`: `machine.phoneCode`, `machine.phoneStatus`,
+/// `machine.phoneAllow` and `machine.phoneDecline`, pairing a phone with this
+/// machine from its page on another computer. The person there compares the
+/// fingerprint and allows; only a paired computer is answered, and only over
+/// the connection it made the code on. `machine.phones` says which phones may
+/// reach this machine and where each was let in from, and
+/// `machine.phoneRemove` ends one the asking computer let in.
+pub const MACHINE_11: &str = "machine/11";
+
+/// Whether a connection has ended.
+pub type Ended = Box<dyn Fn() -> bool + Send>;
+
+/// The calls of [`MACHINE_11`].
+pub const PHONE_PAIRING: [&str; 6] = ["machine.phoneCode", "machine.phoneStatus", "machine.phoneAllow", "machine.phoneDecline", "machine.phones", "machine.phoneRemove"];
+
 /// Namespaces a machine connection is never granted: the content key opens
 /// checkpoints the cloud API keeps, the mirror is a cloud workspace's, and
 /// sharing with other people is out of scope (docs/MACHINES.md, Method table).
@@ -172,6 +187,13 @@ pub trait MachineAccess: Send + Sync + 'static {
     fn set_listen(&self, _params: Value) -> futures_util::future::BoxFuture<'static, Result<Value, RpcError>> {
         Box::pin(async { Err(RpcError::new("method_not_found", "this runtime does not choose where it listens")) })
     }
+    /// One of [`PHONE_PAIRING`] for `connection` of `device_id`; `ended` says
+    /// whether that connection is gone by now.
+    fn phone_pairing(&self, _device_id: &str, _connection: u64, _ended: Ended, _method: &str, _params: Value) -> futures_util::future::BoxFuture<'static, Result<Value, RpcError>> {
+        Box::pin(async { Err(RpcError::new("method_not_found", "this runtime does not pair phones")) })
+    }
+    /// `connection` ended: a phone code made over it ends too.
+    fn connection_ended(&self, _connection: u64) {}
 }
 
 /// `macos`, `linux` or `windows`, as Rust names them.

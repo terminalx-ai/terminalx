@@ -18,6 +18,8 @@ import { thisComputer } from "@/lib/platform";
  * `machine/10` (a server keeps itself up to date) is left out on purpose: a
  * server without it may have no newer version to get yet, and Needs update
  * would send its reader after nothing. Its page shows no such section then.
+ * `machine/11` (pairing a phone from here) is left out for the same reason:
+ * its place on the page says that the server has to be updated first.
  */
 export interface MachineFeature {
   id: string;

@@ -581,6 +581,10 @@ mod tests {
             assert!(supported(&format!("machine.{action}")), "{action}");
         }
         assert!(!supported("machine.exec") && !supported("machines.list") && !supported("cloud.send"));
+        // Letting a phone in is a person's press in the window, never a command's or an agent's.
+        for method in crate::remote::machine::PHONE_PAIRING {
+            assert!(!supported(method) && !supported(&format!("machine.{method}")), "{method}");
+        }
         assert_eq!(timeout_for("wait", &json!({ "timeoutSeconds": 600 })), Duration::from_secs(WAIT_CHUNK_SECONDS + 20));
         assert_eq!(timeout_for("wait", &json!({ "timeoutSeconds": 5 })), Duration::from_secs(25));
         assert!(timeout_for("add", &json!({})) > Duration::from_secs(120));

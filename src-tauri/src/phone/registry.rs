@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq;
 
 use crate::local_runtime::mobile::model::{
     AccountMirror, DeviceEntry, DeviceFile, DeviceNotificationFilter, DeviceProvenance,
-    DeviceScope, PairingTransport,
+    DeviceScope, LetInBy, PairingTransport,
 };
 use crate::relay_e2ee::token_hash;
 
@@ -173,6 +173,11 @@ impl DeviceRegistry {
     /// fingerprint they compared: the device is pinned to that key at once,
     /// so the code's token alone, with another key, cannot claim it.
     pub fn approve(&self, device_id: &str, fingerprint: &str, public_key: &str) -> Result<()> {
+        self.approve_from(device_id, fingerprint, public_key, LetInBy::default())
+    }
+
+    /// [`Self::approve`], by the person at `let_in_by`.
+    pub fn approve_from(&self, device_id: &str, fingerprint: &str, public_key: &str, let_in_by: LetInBy) -> Result<()> {
         self.update(device_id, |device| {
             if !device.public_key.is_empty() && device.public_key != public_key {
                 return Err(anyhow!("paired device public key changed"));
@@ -180,6 +185,7 @@ impl DeviceRegistry {
             device.public_key = public_key.into();
             device.approved_at = Some(Utc::now().to_rfc3339());
             device.fingerprint = Some(fingerprint.into());
+            device.let_in_by = Some(let_in_by);
             Ok(())
         })
     }
@@ -439,6 +445,7 @@ mod tests {
             push_public_key: None,
             notifications_enabled: None,
             notification_filter: None,
+            let_in_by: None,
         }
     }
 

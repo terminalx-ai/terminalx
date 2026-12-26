@@ -64,6 +64,8 @@ export type MachineActivityKind =
   | "expired"
   | "held"
   | "letBack"
+  | "phoneLetIn"
+  | "phoneRemoved"
   | "other";
 
 export interface MachineActivityEntry {

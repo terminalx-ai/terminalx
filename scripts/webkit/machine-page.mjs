@@ -53,8 +53,8 @@ if (!process.env.MACHINES_SHOTS) await writeFile(join(output, ".gitignore"), "*\
 
 const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1",
   "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1",
-  "machine/1", "machine/2", "machine/3", "machine/4", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10"];
-const OLDER = ALL.filter((capability) => capability !== "machine/4" && capability !== "machine/6" && capability !== "machine/7" && capability !== "machine/8" && capability !== "machine/9" && capability !== "machine/10");
+  "machine/1", "machine/2", "machine/3", "machine/4", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "machine/11"];
+const OLDER = ALL.filter((capability) => capability !== "machine/4" && capability !== "machine/6" && capability !== "machine/7" && capability !== "machine/8" && capability !== "machine/9" && capability !== "machine/10" && capability !== "machine/11");
 
 // Runs in the page, after the stub.
 const fixture = `(() => {
@@ -145,6 +145,15 @@ const fixture = `(() => {
     notify(sub.connectionId, "pty.output", { subscriptionId: sub.id, data: b64("\\r\\nError: the device code expired before it was used.\\r\\n"), offset: sub.offset });
     notify(sub.connectionId, "pty.exit", { subscriptionId: sub.id, code });
   };
+  // Pairing a phone (machine/11): the app's own calls, never the window's connection.
+  window.__PW_PHONE__ = { scanned: false, answer: null };
+  answers.machine_phone_code = () => ({ codeId: "code-1", link: "terminalx://pair?code=" + "A7f3".repeat(90), expiresAt: Date.now() + 300_000 });
+  answers.machine_phone_status = () => (window.__PW_PHONE__.scanned ? { state: "asking", requestId: "ask-1", fingerprint: "7F3A\u00b791C2\u00b74E08\u00b7B6D1", expiresAt: Date.now() + 120_000 } : { state: "waiting", expiresAt: Date.now() + 300_000 });
+  answers.machine_phone_decide = () => new Promise((resolve) => { window.__PW_PHONE__.answer = resolve; });
+  answers.machine_phone_end = null;
+  answers.machine_phones = { phones: [
+    { id: "p1", label: "Paresh\u2019s iPhone", from: "you" }, { id: "p2", label: "Pixel 9", from: "you" }, { id: "p3", label: "Old iPhone", from: "unknown" },
+  ] };
   let hosting = { choice: "relay", chosen: true, addresses: [], allowPublic: false, askPublic: false, refusedPublicAt: null };
   answers.cloud_remote_send = ({ connectionId, frame }) => {
     const { method, id, params } = frame;
@@ -437,11 +446,44 @@ await shot(page, "remove-project-confirm");
 await confirm.getByRole("button", { name: "Cancel" }).click();
 await confirm.waitFor({ state: "detached" });
 
+// A phone (machine/11): the QR, then the app's own question about the fingerprint.
+const phones = main.getByTestId("machine-phone-access");
+await phones.scrollIntoViewIfNeeded();
+await shot(page, "phone-section");
+await phones.getByRole("button", { name: "Pair Phone (QR)" }).click();
+const pairing = page.getByTestId("ssh-pair-phone-modal");
+await pairing.getByRole("img", { name: "Phone pairing QR code for dev-server" }).waitFor();
+await shot(page, "phone-qr");
+m = await measure(page, '[data-testid="ssh-pair-phone-modal"]');
+const qrSmall = m.small;
+await page.evaluate(() => { window.__PW_PHONE__.scanned = true; });
+await pairing.getByTestId("machine-phone-asked").waitFor();
+await shot(page, "phone-asked");
+m = await measure(page, '[data-testid="ssh-pair-phone-modal"]');
+const allows = await pairing.getByRole("button", { name: "Allow" }).count();
+await page.evaluate(() => window.__PW_PHONE__.answer(true));
+await pairing.getByTestId("ssh-phone-pair-approved").waitFor();
+await shot(page, "phone-paired");
+failed += report("Pairing a phone", {
+  "it shows the phone's fingerprint": m.text.includes("7F3A·91C2·4E08·B6D1"),
+  "the page has no Allow of its own": allows === 0,
+  "no text is under 12 px": m.small.length === 0 && qrSmall.length === 0,
+}, [...m.small, ...qrSmall]);
+await pairing.getByRole("button", { name: "Done" }).click();
+await pairing.waitFor({ state: "detached" });
+
 // Remove: asked first.
 await main.getByTestId("machine-remove").getByRole("button", { name: "Remove" }).click();
-await page.getByTestId("remove-machine").waitFor();
+await page.getByTestId("remove-machine-phones").waitFor();
 await page.waitForTimeout(200);
 await shot(page, "remove-confirm");
+m = await measure(page, '[data-testid="remove-machine"]');
+failed += report("Removing a server with phones", {
+  "it names the phones let in from here": m.text.includes("Pixel 9"),
+  "they stay unless asked for": !(await page.getByTestId("remove-machine").getByRole("checkbox").isChecked()),
+  "one of unknown origin is named and stays": m.text.includes("Not known where it was let in from: Old iPhone"),
+  "no text is under 12 px": m.small.length === 0,
+}, m.small);
 await page.getByTestId("remove-machine").getByRole("button", { name: "Cancel" }).click();
 await page.close();
 

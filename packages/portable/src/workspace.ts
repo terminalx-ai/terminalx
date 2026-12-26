@@ -114,9 +114,14 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
  * `machine/10` (#2149): `machine.setKeepUpToDate`, whether a server installs
  * newer versions by itself.
+ * `machine/11`: `machine.phoneCode`, `machine.phoneStatus`,
+ * `machine.phoneAllow` and `machine.phoneDecline`, pairing a phone with the
+ * machine from its page; `machine.phones` and `machine.phoneRemove`, who was
+ * let in and putting one out. A person's step: the desktop refuses these from
+ * this client and sends them natively, after its own question.
  * `automations/1`: the machine's own automations, read and changed from here.
  */
-export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "automations/1"] as const;
+export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "machine/11", "automations/1"] as const;
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
 
 /**
@@ -145,6 +150,12 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.checkFailures": "machine/8",
   "machine.setListen": "machine/9",
   "machine.setKeepUpToDate": "machine/10",
+  "machine.phoneCode": "machine/11",
+  "machine.phoneStatus": "machine/11",
+  "machine.phoneAllow": "machine/11",
+  "machine.phoneDecline": "machine/11",
+  "machine.phones": "machine/11",
+  "machine.phoneRemove": "machine/11",
   "automations.list": "automations/1",
   "automations.runs": "automations/1",
   "automations.readiness": "automations/1",
