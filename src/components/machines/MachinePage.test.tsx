@@ -445,7 +445,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     hasWindow: false,
     pairedAt: Date.parse("2026-11-12T10:00:00Z"),
     ssh: {
-      target: "ubuntu@37.27.224.90",
+      target: "ubuntu@203.0.113.10",
       sshPort: 22,
       identityFile: "~/.ssh/id_ed25519",
       remotePort: 6768,
@@ -550,7 +550,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           remotePort: 6768,
           machineId: SSH_VM.machineId,
         }),
@@ -579,7 +579,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_start_phone_pair", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           machineId: SSH_VM.machineId,
         }),
       }),
@@ -717,7 +717,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           machineId: SSH_VM.machineId,
         }),
       }),

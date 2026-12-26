@@ -36,7 +36,7 @@ vi.mock("@/lib/machineConnections", () => {
     machineId: "m-ubuntu",
     name: "Ubuntu-resolute-latest-amd64-base",
     os: { family: "linux", version: "24.04" },
-    ssh: { target: "root@37.27.224.90", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
+    ssh: { target: "root@203.0.113.10", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
   });
   const fakeClient = {
     connection: { state: "connected", capabilities: ["machine/1", "session-base/1"] } as unknown as WorkspaceConnectionState,

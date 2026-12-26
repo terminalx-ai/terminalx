@@ -1454,7 +1454,7 @@ mod tests {
     #[test]
     fn ssh_deploy_and_tunnel_args_enforce_strict_host_key_and_no_forwarding_leak() {
         let deploy_args =
-            build_ssh_deploy_args("root@37.27.224.90", Some(22), Some("/tmp/id_test")).unwrap();
+            build_ssh_deploy_args("root@203.0.113.10", Some(22), Some("/tmp/id_test")).unwrap();
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
         assert!(!deploy_args.iter().any(|a| a.contains("accept-new")));
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "ForwardAgent=no"]));
@@ -1471,7 +1471,7 @@ mod tests {
         assert!(!deploy_no_key.iter().any(|a| a == "IdentitiesOnly=yes"));
 
         let tunnel_args =
-            build_ssh_tunnel_args("root@37.27.224.90", Some(2222), Some("/tmp/id_test"), 16768, 6768)
+            build_ssh_tunnel_args("root@203.0.113.10", Some(2222), Some("/tmp/id_test"), 16768, 6768)
                 .unwrap();
         assert!(tunnel_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
         assert!(!tunnel_args.iter().any(|a| a.contains("accept-new")));
@@ -1808,7 +1808,7 @@ while True:
 
         // Frontend request omitting `version` and passing empty `downloadUrlTemplate` deserializes cleanly.
         let json = r#"{
-            "target": "root@37.27.224.90",
+            "target": "root@203.0.113.10",
             "identityFile": "~/.ssh/projectx",
             "launcherId": "desktop-1",
             "delivery": {
@@ -2000,7 +2000,7 @@ srv.close()
 
     #[test]
     fn validates_target_remote_port_and_identity_file_regular_file() {
-        assert!(validate_ssh_target("root@37.27.224.90").is_ok());
+        assert!(validate_ssh_target("root@203.0.113.10").is_ok());
         assert!(validate_ssh_target("").is_err());
         assert!(validate_ssh_target("-oProxyCommand=evil").is_err());
         assert!(validate_ssh_target("host with space").is_err());

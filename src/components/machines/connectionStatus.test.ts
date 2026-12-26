@@ -84,7 +84,7 @@ describe("machine connection states (21.09)", () => {
     const sshMachine = pairedMachine({
       machineId: "m-ssh",
       name: "Ubuntu VM",
-      ssh: { target: "root@37.27.224.90", remotePort: 6768 },
+      ssh: { target: "root@203.0.113.10", remotePort: 6768 },
     });
     const direct: MachineConnectionState = { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:54321/machine/1" }, since: 1, rttMs: 42 };
     expect(machineStateLabel(direct, sshMachine)).toBe("SSH tunnel");
@@ -127,13 +127,13 @@ describe("the connection popover (21.09)", () => {
       name: "GPU VM",
       version: "0.2.74",
       os: { family: "linux", version: "24.04" },
-      ssh: { target: "ubuntu@37.27.224.90", remotePort: 6768 },
+      ssh: { target: "ubuntu@203.0.113.10", remotePort: 6768 },
     });
 
     // Explicit ssh-tunnel route kind.
     const sshState: MachineConnectionState = {
       state: "direct",
-      route: { kind: "ssh-tunnel", endpoint: "ssh://ubuntu@37.27.224.90:22/6768" },
+      route: { kind: "ssh-tunnel", endpoint: "ssh://ubuntu@203.0.113.10:22/6768" },
       since: 1,
       rttMs: 18,
     };
