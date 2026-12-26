@@ -317,9 +317,31 @@ def string_array(source: str, name: str, consts: dict[str, str] | None = None) -
     match = re.search(rf"pub const {name}: (?:\[&str; \d+\] = |&\[&str\] = &)\[(.*?)\];", source, re.S)
     if not match:
         fail(f"no {name} array")
-    body = re.sub(r"//[^\n]*", "", match.group(1))
     resolved = dict(consts or {})
-    resolved.update(re.findall(r'pub const (\w+): &str = "([^"]+)";', source))
+    resolved.update(string_consts(source))
+    return resolve(match.group(1), name, resolved)
+
+
+def string_consts(source: str) -> dict[str, str]:
+    return dict(re.findall(r'pub const (\w+): &str = "([^"]+)";', source))
+
+
+def machine_only(protocol: str, machine: str) -> list[str]:
+    """What a runtime of this version offers beside CAPABILITIES when it serves
+    its machine: the list `protocol::served` adds, whatever its entries are
+    called. Before that function there was at most the MACHINE constants."""
+    served = re.search(r"pub fn served\(.*?\n\}", protocol, re.S)
+    if not served:
+        return sorted(set(re.findall(r'pub const MACHINE(?:_\d+)?: &str = "(machine/\d+)";', machine)), key=lambda ns: int(ns.split("/")[1]))
+    added = re.findall(r"\.chain\(\[(.*?)\]\)", served.group(0), re.S)
+    if len(added) != 1:
+        fail(f"protocol::served adds {len(added)} lists, not one")
+    return resolve(added[0], "protocol::served", {**string_consts(machine), **string_consts(protocol)})
+
+
+def resolve(body: str, name: str, resolved: dict[str, str]) -> list[str]:
+    """The strings of a Rust list of literals and constants."""
+    body = re.sub(r"//[^\n]*", "", body)
     values: list[str] = []
     for raw in body.split(","):
         item = raw.strip()
@@ -345,7 +367,7 @@ def desktop_contract(repo: str, tag: str) -> dict:
     name = re.search(r'pub const PROTOCOL: &str = "([^"]+)";', protocol)
     if not name:
         fail(f"{tag}: no PROTOCOL")
-    protocol_consts = dict(re.findall(r'pub const (\w+): &str = "([^"]+)";', protocol))
+    protocol_consts = string_consts(protocol)
     capabilities = string_array(protocol, "CAPABILITIES", protocol_consts)
     table = re.search(r"pub const METHODS: &\[Method\] = &\[(.*?)\n\];", protocol, re.S)
     if not table:
@@ -359,7 +381,7 @@ def desktop_contract(repo: str, tag: str) -> dict:
     if not methods:
         fail(f"{tag}: METHODS lists no method")
     machine_source = source_at(repo, tag, "src-tauri/src/remote/machine.rs") or ""
-    machine = sorted(set(re.findall(r'pub const MACHINE(?:_\d+)?: &str = "(machine/\d+)";', machine_source)), key=lambda ns: int(ns.split("/")[1]))
+    machine = machine_only(protocol, machine_source)
     withheld = string_array(machine_source, "WITHHELD", protocol_consts) if machine else []
     wire = source_at(repo, tag, "src-tauri/src/machine_wire.rs") or ""
     return {
