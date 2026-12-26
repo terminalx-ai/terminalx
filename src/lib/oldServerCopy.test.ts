@@ -85,6 +85,11 @@ describe("a server an earlier version of the app set up", () => {
     expect(text).toContain("(service_does_not_stay_up)");
   });
 
+  it("says that nothing was touched when the new version does not run there at all", () => {
+    expect(endedText("dev-box", { ended: "failed", why: "does_not_run_here", left: "unchanged" })).toBe("The new version does not run on dev-box. Nothing was changed there: TerminalX goes on as before.");
+    expect(endedText("dev-box", { ended: "failed", why: "nothing_runs", left: "nothingRuns" })).toBe("TerminalX does not run on dev-box at the moment. Connect to it again to start it.");
+  });
+
   it("names chats at work, open terminals and who else is connected", async () => {
     const client = {
       listSessions: async () => [session("Herons", "in_progress"), session("Asks something", "waiting"), session("At rest", "completed"), session("Put away", "in_progress", { archived: true })],

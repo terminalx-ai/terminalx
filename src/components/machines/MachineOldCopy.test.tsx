@@ -109,6 +109,18 @@ describe("the question about a server an earlier version set up", () => {
     await waitFor(() => expect(stopped()).toHaveLength(1));
   });
 
+  it("does not go by an old answer when the server no longer says what runs", async () => {
+    let answers = true;
+    render(<OldServerCopy machine={MACHINE} client={async () => (answers ? client : null)} />);
+    const dialog = await ask();
+    answers = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "End them and update" }));
+    expect(await screen.findByText(/did not say what runs there now/)).toBeTruthy();
+    expect(stopped()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Update all the same" }));
+    await waitFor(() => expect(stopped()).toHaveLength(1));
+  });
+
   it("says plainly that nothing runs, or that it could not tell", async () => {
     chats = [];
     terminals = [];

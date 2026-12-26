@@ -183,6 +183,8 @@ pub(super) fn bring_up_script(release: &SignedRelease, asset: &str, stop: Option
 /// `stopping` (told to stop and still there), `nothingRuns`.
 const BRING_UP: &str = r#"
 TXS_LEFT=unchanged
+TXS_RUNS=""
+TXS_OLD=""
 TXS_UNIT="$HOME/.config/systemd/user/terminalx.service"
 
 txs_fails() { printf 'TXU error %s\nTXU left %s\n' "$1" "$TXS_LEFT"; exit 0; }
@@ -190,13 +192,38 @@ txs_fails() { printf 'TXU error %s\nTXU left %s\n' "$1" "$TXS_LEFT"; exit 0; }
 # The addresses the usual port listens on, as the kernel's table has them.
 txs_listens() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" && $2 ~ /:1A70$/ { print substr($2, 1, length($2) - 5) }' | sort -u; }
 
+# Whether the copy that ran before runs still, as it was.
+txs_old_runs() { [ -n "$TXS_RUNS" ] && [ "$(readlink "/proc/$TXS_RUNS/exe" 2>/dev/null)" = "$TXS_OLD" ]; }
+
+# The new program comes up on an empty folder of its own and stays up, before
+# anything that runs is touched.
+txs_tries() {
+  txs_try="$(mktemp -d /tmp/tx-trial.XXXXXX)" || { TXS_SAID=cannot_write; return 1; }
+  env -u TERMINALX_LOCAL_DESKTOP -u TERMINALX_LOCAL_APPLICATION -u TERMINALX_HOME "$TXS_PLACE/terminalx-serve" --runtime-kind local --data-dir "$txs_try/data" >"$txs_try/said" 2>&1 </dev/null &
+  txs_new=$!
+  n=0; txs_up=0
+  while [ "$n" -lt 80 ] && [ "$txs_up" -lt 10 ] && kill -0 "$txs_new" 2>/dev/null; do
+    if grep -q '"type":"ready"' "$txs_try/said"; then txs_up=$((txs_up + 1)); fi
+    n=$((n + 1)); sleep 1
+  done
+  kill -0 "$txs_new" 2>/dev/null || txs_up=0
+  kill -TERM "$txs_new" 2>/dev/null
+  n=0; while kill -0 "$txs_new" 2>/dev/null && [ "$n" -lt 20 ]; do n=$((n + 1)); sleep 0.5; done
+  kill -KILL "$txs_new" 2>/dev/null; wait "$txs_new" 2>/dev/null
+  rm -rf "$txs_try"
+  [ "$txs_up" -ge 10 ] || { TXS_SAID=does_not_run_here; return 1; }
+}
+
 txs_put_back() {
   systemctl --user disable --now terminalx.service >/dev/null 2>&1
   if [ -e "$TXS_KEEP/unit" ]; then cp "$TXS_KEEP/unit" "$TXS_UNIT"; else rm -f "$TXS_UNIT"; fi
   systemctl --user daemon-reload >/dev/null 2>&1
   [ "$TXS_ENABLED" = enabled ] && systemctl --user enable terminalx.service >/dev/null 2>&1
   if [ -n "$TXS_THERE" ]; then ln -s "$TXS_THERE" "$TXS_ROOT/.current.$$" && { mv -fT "$TXS_ROOT/.current.$$" "$TXS_ROOT/current" 2>/dev/null || rm -f "$TXS_ROOT/.current.$$"; }; else rm -f "$TXS_ROOT/current"; fi
-  [ -n "$TXS_STOP" ] || return 0
+  txs_old_runs && return 0
+  [ -n "$TXS_OLD" ] || return 0
+  # It had gone on as the new version, which does not do.
+  if kill -TERM "$TXS_RUNS" 2>/dev/null; then n=0; while kill -0 "$TXS_RUNS" 2>/dev/null && [ "$n" -lt 40 ]; do n=$((n + 1)); sleep 0.5; done; fi
   TXS_LEFT=nothingRuns
   # The new version may have written its number beside the data already.
   TXS_WROTE="$(sed -n 's/.*"version" *: *"\([0-9.]*\)".*/\1/p' "$TXS_ROOT/data/written-by.json" 2>/dev/null | head -n 1)"
@@ -223,10 +250,18 @@ txs_bring_up() {
     case "$TXS_OLD" in "$TXS_ROOT"/bin/terminalx-serve-*) ;; *) txs_fails not_the_copy_any_more ;; esac
     [ -x "$TXS_OLD" ] || txs_fails not_the_copy_any_more
     tr '\0' ' ' <"/proc/$TXS_STOP/cmdline" | grep -q -- "--data-dir $TXS_ROOT/data " || txs_fails not_the_copy_any_more
+    TXS_RUNS="$TXS_STOP"
     # The service has the usual port and no other.
     [ "$(cat "$TXS_ROOT/run/serve-6768.pid" 2>/dev/null)" = "$TXS_STOP" ] || txs_fails on_another_port
   fi
+  if [ -z "$TXS_STOP" ]; then
+    [ -n "$(txs_serving)" ] || { TXS_LEFT=nothingRuns; txs_fails nothing_runs; }
+    for txs_p in $(txs_serving); do
+      case "$(readlink "/proc/$txs_p/exe" 2>/dev/null)" in "$TXS_ROOT"/bin/terminalx-serve-*) TXS_RUNS="$txs_p"; TXS_OLD="$(readlink "/proc/$txs_p/exe")" ;; esac
+    done
+  fi
   txs_install "$TXS_ASSET" || txs_fails "$TXS_SAID"
+  txs_tries || txs_fails "$TXS_SAID"
 
   TXS_KEEP="$(mktemp -d "$TXS_ROOT/run/.before.XXXXXX")" || txs_fails cannot_write
   trap 'rm -rf "$TXS_KEEP"' EXIT
@@ -254,6 +289,12 @@ txs_bring_up() {
     [ "$(systemctl --user show terminalx.service -p MainPID --value 2>/dev/null)" = "$txs_main" ] && [ -n "$(txs_listens)" ] || { txs_put_back; txs_fails service_does_not_stay_up; }
     # Never reachable from more places than before.
     if TXS_MORE="$(txs_opens_more "$TXS_LISTENED" "$(txs_listens)")"; then txs_put_back; txs_fails "opens_more:$TXS_MORE"; fi
+  fi
+  # Gone on as the new version: it has to stay up too, as the same process.
+  if [ -z "$TXS_STOP" ] && [ -n "$TXS_RUNS" ] && ! txs_old_runs; then
+    n=0
+    while [ "$n" -lt 10 ] && kill -0 "$TXS_RUNS" 2>/dev/null; do n=$((n + 1)); sleep 1; done
+    kill -0 "$TXS_RUNS" 2>/dev/null && { [ -z "$TXS_LISTENED" ] || [ -n "$(txs_listens)" ]; } || { txs_put_back; txs_fails service_does_not_stay_up; }
   fi
   # Not stopped and not handed over: something on it would be cut short. The
   # service waits and takes over when the old copy ends.

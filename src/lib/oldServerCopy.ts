@@ -128,6 +128,8 @@ export function endedText(name: string, ended: ServerBroughtUp): string {
     case "failed":
       break;
   }
+  if (ended.why === "does_not_run_here") return `The new version does not run on ${name}. Nothing was changed there: TerminalX goes on as before.`;
+  if (ended.why === "nothing_runs") return `TerminalX does not run on ${name} at the moment. Connect to it again to start it.`;
   const why = `(${ended.why})`;
   switch (ended.left) {
     case "unchanged":

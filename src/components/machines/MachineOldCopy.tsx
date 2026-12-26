@@ -38,7 +38,7 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
     setPreparing(true);
     const now = await workThereNow(await client().catch(() => null));
     setPreparing(false);
-    if (now && hasMore(now, work)) return setAsking({ looked, work: now });
+    if (now ? hasMore(now, work) : work) return setAsking({ looked, work: now });
     setAsking(null);
     await bringUpOldCopy(machine, looked, true);
   };
