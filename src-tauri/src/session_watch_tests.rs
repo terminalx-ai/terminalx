@@ -8086,3 +8086,86 @@ fn a_structured_claude_is_held_to_its_own_tools_on_outside_text_alone() {
         for (name, value) in crate::outside_work::CLAUDE_ENV { assert_eq!(config.env.get(name).is_some_and(|given| given == value), outside, "{name}"); }
     }
 }
+
+/// Claude Code exits at once when it is started in bypass mode as root. A chat
+/// over pipes goes on in Auto, once told, and so does the one kept warm for it.
+#[test]
+fn a_structured_claude_set_to_bypass_starts_in_auto_as_root() {
+    let rig = Rig::in_mode(CliKind::Claude, "bypassPermissions");
+    let cwd = rig._dir.path().to_str().unwrap().to_owned();
+    let args = || {
+        let entry = index::get(SESSION).unwrap();
+        let (_, _, config, _) = rig.manager.prepare_structured_stdio_launch(&rig.rt, &entry, entry.tab(TAB).unwrap());
+        let command = crate::structured_chat::claude_stdio::build_claude_command(&config);
+        (config.permission_mode.unwrap(), command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    };
+    let bypasses = |args: &[String]| args.iter().any(|arg| arg == "bypassPermissions" || arg.contains("dangerously-skip-permissions"));
+    let warm = || rig.manager.prepare_claude_prewarm_config(&cwd, None, Some("bypassPermissions".into()), None, None).permission_mode.unwrap();
+
+    let (mode, given) = args();
+    assert!(mode == "bypassPermissions" && bypasses(&given), "another user keeps Bypass: {given:?}");
+    assert_eq!((rig.mode(), warm().as_str()), (now_in("bypassPermissions"), "bypassPermissions"));
+
+    claude::root::stand_in::as_root(rig._dir.path(), false);
+    for start in ["first", "second"] {
+        let (mode, given) = args();
+        assert!(mode == "auto" && !bypasses(&given), "{start}: {given:?}");
+        assert_eq!(rig.mode(), now_in("auto"), "the picker shows the mode it runs in");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), 1, "{start}: said once");
+    }
+    assert_eq!(warm(), "auto");
+}
+
+/// Claude Code refuses this switch as root. Were the app to make it alone, it
+/// would allow every command the agent asks about.
+#[test]
+fn a_running_structured_claude_is_not_switched_to_bypass_as_root() {
+    use crate::structured_chat::{provider::ProviderKind, TabStructuredState};
+    for (root, mode, said) in [(false, "bypassPermissions", 0), (true, "auto", 1)] {
+        let rig = Rig::in_mode(CliKind::Claude, "manual");
+        if root { claude::root::stand_in::as_root(rig._dir.path(), false); }
+        rig.rt.lock().unwrap().engine = Engine::StructuredStdio(TabStructuredState { session_key: format!("{SESSION}:{TAB}"), provider: ProviderKind::Claude, provider_session_id: None });
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        assert_eq!(rig.mode(), now_in(mode), "root: {root}");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), said, "root: {root}");
+        rig.manager.set_permission_mode(SESSION, TAB, "plan").unwrap();
+        assert_eq!(rig.mode(), now_in("plan"), "every other mode is taken");
+    }
+}
+
+/// The same in a terminal, unless the profile its shell reads says that the
+/// computer is a sandbox.
+#[cfg(unix)]
+#[test]
+fn a_claude_in_a_terminal_set_to_bypass_starts_in_auto_as_root() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Stopped<'a>(&'a SessionManager);
+    impl Drop for Stopped<'_> {
+        fn drop(&mut self) {
+            self.0.closing();
+            let _ = self.0.stop(SESSION, TAB);
+        }
+    }
+    for (sandbox, mode) in [(false, "auto"), (true, "bypassPermissions")] {
+        let mut rig = Rig::in_mode(CliKind::Claude, "manual");
+        rig.pane = SessionManager::pane_id(TAB);
+        claude::root::stand_in::as_root(rig._dir.path(), sandbox);
+        let program = rig._dir.path().join("claude-fixture");
+        let ran = rig._dir.path().join("claude-fixture.ran");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.part\" && mv \"$0.part\" \"$0.ran\"\nIFS= read -r line\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _program = claude::pty::claude_program_for_tests(program);
+        let _stopped = Stopped(&rig.manager);
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let given = loop {
+            if let Ok(given) = std::fs::read_to_string(&ran) { break given.lines().map(str::to_owned).collect::<Vec<_>>(); }
+            assert!(Instant::now() < deadline, "the stand-in never started");
+            std::thread::sleep(MOMENT);
+        };
+        assert_eq!(given.iter().any(|arg| arg == "--dangerously-skip-permissions"), sandbox, "{given:?}");
+        assert_eq!(given.windows(2).any(|pair| pair == ["--permission-mode", "auto"]), !sandbox, "{given:?}");
+        assert_eq!(rig.mode(), now_in(mode));
+        assert_eq!(rig.notices().iter().any(|text| text == claude::root::NOTICE), !sandbox);
+    }
+}

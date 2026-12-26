@@ -109,6 +109,15 @@ root, and carry on; the runtime logs the same warning each time it starts.
 (Settings → Machines → the server) say that it runs as root, and for any
 other user whether it has passwordless `sudo`.
 
+**Claude Code as root has no Bypass.** It refuses to start with *Bypass
+permissions* as root. A Claude Code chat set to Bypass runs in *Auto* mode there
+instead, and says so in the chat. Other agents and the other modes are not
+affected. To use Bypass, run TerminalX as another user. If the server is itself
+a sandbox you can throw away, you can tell Claude Code so with
+`"env": { "IS_SANDBOX": "1" }` in `~/.claude/settings.json`: it then allows
+Bypass as root, and TerminalX leaves the mode alone. TerminalX never sets this
+for you.
+
 ## Pair it with your computer
 
 On the server, in a terminal you typed into yourself (not a TerminalX session

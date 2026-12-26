@@ -132,6 +132,7 @@ pub(super) enum Merges { ByItself, InTrial, ByAPerson }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Facts {
     pub agent: Agent,
+    /// TerminalX runs as root, and Claude Code refuses bypass mode for it.
     pub root: bool,
     pub merges: Merges,
     /// Only looked for where GitHub is needed.
@@ -271,7 +272,8 @@ fn look(need: &Need) -> Facts {
         });
         let set = |key: &str| crate::git::run(&need.project, &["config", "--get", key]).is_ok_and(|value| !value.trim().is_empty());
         Facts {
-            root: crate::listen::current_user().1,
+            // A run's Claude Code starts in a terminal (`run_tab`).
+            root: need.harness == "claude" && crate::harness::claude::root::refuses_bypass(&need.project, crate::harness::claude::root::Start::Terminal),
             merges: merges(&need.project),
             github: github.map(|(gh, push)| GithubFacts {
                 gh: gh.join().unwrap_or(Gh::Unknown),

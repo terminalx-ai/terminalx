@@ -3438,6 +3438,9 @@ impl SessionManager {
             log::warn!("prepare the Claude Code config for {}: {err:#}", cwd);
         }
         let permission_mode = index::permission_mode_or_default(permission_mode.as_deref());
+        // As the chat it waits for will be started.
+        let permission_mode = claude::root::instead_of(&permission_mode, Path::new(cwd), claude::root::Start::Pipes)
+            .map_or(permission_mode, str::to_owned);
         let StructuredLaunchInputs {
             mut env,
             mut extra_args,
@@ -3808,7 +3811,12 @@ impl SessionManager {
                 log::warn!("prepare the Claude Code config for {}: {err:#}", tab_cwd);
             }
         }
-        let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
+        let mut permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
+        if provider == ProviderKind::Claude
+            && claude::root::instead_of(&permission_mode, Path::new(tab_cwd), claude::root::Start::Pipes).is_some()
+        {
+            permission_mode = self.leave_bypass_as_root(&mut rt_arc.lock().unwrap())?;
+        }
         let StructuredLaunchInputs {
             mut env,
             mut extra_args,
@@ -12598,6 +12606,22 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Take the tab out of Bypass, which Claude Code refuses as root
+    /// (`claude::root`), and tell its reader. The mode it is in then.
+    fn leave_bypass_as_root(&self, rt: &mut TabRuntime) -> Result<String> {
+        let (before, after) = self.update_settings(rt, |s| {
+            for mode in std::iter::once(&mut s.permission_mode).chain(s.requested_permission_mode.as_mut()) {
+                if claude::normalize_mode(mode) == settings::BYPASS_MODE {
+                    *mode = claude::root::MODE_INSTEAD.into();
+                }
+            }
+        })?;
+        if before != after {
+            self.publish(rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+        }
+        Ok(after.permission_mode)
+    }
+
     fn update_settings(&self, rt: &mut TabRuntime, mut change: impl FnMut(&mut Settings)) -> Result<(Settings, Settings)> {
         rt.last_settings_report = None;
         // Tried on a copy first: most of what a provider reports changes
@@ -12987,6 +13011,15 @@ impl SessionManager {
         if let Some(refusal) = Self::by_hand_refusal(&rt, "the permission mode") {
             bail!(refusal);
         }
+        // A chat that is running would be switched by the app alone: Claude Code
+        // refuses it as root, and the app would then allow whatever it asks.
+        let instead = (rt.harness == "claude" && matches!(rt.engine, Engine::StructuredStdio(_)))
+            .then(|| entry.tab(tab_id).and_then(|tab| claude::root::instead_of(mode, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Pipes)))
+            .flatten();
+        if instead.is_some() {
+            self.publish(&mut rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+        }
+        let mode = instead.unwrap_or(mode);
         let turn_open = rt.turn_open;
         let stdio = self.codex_stdio_mode_change(session_id, tab_id, mode, turn_open)?;
         let live_claude_plan = !turn_open
@@ -13689,7 +13722,13 @@ impl SessionManager {
         // A session that works for a bot launches in no wider a mode than
         // the bot's access allows now, whatever the tab was left in (PRO-468).
         self.hold_to_bot(rt, entry)?;
-        let tab = &index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or_else(|| tab.clone());
+        let mut tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or_else(|| tab.clone());
+        let next = tab.requested_permission_mode.as_deref().unwrap_or(&tab.permission_mode);
+        if kind == CliKind::Claude && claude::root::instead_of(next, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Terminal).is_some() {
+            self.leave_bypass_as_root(rt)?;
+            tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or(tab);
+        }
+        let tab = &tab;
         // A model, effort or mode that was waiting for the process to be
         // replaced rides with this launch, and is what the tab runs from
         // here on.
