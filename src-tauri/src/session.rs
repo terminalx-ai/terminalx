@@ -3177,6 +3177,10 @@ pub struct TabRuntime {
     /// True once `load_events` has reconciled this tab's current log file,
     /// allowing warm tail reads to scan only the newest suffix from disk.
     pub(crate) history_reconciled: bool,
+    /// In-memory-only restored held-queue event kept when cold reconciliation
+    /// could not append it to disk, so multi-page forward replays still deliver
+    /// it on the final page until a subsequent `save_held` persists cleanly.
+    pub(crate) unsaved_held_event: Option<AgentEvent>,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -7799,6 +7803,7 @@ impl SessionManager {
             prepared_baseline: None,
             asker: Asker::default(),
             history_reconciled: false,
+            unsaved_held_event: None,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -8419,6 +8424,7 @@ impl SessionManager {
                     // including a paused claim, when the disk cannot save it.
                     let event = Self::held_event(&rt, queue);
                     rt.seq = event.seq;
+                    rt.unsaved_held_event = Some(event.clone());
                     events.push(event);
                 }
             }
@@ -8480,6 +8486,7 @@ impl SessionManager {
                     log::warn!("persist restored held queue while reconciling history: {error:#}");
                     let event = Self::held_event(&rt, queue);
                     rt.seq = event.seq;
+                    rt.unsaved_held_event = Some(event.clone());
                     events.push(event.clone());
                     fallback_held = Some(event);
                 }
@@ -8653,21 +8660,34 @@ impl SessionManager {
         } else {
             None
         };
-        let path = if let Some(rt_arc) = &live_rt {
-            rt_arc.lock().unwrap().log_path.clone()
+        let rt_arc = if let Some(rt_arc) = live_rt {
+            rt_arc
         } else {
-            self.runtime(session_id, tab_id)?.lock().unwrap().log_path.clone()
+            self.runtime(session_id, tab_id)?
         };
+        let path = rt_arc.lock().unwrap().log_path.clone();
         let mut page = read_forward_page_from_disk(&path, since, max_bytes, max_single_wire_bytes)?;
         if !page.has_more {
-            if let Some(mut held_ev) = fallback_held {
-                if since.is_none_or(|cursor| held_ev.seq > cursor) {
+            let unsaved_held = fallback_held.or_else(|| rt_arc.lock().unwrap().unsaved_held_event.clone());
+            if let Some(mut held_ev) = unsaved_held {
+                if since.is_none_or(|cursor| held_ev.seq > cursor)
+                    && !page.events.iter().any(|ev| ev.seq == held_ev.seq)
+                {
                     recovery::sanitize(&mut held_ev.payload);
                     page.events.push(held_ev);
                 }
             }
         }
         Ok(page)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_unsaved_held_event_for_tests(&self, session_id: &str, tab_id: &str, event: AgentEvent) {
+        let rt_arc = self.runtime(session_id, tab_id).unwrap();
+        let mut rt = rt_arc.lock().unwrap();
+        rt.history_reconciled = true;
+        rt.seq = rt.seq.max(event.seq);
+        rt.unsaved_held_event = Some(event);
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {

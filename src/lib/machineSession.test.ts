@@ -385,4 +385,84 @@ describe("useMachineSession repository discovery retry (S13)", () => {
       machineMocks.tabs = [];
     }
   });
+
+  it("keeps retryLoad wired to openTab after cloudAgents publishes historyError", async () => {
+    const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");
+    resetCloudAgents();
+    const subscribeSession = vi.fn(async () => () => undefined);
+    const resetSessionOversized = vi.fn();
+    machineMocks.client = {
+      ...machineMocks.client,
+      subscribeSession,
+      resetSessionOversized,
+    } as unknown as WorkspaceRpcClient;
+    const scope = { organizationId: "machine:m1", workspaceId: "m1" };
+    applyLiveTabs(scope, [
+      {
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        title: "Tab 1",
+        status: "idle",
+        model: "gemini-4-neon",
+        effort: null,
+        permissionMode: "bypassPermissions",
+        created: "2026-12-26T00:00:00Z",
+        modified: "2026-12-26T00:00:00Z",
+        lastSeq: 1072,
+        pendingPermissions: [],
+        followUps: [],
+        process: "not-started",
+      },
+    ]);
+    const makeTab = (historyError: string | null) => ({
+      tabId: "t1",
+      info: {
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        status: "idle",
+        created: "2026-12-26T00:00:00Z",
+        modified: "2026-12-26T00:00:00Z",
+        lastSeq: 1072,
+        pendingPermissions: [],
+      },
+      source: "live",
+      placeholder: false,
+      cursor: null,
+      checkpoint: null,
+      unread: false,
+      completed: false,
+      live: false,
+      historyRead: false,
+      historyError,
+      pendingConfig: null,
+    });
+    machineMocks.tabs = [makeTab(null)];
+    try {
+      const { result, rerender } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+      const stop = result.current?.backend.openTab("t1", vi.fn());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(subscribeSession).toHaveBeenCalledTimes(1);
+
+      // Simulate cloudAgents publishing historyError without changing backend.key / backend.generation.
+      machineMocks.tabs = [makeTab("This conversation is too large for this machine to load live.")];
+      rerender();
+      expect(result.current?.backend.historyError?.("t1")).toBe("This conversation is too large for this machine to load live.");
+
+      // Clicking Retry must clear the oversized circuit breaker and re-subscribe through openTab's retry handle.
+      await act(async () => {
+        await result.current?.backend.retryLoad?.("t1");
+        await Promise.resolve();
+      });
+      expect(resetSessionOversized).toHaveBeenCalledWith("s1", "t1");
+      expect(subscribeSession).toHaveBeenCalledTimes(2);
+      stop?.();
+    } finally {
+      machineMocks.tabs = [];
+      resetCloudAgents();
+    }
+  });
 });

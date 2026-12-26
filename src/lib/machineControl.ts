@@ -515,11 +515,25 @@ async function following<T>(machine: Machine, client: WorkspaceRpcClient, tab: C
   }
   try {
     const after = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === tab.tabId);
-    if (after && !after.live && !after.historyRead && after.historyError) {
+    if (after && !after.live) {
+      if (after.historyError) {
+        throw new MachineControlError(
+          "history_unavailable",
+          after.historyError,
+          `Update TerminalX on ${machine.name} and try again.`,
+        );
+      }
+      if (client.connection.state !== "connected") {
+        throw new MachineControlError(
+          "history_unavailable",
+          `${machine.name} disconnected while loading conversation history.`,
+          `Check ${machine.name} with terminalx machines status "${machine.name}" and try again; if this repeats on a large conversation, update TerminalX on ${machine.name}.`,
+        );
+      }
       throw new MachineControlError(
         "history_unavailable",
-        after.historyError,
-        `Update TerminalX on ${machine.name} and try again.`,
+        `${machine.name} did not finish replaying conversation history.`,
+        `Try again, or update TerminalX on ${machine.name}.`,
       );
     }
     return await work();

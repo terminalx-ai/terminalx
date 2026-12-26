@@ -229,4 +229,90 @@ describe("machine control", () => {
     });
     resetCloudAgents();
   });
+
+  it("returns history_unavailable on the very first mid-flight subscribe drop with a real WorkspaceRpcClient", async () => {
+    const { WorkspaceRpcClient } = await import("@terminalx/portable/workspace");
+    const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");
+    const { machineAgentScope } = await import("@/lib/machineCatalog");
+    resetCloudAgents();
+    const scope = machineAgentScope("m1");
+    const tab = {
+      sessionId: "s1",
+      tabId: "t1",
+      harness: "antigravity",
+      title: "Test tab",
+      status: "idle" as const,
+      model: "gemini-4-neon",
+      effort: null,
+      permissionMode: "bypassPermissions",
+      created: "2026-12-26T00:00:00Z",
+      modified: "2026-12-26T00:00:00Z",
+      lastSeq: 1072,
+      pendingPermissions: [],
+      followUps: [],
+      process: "not-started" as const,
+    };
+    applyLiveTabs(scope, [tab]);
+
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: import("@terminalx/portable/workspace").WorkspaceConnectionState) => void>();
+    let up = false;
+    let subscribes = 0;
+    const emitState = (s: import("@terminalx/portable/workspace").WorkspaceConnectionState) => {
+      for (const l of [...states]) l(s);
+    };
+    const connect = () => {
+      up = true;
+      emitState({
+        state: "connected",
+        runtimeGeneration: 1,
+        runtimeEpoch: "ep-1",
+        runtimeVersion: "0.2.83",
+        capabilities: ["session/1", "session/2", "agents/1"],
+        authority: "manage",
+      });
+    };
+    const transport = {
+      send: (frame: { id: string; method: string }) => {
+        if (!up) return false;
+        if (frame.method === "session.list") {
+          queueMicrotask(() => {
+            for (const l of [...msgs]) l({ id: frame.id, ok: true, result: { sessions: [{ id: "s1", projectId: "p1", activeTab: "t1" }] } });
+          });
+        } else if (frame.method === "session.tabs") {
+          queueMicrotask(() => {
+            for (const l of [...msgs]) l({ id: frame.id, ok: true, result: { tabs: [tab] } });
+          });
+        } else if (frame.method === "session.subscribe") {
+          subscribes++;
+          // Simulate relay dropping the socket mid-flight before any reply arrives.
+          queueMicrotask(() => {
+            up = false;
+            emitState({ state: "reconnecting", attempt: subscribes, reason: "1006", retryInMs: 5000 });
+          });
+        }
+        return true;
+      },
+      onMessage: (l: (m: unknown) => void) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l: (s: import("@terminalx/portable/workspace").WorkspaceConnectionState) => void) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    };
+    const client = new WorkspaceRpcClient(transport as never);
+    live.client = client;
+
+    // Drop #1 (midFlightDrops = 1, below the 2-drop breaker): must fail with history_unavailable instead of empty events.
+    connect();
+    const first = await answerMachineControl("read", { machine, target: "machine:m1:p1:s1" });
+    expect(subscribes).toBe(1);
+    expect(first).toMatchObject({ ok: false, error: { code: "history_unavailable" } });
+
+    // Drop #2 (midFlightDrops = 2, trips onOversized): also returns history_unavailable with the oversized message.
+    connect();
+    const second = await answerMachineControl("read", { machine, target: "machine:m1:p1:s1" });
+    expect(subscribes).toBe(2);
+    expect(second).toMatchObject({ ok: false, error: { code: "history_unavailable" } });
+
+    client.close();
+    resetCloudAgents();
+  });
 });

@@ -2475,6 +2475,155 @@ async fn session_subscribe_and_live_events_bound_single_oversized_event_under_re
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bound_event_for_wire_enforces_cap_on_multi_image_held_queue_and_hard_fallback() {
+    let make = |seq: u64, payload: crate::events::Payload| crate::events::AgentEvent {
+        id: format!("wire-{seq}"),
+        session_id: "sess-wire".into(),
+        tab_id: "tab-wire".into(),
+        harness: "claude".into(),
+        seq,
+        ts: "2026-01-01T00:00:00Z".into(),
+        message_ts: None,
+        prompt_request_id: None,
+        subagent: None,
+        payload,
+    };
+
+    // 15 inline 55 KiB data: images (~825 KiB total) + huge bot body must fit inside MAX_SESSION_EVENT_WIRE_BYTES.
+    let multi_image_user = make(
+        1,
+        crate::events::Payload::UserMessage {
+            author: None,
+            bot: Some(Box::new(crate::events::BotMessage {
+                kind: "handoff".into(),
+                body: "b".repeat(400_000),
+                title: "t".repeat(100_000),
+                ..Default::default()
+            })),
+            text: "hi".into(),
+            images: (0..15)
+                .map(|i| crate::events::ImageRef {
+                    url: format!("data:image/png;base64,{}", "A".repeat(55 * 1024)),
+                    media_type: Some("image/png".into()),
+                    name: Some(format!("img-{i}.png")),
+                })
+                .collect(),
+            files: Vec::new(),
+            baseline: None,
+            queued: false,
+            cwd: None,
+        },
+    );
+    let bounded_user = super::bound_event_for_wire(multi_image_user, super::MAX_SESSION_EVENT_WIRE_BYTES);
+    let user_wire = (serde_json::to_string(&bounded_user).unwrap().len() + 256 + 82).div_ceil(3) * 4;
+    assert!(user_wire < super::MAX_FRAME_BYTES, "multi-image UserMessage exceeded 1 MiB relay cap: {user_wire}");
+    assert_eq!(bounded_user.seq, 1);
+
+    // Oversized HeldQueue payload must be bounded under MAX_SESSION_EVENT_WIRE_BYTES.
+    let huge_held = make(
+        2,
+        crate::events::Payload::HeldQueue {
+            queue: crate::session::held::Queue {
+                items: (0..20)
+                    .map(|i| crate::session::held::Item {
+                        id: format!("q-{i}"),
+                        text: "q".repeat(50_000),
+                        images: Vec::new(),
+                        files: Vec::new(),
+                        replaces: None,
+                        by_person: true,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        },
+    );
+    let bounded_held = super::bound_event_for_wire(huge_held, super::MAX_SESSION_EVENT_WIRE_BYTES);
+    assert!(serde_json::to_string(&bounded_held).unwrap().len() <= super::MAX_SESSION_EVENT_WIRE_BYTES);
+    assert_eq!(bounded_held.seq, 2);
+
+    // Hard fallback: even an unshrinkable payload with a tiny max_bytes cap must never exceed max_bytes.
+    let huge_unknown = make(3, crate::events::Payload::Unknown { kind: "k".repeat(10_000) });
+    let bounded_fallback = super::bound_event_for_wire(huge_unknown, 512);
+    assert!(serde_json::to_string(&bounded_fallback).unwrap().len() <= 512);
+    assert_eq!(bounded_fallback.seq, 3);
+    assert!(matches!(bounded_fallback.payload, crate::events::Payload::Status { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_subscribe_delivers_unsaved_held_event_across_multi_page_replay() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    let (session, tab_id) = seed_chat(&f.root);
+    let log_path = crate::store::log_path(&session.id, &tab_id).unwrap();
+    let pad = "h".repeat(8_000);
+    for seq in 4..=20u64 {
+        let ev = crate::events::AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: session.id.clone(),
+            tab_id: tab_id.clone(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: crate::events::Payload::AssistantText { block: None, text: pad.clone() },
+        };
+        crate::store::append_line(&log_path, &serde_json::to_string(&ev).unwrap()).unwrap();
+    }
+    // Warm the runtime and attach an unsaved in-memory held-queue event (as when
+    // cold reconcile_history could not persist it to disk).
+    manager.set_unsaved_held_event_for_tests(
+        &session.id,
+        &tab_id,
+        crate::events::AgentEvent {
+            id: "held-fallback-21".into(),
+            session_id: session.id.clone(),
+            tab_id: tab_id.clone(),
+            harness: "claude".into(),
+            seq: 21,
+            ts: "2026-01-01T00:00:01Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: crate::events::Payload::HeldQueue {
+                queue: crate::session::held::Queue { paused: true, ..Default::default() },
+            },
+        },
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+
+    let (peer, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let mut cursor: Option<String> = None;
+    let mut seqs: Vec<u64> = Vec::new();
+    let mut pages = 0usize;
+    loop {
+        // Small page budget forces multiple pages so page 1 has hasMore = true.
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 32 * 1024 });
+        if let Some(c) = &cursor {
+            params["sinceCursor"] = json!(c);
+        }
+        let resp = call(&f.rpc, &peer, "session.subscribe", params).await.unwrap();
+        pages += 1;
+        for entry in resp["events"].as_array().unwrap() {
+            seqs.push(entry["event"]["seq"].as_u64().unwrap());
+        }
+        cursor = resp["cursor"].as_str().map(String::from);
+        if resp["hasMore"].as_bool() != Some(true) {
+            break;
+        }
+    }
+    assert!(pages >= 4, "expected multi-page replay, got {pages}");
+    let expected: Vec<u64> = (1..=21).collect();
+    assert_eq!(seqs, expected, "unsaved_held_event at seq 21 must be delivered on the final page");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_a_sessions_last_tab_with_remove_closes_its_terminals() {
     let _home = crate::store::temp_home();
     let f = fixture();
