@@ -527,7 +527,8 @@ export function AppProvider({ children }: PropsWithChildren) {
     let inFlight = recoveringHostsRef.current.get(match.hostId);
     if (!inFlight) {
       const target = match;
-      inFlight = pairDiscoveredMachine(currentSession, target).finally(() => {
+      inFlight = pairDiscoveredMachine(currentSession, target, setPairingProgress).finally(() => {
+        setPairingProgress(null);
         if (recoveringHostsRef.current.get(target.hostId) === inFlight) recoveringHostsRef.current.delete(target.hostId);
       });
       recoveringHostsRef.current.set(match.hostId, inFlight);
@@ -1107,7 +1108,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     try {
       const currentSession = await refreshCloudSession(session);
       if (!currentSession) return;
-      await pairDiscoveredMachine(currentSession, host);
+      await pairDiscoveredMachine(currentSession, host, setPairingProgress);
       // A name typed on this phone before pairing stays its name once paired.
       const { prefs, taken } = await takeAccountMachinePrefs(host.hostId);
       if (taken?.customName) await setHostNames(host.hostId, { customName: taken.customName });
@@ -1116,6 +1117,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     } catch (cause) {
       setError(readableError(cause));
     } finally {
+      setPairingProgress(null);
       setLoadingMachines(false);
     }
   }, [refreshCloudSession, refreshMachines, session]);

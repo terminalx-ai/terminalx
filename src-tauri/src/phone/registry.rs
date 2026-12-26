@@ -154,6 +154,21 @@ impl DeviceRegistry {
         })
     }
 
+    /// Whether the phone holding `public_key` is let in here already, on a
+    /// pairing by code or through the account `user_id`: one that lost its
+    /// credential comes back without being asked about again. A key that was
+    /// ever revoked is asked about.
+    pub fn lets_in(&self, public_key: &str, user_id: Option<&str>) -> Result<bool> {
+        let mut found = false;
+        for device in read_in(&root()?)?.devices.into_iter().filter(|device| !public_key.is_empty() && device.public_key == public_key) {
+            if device.revoked_at.is_some() { return Ok(false); }
+            found |= device.scope == DeviceScope::Driver
+                && (device.approved_at.is_some() || device.last_seen_at.is_some())
+                && (device.provenance == DeviceProvenance::Explicit || user_id.is_some() && device.bound_user_id.as_deref() == user_id);
+        }
+        Ok(found)
+    }
+
     /// The person approved this pairing on the Mac, for the phone key whose
     /// fingerprint they compared: the device is pinned to that key at once,
     /// so the code's token alone, with another key, cannot claim it.

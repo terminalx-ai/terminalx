@@ -1235,6 +1235,36 @@ async fn close_code(phone: &mut Phone) -> Option<u16> {
     }
 }
 
+/// The window makes a pairing for a new phone of the account before anybody was
+/// asked, and asks when it connects. With the window closed nobody can be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_phone_of_the_account_is_refused_while_the_window_is_closed() {
+    let rig = Rig::new().await;
+    save_account_mirror(&AccountMirror { user_id: "owner".into(), email: "a@b".into(), display_name: "Owner".into(), host_display_name: None, binding_generation: 5 }).unwrap();
+    rig.phones.tick(now_ms());
+    let refused = |answer: Option<Value>| {
+        let answer = answer.expect("told why");
+        assert_eq!((&answer["type"], &answer["reason"]), (&json!("pairing_refused"), &json!("not-approved")), "{answer}");
+    };
+    rig.pair("new", "new", true, false);
+    for _ in 0..2 {
+        refused(rig.connect("new", "new", "invite", [7; 32]).await.read().await);
+        let saved = DeviceRegistry.list().unwrap().into_iter().find(|device| device.id == "new").unwrap();
+        assert!(saved.last_seen_at.is_none() && saved.public_key.is_empty(), "a refusal must not make it an old phone");
+    }
+
+    // One in use stays, and comes back with its key on a new pairing.
+    rig.pair("used", "used", true, true);
+    rig.connect("used", "used", "resume", [8; 32]).await.authenticated().await;
+    rig.pair("again", "again", true, false);
+    rig.connect("again", "again", "invite", [8; 32]).await.authenticated().await;
+
+    // Taken out, its key lets nothing in any more.
+    DeviceRegistry.revoke("used").unwrap();
+    rig.pair("after", "after", true, false);
+    refused(rig.connect("after", "after", "invite", [8; 32]).await.read().await);
+}
+
 /// #1315: the runtime closes a phone whose credential it refuses with 4401,
 /// at authentication and when the phone is revoked while connected, so the
 /// phone tells a revocation from a dropped connection.

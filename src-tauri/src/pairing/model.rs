@@ -139,7 +139,7 @@ pub struct PairedDeviceConnection {
     pub since: String,
 }
 
-/// A phone has scanned the code and waits for the person to approve it on this Mac.
+/// A phone has scanned the code, or came through the account, and waits for the person to approve it on this Mac.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingApprovalRequest {
@@ -147,6 +147,8 @@ pub struct PairingApprovalRequest {
     pub device_id: String,
     pub fingerprint: String,
     pub transport: PairingTransport,
+    /// It scanned nothing here: it is signed in to the account, which alone lets no phone in.
+    pub from_account: bool,
     /// Epoch milliseconds.
     pub requested_at: i64,
     /// Epoch milliseconds; declined automatically after this.

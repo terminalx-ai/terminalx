@@ -1078,12 +1078,22 @@ impl Phones {
 
     /// Hold a phone that used the code until the person answers in the
     /// terminal. `None` lets it in; otherwise the reason it is refused.
+    ///
+    /// A new phone of the account is asked about in the window only, which
+    /// made its pairing. While the runtime serves phones there is no window,
+    /// so it is refused, unless its key is let in here already.
+    /// Its pairing stays, unused: the window's next start removes it together
+    /// with its credential in the Keychain.
     async fn await_approval<S>(&self, socket: &mut WebSocketStream<S>, device: &DeviceEntry, phone_key: &str, fingerprint: &str) -> Result<Option<&'static str>>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        if device.provenance != DeviceProvenance::Explicit || device.approved_at.is_some() || device.last_seen_at.is_some() {
+        if device.approved_at.is_some() || device.last_seen_at.is_some() {
             return Ok(None);
+        }
+        if device.provenance == DeviceProvenance::Automatic {
+            let known = self.registry.lets_in(phone_key, device.bound_user_id.as_deref())?;
+            return Ok((!known).then_some(REFUSED_NOT_APPROVED));
         }
         let mut outcome = {
             let mut state = self.state.lock().unwrap();

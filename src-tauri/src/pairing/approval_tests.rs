@@ -429,12 +429,12 @@ async fn no_new_approval_starts_once_the_code_expired() {
 }
 
 #[tokio::test]
-async fn phones_paired_before_approval_and_account_pairings_are_not_held() {
+async fn phones_that_connected_before_are_not_held() {
     let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
     let host = manager.host_key(true).unwrap();
     let legacy_key = general_purpose::STANDARD.encode(HostKeypair::from_secret(PHONE).public());
     manager.registry.add(DeviceEntry { last_seen_at: Some(Utc::now().to_rfc3339()), public_key: legacy_key.clone(), ..entry("legacy", "legacy-credential") }).unwrap();
-    manager.registry.add(DeviceEntry { provenance: DeviceProvenance::Automatic, ..entry("automatic", "automatic-credential") }).unwrap();
+    manager.registry.add(DeviceEntry { last_seen_at: Some(Utc::now().to_rfc3339()), ..account_entry("automatic", "automatic-credential") }).unwrap();
 
     // Its fingerprint comes from the key it already connected with.
     let expected = fingerprint::fingerprint_b64(host.public(), &legacy_key, &token_hash("legacy-credential")).unwrap();
@@ -458,6 +458,126 @@ async fn phones_paired_before_approval_and_account_pairings_are_not_held() {
     manager.registry.add(entry("stray", "stray-credential")).unwrap();
     let mut stray = connect(&manager, &host, PHONE, false, "stray-credential", None).await;
     assert!(!authenticated(&mut stray).await);
+}
+
+/// What `build_automatic_offer` leaves behind for a phone signed in to the account.
+fn account_entry(id: &str, token: &str) -> DeviceEntry {
+    DeviceEntry { provenance: DeviceProvenance::Automatic, bound_user_id: Some("user".into()), ..entry(id, token) }
+}
+
+/// The phone `secret`, through the account, on a pairing of its own.
+async fn from_account(manager: &Arc<PairingManager>, host: &HostKeypair, secret: [u8; 32], id: &str) -> Phone {
+    manager.registry.add(account_entry(id, id)).unwrap();
+    connect(manager, host, secret, true, id, Some(id)).await
+}
+
+#[tokio::test]
+async fn a_new_phone_of_the_account_is_asked_about_and_comes_back_without_a_question() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    let mut phone = from_account(&manager, &host, PHONE, "new").await;
+    let request = pending_request(&manager).await;
+    let expected = fingerprint::fingerprint_b64(host.public(), &phone.key_b64, &token_hash("new")).unwrap();
+    assert_eq!((request.device_id.as_str(), request.from_account, request.fingerprint.as_str()), ("new", true, expected.as_str()));
+    still_waiting(&mut phone).await;
+    // Its other connection waits on the same question; another phone on the same pairing is refused.
+    let mut direct = connect(&manager, &host, PHONE, false, "new", None).await;
+    still_waiting(&mut direct).await;
+    let mut other = connect(&manager, &host, OTHER_PHONE, true, "new", Some("new")).await;
+    assert_eq!(answer(&mut other).await, Answer::Refused("another-phone".into()));
+
+    manager.approve_pairing(&request.request_id).unwrap();
+    assert!(authenticated(&mut phone).await);
+    assert!(authenticated(&mut direct).await);
+    assert!(saved(&manager, "new").unwrap().approved_at.is_some());
+
+    // It lost its credential and signs in again: the same key, a new pairing.
+    let mut again = from_account(&manager, &host, PHONE, "again").await;
+    assert!(authenticated(&mut again).await);
+    assert!(manager.status().pending_approval.is_none());
+    // The key of somebody else's phone is not that one's.
+    let mut stranger = from_account(&manager, &host, OTHER_PHONE, "stranger").await;
+    let request = pending_request(&manager).await;
+    assert_eq!(request.device_id, "stranger");
+    manager.decline_pairing(&request.request_id).unwrap();
+    assert_eq!(answer(&mut stranger).await, Answer::Refused("not-approved".into()));
+    assert!(saved(&manager, "stranger").is_none());
+
+    // Taken out here, it is asked about again, whatever other pairing it still has.
+    manager.registry.revoke("new").unwrap();
+    let mut revoked = from_account(&manager, &host, PHONE, "revoked").await;
+    assert_eq!(pending_request(&manager).await.device_id, "revoked");
+    still_waiting(&mut revoked).await;
+}
+
+#[tokio::test]
+async fn a_key_let_in_for_another_account_is_asked_about() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    let key = general_purpose::STANDARD.encode(HostKeypair::from_secret(PHONE).public());
+    let known = |id: &str| DeviceEntry { public_key: key.clone(), last_seen_at: Some(Utc::now().to_rfc3339()), ..account_entry(id, id) };
+    manager.registry.add(DeviceEntry { bound_user_id: Some("somebody-else".into()), ..known("theirs") }).unwrap();
+    manager.registry.add(DeviceEntry { scope: DeviceScope::Viewer, ..known("viewer") }).unwrap();
+    let mut phone = from_account(&manager, &host, PHONE, "new").await;
+    assert_eq!(pending_request(&manager).await.device_id, "new");
+    still_waiting(&mut phone).await;
+}
+
+#[tokio::test]
+async fn no_phone_of_the_account_is_asked_about_while_a_code_is_shown() {
+    let fixture = fixture(APPROVAL_TTL_MS);
+    let mut phone = from_account(&fixture.manager, &fixture.host, OTHER_PHONE, "new").await;
+    assert_eq!(answer(&mut phone).await, Answer::Refused("another-phone".into()));
+    assert!(fixture.manager.status().pending_approval.is_none());
+    // The code still waits for the phone that scans it.
+    let mut scanned = connect_pending(&fixture, PHONE, true).await;
+    let request = pending_request(&fixture.manager).await;
+    assert_eq!((request.device_id.as_str(), request.from_account), (PENDING, false));
+    fixture.manager.approve_pairing(&request.request_id).unwrap();
+    assert!(authenticated(&mut scanned).await);
+}
+
+#[tokio::test]
+async fn three_phones_of_the_account_not_let_in_and_no_other_is_asked_about_for_an_hour() {
+    let fixture = fixture(APPROVAL_TTL_MS);
+    let (manager, host) = (&fixture.manager, &fixture.host);
+    let code = manager.inner.lock().unwrap().active_pairing.take().unwrap();
+    for (id, key) in [("one", 0x51), ("two", 0x52), ("three", 0x53)] {
+        let mut phone = from_account(manager, host, [key; 32], id).await;
+        manager.decline_pairing(&pending_request(manager).await.request_id).unwrap();
+        assert_eq!(answer(&mut phone).await, Answer::Refused("not-approved".into()));
+        // The one just declined does not use up the next question.
+        let mut again = from_account(manager, host, [key; 32], &format!("{id}-again")).await;
+        assert_eq!(answer(&mut again).await, Answer::Refused("not-approved".into()));
+        assert!(manager.status().pending_approval.is_none());
+    }
+    let mut fourth = from_account(manager, host, OTHER_PHONE, "four").await;
+    assert_eq!(answer(&mut fourth).await, Answer::Refused("not-approved".into()));
+    assert!(manager.status().pending_approval.is_none());
+    // A scanned code is asked about all the same, and is not counted.
+    manager.inner.lock().unwrap().active_pairing = Some(code);
+    let mut scanned = connect_pending(&fixture, PHONE, true).await;
+    manager.decline_pairing(&pending_request(manager).await.request_id).unwrap();
+    assert_eq!(answer(&mut scanned).await, Answer::Refused("not-approved".into()));
+    assert_eq!(manager.inner.lock().unwrap().account_refusals.len(), ACCOUNT_REFUSALS);
+    // The first of them an hour old, the next phone is asked about.
+    manager.inner.lock().unwrap().account_refusals[0].at -= ACCOUNT_REFUSALS_WITHIN_MS;
+    let mut later = from_account(manager, host, OTHER_PHONE, "later").await;
+    assert_eq!(pending_request(manager).await.device_id, "later");
+    still_waiting(&mut later).await;
+}
+
+#[tokio::test]
+async fn a_phone_of_the_account_nobody_answers_for_is_not_let_in_and_counts() {
+    let (manager, _store, _home) = manager(300);
+    let host = manager.host_key(true).unwrap();
+    let mut phone = from_account(&manager, &host, PHONE, "new").await;
+    assert_eq!(answer(&mut phone).await, Answer::Refused("not-approved".into()));
+    eventually("its pairing to be discarded", || saved(&manager, "new").is_none()).await;
+    assert_eq!(manager.inner.lock().unwrap().account_refusals.len(), 1);
+    // Nobody said no to it: it may ask again.
+    let _again = from_account(&manager, &host, PHONE, "again").await;
+    assert_eq!(pending_request(&manager).await.device_id, "again");
 }
 
 /// The id of the assertion the manager holds for connected phones, as the
@@ -619,6 +739,7 @@ fn status_and_devices_serialise_to_the_typescript_shapes() {
             device_id: "phone".into(),
             fingerprint: "1177\u{00B7}11ED".into(),
             transport: PairingTransport::Direct,
+            from_account: false,
             requested_at: 1,
             expires_at: 1 + APPROVAL_TTL_MS,
         }),
@@ -649,7 +770,7 @@ fn status_and_devices_serialise_to_the_typescript_shapes() {
     assert_eq!(refused, json!({ "state": "refused", "reason": "Why" }));
     assert_eq!(
         value["pendingApproval"],
-        json!({ "requestId": "request", "deviceId": "phone", "fingerprint": "1177\u{00B7}11ED", "transport": "direct", "requestedAt": 1, "expiresAt": 120_001 })
+        json!({ "requestId": "request", "deviceId": "phone", "fingerprint": "1177\u{00B7}11ED", "transport": "direct", "fromAccount": false, "requestedAt": 1, "expiresAt": 120_001 })
     );
     assert_eq!(value["keepAwake"], true);
     assert_eq!(serde_json::to_value(PairingStatus::default()).unwrap()["pendingApproval"], serde_json::Value::Null);

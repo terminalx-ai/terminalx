@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { approvePairing, closePairPhone, declinePairing, generatePairing, setKeepAwake, usePairing } from "@/lib/pairing";
 import type { PairingApprovalRequest, PairingConnectionMode, PairingStatus } from "@/types/pairing";
+import { AccountPhonesReview } from "./AccountPhonesReview";
 import { PairedDeviceList } from "./PairedDevices";
 import { fallbackCode, minutesSeconds, pathLabel, useSecondsLeft } from "./pairingText";
 import { copyText } from "@/lib/clipboard";
@@ -34,7 +35,7 @@ const soft = "text-xs leading-[19px] text-muted-foreground";
 export function PairPhoneDialogHost() {
   const pairing = usePairing();
   const open = pairing.dialogOpen || pairing.status.pendingApproval != null;
-  if (!open) return null;
+  if (!open) return <AccountPhonesReview />;
   return <PairPhoneDialog />;
 }
 
@@ -55,9 +56,11 @@ function PairPhoneDialog() {
         <header className="flex h-14 items-center gap-2 border-b border-hairline px-5">
           <Smartphone className="size-[17px] shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 leading-4">
-            <DialogTitle className="text-sm font-semibold">Pair a phone</DialogTitle>
+            <DialogTitle className="text-sm font-semibold">{pending?.fromAccount ? "Let this phone in?" : "Pair a phone"}</DialogTitle>
             <DialogDescription className="truncate text-xs text-faint">
-              Drive {thisComputer}'s sessions and your cloud workspaces from the TerminalX phone app
+              {pending?.fromAccount
+                ? `It is signed in to your account and wants to use ${thisComputer}`
+                : `Drive ${thisComputer}'s sessions and your cloud workspaces from the TerminalX phone app`}
             </DialogDescription>
           </div>
           <DialogClose asChild>
@@ -117,7 +120,7 @@ function PairPhoneBody() {
             <CodeColumn mode={mode} signedIn={signedIn} canGenerate={canGenerate(mode)} />
           )}
         </div>
-        <div className="grid min-w-0 content-start gap-3 p-5">
+        {status.pendingApproval?.fromAccount ? <AccountPhoneFacts error={status.lastError} /> : <div className="grid min-w-0 content-start gap-3 p-5">
           <div className={sectionLabel} id="pair-path-label">How the phone reaches {thisComputer}</div>
           <Segmented
             aria-label={`How the phone reaches ${thisComputer}`}
@@ -147,7 +150,7 @@ function PairPhoneBody() {
             />
           </label>
           {status.lastError && <p role="alert" className="text-xs text-destructive">{status.lastError}</p>}
-        </div>
+        </div>}
       </div>
       <PairedDeviceList className="border-t border-hairline" />
     </>
@@ -287,7 +290,24 @@ function EmptyCode({ expired, busy, error, mode, signedIn }: { expired: boolean;
   );
 }
 
-/** A phone scanned the code and waits: the person compares the fingerprint with the phone's, then answers. */
+/** Beside the question about a phone of the account, which scanned nothing: what a yes gives, and what a no is for. */
+function AccountPhoneFacts({ error }: { error: string | null }) {
+  return (
+    <div className="grid min-w-0 content-start gap-3 p-5">
+      <div className={sectionLabel}>If this is your phone</div>
+      <ol className={cn(soft, "grid list-decimal gap-1 pl-4")}>
+        <li>Compare the fingerprint with the one on the phone</li>
+        <li>Approve it here. It is asked about once</li>
+      </ol>
+      <p className={soft}>If the phone shows no fingerprint, decline, and pair it by scanning a code from here instead. An approved phone can read and drive every session here.</p>
+      <div className={cn(sectionLabel, "mt-1")}>If it is not</div>
+      <p className={soft}>Decline. Somebody else may be signed in to your account.</p>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+/** A phone scanned the code, or came through the account, and waits: the person compares the fingerprint with the phone's, then answers. */
 function ApprovalPrompt({ request }: { request: PairingApprovalRequest }) {
   const pairing = usePairing();
   const remaining = useSecondsLeft(request.expiresAt);
@@ -296,7 +316,7 @@ function ApprovalPrompt({ request }: { request: PairingApprovalRequest }) {
   return (
     <section role="group" aria-label="Approve this phone" data-testid="pairing-approval" className="grid w-full justify-items-center gap-3 text-center">
       <div className="grid gap-1">
-        <div className="text-xs font-medium">{name} wants to pair</div>
+        <div className="text-xs font-medium">{request.fromAccount ? "A phone on your account wants in" : `${name} wants to pair`}</div>
         <p className="text-xs leading-4 text-muted-foreground">Approve only if the phone shows the same fingerprint.</p>
       </div>
       <div className="grid w-full gap-0.5 rounded-xl bg-well py-3 font-mono text-xl leading-7 tracking-[.06em]" aria-label={`Fingerprint ${request.fingerprint}`}>
@@ -305,10 +325,10 @@ function ApprovalPrompt({ request }: { request: PairingApprovalRequest }) {
         ))}
       </div>
       <div className="text-xs text-faint">
-        Scanned {pathLabel(request.transport)} · declines in {minutesSeconds(remaining)}
+        {request.fromAccount ? "Came" : "Scanned"} {pathLabel(request.transport)} · declines in {minutesSeconds(remaining)}
       </div>
       <div className="grid w-full grid-cols-2 gap-2">
-        <Button variant="outline" size="sm" disabled={pairing.busy} onClick={() => void declinePairing(request.requestId)}>
+        <Button autoFocus={request.fromAccount} variant="outline" size="sm" disabled={pairing.busy} onClick={() => void declinePairing(request.requestId)}>
           Decline
         </Button>
         <Button size="sm" disabled={pairing.busy || remaining === 0} onClick={() => void approvePairing(request.requestId)}>

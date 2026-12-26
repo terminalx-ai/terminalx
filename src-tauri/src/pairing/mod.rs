@@ -122,6 +122,8 @@ struct Inner {
     /// The pending device's phone waits for the person to approve it here.
     /// Dropping it declines every connection that waits on it.
     pending_approval: Option<PendingApproval>,
+    /// Phones that came through the account and were not let in ([`ACCOUNT_REFUSALS`]).
+    account_refusals: Vec<AccountRefusal>,
     /// Phones can reach this window directly: on its own listener, or
     /// through the runtime's (`direct_via_runtime`, PRO-341).
     direct_listener_started: bool,
@@ -195,6 +197,21 @@ pub struct PairingManager {
 const REFUSED_NOT_APPROVED: &str = "not-approved";
 const REFUSED_ANOTHER_PHONE: &str = "another-phone";
 const REFUSED_CODE_INACTIVE: &str = "code-inactive";
+
+/// So many phones of the account not let in within [`ACCOUNT_REFUSALS_WITHIN_MS`],
+/// and no other one is asked about until the first of them is that old:
+/// whoever holds the account cannot keep asking until somebody gives in. A
+/// phone that scans a code is asked about all the same.
+const ACCOUNT_REFUSALS: usize = 3;
+const ACCOUNT_REFUSALS_WITHIN_MS: i64 = 60 * 60 * 1000;
+
+struct AccountRefusal {
+    /// Epoch milliseconds.
+    at: i64,
+    /// The key of a phone the person declined: it is not asked about again
+    /// meanwhile. `None` where nobody answered: that phone may try again.
+    declined: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Approval {
@@ -2103,10 +2120,15 @@ impl PairingManager {
         });
     }
 
-    /// A QR pairing waits here until the person approves it on this Mac
-    /// (docs/PAIRING-APPROVAL.md). Every connection of the scanning phone,
-    /// direct and Relay alike, waits on the one request; a different phone
-    /// key is refused. Paired devices, and account-bound ones, pass.
+    /// A new phone waits here until the person approves it on this Mac
+    /// (docs/PAIRING-APPROVAL.md), whether it scanned a code or is signed in
+    /// to the account: the account alone lets nobody in. Every connection of
+    /// the phone, direct and Relay alike, waits on the one request; a
+    /// different phone key is refused. Paired devices pass, and so does a
+    /// phone of the account whose key is let in here already.
+    ///
+    /// While a code is on the screen no phone of the account is asked about:
+    /// it would stand where the person expects the one they are scanning with.
     ///
     /// `Ok(Some(reason))` is the Mac's own refusal, which the caller tells the
     /// phone in a `pairing_refused` message before closing; an `Err` is the
@@ -2122,12 +2144,10 @@ impl PairingManager {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        if device.provenance != DeviceProvenance::Explicit
-            || device.approved_at.is_some()
-            || device.last_seen_at.is_some()
-        {
+        if device.approved_at.is_some() || device.last_seen_at.is_some() {
             return Ok(None);
         }
+        let from_account = device.provenance == DeviceProvenance::Automatic;
         let (mut outcome, started) = {
             let mut inner = self.inner.lock().unwrap();
             // Read again under the lock `approve_pairing` saves under: the
@@ -2138,7 +2158,11 @@ impl PairingManager {
             if current.is_some_and(|saved| saved.approved_at.is_some() || saved.last_seen_at.is_some()) {
                 return Ok(None);
             }
-            if inner.pending_pairing_device.as_deref() != Some(device.id.as_str()) {
+            if from_account {
+                if self.registry.lets_in(phone_key, device.bound_user_id.as_deref())? {
+                    return Ok(None);
+                }
+            } else if inner.pending_pairing_device.as_deref() != Some(device.id.as_str()) {
                 return Ok(Some(REFUSED_CODE_INACTIVE));
             }
             match inner.pending_approval.as_ref() {
@@ -2151,7 +2175,18 @@ impl PairingManager {
                 Some(_) => return Ok(Some(REFUSED_ANOTHER_PHONE)),
                 None => {
                     let now = Utc::now().timestamp_millis();
-                    if !inner.active_pairing.as_ref().is_some_and(|code| code.expires_at > now) {
+                    let code_shown = inner.active_pairing.as_ref().is_some_and(|code| code.expires_at > now);
+                    if from_account {
+                        if code_shown {
+                            return Ok(Some(REFUSED_ANOTHER_PHONE));
+                        }
+                        inner.account_refusals.retain(|refusal| now - refusal.at < ACCOUNT_REFUSALS_WITHIN_MS);
+                        if inner.account_refusals.len() >= ACCOUNT_REFUSALS
+                            || inner.account_refusals.iter().any(|refusal| refusal.declined.as_deref() == Some(phone_key))
+                        {
+                            return Ok(Some(REFUSED_NOT_APPROVED));
+                        }
+                    } else if !code_shown {
                         return Ok(Some(REFUSED_CODE_INACTIVE));
                     }
                     let (sender, receiver) = tokio::sync::watch::channel(Approval::Waiting);
@@ -2160,6 +2195,7 @@ impl PairingManager {
                         device_id: device.id.clone(),
                         fingerprint: fingerprint.into(),
                         transport,
+                        from_account,
                         requested_at: now,
                         expires_at: now + self.approval_ttl_ms,
                     };
@@ -2232,7 +2268,11 @@ impl PairingManager {
 
     /// Not this phone: no device is left behind and the code is spent.
     pub fn decline_pairing(&self, request_id: &str) -> Result<PairingStatus> {
-        let pending = self.take_pending_approval(request_id)?;
+        self.end_pending_approval(request_id, true)
+    }
+
+    fn end_pending_approval(&self, request_id: &str, by_person: bool) -> Result<PairingStatus> {
+        let pending = self.take_pending_approval(request_id, by_person)?;
         let _ = pending.outcome.send(Approval::Declined);
         self.discard_pending_device(&pending.request.device_id);
         self.emit();
@@ -2242,12 +2282,16 @@ impl PairingManager {
     /// The declined request and its code leave together, so no status shows
     /// the code still active once the request is gone. The device and its
     /// Keychain token are discarded after, outside the lock.
-    fn take_pending_approval(&self, request_id: &str) -> Result<PendingApproval> {
+    fn take_pending_approval(&self, request_id: &str, by_person: bool) -> Result<PendingApproval> {
         let mut inner = self.inner.lock().unwrap();
         if !inner.pending_approval.as_ref().is_some_and(|pending| pending.request.request_id == request_id) {
             bail!("This pairing request is no longer waiting for approval.");
         }
         let pending = inner.pending_approval.take().unwrap();
+        if pending.request.from_account {
+            let declined = by_person.then(|| pending.phone_key.clone());
+            inner.account_refusals.push(AccountRefusal { at: Utc::now().timestamp_millis(), declined });
+        }
         inner.forget_pending(&pending.request.device_id);
         Ok(pending)
     }
@@ -2268,7 +2312,7 @@ impl PairingManager {
         let wait = std::time::Duration::from_millis(self.approval_ttl_ms.max(0) as u64);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(wait).await;
-            if manager.decline_pairing(&request_id).is_ok() {
+            if manager.end_pending_approval(&request_id, false).is_ok() {
                 log::info!("a pairing nobody approved within its time was declined");
             }
         });

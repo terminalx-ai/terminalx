@@ -34,16 +34,16 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("qrcode", () => ({ default: { toDataURL: mocks.qr } }));
-vi.mock("@/lib/account", () => ({
-  signIn: mocks.signIn,
-  useAccount: () => ({
+vi.mock("@/lib/account", () => {
+  const getAccount = () => ({
     ready: true,
     busy: false,
     status: mocks.signedIn
       ? { state: "signed-in", identity: { name: "Priya", email: "priya@example.com", organization: null }, expiresAt: Date.now() + 300_000, lastError: null }
       : { state: "signed-out", lastError: null },
-  }),
-}));
+  });
+  return { signIn: mocks.signIn, useAccount: getAccount, getAccount, subscribeAccount: () => () => {} };
+});
 
 type Pairing = typeof import("@/lib/pairing");
 type Dialog = typeof import("./PairPhoneDialog");
@@ -256,7 +256,7 @@ describe("Pair a phone dialog", () => {
 describe("approval prompt", () => {
   let waiting: PairingStatus;
   beforeEach(() => {
-    const request = { requestId: "req-1", deviceId: "phone-2", fingerprint: "CEF4·2468·FE26·9E4B", transport: "relay" as const, requestedAt: Date.now(), expiresAt: Date.now() + 118_000 };
+    const request = { requestId: "req-1", deviceId: "phone-2", fingerprint: "CEF4·2468·FE26·9E4B", transport: "relay" as const, fromAccount: false, requestedAt: Date.now(), expiresAt: Date.now() + 118_000 };
     waiting = { ...emptyStatus, relay: relayReady, activePairing: code(), pendingApproval: request };
   });
 
@@ -314,6 +314,26 @@ describe("approval prompt", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_approve", expect.anything());
   });
 
+  it("says that a phone came through the account, and has Decline under the finger", async () => {
+    await boot({ ...waiting, activePairing: null, pendingApproval: { ...waiting.pendingApproval!, fromAccount: true } }, (command) => {
+      if (command === "pairing_decline") return { ...emptyStatus, relay: relayReady };
+      throw new Error(command);
+    });
+    render(<PairPhoneDialogHost />);
+    const prompt = await screen.findByRole("group", { name: "Approve this phone" });
+    expect(screen.getByRole("dialog", { name: "Let this phone in?" })).toBeTruthy();
+    expect(within(prompt).getByText("A phone on your account wants in")).toBeTruthy();
+    expect(within(prompt).getByText(/Came through TerminalX Relay · declines in/)).toBeTruthy();
+    // It scanned nothing: no word of how to.
+    expect(screen.queryByText("Scan this code, then compare the fingerprint")).toBeNull();
+    expect(screen.queryByText(/^Scanned/)).toBeNull();
+    const decline = within(prompt).getByRole("button", { name: "Decline" });
+    await waitFor(() => expect(document.activeElement).toBe(decline));
+    fireEvent.click(decline);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("pairing_decline", { requestId: "req-1" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("shows why an answer failed", async () => {
     await boot(waiting, () => {
       throw new Error("The approval request has expired.");
@@ -322,5 +342,59 @@ describe("approval prompt", () => {
     const prompt = await screen.findByRole("group", { name: "Approve this phone" });
     fireEvent.click(within(prompt).getByRole("button", { name: "Approve" }));
     expect((await screen.findByRole("alert")).textContent).toBe("The approval request has expired.");
+  });
+});
+
+describe("phones let in before they were asked about", () => {
+  const old = device({ id: "old", label: "Old phone", provenance: "automatic", createdAt: "2026-09-03T00:00:00Z" });
+  const recent = device({ id: "recent", label: "Recent phone", provenance: "automatic", createdAt: "2026-12-21T00:00:00Z" });
+  const approved = device({ id: "approved", label: "Approved phone", provenance: "automatic", approvedAt: "2026-12-26T00:00:00Z" });
+  const scanned = device({ id: "scanned", label: "Scanned phone" });
+  beforeEach(() => localStorage.removeItem("raccoon.accountPhonesReviewed"));
+
+  it("shows them once, the newest first, each with its way out", async () => {
+    await boot({ ...emptyStatus, devices: [old, approved, recent, scanned] }, (command) => {
+      if (command === "pairing_revoke") return { ...emptyStatus, devices: [old, approved, scanned] };
+      throw new Error(command);
+    });
+    const view = render(<PairPhoneDialogHost />);
+    await screen.findByRole("dialog", { name: "These phones are let in. All yours?" });
+    expect(screen.getAllByTestId("paired-device").map((row) => /(\w+) phone/.exec(row.textContent!)![1])).toEqual(["Recent", "Old"]);
+    expect(screen.getAllByTestId("paired-device")[0].textContent).toMatch(/^Recent phoneLet in /);
+    expect(document.activeElement?.textContent).toBe("All mine");
+    fireEvent.click(screen.getByRole("button", { name: "Revoke Recent phone" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "Revoke Recent phone?" })).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("pairing_revoke", { deviceId: "recent" }));
+    await screen.findByRole("dialog", { name: "This phone is let in. Is it yours?" });
+    fireEvent.click(screen.getByRole("button", { name: "It is mine" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    view.unmount();
+    render(<PairPhoneDialogHost />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("comes back at the next start where it was only closed", async () => {
+    await boot({ ...emptyStatus, devices: [old] }, (command) => { throw new Error(command); });
+    const view = render(<PairPhoneDialogHost />);
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    view.unmount();
+    render(<PairPhoneDialogHost />);
+    await screen.findByRole("dialog", { name: "This phone is let in. Is it yours?" });
+  });
+
+  it("says nothing where every phone was scanned or approved", async () => {
+    await boot({ ...emptyStatus, devices: [approved, scanned] }, (command) => { throw new Error(command); });
+    render(<PairPhoneDialogHost />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lets a waiting phone's question go first", async () => {
+    const pendingApproval = { requestId: "req-1", deviceId: "new", fingerprint: "CEF4·2468·FE26·9E4B", transport: "relay" as const, fromAccount: true, requestedAt: Date.now(), expiresAt: Date.now() + 118_000 };
+    await boot({ ...emptyStatus, devices: [old], pendingApproval }, (command) => { throw new Error(command); });
+    render(<PairPhoneDialogHost />);
+    await screen.findByRole("group", { name: "Approve this phone" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 });

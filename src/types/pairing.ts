@@ -243,12 +243,14 @@ export interface PairedDeviceConnection {
   since: string;
 }
 
-/** A phone has scanned the code and waits for the person to approve it on this Mac. */
+/** A phone has scanned the code, or came through the account, and waits for the person to approve it on this Mac. */
 export interface PairingApprovalRequest {
   requestId: string;
   deviceId: string;
   fingerprint: string;
   transport: MobileE2EETransport;
+  /** It scanned nothing here: it is signed in to the account, which alone lets no phone in. */
+  fromAccount: boolean;
   /** Epoch milliseconds. */
   requestedAt: number;
   /** Epoch milliseconds; declined automatically after this. */

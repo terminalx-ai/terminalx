@@ -177,6 +177,8 @@ function MachinesScreen() {
   const add = <GlassIconButton label="Add a machine" icon={<Plus size={22} color={palette.ink} />} onPress={openPairing} testID="add-machine" />;
   const sheet = <PairingSheet key={pairing ?? "closed"} visible={pairingOpen} server={pairing === "server"} progress={app.pairingProgress ?? null} error={app.error} onClearError={app.clearError} onClose={closePairing} onPair={async (code) => { await app.pairCode(code); setPairing(null); }} />;
   const retry = () => session ? app.refreshMachines() : app.retryPairing().catch(() => undefined);
+  // A machine of the account asks before it lets this phone in: what to compare there, with no pairing sheet open.
+  const approvalCard = app.pairingProgress && !pairingOpen ? <PairingApproval progress={app.pairingProgress} /> : null;
   const errorCard = app.error && !pairingOpen ? <Card style={[styles.errorPanel, { borderColor: `${palette.danger}66` }]}><Text style={[styles.errorTitle, { color: palette.ink }]}>Couldn’t finish that</Text><Text style={[styles.detail, { color: palette.muted }]}>{app.error}</Text><Button label="Retry" kind="secondary" onPress={() => void retry()} /></Card> : null;
 
   if (!app.ready) return <Screen title="Machines" maxWidth={520}><EmptyState title="Loading" detail="Reading this phone’s saved machines." /></Screen>;
@@ -186,7 +188,7 @@ function MachinesScreen() {
         <Text maxFontSizeMultiplier={HERO_TITLE_MAX_SCALE} style={[styles.heroTitle, { color: palette.ink }]}>Your work, away from your desk</Text>
         <Text maxFontSizeMultiplier={HERO_DETAIL_MAX_SCALE} style={[styles.heroDetail, { color: palette.muted }]}>Sign in to see the machines on your TerminalX account, or tap + to pair with a QR code.</Text>
         <Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} onPress={() => void app.signIn()} />
-        {errorCard}
+        {approvalCard}{errorCard}
       </Screen>
       {menu.element}
       {sheet}
@@ -214,7 +216,7 @@ function MachinesScreen() {
 
   const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
-      {errorCard}
+      {approvalCard}{errorCard}
       {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);

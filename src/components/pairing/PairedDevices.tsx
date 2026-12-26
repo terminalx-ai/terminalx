@@ -17,7 +17,7 @@ function isTablet(device: PairedDevice): boolean {
 }
 
 /** One paired device: name, how it is (or was last) connected, its fingerprint, and what can be done to it. */
-export function PairedDeviceRow({ device, busy }: { device: PairedDevice; busy: boolean }) {
+export function PairedDeviceRow({ device, busy, note }: { device: PairedDevice; busy: boolean; /** Said before how it is connected. */ note?: string }) {
   const Icon = isTablet(device) ? TabletSmartphone : Smartphone;
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   return (
@@ -25,7 +25,7 @@ export function PairedDeviceRow({ device, busy }: { device: PairedDevice; busy: 
       <Icon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1 leading-4">
         <div className="truncate text-xs">{device.label}</div>
-        <div className={cn("truncate text-xs", device.connection ? "text-add" : "text-faint")}>{deviceStatus(device)}</div>
+        <div className={cn("truncate text-xs", device.connection ? "text-add" : "text-faint")}>{note && <span className="text-faint">{note} · </span>}{deviceStatus(device)}</div>
       </div>
       {device.fingerprint ? (
         <span className="shrink-0 font-mono text-2xs text-faint" aria-label={`Fingerprint ${device.fingerprint}`}>

@@ -24,7 +24,7 @@ export function pathLabel(transport: MobileE2EETransport): string {
 }
 
 /** "3 Nov, 18:20" in the reader's locale. */
-function seenAt(iso: string): string {
+export function seenAt(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(date);

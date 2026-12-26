@@ -148,3 +148,14 @@ it("shows the fingerprint while the machine waits for approval, then the not-app
   expect(container.textContent).toContain("Pairing didn’t finish");
   expect(container.textContent).toContain("The machine didn’t approve this phone, or the request timed out.");
 });
+
+it("shows the fingerprint on the machines list where a machine of the account asks, with no pairing sheet open", async () => {
+  await click("Close");
+  mocks.app.pairingProgress = { fingerprint: "CEF4\u00B72468\u00B7FE26\u00B79E4B", waitingForApproval: true };
+  await render();
+  expect(container.textContent).toContain("Approve on the machine");
+  expect(container.textContent).toContain("CEF4\u00B72468\nFE26\u00B79E4B");
+  mocks.app.pairingProgress = null;
+  await render();
+  expect(container.textContent).not.toContain("Approve on the machine");
+});

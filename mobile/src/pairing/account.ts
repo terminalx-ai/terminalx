@@ -8,7 +8,8 @@ import { base64Url } from "./bytes";
 import { ACCOUNT_PAIRING_CAPABILITY, PairingOfferSchema } from "./contracts";
 import { openAccountPairingEnvelope } from "./hpke";
 import { clearInstallation, loadOrCreateInstallation, readInstallation, registrationProof, signGrantRequest } from "./installation";
-import { pairFromOffer } from "./pair";
+import { PairingFailure } from "./errors";
+import { pairFromOffer, type PairingProgress } from "./pair";
 import { accountHostIdentityMatches } from "./account-identity";
 
 export type InstallationState = "ready" | "approval-required" | "reauthentication-required";
@@ -27,7 +28,11 @@ export async function discoverMachines(session: CloudSession): Promise<{ hosts: 
   return { hosts: await client.hosts(), installationState: "ready" };
 }
 
-export async function pairDiscoveredMachine(session: CloudSession, host: AccountHost): Promise<void> {
+/** What the person reads when nobody at the computer let this phone in: there is no code to make anew on this road. */
+export const NOT_LET_IN = "The computer didn’t let this phone in, or nobody answered there within 2 minutes. Pair again, and approve it in TerminalX on the computer when the fingerprints match. If it was declined there, scan a code from the computer instead.";
+
+/** `onProgress`: the computer asks before it lets a new phone in, and the person compares the fingerprint, as after a scan. */
+export async function pairDiscoveredMachine(session: CloudSession, host: AccountHost, onProgress?: (progress: PairingProgress) => void): Promise<void> {
   if (!host.capabilities.includes(ACCOUNT_PAIRING_CAPABILITY)) throw new Error("account_pairing_host_incompatible");
   if (!accountHostIdentityMatches(host)) throw new Error("account_pairing_host_key_mismatch");
   if (host.reachability !== "live") throw new Error("account_pairing_host_offline");
@@ -60,12 +65,13 @@ export async function pairDiscoveredMachine(session: CloudSession, host: Account
     const offer = PairingOfferSchema.parse(JSON.parse(new TextDecoder().decode(openAccountPairingEnvelope({ recipientPrivateKey: ephemeralPrivateKey, encapsulatedKey: grant.envelope.encapsulatedKey, ciphertext: grant.envelope.ciphertext, associatedData: grant.associatedData }))));
     if (offer.publicKeyB64 !== host.hostPublicKeyB64) throw new Error("account_pairing_host_key_mismatch");
     assertPairingCurrent(operationEpoch);
-    await pairFromOffer({ offer, label: host.displayName, preferredHostId: host.hostId, provenance: { kind: "automatic", userId: identity.userId } });
+    await pairFromOffer({ offer, label: host.displayName, preferredHostId: host.hostId, provenance: { kind: "automatic", userId: identity.userId }, onProgress });
     assertPairingCurrent(operationEpoch);
     await client.consume(grant, identity.userId);
   } catch (error) {
     await client.revoke(grant, identity.userId).catch(() => undefined);
     await removeHost(host.hostId).catch(() => undefined);
+    if (error instanceof PairingFailure && error.category === "not-approved") throw new Error(NOT_LET_IN);
     throw error;
   }
 }
