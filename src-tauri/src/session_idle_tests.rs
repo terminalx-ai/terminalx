@@ -758,3 +758,30 @@ fn a_message_for_an_agent_that_cannot_start_anew_is_held_until_a_person_sends_it
     rig.wait("the message to leave the queue", || rig.rt().lock().unwrap().held_queue.items.is_empty());
     assert!(!crate::outside_code::answers_otherwise(SESSION, TAB, &rig.checkout));
 }
+
+/// Its turn is over and a helper it started still works: the tab reads as
+/// done, a message is refused all the same, and goes once the agent is stopped.
+#[test]
+fn a_message_is_refused_though_the_turn_is_over_while_a_helper_works_and_goes_after_a_stop() {
+    use crate::structured_chat::provider::{StructuredEvent, SubagentState};
+    let rig = Rig::new(json!({}));
+    rig.repository();
+    rig.manager.ensure_started(SESSION, TAB).unwrap();
+    rig.idle_for_the_limit();
+    rig.goes_to_another_repositorys_branch();
+    let helper = StructuredEvent::SubagentUpdate { child_id: "helper".into(), label: None, state: SubagentState::Working, tokens: None, error: None };
+    rig.manager.handle_structured_stdio_event(&rig.rt(), SESSION, TAB, &helper, &Mutex::new(String::new()));
+    rig.rt().lock().unwrap().status = TabStatus::Completed;
+
+    let refused = rig.manager.send(SESSION, TAB, "Go on".into(), Vec::new()).unwrap_err();
+    assert_eq!(refused.to_string(), crate::outside_code::STILL_AT_WORK);
+    assert_eq!(rig.rt().lock().unwrap().status, TabStatus::Completed, "nothing tells the window that something is open");
+    assert!(rig.running());
+
+    std::fs::remove_file(&rig.ran).unwrap();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(!rig.running());
+    rig.manager.send(SESSION, TAB, "Go on".into(), Vec::new()).unwrap();
+    rig.wait("the agent to start anew", || rig.running() && rig.ran.exists());
+    assert!(!crate::outside_code::answers_otherwise(SESSION, TAB, &rig.checkout));
+}
