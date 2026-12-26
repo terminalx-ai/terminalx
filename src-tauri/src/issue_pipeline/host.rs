@@ -585,15 +585,14 @@ impl Host for LocalHost {
         resolution_needed(cwd, branch, base, required, pr)
     }
 
-    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<String>> {
+    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<super::engine::ResolverEnd>> {
         let Some(session) = index::load()?.into_iter().find(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) else {
-            return Ok(Some("The conflict resolver tab was closed.".into()));
+            return Ok(Some(super::engine::ResolverEnd::closed()));
         };
-        // Any recovery state stops the resolver from finishing on its own
-        // (sign-out, usage/context limits, disconnects, failures): release the
-        // checkout instead of leaving every other tab locked indefinitely.
-        let view = self.manager.wait_view(&session.id, &who.tab_id);
-        Ok(view.recovery.map(|kind| kind.message().to_string()))
+        // A resolver that cannot finish on its own (signed out, at a limit,
+        // disconnected, failed) releases the checkout instead of leaving
+        // every other tab locked indefinitely.
+        Ok(self.manager.warning(&session.id, &who.tab_id).and_then(super::engine::ResolverEnd::by))
     }
 
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> {

@@ -2889,6 +2889,9 @@ pub struct TabRuntime {
     /// turn it reopened by itself with no prompt of ours in flight.
     pub(crate) agent_worked_in_turn: bool,
     pub recovery: Option<RecoveryKind>,
+    /// Since when a warning stands without a break. What the agent reports
+    /// after a guess ([`RecoveryKind::is_guess`]) begins anew.
+    pub recovery_since: Option<Instant>,
     /// The warnings this tab raised and what became of them (#815).
     pub incidents: crate::recovery_log::Tracker,
     /// When the session watcher raised a silence/delivery warning, if it did.
@@ -3434,6 +3437,16 @@ pub struct WaitView {
     /// the turn in the CLI's input.
     pub queued: bool,
     pub running: bool,
+}
+
+/// The warning a tab shows, for whoever decides whether its agent has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Warning {
+    pub kind: RecoveryKind,
+    /// Its turn is not over: the agent may get past what it reported.
+    pub turn_open: bool,
+    /// How long it has stood without being taken back.
+    pub stood: Duration,
 }
 
 struct PromptText {
@@ -7568,6 +7581,7 @@ impl SessionManager {
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
+            recovery_since: None,
             agent_worked_in_turn: false,
             last_settings_report: None,
             collaboration_stance: None, collaboration_raw: None,
@@ -7955,6 +7969,9 @@ impl SessionManager {
 
     /// `source`: the evidence the warning stands on, for its incident (#815).
     fn needs_recovery(&self, rt: &mut TabRuntime, kind: RecoveryKind, source: crate::recovery_log::Source) {
+        if rt.recovery_since.is_none() || rt.recovery.is_none_or(|stood| stood.is_guess() && !kind.is_guess()) {
+            rt.recovery_since = Some(Instant::now());
+        }
         rt.recovery = Some(kind);
         // Whatever is reported here replaces the watcher's guess, if there
         // was one; the watcher marks its own after this returns.
@@ -8535,6 +8552,13 @@ impl SessionManager {
             queued: held || !rt.queued.is_empty() || !rt.held_queue.items.is_empty(),
             running: rt.child.is_some() || pane_running || structured_running,
         }
+    }
+
+    pub(crate) fn warning(&self, session_id: &str, tab_id: &str) -> Option<Warning> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        let stood = rt.recovery_since.map_or(Duration::ZERO, |since| since.elapsed());
+        rt.recovery.map(|kind| Warning { kind, turn_open: rt.turn_open, stood })
     }
 
     /// Put a tab where `wait` reads it, as its agent would: for tests of
