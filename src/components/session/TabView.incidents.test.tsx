@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
@@ -154,6 +155,21 @@ describe("a send native Codex refuses while it works (#815)", () => {
     await waitFor(() => expect(field().value).toBe("/clear"));
     expect(screen.getByText(refuse)).toBeTruthy();
     // A refused request: no warning, no Needs you, no agent error.
+    expect(banner()).toBeNull();
+    expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
+    expect(status()).toBe("completed");
+    expect(of("banner")).toEqual([]);
+  });
+
+  it("says why a message waits for the agent to be stopped, and not that the agent failed", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    // The runtime's own words: they are known here by how they begin.
+    refuse = /STILL_AT_WORK: &str = "([^"]+)"/.exec(readFileSync("src-tauri/src/outside_code.rs", "utf8"))![1];
+    expect(refuse).toContain("Stop the agent, then send the message again.");
+    send("Go on");
+    await waitFor(() => expect(field().value).toBe("Go on"));
+    expect(screen.getByText(refuse)).toBeTruthy();
     expect(banner()).toBeNull();
     expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
     expect(status()).toBe("completed");
