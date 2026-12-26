@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Default)]
-struct Answers(Mutex<usize>, Mutex<usize>);
+struct Answers(Mutex<usize>, Mutex<usize>, Mutex<usize>);
 
 impl SessionObserver for Answers {
     fn answered(&self, _session: &str, _tab: &str) {
@@ -12,6 +12,10 @@ impl SessionObserver for Answers {
 
     fn person_sent(&self, _session: &str, _tab: &str) {
         *self.1.lock().unwrap() += 1;
+    }
+
+    fn turn_started(&self, _session: &str, _tab: &str) {
+        *self.2.lock().unwrap() += 1;
     }
 }
 
@@ -35,6 +39,11 @@ impl Asked {
     /// Messages a person was heard to send, delivered or not.
     fn sent(&self) -> usize {
         *self.heard.1.lock().unwrap()
+    }
+
+    /// Non-person turns reported as started.
+    fn turns_started(&self) -> usize {
+        *self.heard.2.lock().unwrap()
     }
 
     fn by_person(&self) -> bool {
@@ -105,12 +114,13 @@ fn only_a_message_known_to_be_a_persons_is_an_answer() {
             let asked = Asked::new();
             send(&asked).unwrap_or_else(|error| panic!("{who}: {error:#}"));
             asked.rig.wait(who, || asked.rig.said().iter().any(|line| line == &format!("user: {TEXT}")));
-            if person { asked.rig.wait(who, || asked.answers() == 1); }
+            if person { asked.rig.wait(who, || asked.answers() == 1); } else { asked.rig.wait(who, || asked.turns_started() >= 1); }
             assert_eq!((asked.answers(), asked.by_person()), (usize::from(person), person), "{who}");
             // The CLI's own word that it took the prompt does not change whose it is.
             asked.rig.up();
             asked.takes(TEXT);
             assert_eq!((asked.answers() > 0, asked.by_person()), (person, person), "{who}, once taken");
+            assert_eq!(asked.turns_started() > 0, !person, "{who}, turn_started");
         }
     }
 }
@@ -332,4 +342,51 @@ fn a_failed_or_interrupted_pipeline_send_loses_turn_attribution() {
     assert!(asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
     let _ = asked.rig.manager.send_from_person(SESSION, TAB, "Also change the title.".into(), Vec::new(), None, Vec::new(), None).unwrap();
     assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, RUN));
+}
+
+#[test]
+fn queued_prompts_keep_per_message_provenance_and_reopened_structured_turns_clear_stale_person_turn() {
+    // Queuing a person prompt behind an agent prompt must never promote the agent prompt,
+    // and dispatching each queued prompt restores only its own provenance.
+    let mut asker = Asker::default();
+    asker.sent.push(SentText { seq: Some(10), by_person: false, pipeline: None, text: bare("Agent check") });
+    asker.sent.push(SentText { seq: Some(11), by_person: true, pipeline: None, text: bare("Person fix") });
+    assert!(!asker.begin_queued(10));
+    assert!(!asker.turn);
+    assert!(asker.begin_queued(11));
+    assert!(asker.turn);
+    // An unknown/restored queue seq fails closed.
+    assert!(!asker.begin_queued(99));
+    assert!(!asker.turn);
+
+    // Reopening a closed StructuredStdio turn via a provider event clears stale asker.turn.
+    let asked = Asked::new();
+    let rt_arc = asked.rig.rt();
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+            session_key: "sk-1".into(),
+            provider: crate::structured_chat::provider::ProviderKind::Claude,
+            provider_session_id: Some("ps-1".into()),
+        });
+        rt.turn_open = false;
+        rt.asker.turn = true;
+        rt.asker.pipeline = Some("run-1".into());
+    }
+    assert!(asked.by_person(), "stale turn before reactive wakeup");
+    let streamed = Mutex::new(String::new());
+    asked.rig.manager.handle_structured_stdio_event(
+        &rt_arc,
+        SESSION,
+        TAB,
+        &crate::structured_chat::provider::StructuredEvent::TokenDelta {
+            block_id: None,
+            text: "Reactive wakeup.".into(),
+        },
+        &streamed,
+    );
+    assert!(!asked.by_person(), "reopened structured turn must clear stale asker.turn");
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert_eq!(asked.answers(), 0);
+    assert_eq!(asked.turns_started(), 1);
 }

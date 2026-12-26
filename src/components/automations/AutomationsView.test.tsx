@@ -796,9 +796,63 @@ describe("event trigger sources", () => {
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
       issueTrigger: null,
       workspace: "newWorktree",
+      pipeline: { autoMerge: false, resolveConflicts: false },
       eventTrigger: expect.objectContaining({ source: expect.objectContaining({ kind: "githubPullRequest", repo: "acme/widgets", events: ["opened", "pushed"] }) }),
     }));
     expect(screen.getByText("GitHub pull requests in acme/widgets: opened, new commits pushed, checked every 5 min")).toBeTruthy();
+  });
+
+  it("keeps Autopilot off by default for a GitHub pull request trigger even when the project enables Autopilot for all sessions", async () => {
+    const original = sessionProjects[0]!;
+    sessionProjects[0] = { ...original, issuePipeline: { enabled: true, autoMerge: true, resolveConflicts: true } } as typeof original;
+    try {
+      render(<AutomationsView />);
+      fireEvent.click(screen.getByRole("button", { name: "New" }));
+      await screen.findByTestId("automation-editor-canvas");
+      pickCombo("Automation trigger", "GitHub pull request");
+      fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), { target: { value: "acme/widgets" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "PR Review" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Review #{{number}}." } });
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+      await screen.findByRole("heading", { name: "PR Review" });
+      expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+        pipeline: { autoMerge: false, resolveConflicts: false },
+      }));
+    } finally {
+      sessionProjects[0] = original;
+    }
+  });
+
+  it("preserves Trial mode when creating or editing a GitHub pull request automation on a Trial project", async () => {
+    const original = sessionProjects[0]!;
+    sessionProjects[0] = {
+      ...original,
+      issuePipeline: { enabled: true, trial: true, trialSessions: "all" },
+    } as typeof original;
+    try {
+      // Existing PR automation saved with trial: true keeps trial: true on edit/save.
+      const eventTrigger = {
+        source: { kind: "githubPullRequest" as const, repo: "acme/widgets", events: ["opened" as const], base: null, author: null, labels: [], draft: null, fromForks: false },
+        pollIntervalMinutes: 5,
+        maxRunsPerTick: 3,
+      };
+      automationStore.automations = automationStore.automations.map((value) =>
+        value.id === "automation-1"
+          ? { ...value, workspace: "newWorktree", eventTrigger, pipeline: { autoMerge: false, resolveConflicts: true, trial: true } }
+          : value,
+      );
+      render(<AutomationsView />);
+      fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      await screen.findByTestId("automation-editor-canvas");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(updateAutomation).toHaveBeenLastCalledWith(
+        "automation-1",
+        expect.objectContaining({ pipeline: expect.objectContaining({ autoMerge: false, resolveConflicts: true, trial: true }) }),
+      ));
+    } finally {
+      sessionProjects[0] = original;
+    }
   });
 
   it("keeps the event trigger when the automation is switched off, and shows the trigger's notice", async () => {

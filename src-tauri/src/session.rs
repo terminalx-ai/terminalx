@@ -1006,14 +1006,24 @@ impl Asker {
     fn settle(&mut self, waits: impl Fn(u64) -> bool) {
         self.sent.retain(|sent| sent.seq.is_none_or(&waits));
     }
+
+    /// Begin a queued turn with the exact sender provenance recorded when
+    /// `seq` was enqueued. Unknown or restored entries fail closed (`false`).
+    fn begin_queued(&mut self, seq: u64) -> bool {
+        let found = self.sent.iter().position(|sent| sent.seq == Some(seq)).map(|idx| self.sent.remove(idx));
+        self.turn = found.as_ref().is_some_and(|sent| sent.by_person);
+        self.pipeline = found.and_then(|sent| sent.pipeline);
+        self.turn
+    }
 }
 
-/// [`Asker::settle`] by what the CLI has not recorded yet.
+/// [`Asker::settle`] by what the CLI or queue has not started yet.
 fn settle_asker(rt: &mut TabRuntime) {
-    let waiting: Vec<u64> = match &rt.engine {
+    let mut waiting: Vec<u64> = match &rt.engine {
         Engine::Cli(p) => p.echoed.iter().map(|echo| echo.seq).chain(p.held.iter().copied()).chain(p.lapsed.0.iter().map(|lapsed| lapsed.echo.seq)).collect(),
         _ => Vec::new(),
     };
+    waiting.extend(rt.queued.iter().map(|pending| pending.seq));
     rt.asker.settle(|seq| waiting.contains(&seq));
 }
 
@@ -4386,9 +4396,10 @@ impl SessionManager {
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
-        let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>)> = None;
+        let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>, bool)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
+        let mut reopened_turn = false;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             // Re-validate active structured callback token and open request status
@@ -4417,6 +4428,10 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    // A provider-reopened turn was not initiated by a person prompt.
+                    rt.asker.turn = false;
+                    rt.asker.pipeline = None;
+                    reopened_turn = true;
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -4438,6 +4453,10 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    // Reactive post-settle wakeups are never person-initiated turns.
+                    rt.asker.turn = false;
+                    rt.asker.pipeline = None;
+                    reopened_turn = true;
                     // Not kept above, where the turn was still closed: without
                     // it the reply would be saved with its beginning missing.
                     if let StructuredEvent::TokenDelta { text, .. } = event {
@@ -4732,8 +4751,11 @@ impl SessionManager {
                 next_queued = self.claim_next_structured_queued(&mut rt);
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
+                    rt.asker.turn = false;
                     self.set_status(&mut rt, TabStatus::Completed);
                 }
+            } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
+                rt.asker.turn = false;
             }
             retire
         };
@@ -4744,7 +4766,8 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
-        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)| {
+        let queued_by_person = next_queued.as_ref().map(|(_, _, _, _, by_person)| *by_person);
+        let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id, _)| {
             self.dispatch_structured_queued(
                 rt_arc,
                 session_id,
@@ -4781,6 +4804,14 @@ impl SessionManager {
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
             }
+        } else if let Some(by_person) = queued_by_person {
+            if by_person {
+                self.observer.answered(session_id, tab_id);
+            } else {
+                self.observer.turn_started(session_id, tab_id);
+            }
+        } else if reopened_turn {
+            self.observer.turn_started(session_id, tab_id);
         }
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
@@ -9207,11 +9238,15 @@ impl SessionManager {
         let pipeline = from.pipeline.map(str::to_owned);
         let alone = rt.asker.sent.is_empty();
         rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
-        // The CLI's hook says whose turn begins when; no other engine does.
-        // Any message arriving mid-turn means the active turn is no longer solely a pipeline fix.
-        if idle || !matches!(rt.engine, Engine::Cli(_)) {
+        // Only an idle send begins the active turn now; a mid-turn send is
+        // either queued (and restores its per-message provenance via
+        // `begin_queued` on dispatch) or steered into the running turn, so it
+        // must never overwrite `asker.turn` for the running turn or an
+        // earlier-queued prompt. Any message arriving mid-turn also means the
+        // active turn is no longer solely a pipeline fix.
+        if idle {
             rt.asker.turn = from.by_person;
-            rt.asker.pipeline = pipeline.filter(|_| idle && alone);
+            rt.asker.pipeline = pipeline.filter(|_| alone);
         } else {
             rt.asker.pipeline = None;
         }
@@ -9327,7 +9362,11 @@ impl SessionManager {
                     log::warn!("clear rewind context after delivery: {error:#}");
                 }
             }
-            if by_person { self.observer.answered(session_id, tab_id); }
+            if by_person {
+                self.observer.answered(session_id, tab_id);
+            } else if !outcome.queued {
+                self.observer.turn_started(session_id, tab_id);
+            }
         }
         Ok(outcome)
     }
@@ -10564,7 +10603,7 @@ impl SessionManager {
     fn claim_next_structured_queued(
         &self,
         rt: &mut TabRuntime,
-    ) -> Option<(PendingMessage, u64, u64, Option<String>)> {
+    ) -> Option<(PendingMessage, u64, u64, Option<String>, bool)> {
         if !matches!(rt.engine, Engine::StructuredStdio(_)) || rt.queued.is_empty() {
             return None;
         }
@@ -10579,6 +10618,7 @@ impl SessionManager {
             }
         }
         let next = rt.queued.remove(0);
+        let by_person = rt.asker.begin_queued(next.seq);
         let expected_lent_grant_id = rt
             .queued_lent_grants
             .remove(&next.seq)
@@ -10603,7 +10643,7 @@ impl SessionManager {
         let expected_stop_rev = rt.stop_rev;
         rt.turn_started_at = Some(ActiveInstant::now());
         self.set_status(rt, TabStatus::InProgress);
-        Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id))
+        Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id, by_person))
     }
 
     /// Dispatch a previously claimed `StructuredStdio` queued prompt outside
@@ -11040,7 +11080,7 @@ impl SessionManager {
                     if !rt.turn_open {
                         let next = self.claim_next_structured_queued(&mut rt);
                         drop(rt);
-                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id, by_person)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -11051,6 +11091,10 @@ impl SessionManager {
                                 expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
+                            } else if by_person {
+                                self.observer.answered(session_id, tab_id);
+                            } else {
+                                self.observer.turn_started(session_id, tab_id);
                             }
                         }
                         return Ok(());
@@ -11079,7 +11123,7 @@ impl SessionManager {
                                 None
                             }
                         };
-                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)) = next {
+                        if let Some((next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id, by_person)) = next {
                             if let Err(message) = self.dispatch_structured_queued(
                                 &rt_arc,
                                 session_id,
@@ -11090,6 +11134,10 @@ impl SessionManager {
                                 expected_lent_grant_id,
                             ) {
                                 self.observer.automation_failed(session_id, tab_id, &message);
+                            } else if by_person {
+                                self.observer.answered(session_id, tab_id);
+                            } else {
+                                self.observer.turn_started(session_id, tab_id);
                             }
                         }
                     }
@@ -16938,6 +16986,8 @@ impl SessionManager {
                     let typed = source == claude::transcript::PromptSource::Reader;
                     if rt_arc.lock().unwrap().asker.submitted(frame.payload["prompt"].as_str().unwrap_or_default(), typed) {
                         self.observer.answered(&frame.session, &frame.tab);
+                    } else {
+                        self.observer.turn_started(&frame.session, &frame.tab);
                     }
                 }
                 if kind == CliKind::Codex && frame.event == "PreToolUse" {
@@ -18280,6 +18330,7 @@ impl SessionManager {
             let sent = !actions.is_empty() || matches!(&rt.engine, Engine::Acp(a) if a.waiting_for_session());
             self.apply_actions_with_delivery(rt, actions, sender.mobile.as_ref(), pm_guarded);
             if sent {
+                rt.asker.begin_queued(pending.seq);
                 rt.open_turn();
                 rt.turn_started_at = Some(ActiveInstant::now());
                 self.set_status(rt, TabStatus::InProgress);
@@ -20006,6 +20057,7 @@ impl SessionManager {
                 self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: pending.seq, unconfirmed: false }, None);
                 continue;
             }
+            rt.asker.begin_queued(pending.seq);
             rt.open_turn();
             rt.turn_started_at = Some(ActiveInstant::now());
             self.set_status(&mut rt, TabStatus::InProgress);

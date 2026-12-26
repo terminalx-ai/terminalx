@@ -42,7 +42,7 @@ vi.mock("@/lib/panelRequests", () => ({
   showPanelTab: mocks.showPanelTab,
 }));
 
-import { PipelineAttentionBanner, SessionPipelineAttentionBanner } from "./PipelineAttentionBanner";
+import { PipelineAttentionBanner, resetDismissedPipelineAttention, SessionPipelineAttentionBanner } from "./PipelineAttentionBanner";
 
 function pipeline(patch: Partial<IssuePipeline> = {}): IssuePipeline {
   return {
@@ -68,6 +68,7 @@ function pipeline(patch: Partial<IssuePipeline> = {}): IssuePipeline {
 
 describe("PipelineAttentionBanner", () => {
   beforeEach(() => {
+    resetDismissedPipelineAttention();
     mocks.actOnAnyPipeline.mockReset().mockResolvedValue(undefined);
     mocks.openExternalWebUrl.mockReset().mockResolvedValue(undefined);
     mocks.showPanelTab.mockReset();
@@ -262,5 +263,93 @@ describe("PipelineAttentionBanner", () => {
     );
     expect(screen.getByTestId("checkout-reservation-banner")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open conflict resolver" })).toBeNull();
+  });
+
+  it("hides a stale pre-merge author Needs you banner while the author tab is actively working", () => {
+    mocks.pipelines = [
+      pipeline({
+        stage: "pullRequest",
+        state: "needsYou",
+        reason: { kind: "uncommittedChanges", files: ["factory-test-prompt.md"] },
+        note: "The workspace has uncommitted changes in 1 file: factory-test-prompt.md. Commit or discard them.",
+      }),
+    ];
+
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" working canAct />,
+    );
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+
+    // Once the author stops working, the banner appears again if the stop remains.
+    rerender(
+      <SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" working={false} canAct />,
+    );
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("factory-test-prompt.md");
+
+    // Merge-stage stops remain visible even while the author tab is working.
+    mocks.pipelines = [
+      pipeline({
+        stage: "merge",
+        state: "needsYou",
+        reason: { kind: "checksStalled", minutes: 60, names: ["ci"] },
+        note: "Checks have not finished after 60 minutes: ci.",
+      }),
+    ];
+    rerender(
+      <SessionPipelineAttentionBanner sessionId="sess-1" tabId="tab-1" working canAct />,
+    );
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Checks have not finished");
+  });
+
+  it("lets the user hide a notification with the close button and re-shows only on a new state or detail", () => {
+    const dirty = pipeline({
+      stage: "pullRequest",
+      state: "needsYou",
+      reason: { kind: "uncommittedChanges", files: ["factory-test-prompt.md"] },
+      note: "The workspace has uncommitted changes in 1 file: factory-test-prompt.md. Commit or discard them.",
+      modified: "2026-12-26T11:25:00Z",
+    });
+
+    const { rerender } = render(<PipelineAttentionBanner pipeline={dirty} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide notification" }));
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+
+    // Another unrelated turn that restores the exact same stop with a newer timestamp stays hidden.
+    rerender(<PipelineAttentionBanner pipeline={{ ...dirty, modified: "2026-12-26T13:47:00Z" }} canAct />);
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+
+    // A genuinely different attention state or detail surfaces again.
+    rerender(<PipelineAttentionBanner pipeline={pipeline({ state: "readyToMerge", note: "Reviewed and checks passed. Ready to merge." })} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Ready to merge");
+
+    // When note is absent, a new reason.detail with the same reason.kind still surfaces.
+    const firstAsk = pipeline({ stage: "work", state: "needsYou", reason: { kind: "authorNotDone", detail: "Which table?" }, note: undefined });
+    rerender(<PipelineAttentionBanner pipeline={firstAsk} canAct />);
+    fireEvent.click(screen.getByRole("button", { name: "Hide notification" }));
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+    rerender(<PipelineAttentionBanner pipeline={{ ...firstAsk, reason: { kind: "authorNotDone", detail: "Which column?" } }} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Which column?");
+  });
+
+  it("lets the user hide the checkout reservation notification", () => {
+    mocks.sessions = [{ id: "sess-1", cwd: "/repo/.raccoon/worktrees/fix" }];
+    mocks.pipelines = [
+      pipeline({
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: "sess-1", tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+
+    render(
+      <SessionPipelineAttentionBanner sessionId="sess-1" sessionCwd="/repo/.raccoon/worktrees/fix" tabId="tab-1" canAct />,
+    );
+    expect(screen.getByTestId("checkout-reservation-banner")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("checkout-reservation-dismiss"));
+    expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
   });
 });
