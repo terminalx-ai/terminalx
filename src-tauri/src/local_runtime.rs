@@ -119,6 +119,7 @@ impl Owner {
         let mut said = false;
         // Whoever serves it now may make way for one that waits.
         let mut announced = None;
+        let mut failed = false;
         loop {
             match Self::acquire(root) {
                 Err(error) if error.is::<InUse>() => {
@@ -127,7 +128,15 @@ impl Owner {
                         said = true;
                     }
                     if announced.is_none() {
-                        announced = crate::data_version::announce_waiting(root, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?).ok();
+                        match crate::data_version::announce_waiting(root, &semver::Version::parse(env!("CARGO_PKG_VERSION"))?) {
+                            Ok(waiting) => announced = Some(waiting),
+                            // Tried again at each look; said once, or it would fill the log.
+                            Err(error) if !failed => {
+                                log::warn!("the runtime that serves {} is not told that this service waits, so it does not make way; tried again: {error:#}", root.display());
+                                failed = true;
+                            }
+                            Err(_) => {}
+                        }
                     }
                     std::thread::sleep(FREE_EVERY);
                 }
