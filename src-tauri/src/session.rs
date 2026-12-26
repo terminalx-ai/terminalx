@@ -9090,6 +9090,12 @@ impl SessionManager {
         if outcome.as_ref().is_err_and(|error| error.is::<follow::Refusal>()) {
             return outcome;
         }
+        // Checkout admission and fence refusals happen before anything reaches
+        // the agent: nothing failed in the agent, so no error or recovery state
+        // is written to the transcript, and the sender gets the exact reason.
+        if outcome.as_ref().is_err_and(|error| error.is::<crate::issue_pipeline::admission::Refusal>()) {
+            return outcome;
+        }
         // Native Codex still on its turn refused the request, not the turn
         // (#815), and a command it has no request for is the same (#1498):
         // the turn goes on, nothing is raised in the tab, and the sender is

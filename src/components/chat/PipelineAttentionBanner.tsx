@@ -7,9 +7,36 @@ import { errorMessage } from "@/lib/api";
 import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { actOnAnyPipeline, pipelineActions, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, checkoutReservation, pipelineActions, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { showPanelTab } from "@/lib/panelRequests";
+import { selectSession, useSessionStore } from "@/lib/sessions";
+import { selectSessionTab } from "@/lib/terminal";
 import type { IssuePipeline, PipelineAction } from "@/types/issuePipeline";
+import { isLocalKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
+
+/**
+ * Only allow navigating to a resolver session that lives in the same workspace
+ * namespace as the current session, so a remote runtime can never inject an
+ * unscoped or cross-workspace session key.
+ */
+function sameResolverNamespace(currentSessionId: string, resolverSessionId: string): boolean {
+  if (!resolverSessionId) return false;
+  const cloudCurrent = parseCloudWorkspaceKey(currentSessionId);
+  if (cloudCurrent) {
+    const cloudResolver = parseCloudWorkspaceKey(resolverSessionId);
+    return !!cloudResolver?.sessionId
+      && cloudResolver.orgId === cloudCurrent.orgId
+      && cloudResolver.workspaceId === cloudCurrent.workspaceId;
+  }
+  const machineCurrent = parseMachineKey(currentSessionId);
+  if (machineCurrent) {
+    const machineResolver = parseMachineKey(resolverSessionId);
+    return !!machineResolver?.sessionId
+      && machineResolver.machineId === machineCurrent.machineId
+      && machineResolver.projectId === machineCurrent.projectId;
+  }
+  return isLocalKey(currentSessionId) && isLocalKey(resolverSessionId);
+}
 
 const TONE_BOX: Record<PipelineAttention["tone"], string> = {
   warning: "border-warning/30 bg-warning/10",
@@ -115,15 +142,74 @@ export function PipelineAttentionBanner({ pipeline, canAct = false }: { pipeline
 }
 
 /** Subscribes to the session's pipeline so `TabView` only re-renders this banner on pipeline changes. */
-export function SessionPipelineAttentionBanner({ sessionId, canAct = false }: { sessionId: string; canAct?: boolean }) {
-  const pipeline = pipelineForSession(useIssuePipelines(), sessionId)?.pipeline;
+export function SessionPipelineAttentionBanner({
+  sessionId,
+  sessionKey,
+  sessionCwd,
+  tabId,
+  canAct = false,
+}: {
+  sessionId: string;
+  sessionKey?: string;
+  sessionCwd?: string;
+  tabId?: string;
+  canAct?: boolean;
+}) {
+  const pipelines = useIssuePipelines();
+  const { sessions } = useSessionStore();
+  const pipeline = pipelineForSession(pipelines, sessionId)?.pipeline;
   const catalog = useCloudCatalog();
-  if (!pipeline || !pipelineAttention(pipeline)) return null;
-  let effectiveCanAct = canAct;
-  if (effectiveCanAct && pipeline.place) {
-    const ws = findCloudWorkspace(catalog, pipeline.place.orgId, pipeline.place.workspaceId)?.workspace;
-    const roleAllowed = !ws?.you || ws.you.role === "manager";
-    effectiveCanAct = ws?.authority === "manage" && roleAllowed;
+  if (pipeline && pipelineAttention(pipeline)) {
+    let effectiveCanAct = canAct;
+    if (effectiveCanAct && pipeline.place) {
+      const ws = findCloudWorkspace(catalog, pipeline.place.orgId, pipeline.place.workspaceId)?.workspace;
+      const roleAllowed = !ws?.you || ws.you.role === "manager";
+      effectiveCanAct = ws?.authority === "manage" && roleAllowed;
+    }
+    return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} />;
   }
-  return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} />;
+  const reservation = checkoutReservation(pipelines, sessions, { id: sessionId, cwd: sessionCwd }, tabId);
+  if (!reservation) return null;
+  const base = reservation.pipeline.resolution?.base ?? reservation.pipeline.pr?.base ?? "main";
+  const resolver = reservation.resolver && sameResolverNamespace(sessionId, reservation.resolver.sessionId)
+    ? reservation.resolver
+    : null;
+  const openResolver = () => {
+    if (!resolver) return;
+    if (resolver.sessionId !== sessionId) selectSession(resolver.sessionId);
+    selectSessionTab(resolver.sessionId === sessionId ? (sessionKey ?? sessionId) : resolver.sessionId, { kind: "agent", id: resolver.tabId });
+  };
+  return (
+    <div
+      role="status"
+      data-testid="checkout-reservation-banner"
+      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5"
+    >
+      <div className={cn("rounded-xl border px-3 py-2.5", TONE_BOX.warning)}>
+        <div className="flex items-start gap-2">
+          <CircleAlert className={cn("mt-0.5 size-3.5 shrink-0", TONE_ICON.warning)} aria-hidden />
+          <div className="min-w-0 flex-1">
+            <span className="font-medium text-foreground">
+              {reservation.kind === "conflict" ? "Conflict resolution in progress" : "Local checks running"}
+            </span>
+            <p className="mt-1 break-words leading-relaxed text-foreground/90">
+              {reservation.kind === "conflict"
+                ? `This checkout is reserved while the conflict resolver merges ${base}. Wait for it to finish before starting another turn here.`
+                : "TerminalX is running checks on this checkout. Wait for them to finish before starting another turn here."}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {reservation.kind === "conflict" && resolver && (
+                <Button size="xs" variant="outline" onClick={openResolver}>
+                  Open conflict resolver
+                </Button>
+              )}
+              <Button size="xs" variant="ghost" onClick={() => showPanelTab("branch")}>
+                Show progress
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }

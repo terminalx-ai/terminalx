@@ -6742,6 +6742,51 @@ fn a_message_in_an_issues_session_starts_a_run_on_standby_as_in_any_other() {
     assert!(engine::start_with_switches(&host, "author", "t1", Switches { standby: true, ..Default::default() }, None, &SwitchActor::Person).unwrap().standby);
 }
 
+/// Legacy 0.2.81 runs could persist `standby: true` alongside `Stage::Resolve`
+/// and an active checkout reservation. Loading clears `standby` so polling
+/// reconciles the resolver and `stand_by_with` cannot overwrite the author tab.
+#[test]
+fn a_legacy_standby_pipeline_holding_a_resolution_is_normalized_and_reconciled() {
+    use super::{Resolution, SessionRef, Switches, SwitchActor};
+    let host = FakeHost::new(&github_issue());
+    let _home = crate::store::temp_home();
+    let mut pipeline: Pipeline = serde_json::from_str(include_str!("../fixtures/issue_pipeline.json")).unwrap();
+    pipeline.id = "legacy-standby-resolve".into();
+    pipeline.author = SessionRef { session_id: "author".into(), tab_id: "t1".into() };
+    pipeline.resolver = Some(SessionRef { session_id: "resolver".into(), tab_id: "t1".into() });
+    pipeline.stage = Stage::Resolve;
+    pipeline.state = State::Working;
+    pipeline.standby = true;
+    pipeline.resolution = Some(Resolution {
+        head: C1.into(),
+        remote_head: Some(C1.into()),
+        target: None,
+        base: "main".into(),
+        base_commit: BASE.into(),
+        return_stage: Stage::Work,
+        waiting_since: None,
+    });
+    // Write raw JSON directly to simulate a file persisted by an older build.
+    let path = crate::store::root().unwrap().join("issue-pipelines.json");
+    std::fs::write(&path, serde_json::json!({ "pipelines": [pipeline] }).to_string()).unwrap();
+
+    let loaded = store::get("legacy-standby-resolve").unwrap();
+    assert!(!loaded.standby, "a pipeline holding a resolution is no longer on standby");
+
+    // Sending a standby message in another tab must not overwrite the author tab.
+    host.world().sessions.get_mut("author").unwrap().tabs.push(serde_json::from_value(serde_json::json!({
+        "id": "t3", "harness": "claude", "created": "2026-10-24T00:00:00Z"
+    })).unwrap());
+    let after_standby = engine::start_with_switches(&host, "author", "t3", Switches { standby: true, ..Default::default() }, None, &SwitchActor::Person).unwrap();
+    assert_eq!(after_standby.author.tab_id, "t1");
+
+    // Polling reconciles the missing resolver tab and releases the checkout reservation.
+    engine::poll(&host);
+    let reconciled = store::get("legacy-standby-resolve").unwrap();
+    assert!(reconciled.resolution.is_none(), "missing resolver releases checkout reservation");
+    assert_eq!(reconciled.state, State::NeedsYou);
+}
+
 /// The author's folder on disk, on the run's branch, with a branch of somebody
 /// else's beside it, as with everybody who looks after a project.
 fn on_disk(host: &FakeHost, switched_on: bool) -> tempfile::TempDir {

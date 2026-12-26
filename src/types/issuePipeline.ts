@@ -136,6 +136,10 @@ export interface IssuePipeline {
   fixChecks?: boolean;
   ciFix?: CiFix | null;
   resolutions?: number;
+  /** Conflict resolver tab for this pipeline, when one was opened. */
+  resolver?: PipelineSessionRef | null;
+  /** Active conflict-resolution reservation holding this checkout until the resolver finishes. */
+  resolution?: { head: string; base: string; baseCommit: string; waitingSince?: string | null } | null;
   /** Carried by a cloud workspace's runtime, which stops at Ready to merge: the merge is made here, with the reader's own `gh`. */
   cloud?: boolean;
   /** Where a cloud workspace's pipeline is, as this desktop placed it; absent for one on this computer. */

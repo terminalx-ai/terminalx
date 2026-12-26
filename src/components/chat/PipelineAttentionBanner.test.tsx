@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   actOnAnyPipeline: vi.fn(async () => {}),
   openExternalWebUrl: vi.fn(async () => {}),
   showPanelTab: vi.fn(),
+  selectSession: vi.fn(),
+  selectSessionTab: vi.fn(),
   pipelines: [] as IssuePipeline[],
+  sessions: [] as { id: string; cwd: string }[],
   catalog: { orgs: {}, createMemory: {} } as unknown as CloudCatalogState,
 }));
 
@@ -15,6 +18,15 @@ vi.mock("@/lib/issuePipeline", async (original) => ({
   ...(await original<typeof import("@/lib/issuePipeline")>()),
   actOnAnyPipeline: mocks.actOnAnyPipeline,
   useIssuePipelines: () => mocks.pipelines,
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  selectSession: mocks.selectSession,
+  useSessionStore: () => ({ sessions: mocks.sessions }),
+}));
+
+vi.mock("@/lib/terminal", () => ({
+  selectSessionTab: mocks.selectSessionTab,
 }));
 
 vi.mock("@/lib/cloudCatalog", async (original) => ({
@@ -180,5 +192,75 @@ describe("PipelineAttentionBanner", () => {
 
     rerender(<PipelineAttentionBanner pipeline={pipeline({ reason: { kind: "pullRequestClosed" }, note: "Closed." })} canAct />);
     expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+  });
+
+  it("shows a checkout reservation banner with Open conflict resolver on non-resolver tabs only", () => {
+    mocks.selectSessionTab.mockReset();
+    mocks.sessions = [{ id: "sess-1", cwd: "/repo/.raccoon/worktrees/fix" }];
+    mocks.pipelines = [
+      pipeline({
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: "sess-1", tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId="sess-1" sessionCwd="/repo/.raccoon/worktrees/fix" tabId="tab-1" canAct />,
+    );
+    expect(screen.getByTestId("checkout-reservation-banner").textContent).toContain("Conflict resolution in progress");
+    fireEvent.click(screen.getByRole("button", { name: "Open conflict resolver" }));
+    expect(mocks.selectSessionTab).toHaveBeenCalledWith("sess-1", { kind: "agent", id: "tab-resolver" });
+
+    // The resolver tab itself owns the checkout and sees no reservation banner.
+    rerender(
+      <SessionPipelineAttentionBanner sessionId="sess-1" sessionCwd="/repo/.raccoon/worktrees/fix" tabId="tab-resolver" canAct />,
+    );
+    expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
+  });
+
+  it("only offers Open conflict resolver when resolver.sessionId stays in the current workspace namespace", () => {
+    mocks.selectSession.mockReset();
+    mocks.selectSessionTab.mockReset();
+    const cloudSession = "cloud:org-1:ws-1:sess-1";
+    mocks.sessions = [{ id: cloudSession, cwd: "cloud://org-1:ws-1" }];
+    // Properly scoped cloud resolver: opens on author tab, hides on resolver tab.
+    mocks.pipelines = [
+      pipeline({
+        author: { sessionId: cloudSession, tabId: "tab-1" },
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: cloudSession, tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+    const { rerender } = render(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-1" canAct />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open conflict resolver" }));
+    expect(mocks.selectSession).not.toHaveBeenCalled();
+    expect(mocks.selectSessionTab).toHaveBeenCalledWith(cloudSession, { kind: "agent", id: "tab-resolver" });
+
+    rerender(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-resolver" canAct />,
+    );
+    expect(screen.queryByTestId("checkout-reservation-banner")).toBeNull();
+
+    // Unscoped or cross-workspace resolver id must never offer cross-namespace navigation.
+    mocks.pipelines = [
+      pipeline({
+        author: { sessionId: cloudSession, tabId: "tab-1" },
+        stage: "resolve",
+        state: "working",
+        resolver: { sessionId: "unscoped-local-id", tabId: "tab-resolver" },
+        resolution: { head: "aaaa", base: "main", baseCommit: "bbbb" },
+      }),
+    ];
+    rerender(
+      <SessionPipelineAttentionBanner sessionId={cloudSession} sessionKey={cloudSession} sessionCwd="cloud://org-1:ws-1" tabId="tab-1" canAct />,
+    );
+    expect(screen.getByTestId("checkout-reservation-banner")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open conflict resolver" })).toBeNull();
   });
 });

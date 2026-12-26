@@ -197,6 +197,42 @@ export function pipelineForSession(pipelines: IssuePipeline[], sessionId: string
   return found ? { pipeline: found, role: found.author.sessionId === sessionId ? "author" : "reviewer" } : null;
 }
 
+export interface CheckoutReservation {
+  kind: "conflict" | "checks";
+  pipeline: IssuePipeline;
+  resolver: IssuePipeline["resolver"];
+}
+
+/**
+ * Whether another pipeline task (conflict resolution or local checks) currently
+ * reserves `session`'s checkout, blocking new turns in `tabId` (or any non-resolver
+ * tab when `tabId` is omitted). Checks all pipelines regardless of `standby` so
+ * legacy reservations from older runtimes still surface to the user.
+ */
+export function checkoutReservation(
+  pipelines: readonly IssuePipeline[],
+  sessions: readonly { id: string; cwd: string }[],
+  session: { id: string; cwd?: string | null },
+  tabId?: string,
+): CheckoutReservation | null {
+  const canon = (path: string) => path.replace(/\/+$/, "");
+  const targetCwd = session.cwd ? canon(session.cwd) : null;
+  for (const pipeline of pipelines) {
+    const checking = !!pipeline.checkingLocally;
+    const resolving = !!pipeline.resolution || (pipeline.stage === "resolve" && pipeline.state === "working" && !pipeline.stopped);
+    if (!checking && !resolving) continue;
+    const sameSession = pipeline.author.sessionId === session.id;
+    const ownerCwd = !sameSession && targetCwd
+      ? sessions.find((candidate) => candidate.id === pipeline.author.sessionId)?.cwd
+      : null;
+    if (!sameSession && (!ownerCwd || canon(ownerCwd) !== targetCwd)) continue;
+    if (checking) return { kind: "checks", pipeline, resolver: null };
+    if (tabId && pipeline.resolver?.sessionId === session.id && pipeline.resolver.tabId === tabId) continue;
+    return { kind: "conflict", pipeline, resolver: pipeline.resolver ?? null };
+  }
+  return null;
+}
+
 /**
  * What a pipeline's helper is doing for an author's session, in a short
  * phrase for the row's second line; null when no helper is at work (the

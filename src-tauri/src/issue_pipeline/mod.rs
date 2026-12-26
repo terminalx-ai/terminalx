@@ -545,6 +545,20 @@ pub fn needs_person(pipeline: &Pipeline) -> bool {
 }
 
 impl Pipeline {
+    /// Whether this pipeline has already moved past waiting on standby: once
+    /// it has a pull request, resolution, local check, or helper tab, keeping
+    /// `standby` set would hide its reservation from the UI and from polling.
+    pub fn has_left_standby(&self) -> bool {
+        self.stage != Stage::Work
+            || self.pr.is_some()
+            || self.resolution.is_some()
+            || self.interrupted_resolution.is_some()
+            || self.checking_locally
+            || self.resolver.is_some()
+            || self.reviewer.is_some()
+            || self.resolutions > 0
+    }
+
     /// No longer only on by default: a run like any other.
     pub fn stand_up(&mut self) {
         self.standby = false;

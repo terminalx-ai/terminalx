@@ -62,6 +62,7 @@ export function cloudPipelineView(raw: RuntimeIssuePipeline, place: { orgId: str
     projectPath: cloudProjectKey(orgId, identity),
     author: { ...pipeline.author, sessionId: session(pipeline.author.sessionId) },
     reviewer: pipeline.reviewer ? { ...pipeline.reviewer, sessionId: session(pipeline.reviewer.sessionId) } : null,
+    resolver: pipeline.resolver ? { ...pipeline.resolver, sessionId: session(pipeline.resolver.sessionId) } : null,
     events: (pipeline.events ?? []).map((event: PipelineEvent) => (event.sessionId ? { ...event, sessionId: session(event.sessionId) } : event)),
     place: { orgId, workspaceId, projectKey: cloudProjectKey(orgId, identity), repository, readAt },
   };

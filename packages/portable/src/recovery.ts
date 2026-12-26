@@ -50,6 +50,65 @@ export function unsupportedCommandNotice(error: unknown): string | null {
   return UNSUPPORTED_COMMAND.test(message) ? message : null;
 }
 
+const CHECKOUT_REFUSALS: readonly [prefix: string, notice: string][] = [
+  [
+    "This checkout is reserved for conflict resolution.",
+    "This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.",
+  ],
+  [
+    "TerminalX is running checks on this checkout.",
+    "TerminalX is running checks on this checkout. Wait for them to finish before starting another turn.",
+  ],
+  [
+    "The conflict resolver is releasing this checkout.",
+    "The conflict resolver is releasing this checkout. Retry in a moment.",
+  ],
+  [
+    "TerminalX is merging an orchestration run's pieces into this checkout",
+    "TerminalX is merging an orchestration run's pieces into this checkout and running its checks. Send it again once the merge has ended.",
+  ],
+  [
+    "This workspace is being removed.",
+    "This workspace is being removed. Nothing was sent.",
+  ],
+  [
+    "This session is being deleted.",
+    "This session is being deleted. Nothing was sent.",
+  ],
+  [
+    "This conversation is moving to another folder.",
+    "This conversation is moving to another folder. Send it again once it has moved.",
+  ],
+  [
+    "This tab is closing.",
+    "This tab is closing. Nothing was sent.",
+  ],
+  [
+    "This tab's agent is being stopped.",
+    "This tab's agent is being stopped. Send it again in a moment.",
+  ],
+  [
+    "This chat is being reset.",
+    "This chat is being reset. Try again when reset finishes.",
+  ],
+  [
+    "Files in this checkout are being reset to an earlier turn.",
+    "Files in this checkout are being reset to an earlier turn. Send it again once the reset finishes.",
+  ],
+];
+
+/**
+ * Checkout/session admission refusals (`issue_pipeline/admission.rs`) happen
+ * before anything reaches the agent. Match known prefixes and return the
+ * allowlisted notice instead of echoing raw text or turning it into a generic
+ * agent failure.
+ */
+export function checkoutRefusalNotice(error: unknown): string | null {
+  const message = (error instanceof Error ? error.message : String(error)).trim();
+  const matched = CHECKOUT_REFUSALS.find(([prefix]) => message.startsWith(prefix));
+  return matched ? matched[1] : null;
+}
+
 /** Request-only refusals preserve the composer without failing the running turn. */
 export function requestRefusalNotice(error: unknown): string | null {
   if (isBusyRefusal(error)) return BUSY_NOTICE;
@@ -58,6 +117,8 @@ export function requestRefusalNotice(error: unknown): string | null {
   const message = error instanceof Error ? error.message : String(error);
   const command = unsupportedCommandNotice(message);
   if (command) return command;
+  const checkout = checkoutRefusalNotice(message);
+  if (checkout) return checkout;
   return message.includes("Codex's follow-up queue is full.")
     ? "Codex's follow-up queue is full. Your message is back in the composer. Wait for a queued message to be delivered, then send it again." : null;
 }

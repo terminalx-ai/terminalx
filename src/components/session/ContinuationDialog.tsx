@@ -1,6 +1,6 @@
 import { automates, usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { ThisComputer } from "@/lib/platform";
-import { inTrial, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
+import { checkoutReservation, inTrial, pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { issuePipelines } from "@/lib/api";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import { continuationWorkspaces, containingWorkspace, continuationDefaultProject, type ContainingWorkspace } from "@/lib/continuation-destination";
@@ -48,7 +48,9 @@ import type { HarnessInfo, Project, SessionEntry, TabEntry } from "@/types/sessi
 /** An automation pipeline still bound to this session (as its author or reviewer): one that has not merged, and that carries something. */
 function pipelineBound(pipelines: readonly IssuePipeline[], sessionId: string): boolean {
   const found = pipelineForSession([...pipelines], sessionId);
-  return !!found && found.pipeline.state !== "merged" && !found.pipeline.standby;
+  if (!found || found.pipeline.state === "merged") return false;
+  // A pipeline holding a checkout reservation or past Work is bound even if an older build left `standby` set.
+  return !found.pipeline.standby || found.pipeline.stage !== "work" || !!found.pipeline.resolution || !!found.pipeline.checkingLocally;
 }
 
 /** Where "Continue in New Session" starts in the chat's own place: its project and checkout, or (for a quick chat) none. */
@@ -104,6 +106,9 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const [providers, setProviders] = useState<HarnessInfo[]>([]);
   const [mode, setMode] = useState<ContextMode>("focused");
   const [worktree, setWorktree] = useState(into?.worktree ?? false);
+  // When the current checkout is reserved (e.g. conflict resolution), default
+  // same-project handoff to a fresh worktree so the user can continue now.
+  const [reservedNewWorktree, setReservedNewWorktree] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [delivering, setDelivering] = useState(false);
@@ -169,13 +174,64 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const discoveryReady = !needsDiscovery || (workspaceState?.key === workspaceKey && !workspaceState.error);
   const workspaces = workspaceState?.key === workspaceKey ? workspaceState.workspaces : [];
   const selectedProject = inferProject ? continuationDefaultProject(session, context?.cwd ?? session.cwd, workspaces) : explicitProject;
-  const sameSession = !into && (hasPrompt || (session.kind === "quick" ? selectedProject === null : selectedProject === (session.projectPath ?? null)));
+  const staysInProject = !into && (hasPrompt || (session.kind === "quick" ? selectedProject === null : selectedProject === (session.projectPath ?? null)));
   const project = into?.project ?? store.projects.find((project) => project.path === selectedProject);
-  const destinationReady = !!destination || (discoveryReady && (sameSession || selectedProject === null || !!project));
-  const matchingWorkspace = project && context ? containingWorkspace(workspaces, context.cwd, project.path) : undefined;
-  const target = project ? { projectPath: project.path, worktree: !matchingWorkspace && project.kind !== "folder" && worktree, ...(matchingWorkspace ? { cwd: context!.cwd } : {}) } : null;
-  const launchedPlan = useRef<{ sameSession: boolean; newSessionHere: boolean; target: ProjectDestination | null; settings: LaunchSettings } | undefined>(undefined);
   const pipelines = useIssuePipelines();
+  // Continuing in this chat's own project starts a real new session beside it, in the same
+  // workspace, so this chat stays its own row. Only the runtime knows for sure whether an
+  // automation pipeline is bound to this session; when one is (or that cannot be told), the
+  // conversation continues in place and the pipeline is handed on as before (#700), so the
+  // automation never runs for a session nobody is in.
+  const checkBound = staysInProject && !hasPrompt;
+  const boundKey = checkBound ? session.id : "";
+  const [boundAnswer, setBoundAnswer] = useState<{ key: string; bound: boolean; pipelines?: IssuePipeline[] } | null>(null);
+  useEffect(() => {
+    if (!boundKey) return;
+    let canceled = false;
+    // Every check starts unanswered: an earlier answer never stands in for this one.
+    setBoundAnswer(null);
+    void issuePipelines.list().then(
+      // An answer that is not a list says nothing: treat the pipeline as bound and continue in place.
+      (listed) => {
+        if (!canceled) {
+          setBoundAnswer(Array.isArray(listed)
+            ? { key: boundKey, bound: pipelineBound(listed, session.id), pipelines: listed }
+            : { key: boundKey, bound: true });
+        }
+      },
+      () => { if (!canceled) setBoundAnswer({ key: boundKey, bound: true }); },
+    );
+    return () => { canceled = true; };
+  }, [boundKey, session.id]);
+  // Deduplicate by pipeline id so live store updates (such as a reservation
+  // clearing while the dialog is open) supersede the one-shot list snapshot.
+  const mergedPipelines = new Map<string, IssuePipeline>();
+  if (boundAnswer?.key === boundKey && boundAnswer.pipelines) {
+    for (const item of boundAnswer.pipelines) mergedPipelines.set(item.id, item);
+  }
+  for (const item of pipelines) {
+    const snap = mergedPipelines.get(item.id);
+    if (!snap || item.modified >= snap.modified) mergedPipelines.set(item.id, item);
+  }
+  const allPipelines = [...mergedPipelines.values()];
+  const reservation = staysInProject && !onMachine
+    ? checkoutReservation(allPipelines, store.sessions ?? [], { id: session.id, cwd: context?.cwd ?? session.cwd })
+    : null;
+  const isGit = project?.kind !== "folder";
+  const canForkWorktreeHere = !!reservation && staysInProject && !hasPrompt && !onMachine && !!project && isGit;
+  const forkWorktreeHere = canForkWorktreeHere && (reservedNewWorktree ?? true);
+  const sameSession = staysInProject && !forkWorktreeHere;
+  const checkoutBlocked = !!reservation && sameSession;
+  const destinationReady = !!destination || (discoveryReady && (sameSession || selectedProject === null || !!project));
+  const matchingWorkspace = !forkWorktreeHere && project && context ? containingWorkspace(workspaces, context.cwd, project.path) : undefined;
+  const target = project
+    ? {
+        projectPath: project.path,
+        worktree: forkWorktreeHere || (!matchingWorkspace && project.kind !== "folder" && worktree),
+        ...(matchingWorkspace ? { cwd: context!.cwd } : {}),
+      }
+    : null;
+  const launchedPlan = useRef<{ sameSession: boolean; newSessionHere: boolean; target: ProjectDestination | null; settings: LaunchSettings } | undefined>(undefined);
   // Continuing here hands this session's pipeline to the new conversation, and
   // an off sent with it is a revocation: the switches start as the pipeline
   // holds them, so leaving them alone changes nothing (#700). A merged one is
@@ -184,31 +240,11 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   const held = sameSession ? pipelineForSession(pipelines, session.id) : null;
   // One on standby is nobody's yet: this session goes on with its own Auto PR.
   const carried = held?.role === "author" && !held.pipeline.standby && held.pipeline.state !== "merged" ? { autoMerge: held.pipeline.autoMerge, resolveConflicts: held.pipeline.resolveConflicts ?? false, ...(inTrial(held.pipeline) ? { trial: true } : {}) } : "session";
-  // Continuing in this chat's own project starts a real new session beside it, in the same
-  // workspace, so this chat stays its own row. Only the runtime knows for sure whether an
-  // automation pipeline is bound to this session; when one is (or that cannot be told), the
-  // conversation continues in place and the pipeline is handed on as before (#700), so the
-  // automation never runs for a session nobody is in.
-  const checkBound = sameSession && !hasPrompt;
-  const boundKey = checkBound ? session.id : "";
-  const [boundAnswer, setBoundAnswer] = useState<{ key: string; bound: boolean } | null>(null);
-  useEffect(() => {
-    if (!boundKey) return;
-    let canceled = false;
-    // Every check starts unanswered: an earlier answer never stands in for this one.
-    setBoundAnswer(null);
-    void issuePipelines.list().then(
-      // An answer that is not a list says nothing: treat the pipeline as bound and continue in place.
-      (listed) => { if (!canceled) setBoundAnswer({ key: boundKey, bound: Array.isArray(listed) ? pipelineBound(listed, session.id) : true }); },
-      () => { if (!canceled) setBoundAnswer({ key: boundKey, bound: true }); },
-    );
-    return () => { canceled = true; };
-  }, [boundKey, session.id]);
   const bound = boundAnswer?.key === boundKey ? boundAnswer.bound : null;
-  const newSessionHere = checkBound && bound === false && !pipelineBound(pipelines, session.id);
+  const newSessionHere = checkBound && sameSession && bound === false && !pipelineBound(pipelines, session.id);
   // Start waits until the runtime has said whether a pipeline is bound here.
-  const startReady = destinationReady && (!checkBound || bound !== null);
-  const pipelineLaunch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !project || (!sameSession && (matchingWorkspace ? matchingWorkspace.isMain : !worktree)) ? "Choose a worktree branch to automate this session." : undefined, undefined, carried, sameSession ? session.autoPr : undefined);
+  const startReady = destinationReady && (!checkBound || bound !== null) && !checkoutBlocked;
+  const pipelineLaunch = usePipelineLaunch(project?.path ?? null, pipelineSettings(project), !project || (!sameSession && (matchingWorkspace ? matchingWorkspace.isMain : !(forkWorktreeHere || worktree))) ? "Choose a worktree branch to automate this session." : undefined, undefined, carried, sameSession ? session.autoPr : undefined);
   // The destination's own default account applies (#980) unless the source conversation ran on one, which carries over.
   const accountProject = sameSession ? (session.kind === "quick" ? null : session.projectPath ?? null) : project?.path ?? null;
   const selection = useSessionAgent(providers, true, null, value ? { value, onChange: setChosen } : undefined, undefined, accountProject);
@@ -365,7 +401,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
       if (active.current) setStarting(false);
     }
   };
-  const readyReview = hasPrompt && !loading && !error && !!settings;
+  const readyReview = hasPrompt && !loading && !error && !!settings && !checkoutBlocked;
   useEffect(() => {
     if (!active.current || !readyReview || autoStarted.current) return;
     autoStarted.current = true;
@@ -401,7 +437,6 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
   }[progress ?? "body_written"];
   const canClose = !starting || !!destination;
   const locked = starting || !!destination;
-  const isGit = project?.kind !== "folder";
   return (
     <Dialog open onOpenChange={(open) => { if (!open && canClose) close(); }}>
       <DialogContent width="max-w-[34rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto p-6" showClose={canClose} onEscapeKeyDown={(e) => e.stopPropagation()}>
@@ -442,12 +477,44 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           </select>
         </label>}
         {!onMachine && !hasPrompt && project && !sameSession && matchingWorkspace && <p className="mt-4 text-xs text-muted-foreground">In the existing workspace: {context?.cwd}</p>}
-        {!onMachine && !hasPrompt && discoveryReady && project && !sameSession && !matchingWorkspace && (isGit ? (
+        {!onMachine && !hasPrompt && discoveryReady && project && !sameSession && !matchingWorkspace && !canForkWorktreeHere && (isGit ? (
           <label className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
             <Switch size="sm" checked={worktree} onCheckedChange={setWorktree} disabled={locked} aria-label="Start on a new branch in a worktree" />
             <span className="flex items-center gap-1"><GitBranch className="size-3.5" />{worktree ? "On a new branch (worktree)" : "In its main checkout, shared with its other conversations"}</span>
           </label>
         ) : <p className="mt-4 text-xs text-muted-foreground">In the folder · no Git</p>)}
+        {reservation && (
+          <div role="status" data-testid="continuation-checkout-reserved" className="mt-4 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-xs text-foreground">
+            <p className="font-medium">
+              {reservation.kind === "conflict" ? "This checkout is reserved for conflict resolution." : "TerminalX is running checks on this checkout."}
+            </p>
+            <p className="mt-1 text-muted-foreground">
+              {canForkWorktreeHere
+                ? forkWorktreeHere
+                  ? reservation.kind === "conflict"
+                    ? "Starting on a new branch (worktree) lets you continue now without waiting for the resolver."
+                    : "Starting on a new branch (worktree) lets you continue now without waiting for checks to finish."
+                  : reservation.kind === "conflict"
+                    ? "Wait for the resolver to finish before starting a turn in this checkout, or switch on a new branch (worktree) below."
+                    : "Wait for checks to finish before starting a turn in this checkout, or switch on a new branch (worktree) below."
+                : reservation.kind === "conflict"
+                  ? "Wait for the resolver to finish before starting another turn in this checkout."
+                  : "Wait for checks to finish before starting another turn in this checkout."}
+            </p>
+            {canForkWorktreeHere && (
+              <label className="mt-2.5 flex items-center gap-2 text-xs text-foreground">
+                <Switch
+                  size="sm"
+                  checked={forkWorktreeHere}
+                  onCheckedChange={setReservedNewWorktree}
+                  disabled={locked}
+                  aria-label="Start on a new branch in a worktree"
+                />
+                <span className="flex items-center gap-1"><GitBranch className="size-3.5" />On a new branch (worktree)</span>
+              </label>
+            )}
+          </div>
+        )}
         {/* While it reads the context, the same rows with placeholders where the pills will be: the dialog opens at
             its final height and nothing moves when they arrive. */}
         {loading && hasPrompt ? <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />{retry ? "Preparing the retry…" : "Preparing the review…"}</p> : loading ? <div className="mt-5 flex flex-col gap-2" data-testid="continuation-loading">

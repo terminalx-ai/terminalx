@@ -589,9 +589,11 @@ impl Host for LocalHost {
         let Some(session) = index::load()?.into_iter().find(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) else {
             return Ok(Some("The conflict resolver tab was closed.".into()));
         };
+        // Any recovery state stops the resolver from finishing on its own
+        // (sign-out, usage/context limits, disconnects, failures): release the
+        // checkout instead of leaving every other tab locked indefinitely.
         let view = self.manager.wait_view(&session.id, &who.tab_id);
-        Ok(view.recovery.filter(|kind| matches!(kind, crate::recovery::RecoveryKind::SignedOut | crate::recovery::RecoveryKind::Failed))
-            .map(|kind| kind.message().to_string()))
+        Ok(view.recovery.map(|kind| kind.message().to_string()))
     }
 
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> {

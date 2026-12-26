@@ -11,8 +11,23 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use crate::store::index;
+
+/// Refusal raised before a prompt reaches an agent because the checkout,
+/// session, or tab is fenced or reserved (such as conflict resolution or local
+/// checks). Nothing failed in the agent, so callers surface the reason without
+/// writing a fake agent error or entering error recovery.
+#[derive(Debug)]
+pub struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 static ADMISSION: Mutex<()> = Mutex::new(());
 
@@ -266,8 +281,8 @@ pub fn open(session_id: &str, tab_id: Option<&str>) -> Result<()> {
     for entry in &fences {
         if entry.covers(session_id, tab_id, &mut cwd) {
             match entry.kind {
-                Kind::Refuse(reason) => bail!(reason),
-                Kind::Hold => bail!(STOPPING),
+                Kind::Refuse(reason) => return Err(Refusal(reason.to_string()).into()),
+                Kind::Hold => return Err(Refusal(STOPPING.to_string()).into()),
             }
         }
     }
@@ -294,14 +309,14 @@ pub fn check(session_id: &str, tab_id: &str) -> Result<()> {
     if reservations.is_empty() { return Ok(()); }
     let session = index::get(session_id)?;
     for pipeline in reservations {
-        if pipeline.checking_locally && same_checkout(Path::new(&index::get(&pipeline.author.session_id)?.cwd), Path::new(&session.cwd)) {
-            bail!("TerminalX is running checks on this checkout. Wait for them to finish before starting another turn.");
+        let Ok(owner) = index::get(&pipeline.author.session_id) else { continue; };
+        if pipeline.checking_locally && same_checkout(Path::new(&owner.cwd), Path::new(&session.cwd)) {
+            return Err(Refusal("TerminalX is running checks on this checkout. Wait for them to finish before starting another turn.".into()).into());
         }
         if pipeline.resolution.is_none() { continue; }
         if pipeline.resolver.as_ref().is_some_and(|resolver| resolver.session_id == session_id && resolver.tab_id == tab_id) { continue; }
-        let owner = index::get(&pipeline.author.session_id)?;
         if same_checkout(Path::new(&owner.cwd), Path::new(&session.cwd)) {
-            bail!("This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.");
+            return Err(Refusal("This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.".into()).into());
         }
     }
     Ok(())
@@ -504,10 +519,32 @@ mod tests {
         let closing = fence(Kind::Refuse(TAB_CLOSED), [Scope::Tab("parked".into(), "t2".into())]);
         assert!(held("parked", "t1") && !held("parked", "t2") && !held("other", "t1"));
         let stopping_error = open("parked", Some("t1")).unwrap_err();
+        assert!(stopping_error.is::<Refusal>());
         assert!(stopping(&stopping_error) && stopping(&stopping_error.context("sending")));
         assert!(!stopping(&open("parked", Some("t2")).unwrap_err()));
         drop((hold, closing));
         assert!(!held("parked", "t1"));
+    }
+
+    #[test]
+    fn a_reservation_returns_a_typed_refusal_and_ignores_deleted_owner_sessions() {
+        let _home = crate::store::temp_home();
+        index::save(&[session("author", "/checkout"), session("other", "/elsewhere")]).unwrap();
+        let mut stale: Pipeline = serde_json::from_str(include_str!("../fixtures/issue_pipeline.json")).unwrap();
+        stale.id = "stale".into();
+        stale.author = SessionRef { session_id: "deleted-owner".into(), tab_id: "t1".into() };
+        stale.resolution = Some(Resolution { head: "head".into(), remote_head: None, target: None, base: "main".into(), base_commit: "base".into(), return_stage: Stage::Work, waiting_since: None });
+        super::super::store::insert(&stale).unwrap();
+        assert!(check("other", "t1").is_ok(), "a deleted owner session never blocks unrelated checkouts");
+
+        let mut active: Pipeline = serde_json::from_str(include_str!("../fixtures/issue_pipeline.json")).unwrap();
+        active.id = "active".into();
+        active.author = SessionRef { session_id: "author".into(), tab_id: "t1".into() };
+        active.resolution = Some(Resolution { head: "head".into(), remote_head: None, target: None, base: "main".into(), base_commit: "base".into(), return_stage: Stage::Work, waiting_since: None });
+        super::super::store::insert(&active).unwrap();
+        let error = check("author", "t1").unwrap_err();
+        assert!(error.is::<Refusal>(), "{error:#}");
+        assert!(error.to_string().contains("reserved for conflict resolution"));
     }
 }
 

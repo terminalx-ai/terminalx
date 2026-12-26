@@ -203,6 +203,7 @@ function pipelineFromWire(machineId: string, raw: RuntimeIssuePipeline): IssuePi
     projectPath: machineProjectKey(machineId, projectId),
     author: { ...pipeline.author, sessionId: session(pipeline.author.sessionId) },
     reviewer: pipeline.reviewer ? { ...pipeline.reviewer, sessionId: session(pipeline.reviewer.sessionId) } : null,
+    resolver: pipeline.resolver ? { ...pipeline.resolver, sessionId: session(pipeline.resolver.sessionId) } : null,
   };
 }
 
