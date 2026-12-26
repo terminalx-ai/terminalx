@@ -24,5 +24,6 @@ export function automationInput(automation: Automation): AutomationInput {
     issueTrigger: automation.issueTrigger ?? null,
     eventTrigger: automation.eventTrigger ?? null,
     pipeline: automation.pipeline,
+    tickets: automation.tickets ?? null,
   };
 }

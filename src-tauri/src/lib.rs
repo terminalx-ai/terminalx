@@ -283,6 +283,7 @@ pub mod keep_awake;
 pub mod power;
 pub mod process_safety;
 mod project_start;
+mod prove;
 mod project_templates;
 mod pty;
 /// Private inherited-descriptor helper, dispatched before application threads.
@@ -1727,6 +1728,7 @@ pub fn run() {
             commands::issue_set_title,
             commands::issue_set_description,
             commands::issue_create,
+            commands::issue_labels_ensure,
             commands::issue_templates,
             commands::linear_status,
             commands::linear_set_api_key,

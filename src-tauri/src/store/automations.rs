@@ -470,6 +470,7 @@ mod tests {
 
     fn automation() -> Automation {
         Automation {
+            tickets: None,
             id: "auto-1".into(),
             name: "Weekday review".into(),
             enabled: true,
@@ -513,6 +514,8 @@ mod tests {
 
     fn run(status: AutomationRunStatus) -> AutomationRun {
         AutomationRun {
+            tickets: None,
+            for_upkeep: false,
             run_id: "run-1".into(),
             run_number: 1,
             automation_id: "auto-1".into(),

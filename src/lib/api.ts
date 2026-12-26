@@ -4256,6 +4256,8 @@ export const issues = {
   linearOAuthCancel: () => invoke<LinearStatus>("linear_oauth_cancel"),
   linearTeams: () => invoke<IssueTeam[]>("linear_teams"),
   githubRepo: (projectPath: string) => invoke<string | null>("github_repo", { projectPath }),
+  /** Makes sure a repository has these labels, with this computer's own `gh`. */
+  ensureLabels: (projectPath: string, repo: string, labels: string[]) => invoke<void>("issue_labels_ensure", { projectPath, repo, labels }),
   /** The GitHub account a project is connected to: the one its pushes land as, else the CLI's. */
   githubIdentity: (projectPath: string, refresh = false) => invoke<GithubIdentity>("github_identity", { projectPath, refresh }),
 };

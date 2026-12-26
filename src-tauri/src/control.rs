@@ -1716,6 +1716,12 @@ impl ControlService {
                 existing.map(|e| &e.schedule),
             )?;
 
+            // Absent keeps what is stored.
+            let tickets = match obj.get("tickets") {
+                None => None,
+                Some(value) => Some(serde_json::from_value(value.clone()).map_err(|e| ControlError::invalid(format!("Invalid tickets: {e}")))?),
+            };
+
             Ok(AutomationInput {
                 name,
                 enabled,
@@ -1738,6 +1744,7 @@ impl ControlService {
                 issue_trigger,
                 event_trigger,
                 pipeline,
+                tickets,
             })
         };
 

@@ -741,6 +741,82 @@ fn a_reviewer_waiting_on_its_own_checks_is_not_hurried_by_a_sleep() {
     assert_eq!(run.host.world().sent.len(), sent + 1, "twenty minutes awake");
 }
 
+/// A ticket whose review passed with a small finding, which its author looks at.
+fn on_small_findings() -> Run {
+    let run = ticket(verified(), 3);
+    run.to_review();
+    let p = run.reviewer(&reviewed(C1, "merge", LOW));
+    assert_eq!((p.stage, p.state, p.mended_round), (Stage::Address, State::Working, 1), "{:?}", p.note);
+    run
+}
+
+#[test]
+fn a_ticket_takes_the_round_for_small_findings_and_the_server_merges_what_was_reviewed() {
+    let run = on_small_findings();
+    assert_eq!(run.asks(), 0);
+    run.host.commit(C2);
+    assert_eq!(run.author(&done("Clearer name.")).review_commit.as_deref(), Some(C2));
+    let p = run.reviewer(&reviewed(C2, "merge", "[]"));
+    assert_eq!(p.state, State::Merged, "{:?}", p.note);
+    let ask = |run: &Run| serde_json::to_value(&run.host.world().server.asks[0]).unwrap();
+    assert_eq!((&ask(&run)["headSha"], &ask(&run)["review"]["commit"], &ask(&run)["review"]["rounds"]), (&json!(C2), &json!(C2), &json!(2)));
+    drop(run);
+
+    // Changed nothing: the server is asked for the commit that passed. No issue from a workspace.
+    let run = on_small_findings();
+    let p = run.author(&done("The finding is wrong."));
+    assert_eq!(p.state, State::Merged);
+    assert_eq!(ask(&run)["headSha"], C1);
+    assert!(run.host.world().issues.is_empty() && p.follow_up.is_none());
+    drop(run);
+
+    // Something in the way: nobody asks the server.
+    let run = on_small_findings();
+    let p = run.author("```terminalx-status\n{\"status\": \"blocked\", \"reason\": \"It loses data.\"}\n```");
+    assert_eq!((p.state, run.asks()), (State::NeedsYou, 0));
+}
+
+#[test]
+fn small_findings_cut_off_by_a_stopped_machine_are_gone_on_with_and_never_hold_the_ticket_for_good() {
+    let run = on_small_findings();
+    let p = run.restart(Some(&author_tab()));
+    assert_eq!((p.stage, p.state), (Stage::Address, State::Working), "{:?}", p.note);
+    assert!(run.host.prompts_to("author").last().unwrap().contains("go on from where you stopped"));
+    assert_eq!((run.author(&done("Left as it is.")).state, run.asks()), (State::Merged, 1));
+    drop(run);
+
+    // Stopped over and over: the reviewed commit goes on without it.
+    let run = on_small_findings();
+    for _ in 0..3 { assert_eq!(run.restart(Some(&author_tab())).stage, Stage::Address); }
+    assert_eq!(run.restart(Some(&author_tab())).stage, Stage::Merge);
+    assert_eq!(run.poll().state, State::Merged);
+    drop(run);
+
+    // Not when a person had a word with it.
+    let run = on_small_findings();
+    answered(&run.host, "author", "t1");
+    for _ in 0..4 { run.restart(Some(&author_tab())); }
+    assert_eq!((run.poll().state, run.asks()), (State::NeedsYou, 0));
+}
+
+#[test]
+fn a_turn_over_small_findings_that_breaks_in_a_sleep_is_taken_up_and_any_other_goes_on_to_the_merge() {
+    let run = on_small_findings();
+    let p = run.breaks(&author_tab(), true);
+    assert_eq!((p.stage, p.state), (Stage::Address, State::Working), "{:?}", p.note);
+    assert_eq!(run.author(&done("Left as it is.")).state, State::Merged);
+    drop(run);
+
+    let run = on_small_findings();
+    assert_eq!(run.breaks(&author_tab(), false).state, State::Merged);
+    drop(run);
+
+    // Asleep with its memory, and nothing broke: the time does not count against the author.
+    let run = on_small_findings();
+    run.sleep(8 * 60);
+    assert_eq!(run.poll_soon(60).state, State::Working);
+}
+
 #[test]
 fn an_author_cut_off_at_work_is_asked_to_go_on_and_not_given_the_ticket_twice() {
     let run = ticket(verified(), 3);

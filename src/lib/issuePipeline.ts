@@ -264,11 +264,16 @@ export function pipelineSteps(pipeline: IssuePipeline): PipelineStep[] {
     let status: StepStatus = index < at ? "done" : index === at ? here : "pending";
     if (stage === "resolve" && pipeline.stage !== "resolve") status = pipeline.resolutions ? "done" : index < at ? "skipped" : "pending";
     // Past the reviews without ever sending findings back.
-    if (stage === "address" && index < at && pipeline.round <= 1) status = "skipped";
+    if (stage === "address" && index < at && pipeline.round <= 1 && !pipeline.mendedRound) status = "skipped";
     // In a later review, the round of fixes before it is behind us.
     if (stage === "address" && pipeline.stage === "review" && pipeline.round > 1) status = "done";
     return { stage, label, status, detail: stepDetail(pipeline, stage, status) };
   });
+}
+
+/** The author is on small findings of a review that passed. */
+function mending(pipeline: IssuePipeline): boolean {
+  return pipeline.stage === "address" && !!pipeline.mendedRound && pipeline.mendedRound === pipeline.verdict?.round;
 }
 
 function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepStatus): string | null {
@@ -284,7 +289,8 @@ function stepDetail(pipeline: IssuePipeline, stage: PipelineStage, status: StepS
       if (status === "current") return `Round ${pipeline.round} of ${pipeline.maxRounds}`;
       return pipeline.verdict ? `${pipeline.verdict.findings.length === 0 ? "No findings" : countOf(pipeline.verdict.findings.length, "finding")} at ${short(pipeline.verdict.commit)}` : `Round ${pipeline.round} of ${pipeline.maxRounds}`;
     case "address":
-      return status === "skipped" ? "Nothing to address" : null;
+      if (status === "skipped") return "Nothing to address";
+      return mending(pipeline) ? "Small findings, none holds the merge" : null;
     case "merge": {
       if (pipeline.merged) return `${short(pipeline.merged.commit)} into ${pipeline.pr?.base ?? "the base branch"}`;
       if (pipeline.state === "readyToMerge") return "Ready";
@@ -402,6 +408,11 @@ export function checksFailedDetail(pipeline: IssuePipeline): string | null {
  */
 export function canFixChecks(settings: Pick<IssuePipelineSettings, "fixChecks"> | null | undefined): boolean {
   return settings?.fixChecks != null;
+}
+
+/** The same for what becomes of small findings: an engine that has the choice always sends `smallFindings`. */
+export function canChooseSmallFindings(settings: Pick<IssuePipelineSettings, "smallFindings"> | null | undefined): boolean {
+  return settings?.smallFindings != null;
 }
 
 /** A project's choice for failed checks, with the defaults for whatever it has not set: off, three fixes, one run again first. */
@@ -661,6 +672,7 @@ export function pipelineActions(pipeline: IssuePipeline): { primary: PipelineAct
     case "working":
       // The author may be done and not have said so, or have said so while the pipeline was stopped.
       if (pipeline.stage === "work") return { primary: null, secondary: [{ action: "advance", label: "Open pull request now" }, stop] };
+      if (mending(pipeline)) return { primary: null, secondary: [{ action: "advance", label: "Go on with what is there" }, stop] };
       if (pipeline.stage === "address") return { primary: null, secondary: [{ action: "advance", label: "Review the changes now" }, stop] };
       return { primary: null, secondary: [stop] };
     case "needsYou": {
