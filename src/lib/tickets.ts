@@ -325,9 +325,11 @@ function refused(error: unknown): boolean {
   return status === 403 || status === 404 || code === "organization_admin_required" || code === "cloud_workspace_not_found";
 }
 
-/** A ticket of it is being worked on, or waits its turn. */
-const atWork = ({ row, runs }: CloudAutomationTickets) =>
-  liveTickets(ticketCounts(row.tickets)) > 0 || runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); });
+/** A ticket of it is being worked on, or waits its turn. One that sleeps or waits for a person may do so for days. */
+const atWork = ({ row, runs }: CloudAutomationTickets) => {
+  const counts = ticketCounts(row.tickets);
+  return counts ? counts.working + counts.queued > 0 : runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); });
+};
 
 const mayChange = ({ row, runs, failed }: CloudAutomationTickets) =>
   failed || row.state === "active" || liveTickets(ticketCounts(row.tickets)) > 0 || runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); });

@@ -167,6 +167,14 @@ describe("when the cloud is asked", () => {
     glance.unmount();
   });
 
+  it.each([["waits for a person", { needsYou: 1 }, 1], ["sleeps", { asleep: 1 }, 1], ["waits its turn", { queued: 1 }, 9]])("asks for a mere glance at a ticket that %s: %j", async (_name, counts, asked) => {
+    m.list.mockResolvedValue({ schedules: [automation("a", { tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0, ...counts } })] });
+    renderHook(() => store.useTicketsAtAGlance());
+    await settle();
+    await wait(4 * 60_000);
+    expect(m.list).toHaveBeenCalledTimes(asked);
+  });
+
   it("does not ask a server that fails every half minute for a mere glance", async () => {
     m.list.mockRejectedValue(new Error("down"));
     renderHook(() => store.useTicketsAtAGlance());
