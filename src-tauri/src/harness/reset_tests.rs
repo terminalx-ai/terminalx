@@ -223,3 +223,18 @@ fn a_fork_refuses_an_unknown_record_that_belongs_to_the_chain_or_to_another_chat
         assert!(error.contains("Nothing was copied.") && !error.contains("reset"), "{error}");
     }
 }
+
+#[test]
+fn a_copy_logs_once_which_unknown_kinds_it_left_out_and_nothing_of_their_content() {
+    crate::test_log::capture();
+    // Ids of their own: every test of this binary may share one log.
+    let (noted, plain) = ("22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333");
+    duplicate("claude", &chat_with_notes(), RESET_ID, noted, Some(&first_answer())).unwrap();
+    duplicate("claude", RESET, RESET_ID, plain, Some(&first_answer())).unwrap();
+
+    let lines = crate::test_log::logged(noted);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for kind in NOTES { assert!(lines[0].1.contains(kind), "{lines:?}"); }
+    for content in ["invented", "/fixture/a.txt", "example"] { assert!(!lines[0].1.contains(content), "{lines:?}"); }
+    assert!(crate::test_log::logged(plain).is_empty(), "nothing unknown, nothing logged");
+}

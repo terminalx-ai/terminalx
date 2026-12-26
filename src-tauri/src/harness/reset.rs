@@ -111,14 +111,18 @@ pub fn duplicate_for_reset(
 
 fn serialize_rewritten(harness: &str, records: Vec<Value>, old_id: &str, new_id: &str) -> Result<String> {
     let mut out = String::new();
+    let mut unknown = std::collections::BTreeSet::new();
     for mut record in records {
         if harness == "claude" {
             // Bookkeeping can name a leaf from a later branch. The CLI derives
             // the leaf from the retained messages; never carry those hints.
             // The same holds for notes of a kind nobody here knows.
             let kind = record["type"].as_str().unwrap_or("");
-            if matches!(kind, "last-prompt" | "ai-title" | "custom-title" | "summary" | "session-owner" | "api-request" | "api-request-blob" | "api-request-shape" | "cost-state" | "queue-operation")
-                || (!known_claude_record(kind) && !in_message_chain(&record)) { continue; }
+            if matches!(kind, "last-prompt" | "ai-title" | "custom-title" | "summary" | "session-owner" | "api-request" | "api-request-blob" | "api-request-shape" | "cost-state" | "queue-operation") { continue; }
+            if !known_claude_record(kind) && !in_message_chain(&record) {
+                unknown.insert(kind.chars().take(64).collect::<String>());
+                continue;
+            }
             if record.get("sessionId").is_some() { record["sessionId"] = new_id.into(); }
         } else {
             if record["type"] == "session_meta" {
@@ -134,6 +138,10 @@ fn serialize_rewritten(harness: &str, records: Vec<Value>, old_id: &str, new_id:
         }
         out.push_str(&serde_json::to_string(&record)?);
         out.push('\n');
+    }
+    if !unknown.is_empty() {
+        // Names only: this is how we hear of a kind that should be carried.
+        log::info!("left Claude records of an unknown kind out of the copy {new_id}: {unknown:?}");
     }
     Ok(out)
 }
