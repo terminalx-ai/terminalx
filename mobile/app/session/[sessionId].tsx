@@ -42,6 +42,7 @@ import { connectionWords, useConnectionState, type ConnectionState } from "@mobi
 import { useMachines } from "@mobile/state/useMachines";
 import { hostDisplayName } from "@mobile/store/host-name";
 import { canRetry, connectionProblem, isTransportError, mayHaveArrived, problemText, screenMessage } from "@mobile/transport/connection-errors";
+import { stopFirstNotice } from "@mobile/transport/refusal";
 import { Button, Card, EmptyState, StatusDot } from "@mobile/ui/primitives";
 import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
@@ -1507,7 +1508,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   // A send that failed, said for this visit only: a sent message shows in the
   // transcript itself, and nothing about a send outlives leaving the screen.
   // `resend`: the send failed with the connection, and sending the same draft again can help.
-  const [sendFailure, setSendFailure] = useState<{ message: string; resend?: boolean } | null>(null);
+  // `stop`: the computer wants the agent stopped first. Its turn has ended, so the status line offers no Stop.
+  const [sendFailure, setSendFailure] = useState<{ message: string; resend?: boolean; stop?: boolean } | null>(null);
   const [attachments, setAttachments] = useConversationState<MobileAttachment[]>(`${stateKey}:attachments`, []);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const draftEdited = useRef(false);
@@ -1709,7 +1711,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     setSending(true);
     setSendFailure(null);
     const showError = (message: string) => {
-      setSendFailure({ message: `Message not sent: ${message}` });
+      const stopFirst = stopFirstNotice(message);
+      setSendFailure({ message: `Message not sent: ${stopFirst ?? message}`, stop: stopFirst !== null });
       app.connection.reportError("Session message failed", message);
     };
     try {
@@ -2126,6 +2129,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         <View style={[styles.feedbackCard, styles.feedbackLine, { backgroundColor: palette.card, borderColor: palette.danger }]}>
           <Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>
           {sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}
+          {sendFailure.stop && stopSession ? <Button label="Stop session" kind="secondary" disabled={!connected || controls?.working} onPress={stopSession} style={styles.resend} /> : null}
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss send error" hitSlop={10} onPress={() => setSendFailure(null)}>
             <X size={14} color={palette.muted} />
           </Pressable>

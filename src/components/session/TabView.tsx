@@ -25,6 +25,7 @@ import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts"
 import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
+import { confirmInApp } from "@/lib/confirm";
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
@@ -2489,6 +2490,18 @@ export function TabView({
     ? "This session is being handed off to another device."
     : (gate?.blocked ?? notice ?? readOnlyNotice);
   const onDismissComposerNotice = !fencedForHandoff && !gate?.blocked && notice ? dismissComposerNotice : undefined;
+  // It says to stop the agent first. Its turn can be over while helpers or commands it started still run, and nothing
+  // else here offers a Stop then: this one stands beside the words, and asks, since what it ends is not in sight.
+  const stopFirst = local && !readOnly && !recovering && !fencedForHandoff && !gate?.blocked && (!gate || gate.mayStop) && !!notice && !!otherCodeNotice(notice);
+  const askToStop = async () => {
+    const yes = await confirmInApp({
+      title: "Stop this session?",
+      body: "The agent stops, and so does anything it still has running. The conversation stays.",
+      action: "Stop session",
+      destructive: true,
+    });
+    if (yes) stop("composer_notice");
+  };
   const onDraftChange = useCallback((v: string) => {
     if (viewError) clearTabViewError(tab.id);
     setDraft(tab.id, v);
@@ -2965,6 +2978,7 @@ export function TabView({
             canStop: !gate || gate.mayStop,
             disabledReason: composerDisabledReason,
             onDismissDisabledReason: onDismissComposerNotice,
+            onStopFirst: stopFirst ? () => void askToStop() : undefined,
             heldReason: backend.sendHeldReason ?? null,
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
@@ -3007,7 +3021,10 @@ export function TabView({
           toolbar, shown on hover; only a problem below, such as an exit or an error, takes a row. */}
       <span className="sr-only" data-testid="terminal-view-title">{terminalTab ? "Terminal" : `Terminal view · ${TAB_STATUS_LABEL[tab.status]}`}</span>
       {terminalMode && notice && (
-        <div role="alert" className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground">{notice}</div>
+        <div role="alert" className="flex shrink-0 items-start gap-2 bg-warning/10 px-3 py-1.5 text-xs text-foreground">
+          <span className="min-w-0 flex-1">{notice}</span>
+          {stopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={() => void askToStop()}>Stop session</Button>}
+        </div>
       )}
       {terminalCommand && !terminalTab && !pane?.exited && (
         <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-veil/60 px-3 py-1.5 text-xs text-muted-foreground" data-testid="terminal-command-bar">

@@ -255,6 +255,7 @@ export function Composer({
   handoffs,
   disabledReason,
   onDismissDisabledReason,
+  onStopFirst,
   disabled = false,
   heldReason = null,
   settingsLockedReason = null,
@@ -435,6 +436,8 @@ export function Composer({
   disabledReason?: string | null;
   /** Optional dismiss handler when `disabledReason` is a transient action notice rather than a hard lock. */
   onDismissDisabledReason?: () => void;
+  /** `disabledReason` asks for the agent to be stopped first: its button, beside it. */
+  onStopFirst?: () => void;
   /** Nothing can be typed or sent (shown with `disabledReason`); stopping stays with the owner. */
   disabled?: boolean;
   /**
@@ -1952,6 +1955,7 @@ export function Composer({
       {disabledReason && (
         <div className="mb-2 flex items-start gap-2 rounded-md border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-2 text-xs text-warning shadow-surface">
           <span className="min-w-0 flex-1">{disabledReason}</span>
+          {onStopFirst && <Button size="xs" variant="outline" className="shrink-0" onClick={onStopFirst}>Stop session</Button>}
           {onDismissDisabledReason && (
             <button
               type="button"

@@ -135,6 +135,8 @@ PHONE = EVERYTHING + (
     # Every desktop file a phone source imports. test_macos_rust.py fails when one is not here.
     "src/types/bots", "src/types/botItems", "src/types/configuration",
     "src/types/botChatApps.ts", "src/types/botHandoffs.ts", "src/types/botMemory.ts", "src/types/orchestration.ts",
+    # A phone test compares its words with this file.
+    "src-tauri/src/outside_code.rs",
 )
 
 RULES = {"required": MACOS, "rust": RUST, "frontend": FRONTEND, "phone": PHONE}
