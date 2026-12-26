@@ -228,6 +228,18 @@ export async function requestMachineUpdate(machineId: string, client: WorkspaceR
   }
 }
 
+/** `machine.setKeepUpToDate`; its answer is the new status. False when it did not work: the entry says why. */
+export async function setKeepUpToDate(machineId: string, client: WorkspaceRpcClient, on: boolean, name: string): Promise<boolean> {
+  patch(machineId, { requesting: true, error: null });
+  try {
+    patch(machineId, { status: await client.setMachineKeepUpToDate(on), requesting: false });
+    return true;
+  } catch (error) {
+    patch(machineId, { requesting: false, error: updateRefusalText(error, name) });
+    return false;
+  }
+}
+
 /** Whether `status` asks for a confirmation before `machine.update`: work that stops, or other computers connected. */
 export function needsConfirmation(status: MachineUpdateStatus | null): boolean {
   return !!status && (status.blockers.length > 0 || status.otherComputers.length > 0);

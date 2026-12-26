@@ -48,11 +48,11 @@ function HiddenLine({ machineId }: { machineId: string }) {
   return <MachineHiddenFeatures machineId={machineId} view={useMachineVersion(machineId)} />;
 }
 
-const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "automations/1"];
+const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "automations/1"];
 const LIVE: MachineConnectionState = { state: "relay", route: { kind: "relay", endpoint: null }, since: 1, rttMs: 20 };
 
 function updateStatus(patch: Partial<MachineUpdateStatus> = {}): MachineUpdateStatus {
-  return { method: "installer", current: "0.2.27", available: { version: "0.2.33" }, checkedAt: 1, blockers: [], otherComputers: [], kept: ["0.2.27"], progress: { phase: "idle" }, ...patch };
+  return { method: "installer", current: "0.2.27", available: { version: "0.2.33" }, checkedAt: 1, blockers: [], otherComputers: [], kept: ["0.2.27"], progress: { phase: "idle" }, auto: null, waits: null, atWork: [], ...patch };
 }
 
 /** A machine's client: connected with `capabilities`, answering the update calls. */
@@ -66,6 +66,7 @@ function fakeClient(capabilities: string[], runtimeVersion: string, status: Mach
     },
     hasCapability: (capability: string) => capabilities.includes(capability),
     machineUpdateStatus: vi.fn(async () => status),
+    setMachineKeepUpToDate: vi.fn(async (on: boolean): Promise<MachineUpdateStatus> => ({ ...status, auto: on ? "on" : "off" })),
     updateMachine: vi.fn(async () => ({ ...status, progress: { phase: "downloading", version: "0.2.33", since: 2 } })),
     onMachineUpdate: vi.fn(() => () => undefined),
     // The card's count of running sessions: none.
@@ -200,6 +201,57 @@ describe("the machine page (21.10)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Stop it and update" }));
     await waitFor(() => expect(client.updateMachine).toHaveBeenCalledWith({ version: "0.2.33", stop: ["pty-7"], confirmedOthers: ["c2"] }));
     expect(client.machineUpdateStatus).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("a server that keeps itself up to date (#2149)", () => {
+  const open = async (patch: Partial<MachineUpdateStatus>, capabilities = ALL) => {
+    const client = fakeClient(capabilities, "0.2.33", updateStatus({ current: "0.2.33", available: null, ...patch }));
+    attach(CI_BOX, LIVE, client);
+    render(<MachinePage machineId="ci" onBack={() => undefined} />);
+    await waitFor(() => expect(client.machineUpdateStatus).toHaveBeenCalled());
+    return client;
+  };
+
+  it("asks once on a server from before the setting, and sends the answer", async () => {
+    const client = await open({ auto: "neverAsked" });
+    const question = await screen.findByRole("group", { name: "Should ci-box keep itself up to date?" });
+    expect(screen.queryByRole("switch", { name: /up to date/ })).toBeNull();
+    expect(client.setMachineKeepUpToDate).not.toHaveBeenCalled();
+    fireEvent.click(within(question).getByRole("button", { name: "No, I update it myself" }));
+    const change = await screen.findByRole("switch", { name: "Let ci-box keep itself up to date" });
+    expect(client.setMachineKeepUpToDate).toHaveBeenCalledWith(false);
+    expect(change.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByRole("group", { name: /Should ci-box/ })).toBeNull();
+  });
+
+  it("names what it waits for, each once, and still offers to update now", async () => {
+    const task = { id: "a1", kind: "agent", title: "Claude Code in shop" };
+    await open({ auto: "on", available: { version: "0.2.34" }, waits: "work", blockers: [task], atWork: [task, { id: "t1", kind: "terminal", title: "npm run dev" }] });
+    const section = await screen.findByTestId("machine-keep-up-to-date");
+    expect(within(section).getByRole("status").textContent).toBe("TerminalX 0.2.34 is ready. ci-box installs it when the work there has ended.");
+    expect(within(within(section).getByRole("list", { name: "It waits for" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Claude Code in shop", "npm run dev"]);
+    expect(within(section).getByRole("button", { name: "Update" })).toBeTruthy();
+  });
+
+  it("claims nothing about a server that does not tell", async () => {
+    await open({});
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.queryByTestId("machine-keep-up-to-date")).toBeNull();
+  });
+
+  it("offers no switch where it was installed in another way", async () => {
+    await open({ method: "unmanaged", auto: "neverAsked", waits: "foreign" });
+    const section = await screen.findByTestId("machine-keep-up-to-date");
+    expect(section.textContent).toContain("Update it the way it was installed.");
+    expect(within(section).queryByRole("switch")).toBeNull();
+    expect(within(section).queryByRole("group")).toBeNull();
+  });
+
+  it("says why an update failed and what runs now", async () => {
+    await open({ auto: "on", available: { version: "0.2.34" }, waits: "failed", progress: { phase: "failed", version: "0.2.34", at: 1, message: "It did not come up.", running: "0.2.33", rolledBack: true } });
+    const section = await screen.findByTestId("machine-keep-up-to-date");
+    expect(within(section).getByRole("status").textContent).toBe("The update to 0.2.34 did not finish: It did not come up. ci-box runs 0.2.33 again.");
   });
 });
 

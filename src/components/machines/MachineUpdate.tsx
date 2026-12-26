@@ -48,6 +48,12 @@ export function progressText(progress: MachineUpdateProgress): string | null {
   }
 }
 
+/** Why the last update did not finish and what runs now; null when it did not fail. */
+export function updateFailureText(name: string, { progress }: MachineUpdateStatus): string | null {
+  if (progress.phase !== "failed") return null;
+  return `The update to ${progress.version} did not finish: ${progress.message.replace(/\.$/, "")}. ${name} runs ${progress.running}${progress.rolledBack ? " again" : ""}.`;
+}
+
 /** This Mac's updater, as one line, while it is doing something the reader asked for. */
 export function thisMacUpdateText(state: UpdateState): string | null {
   switch (state.kind) {
@@ -136,8 +142,7 @@ export function useUpdateAction(machineId: string, view: MachineVersionView, opt
       if (needsConfirmation(fresh) && fresh) return setConfirming({ version, status: fresh });
       await send(version, null);
     })();
-  const failed = status?.progress.phase === "failed" ? status.progress : null;
-  const failure = failed ? `The update to ${failed.version} did not finish: ${failed.message}. ${name} runs ${failed.running}${failed.rolledBack ? " again" : ""}.` : null;
+  const failure = status && updateFailureText(name, status);
   return {
     label,
     available: true,

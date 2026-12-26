@@ -112,9 +112,11 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * `machine/9` (PRO-487): `machine.setListen`, choosing where the machine
  * listens and whether it answers public callers. `machine.describe` says
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
+ * `machine/10` (#2149): `machine.setKeepUpToDate`, whether a server installs
+ * newer versions by itself.
  * `automations/1`: the machine's own automations, read and changed from here.
  */
-export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "automations/1"] as const;
+export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "automations/1"] as const;
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
 
 /**
@@ -142,6 +144,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.prepareContinuation": "machine/8",
   "session.checkFailures": "machine/8",
   "machine.setListen": "machine/9",
+  "machine.setKeepUpToDate": "machine/10",
   "automations.list": "automations/1",
   "automations.runs": "automations/1",
   "automations.readiness": "automations/1",
@@ -447,7 +450,18 @@ export interface MachineUpdateStatus {
   /** Versions on disk, newest first (at most three). */
   kept: string[];
   progress: MachineUpdateProgress;
+  /** Whether it installs newer versions by itself; null from a runtime that does not say. */
+  auto: MachineAutoUpdate | null;
+  /** Why the newer version is not there yet; null when there is nothing to say. */
+  waits: MachineUpdateWait | null;
+  /** Work a server that updates itself also waits for, beside `blockers`. */
+  atWork: MachineUpdateBlocker[];
 }
+
+export type MachineAutoUpdate = "on" | "off" | "neverAsked";
+export type MachineUpdateWait = "work" | "failed" | "off" | "unreachable" | "foreign";
+const AUTO_UPDATES: readonly unknown[] = ["on", "off", "neverAsked"] satisfies MachineAutoUpdate[];
+const UPDATE_WAITS: readonly unknown[] = ["work", "failed", "off", "unreachable", "foreign"] satisfies MachineUpdateWait[];
 
 /** `machine.update`'s params. */
 export interface MachineUpdateRequest {
@@ -477,6 +491,9 @@ export function machineUpdateStatus(value: unknown): MachineUpdateStatus | null 
     otherComputers: list<MachineUpdateOtherComputer>(raw.otherComputers, (item) => typeof item.id === "string" && typeof item.label === "string"),
     kept: Array.isArray(raw.kept) ? raw.kept.filter((entry): entry is string => typeof entry === "string") : [],
     progress,
+    auto: AUTO_UPDATES.includes(raw.auto) ? (raw.auto as MachineAutoUpdate) : null,
+    waits: UPDATE_WAITS.includes(raw.waits) ? (raw.waits as MachineUpdateWait) : null,
+    atWork: list<MachineUpdateBlocker>(raw.atWork, (item) => typeof item.id === "string" && typeof item.title === "string"),
   };
 }
 
@@ -3090,6 +3107,13 @@ export class WorkspaceRpcClient {
     if (request.confirmedOthers) params.confirmedOthers = request.confirmedOthers;
     const status = machineUpdateStatus(await this.call("machine.update", params));
     if (!status) throw new WorkspaceRpcError("invalid_response", "The machine answered machine.update with something else", "machine.update");
+    return status;
+  }
+
+  /** `machine.setKeepUpToDate` (`machine/10`, a manager): whether the server installs newer versions by itself. */
+  async setMachineKeepUpToDate(on: boolean): Promise<MachineUpdateStatus> {
+    const status = machineUpdateStatus(await this.call("machine.setKeepUpToDate", { on }));
+    if (!status) throw new WorkspaceRpcError("invalid_response", "The machine answered machine.setKeepUpToDate with something else", "machine.setKeepUpToDate");
     return status;
   }
 
