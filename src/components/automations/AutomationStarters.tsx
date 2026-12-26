@@ -206,8 +206,8 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
 
   const problem = place.unavailable
     ?? (!project ? "Add a Git project first." : null)
-    ?? (!chosen.harness ? (place.loading ? "Reading which agents are there…" : "This needs Claude Code, Codex or Gemini, and none of them is installed there.") : null)
-    ?? (AGENTS_HELD_TO_OWN_TOOLS.includes(chosen.harness) ? null : "Choose Claude Code, Codex or Gemini: TerminalX can hold them to their own tools while they work on what others wrote.")
+    ?? (!chosen.harness ? (place.loading ? "Reading which agents are there…" : "This needs Claude Code, Codex, Gemini or Antigravity, and none of them is installed there.") : null)
+    ?? (AGENTS_HELD_TO_OWN_TOOLS.includes(chosen.harness) ? null : "Choose Claude Code, Codex, Gemini or Antigravity: TerminalX can hold them to their own tools while they work on what others wrote.")
     ?? (repo === undefined ? "Reading the project's repository…" : repo === null ? "This project has no GitHub repository. For Linear or Jira, use all settings." : null)
     ?? (kind === "tickets" && unread ? `${place.name} has not said yet how Autopilot treats this project.` : null)
     ?? (kind === "tickets" && !settings.enabled ? "Autopilot is off for this project, so nothing would follow the agent's work." : null)

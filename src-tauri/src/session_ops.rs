@@ -1706,6 +1706,9 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
         if let Err(error) = store::quick::remove(&session.id) {
             log::warn!("remove the scratch directory of session {}: {error:#}", session.id);
         }
+        for tab in &session.tabs {
+            crate::outside_work::remove_antigravity_isolated_dir(&session.id, &tab.id);
+        }
     }
     // What the agent CLIs kept for these sessions goes with them. Without
     // the index there is no telling what another session still uses, so
@@ -2017,6 +2020,7 @@ pub(crate) fn close_tab_entry(session_id: &str, tab_id: &str) -> Result<()> {
         if let Ok(path) = store::log_path(&session_id, &tab_id) {
             let _ = std::fs::remove_file(path);
         }
+        crate::outside_work::remove_antigravity_isolated_dir(&session_id, &tab_id);
     }
     Ok(())
 }

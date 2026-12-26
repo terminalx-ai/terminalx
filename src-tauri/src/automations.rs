@@ -4275,9 +4275,9 @@ mod tests {
         sources::approve_pending_review(&asks.id, &waiting[0].review_id).unwrap();
         let approved = start(&asks, "someone");
         host.1.terminals().kill_all();
-        assert!(stranger.session_id.is_none() && stranger.error.as_deref().is_some_and(|why| why.contains("Claude Code, Codex or Gemini")), "{:?}", stranger.error);
+        assert!(stranger.session_id.is_none() && stranger.error.as_deref().is_some_and(|why| why.contains("Claude Code, Codex, Gemini or Antigravity")), "{:?}", stranger.error);
         for run in [trusted, approved] {
-            assert!(run.error.as_deref().is_none_or(|why| !why.contains("Claude Code, Codex or Gemini")), "{:?}", run.error);
+            assert!(run.error.as_deref().is_none_or(|why| !why.contains("Claude Code, Codex, Gemini or Antigravity")), "{:?}", run.error);
         }
     }
 

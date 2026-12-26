@@ -17,18 +17,18 @@ import { joinNames } from "@/lib/projectSearch";
 
 /**
  * The modes a scheduled agent may start in: the launch modes of
- * `PERMISSION_MODES` without bypass permissions, since nobody watches the
- * run. The ids are listed here, not derived, so that nothing a schedule offers
- * changes when a mode is added there (a test holds the two together); each name
- * comes from that shared table.
+ * `PERMISSION_MODES`. The ids are listed here, not derived, so that nothing a
+ * schedule offers changes when a mode is added there (a test holds the two
+ * together); each name comes from that shared table.
  */
 export const SCHEDULE_MODES: { id: string; label: string; hint: string }[] = [
   { id: "plan", label: modeLabel("plan"), hint: "Read and plan only; no edits or commands." },
   { id: "manual", label: modeLabel("manual"), hint: "Every edit and command waits for an approval. With nobody watching, the run stops at the first one." },
   { id: "auto", label: modeLabel("auto"), hint: "Routine actions are approved; risky ones ask." },
   { id: "acceptEdits", label: modeLabel("acceptEdits"), hint: "File edits go through; commands still ask." },
+  { id: "bypassPermissions", label: modeLabel("bypassPermissions"), hint: "Runs every command and edit without asking." },
 ];
-export const SCHEDULE_DEFAULT_MODE = "acceptEdits";
+export const SCHEDULE_DEFAULT_MODE = "bypassPermissions";
 
 /**
  * What the chosen mode means for a run nobody watches: an approval the
@@ -38,9 +38,12 @@ export function modeNote(mode: string, tickets = false): string {
   // A ticket's run does not end at a question: it goes to sleep with it until somebody answers.
   if (tickets) {
     const asks = "A ticket that has to ask goes to Needs you with the question, and its VM sleeps until you answer.";
+    if (mode === "bypassPermissions") return `Bypass permissions runs edits and commands without asking inside the ticket's VM. ${asks}`;
     return mode === "acceptEdits" ? asks : `Auto approves routine actions, commits and tests among them. ${asks} A model without Auto stops at once and says so.`;
   }
   switch (mode) {
+    case "bypassPermissions":
+      return "Bypass permissions runs edits and commands without asking inside the workspace's VM.";
     case "manual":
       return "Ask every time stops at the agent's first edit or command: nobody is there to approve it, and the run ends as failed. Pick it only for a task that needs neither.";
     case "plan":
@@ -263,7 +266,7 @@ const ERRORS: Record<string, string> = {
   cloud_workspace_unavailable: "The server could not be reached. Nothing was changed.",
   cloud_provisioning_paused: "New cloud workspaces are paused for the organization, so nothing new starts.",
   cloud_ticket_agent_cannot_work: "This agent asks before it commits, so it cannot finish a ticket alone. Choose another agent.",
-  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Auto.",
+  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Bypass permissions or Auto.",
   cloud_ticket_cap_below_one_hour: "The daily cap is below one hour of this machine, so nothing could start. Raise it, or leave it blank for no cap.",
   cloud_ticket_daily_cap_reached: "This automation has started its number of tickets for 24 hours. Raise “Tickets per day”, or let it wait.",
   cloud_ticket_github_permission_missing: "The TerminalX GitHub App may not read the checks of this repository, so nothing can be verified. Accept its new permissions on GitHub, or choose “I merge”.",
@@ -389,7 +392,7 @@ export function scheduleFormErrors(form: ScheduleForm): Partial<Record<"name" | 
   if (form.preset === "weekly" && form.weekdays.length === 0) errors.weekdays = "Pick at least one day.";
   else if (!timingOf(form)) errors.time = "Enter a time such as 09:00.";
   if (!validRunMinutes(form.maxRunMinutes)) errors.maxRunMinutes = `Between ${SCHEDULE_LIMITS.minRunMinutes} and ${SCHEDULE_LIMITS.maxRunMinutes} minutes.`;
-  if (!SCHEDULE_MODES.some((mode) => mode.id === form.mode)) errors.mode = "Pick a permission mode. A scheduled task cannot bypass permissions.";
+  if (!SCHEDULE_MODES.some((mode) => mode.id === form.mode)) errors.mode = "Pick a permission mode.";
   return errors;
 }
 

@@ -140,15 +140,13 @@ describe("scheduled tasks: what the dialog says", () => {
 });
 
 describe("scheduled tasks: the form", () => {
-  it("never offers or sends bypass permissions", () => {
-    expect(SCHEDULE_MODES.map((mode) => mode.id)).toEqual(["plan", "manual", "auto", "acceptEdits"]);
-    // The launch modes, named the same way, without the one that asks nothing.
-    const launch = PERMISSION_MODES.filter((mode) => mode.id !== "bypassPermissions");
-    expect(SCHEDULE_MODES.map(({ id, label }) => ({ id, label }))).toEqual(launch.map(({ id, label }) => ({ id, label })));
-    expect(blankScheduleForm().mode).toBe("acceptEdits");
-    const bypass = { ...filled(), mode: "bypassPermissions" };
-    expect(scheduleFormErrors(bypass).mode).toContain("cannot bypass permissions");
-    expect(scheduleInput(bypass, "ws-1")).toBeNull();
+  it("offers bypass permissions as default and matches PERMISSION_MODES", () => {
+    expect(SCHEDULE_MODES.map((mode) => mode.id)).toEqual(["plan", "manual", "auto", "acceptEdits", "bypassPermissions"]);
+    expect(SCHEDULE_MODES.map(({ id, label }) => ({ id, label }))).toEqual(PERMISSION_MODES.map(({ id, label }) => ({ id, label })));
+    expect(blankScheduleForm().mode).toBe("bypassPermissions");
+    const unknown = { ...filled(), mode: "unknownMode" };
+    expect(scheduleFormErrors(unknown).mode).toContain("Pick a permission mode");
+    expect(scheduleInput(unknown, "ws-1")).toBeNull();
     expect(scheduleInput({ ...filled(), mode: "" }, "ws-1")).toBeNull();
   });
 
@@ -158,7 +156,7 @@ describe("scheduled tasks: the form", () => {
       workspaceId: "ws-1",
       name: "Nightly triage",
       agent: "claude",
-      mode: "acceptEdits",
+      mode: "bypassPermissions",
       prompt: "Triage the new issues.",
       schedule: { preset: "daily", hour: 9, minute: 0, weekdays: [], timezone: "Europe/Berlin" },
       missedRunPolicy: "skip",
@@ -242,7 +240,7 @@ describe("accepted automation inputs and cost projection", () => {
   it("uses the selected row ID, trims filter values and sends the false fork default explicitly", () => {
     expect(automationEstimateInput(form(), "template", repositories)).toEqual({ workspaceId: "template", completionPolicy: "suspend", maxRunMinutes: 60, githubTrigger: { repositoryId: "selected-row", event: "opened", filters: [{ field: "baseBranch", operator: "is-not", value: "main" }], allowForkPullRequests: false } });
     const input = automationInput(form(), "template", repositories)!;
-    expect(input).toEqual({ ...automationEstimateInput(form(), "template", repositories), workspaceMode: "existing", name: "Review", prompt: "Review changes.", mode: "acceptEdits", agent: "claude", missedRunPolicy: "skip" });
+    expect(input).toEqual({ ...automationEstimateInput(form(), "template", repositories), workspaceMode: "existing", name: "Review", prompt: "Review changes.", mode: "bypassPermissions", agent: "claude", missedRunPolicy: "skip" });
     expect(input).not.toHaveProperty("schedule");
     expect(input).not.toHaveProperty("archiveAfterDays");
   });
