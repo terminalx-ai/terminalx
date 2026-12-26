@@ -15,7 +15,7 @@ mod macos;
 mod probe;
 mod recorder;
 mod validation;
-mod boot;
+pub(crate) mod boot;
 pub use recorder::{RecorderExit, RecorderFailure, RecorderIdentity};
 pub use validation::{run_validation, ValidationHeld};
 pub use validation::{forget_before_boot, validation_pending};

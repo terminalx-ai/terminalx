@@ -123,47 +123,51 @@ fn write(path: &Path, version: &Version) -> Result<()> {
     crate::store::write_atomic(path, &serde_json::to_vec(&Written { version: version.clone() })?).with_context(|| format!("write {}", path.display()))
 }
 
-/// A service that waits for its data directory: which process, which version.
+/// A service that waits for its data directory. It holds the file locked, so
+/// that one that was killed, or a machine that went down, waits for nothing:
+/// a process number would belong to anybody by then.
 #[derive(Serialize, Deserialize)]
 struct Waiting {
-    pid: u32,
     version: Version,
 }
 
 /// Says that this process waits for `data`, until it is dropped.
-pub(crate) struct Announced(PathBuf);
+pub(crate) struct Announced {
+    path: PathBuf,
+    _held: std::fs::File,
+}
 
 impl Drop for Announced {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
 pub(crate) fn announce_waiting(data: &Path, own: &Version) -> Result<Announced> {
     let path = data.join(WAITS);
-    let waiting = Waiting { pid: std::process::id(), version: own.clone() };
-    crate::store::write_atomic(&path, &serde_json::to_vec(&waiting)?).with_context(|| format!("write {}", path.display()))?;
-    Ok(Announced(path))
+    crate::store::write_atomic(&path, &serde_json::to_vec(&Waiting { version: own.clone() })?).with_context(|| format!("write {}", path.display()))?;
+    let held = std::fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
+    held.try_lock().with_context(|| format!("lock {}", path.display()))?;
+    Ok(Announced { path, _held: held })
 }
 
 /// The version of the service that lives and waits for `data`.
-pub(crate) fn who_waits(data: &Path, alive: impl Fn(u32) -> bool) -> Option<Version> {
-    waiting(data, alive).map(|waiting| waiting.version)
-}
-
-fn waiting(data: &Path, alive: impl Fn(u32) -> bool) -> Option<Waiting> {
-    let waiting = serde_json::from_slice::<Waiting>(&std::fs::read(data.join(WAITS)).ok()?).ok()?;
-    alive(waiting.pid).then_some(waiting)
+pub(crate) fn who_waits(data: &Path) -> Option<Version> {
+    let mut file = std::fs::File::open(data.join(WAITS)).ok()?;
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut file, &mut said).ok()?;
+    let held = matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock));
+    held.then(|| serde_json::from_str::<Waiting>(&said).ok()).flatten().map(|waiting| waiting.version)
 }
 
 /// Whether the installed service waits for `data` and may take over from
 /// `own`: it lives, and it is at least as new. An older one would refuse the
 /// data, and then nobody would serve this machine.
-pub(crate) fn may_take_over(data: &Path, own: &Version, alive: impl Fn(u32) -> bool) -> bool {
-    let Some(waiting) = waiting(data, alive) else { return false };
+pub(crate) fn may_take_over(data: &Path, own: &Version) -> bool {
+    let Some(waiting) = who_waits(data) else { return false };
     let wanted = written_by(data).filter(|written| written > own).unwrap_or_else(|| own.clone());
-    if waiting.version < wanted {
-        log::warn!("the installed service waits for this data directory and is TerminalX {}, older than {wanted}; it does not take over", waiting.version);
+    if waiting < wanted {
+        log::warn!("the installed service waits for this data directory and is TerminalX {waiting}, older than {wanted}; it does not take over");
         return false;
     }
     true
@@ -189,15 +193,20 @@ pub(crate) fn open(data: &Path, own: &Version) -> Result<()> {
     let asked = data.join(GO_BACK);
     let written = written_by(data);
     let going_back = std::fs::read(&asked).ok().and_then(|bytes| serde_json::from_slice::<GoBack>(&bytes).ok());
-    if let Some(back) = going_back.filter(|back| back.to == *own && written.as_ref() == Some(&back.from)) {
-        go_back(data, &back)?;
+    if let Some(back) = going_back.as_ref().filter(|back| back.to == *own && written.as_ref() == Some(&back.from)) {
+        go_back(data, back)?;
         write(&note, own)?;
         return forget(&asked);
     }
     check(data, own)?;
-    // Whoever starts otherwise ends that: a note left lying would let the old
-    // version in weeks later.
-    forget(&asked)?;
+    // The new version's first start leaves the note: should it die now, the
+    // old one starts by it, whether or not anybody is left to ask. Every
+    // other start ends it: one left lying would let the old version in weeks
+    // later. A second start of the new one means that it is the installed one.
+    let first_of_the_new = going_back.as_ref().is_some_and(|back| back.from == *own) && written.as_ref() != Some(own);
+    if !first_of_the_new {
+        forget(&asked)?;
+    }
     if written.as_ref() == Some(own) {
         return Ok(());
     }
@@ -205,11 +214,18 @@ pub(crate) fn open(data: &Path, own: &Version) -> Result<()> {
     write(&note, own)
 }
 
-/// The update from `to` up to `from` did not come up: `to` may start again.
+/// Before `from` takes `data` over from `to`: should it not stay up, `to` may
+/// start again. Written beforehand, since nobody may be left to write it
+/// afterwards: whoever hands over can end with the service, or the machine.
 pub(crate) fn ask_to_go_back(data: &Path, from: &Version, to: &Version) -> Result<()> {
     let asked = data.join(GO_BACK);
     let back = GoBack { from: from.clone(), to: to.clone() };
     crate::store::write_atomic(&asked, &serde_json::to_vec(&back)?).with_context(|| format!("write {}", asked.display()))
+}
+
+/// Nobody goes back any more: the update to `from` is done, or never began.
+pub(crate) fn no_going_back(data: &Path) -> Result<()> {
+    forget(&data.join(GO_BACK))
 }
 
 /// Where the copies are, for a person who needs one.
@@ -438,6 +454,40 @@ mod tests {
         assert!(!dir.path().join(GO_BACK).exists(), "asked once, done once");
     }
 
+    /// The new version dies right after it took over, and nobody is left who
+    /// could ask for anything: the old one starts by what lies there already.
+    #[test]
+    fn the_old_version_starts_again_without_anybody_asking() {
+        let dir = data(OPEN);
+        let (old, new) = (version("0.2.83"), version("0.2.84"));
+        open(dir.path(), &old).unwrap();
+        ask_to_go_back(dir.path(), &new, &old).unwrap();
+        open(dir.path(), &new).unwrap();
+        assert!(dir.path().join(GO_BACK).exists(), "the new version's first start leaves it");
+        open(dir.path(), &old).unwrap();
+        assert_eq!(written_by(dir.path()), Some(old.clone()));
+        assert!(!dir.path().join(GO_BACK).exists(), "once");
+        // The machine went down before the new one had begun: nothing to go back from.
+        ask_to_go_back(dir.path(), &new, &old).unwrap();
+        open(dir.path(), &old).unwrap();
+        assert!(!dir.path().join(GO_BACK).exists());
+    }
+
+    /// Once the new version is the installed one, the old one stays out.
+    #[test]
+    fn an_update_that_is_done_lets_nobody_go_back() {
+        let (old, new) = (version("0.2.83"), version("0.2.84"));
+        for done in ["said so", "started again"] {
+            let dir = data(OPEN);
+            open(dir.path(), &old).unwrap();
+            ask_to_go_back(dir.path(), &new, &old).unwrap();
+            open(dir.path(), &new).unwrap();
+            if done == "said so" { no_going_back(dir.path()).unwrap() } else { open(dir.path(), &new).unwrap() }
+            assert!(open(dir.path(), &old).is_err(), "{done}");
+            assert_eq!(written_by(dir.path()), Some(new.clone()), "{done}");
+        }
+    }
+
     /// Nobody opens a door by going back a version.
     #[test]
     fn doors_that_cannot_be_told_are_shut() {
@@ -590,19 +640,22 @@ mod tests {
     fn a_waiting_service_takes_over_only_when_it_lives_and_is_not_older() {
         let dir = data("x");
         let own = version("0.2.84");
-        let ask = |alive: bool| may_take_over(dir.path(), &own, |pid| alive && pid == std::process::id());
-        assert!(!ask(true), "nobody waits");
+        let ask = || may_take_over(dir.path(), &own);
+        assert!(!ask(), "nobody waits");
         for (waits, takes_over) in [("0.2.83", false), ("0.2.84", true), ("0.2.85", true)] {
             let announced = announce_waiting(dir.path(), &version(waits)).unwrap();
-            assert_eq!(ask(true), takes_over, "{waits}");
-            assert!(!ask(false), "one that is gone takes nothing over");
+            assert_eq!((ask(), who_waits(dir.path())), (takes_over, Some(version(waits))), "{waits}");
             drop(announced);
-            assert!(!ask(true), "it says so only while it waits");
+            assert!(!ask(), "it says so only while it waits");
         }
+        // One that was killed leaves its file, and nobody who holds it.
+        std::fs::write(dir.path().join(WAITS), r#"{"version":"0.2.85"}"#).unwrap();
+        assert!(!ask());
+        assert_eq!(who_waits(dir.path()), None);
         // A newer version than this one wrote the data: that counts.
         write(&dir.path().join(FILE), &version("0.2.86")).unwrap();
         let _announced = announce_waiting(dir.path(), &version("0.2.85")).unwrap();
-        assert!(!ask(true));
+        assert!(!ask());
     }
 
     #[test]

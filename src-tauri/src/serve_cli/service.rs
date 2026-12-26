@@ -393,7 +393,7 @@ fn status(home: &Path, plan: &Plan) -> Result<i32> {
     #[cfg(unix)]
     let state = if cfg!(target_os = "macos") { launchd::state() } else { systemd::state() };
     println!("State      {}", state.describe());
-    if let Some(version) = crate::data_version::who_waits(&plan.data, crate::remote::machine_update::helper_alive) {
+    if let Some(version) = crate::data_version::who_waits(&plan.data) {
         println!("Waiting    another copy of TerminalX serves this server; terminalx-serve {version} takes over when nothing goes on there");
     }
     if let Some(boot) = state.boot.as_deref() {

@@ -198,6 +198,9 @@ pub struct Record {
     /// The helper running the phase in `progress`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_pid: Option<u32>,
+    /// The boot of the machine the update began in ([`crate::startup::boot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     /// What the app's own updater offers, as the window last said (`app`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_available: Option<String>,
@@ -325,22 +328,35 @@ pub fn settle(record: &mut Record, running: &str, now: i64, helper_alive: impl F
     let settled = match &record.progress {
         Progress::Downloading { .. } | Progress::Verifying { .. } | Progress::Trial { .. } | Progress::HandingOver { .. } | Progress::CleaningUp { .. } => {
             let (version, since) = record.progress.helper_phase().expect("a helper phase");
-            let gone = match record.helper_pid {
+            // After a reboot its process number may be anybody's.
+            let rebooted = matches!((&record.boot, crate::startup::boot::id()), (Some(then), Some(now)) if *then != now);
+            let gone = rebooted || match record.helper_pid {
                 Some(pid) => !helper_alive(pid),
                 None => now - since > HELPER_START_GRACE_MS,
             };
             if !gone {
                 return false;
             }
+            // It had taken over, or was about to, and the version before it runs
+            // now: tried again by itself it would only cut everything once more.
+            // When the whole machine went down, it is not the version's fault.
+            let gone_back = !rebooted && matches!(record.progress, Progress::HandingOver { .. } | Progress::CleaningUp { .. })
+                && matches!((semver::Version::parse(running), semver::Version::parse(version)), (Ok(running), Ok(version)) if running < version);
             if version == running {
                 Progress::Updated { from: record.from.clone().unwrap_or_else(|| running.to_string()), to: running.to_string(), at: now }
             } else {
                 Progress::Failed {
                     version: version.to_string(),
                     at: now,
-                    message: format!("The update to {version} stopped before it finished; TerminalX {running} is running."),
+                    message: if gone_back {
+                        format!("TerminalX {version} stopped right after it had taken over; {running} was started again.")
+                    } else if rebooted {
+                        format!("This machine restarted during the update to {version}; TerminalX {running} is running.")
+                    } else {
+                        format!("The update to {version} stopped before it finished; TerminalX {running} is running.")
+                    },
                     running: running.to_string(),
-                    rolled_back: false,
+                    rolled_back: gone_back,
                 }
             }
         }
@@ -664,7 +680,7 @@ impl MachineUpdates {
     /// Write that the update to `version` begins, and start its helper.
     fn begin(&self, record: Record, version: &str, stop: &[String], unasked: bool) -> Result<()> {
         let path = self.env.status_path();
-        let started = Record { from: Some(own_version().to_string()), helper_pid: None, ..record };
+        let started = Record { from: Some(own_version().to_string()), helper_pid: None, boot: crate::startup::boot::id(), ..record };
         write_record(&path, &Record { progress: Progress::Downloading { version: version.into(), since: now_ms() }, ..started.clone() })?;
         self.start_helper(version, stop, unasked).inspect_err(|error| {
             let failed = Progress::Failed { version: version.into(), at: now_ms(), message: format!("The update could not start: {error:#}"), running: own_version().to_string(), rolled_back: false };
@@ -917,10 +933,37 @@ mod tests {
         let mut handed = Record { progress: Progress::CleaningUp { version: running.into(), since: 0 }, from: Some("0.0.1".into()), helper_pid: Some(7), ..Record::default() };
         assert!(settle(&mut handed, running, 10, |_| false));
         assert_eq!(handed.progress, Progress::Updated { from: "0.0.1".into(), to: running.into(), at: 10 });
+        // The helper went with the new version, and the one before runs again.
+        for progress in [Progress::HandingOver { version: "99.0.0".into(), since: 0 }, Progress::CleaningUp { version: "99.0.0".into(), since: 0 }] {
+            let mut back = Record { progress, from: Some(running.into()), helper_pid: Some(7), ..Record::default() };
+            assert!(settle(&mut back, running, 10, |_| false));
+            assert!(matches!(&back.progress, Progress::Failed { version, rolled_back: true, .. } if version == "99.0.0"), "{back:?}");
+        }
         // Written by the runtime before the helper started: given a minute.
         let mut waiting = Record { progress: Progress::Downloading { version: "99.0.0".into(), since: 0 }, ..Record::default() };
         assert!(!settle(&mut waiting, running, HELPER_START_GRACE_MS, |_| false));
         assert!(settle(&mut waiting, running, HELPER_START_GRACE_MS + 1, |_| false));
+    }
+
+    /// A machine that went down in the middle says nothing about the version:
+    /// it is tried again. And the helper's number is somebody else's by now.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_machine_that_restarted_during_an_update_does_not_blame_the_version() {
+        let running = own_version();
+        let day = TRY_AGAIN_MS;
+        let left = |boot: Option<String>| Record { progress: Progress::HandingOver { version: "99.0.0".into(), since: 0 }, from: Some(running.into()), helper_pid: Some(7), boot, ..Record::default() };
+
+        let mut rebooted = left(Some("an earlier boot".into()));
+        assert!(settle(&mut rebooted, running, 10, |_| true), "a living process of that number is not the helper");
+        assert!(matches!(&rebooted.progress, Progress::Failed { rolled_back: false, message, .. } if message.contains("restarted during the update")), "{rebooted:?}");
+        assert!(given_up(&rebooted.progress, "99.0.0", day), "not at once");
+        assert!(!given_up(&rebooted.progress, "99.0.0", 10 + day), "but a day later");
+
+        let mut same = left(crate::startup::boot::id());
+        assert!(!settle(&mut same.clone(), running, 10, |_| true), "in the same boot a living helper is left alone");
+        assert!(settle(&mut same, running, 10, |_| false));
+        assert!(matches!(same.progress, Progress::Failed { rolled_back: true, .. }), "in the same boot it was the version: {same:?}");
     }
 
     #[test]

@@ -73,6 +73,14 @@ const TRIAL_WITHIN: Duration = Duration::from_secs(60);
 /// The runtime that took over must say the new version within this.
 #[cfg(unix)]
 const READY_WITHIN: Duration = Duration::from_secs(90);
+/// Up is not enough: after this it must still be the same runtime. The SSH
+/// set-up waits as long (`ssh_fleet::server_install`).
+#[cfg(unix)]
+const STAYS_UP: Duration = Duration::from_secs(8);
+/// A busy computer may take this long to answer once more: silence for less
+/// is no crash, and going back would end the agents of a healthy runtime.
+#[cfg(unix)]
+const ANSWERS_AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// Versions kept below `current` (so at most three in all).
 const KEEP_BELOW_CURRENT: usize = 2;
 
@@ -248,7 +256,7 @@ impl Reporter {
     fn open(path: &Path, data: &Path, root: &Path) -> Self {
         let kept = record::read_record(path);
         let from = running_version(data).or_else(|| installed_version(root).ok()).map(|version| version.to_string()).or(kept.from.clone());
-        let record = Record { progress: kept.progress, from, helper_pid: Some(std::process::id()), app_available: kept.app_available, app_checked_at: kept.app_checked_at };
+        let record = Record { progress: kept.progress, from, helper_pid: Some(std::process::id()), boot: crate::startup::boot::id(), app_available: kept.app_available, app_checked_at: kept.app_checked_at };
         Self { path: path.to_path_buf(), record }
     }
 
@@ -335,6 +343,20 @@ struct Update<'a> {
 }
 
 impl Update<'_> {
+    /// The version `current` names may start again on data the new one has
+    /// written, until [`Self::close_the_way_back`].
+    #[cfg(unix)]
+    fn open_the_way_back(&self, from: &str) -> Result<()> {
+        let old = installed_version(self.root).or_else(|_| semver::Version::parse(from).with_context(|| format!("{from} is not a version")))?;
+        crate::data_version::ask_to_go_back(self.data, &self.release.version, &old)
+    }
+
+    fn close_the_way_back(&self) {
+        if let Err(error) = crate::data_version::no_going_back(self.data) {
+            eprintln!("terminalx-serve update: {error:#}");
+        }
+    }
+
     fn run(&self, reporter: &mut Reporter) -> Ended {
         let version = self.release.version.to_string();
         if let Err(error) = ensure_monotonic_upgrade(self.root, Some(self.data), &self.release.version) {
@@ -364,8 +386,24 @@ impl Update<'_> {
             return Ended::Failed { rolled_back: false };
         }
         reporter.phase(phase(|version, since| Progress::HandingOver { version, since }), "Handing the running runtime over to it...");
+        // The way back is open before anything is handed over: this process
+        // may end with the service, and then `current` starts by itself.
         #[cfg(unix)]
-        match (self.steps.begin)(self.data, &binary, self.stop, self.unasked).map_err(|error| format!("{error:#}")) {
+        if let Err(error) = self.open_the_way_back(&from) {
+            remove_version(self.root, &dest);
+            reporter.failed(&version, format!("{error:#}. Nothing was changed; {from} keeps running."), false);
+            return Ended::Failed { rolled_back: false };
+        }
+        #[cfg(unix)]
+        let handed = (self.steps.begin)(self.data, &binary, self.stop, self.unasked).map_err(|error| format!("{error:#}"));
+        // Not begun: there is nothing to go back from. After an error it is
+        // the data that says whether the new version has begun after all.
+        #[cfg(unix)]
+        if !matches!(handed, Ok(super::handover::Handed::Exec { .. })) && crate::data_version::written_by(self.data).as_ref() != Some(&self.release.version) {
+            self.close_the_way_back();
+        }
+        #[cfg(unix)]
+        match handed {
             Err(error) | Ok(super::handover::Handed::Refused(error)) => {
                 remove_version(self.root, &dest);
                 reporter.failed(&version, format!("{error}. Nothing was changed; {from} keeps running."), false);
@@ -385,11 +423,7 @@ impl Update<'_> {
                     // Said first: restarting the service may end this process too.
                     let message = format!("TerminalX {version} did not come up after the handover ({error:#}). {from} was started again; its agents and terminals restarted. Its stores as they were before are in {}.", crate::data_version::copies(self.data).display());
                     reporter.failed(&version, message, true);
-                    // Its next start puts back the stores as it left them.
-                    let back = semver::Version::parse(&from).map_err(anyhow::Error::from).and_then(|old| crate::data_version::ask_to_go_back(self.data, &self.release.version, &old));
-                    if let Err(error) = back {
-                        eprintln!("terminalx-serve update: ask for the stores of {from}: {error:#}");
-                    }
+                    // The way back is open since before: its next start takes it.
                     if let Err(error) = (self.steps.restart)(self.root, self.data) {
                         reporter.failed(&version, format!("TerminalX {version} did not come up after the handover, and {from} could not be started again ({error:#}); start it with `terminalx-serve service install`."), true);
                     }
@@ -409,6 +443,8 @@ impl Update<'_> {
             });
             return Ended::Failed { rolled_back: false };
         }
+        // From here on the service starts the new one: nobody goes back.
+        self.close_the_way_back();
         reporter.phase(phase(|version, since| Progress::CleaningUp { version, since }), "Removing old versions...");
         match prune(self.root, self.data, running_version(self.data).as_ref()) {
             Ok(kept) => println!("Kept {}.", kept.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
@@ -506,14 +542,35 @@ fn stop_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// The runtime that took over from `epoch` answers, and says it is `version`.
+/// The runtime that took over from `epoch` answers, says it is `version`,
+/// and is still there a little later. Until then the way back stays open: the
+/// version before keeps what was written meanwhile (`crate::data_version`),
+/// but the agents and terminals end with the runtime they run in.
 #[cfg(unix)]
 fn ready(data: &Path, epoch: &str, version: &semver::Version) -> Result<()> {
     crate::local_runtime::launch::taken_over(data, epoch, READY_WITHIN)?;
     let client = crate::local_runtime::client::Client::connect(data)?;
     match client.build().version.as_ref() {
-        Some(said) if said == version => Ok(()),
+        Some(said) if said == version => {}
         said => bail!("the runtime that took over says it is {}, not {version}", said.map_or_else(|| "unknown".to_string(), ToString::to_string)),
+    }
+    stays_up(client.epoch(), STAYS_UP, ANSWERS_AGAIN_WITHIN, || Ok(crate::local_runtime::client::Client::connect(data)?.epoch().to_string()))
+}
+
+/// After `wait` the runtime that answers is still the one of `epoch`. No
+/// answer is asked again for `patience`; another runtime says at once that
+/// this one has ended.
+#[cfg(unix)]
+fn stays_up(epoch: &str, wait: Duration, patience: Duration, mut who_answers: impl FnMut() -> Result<String>) -> Result<()> {
+    std::thread::sleep(wait);
+    let deadline = Instant::now() + patience;
+    loop {
+        match who_answers() {
+            Ok(now) if now == epoch => return Ok(()),
+            Ok(_) => bail!("it came up and ended again within seconds"),
+            Err(error) if Instant::now() >= deadline => return Err(error.context("it came up and then stopped answering")),
+            Err(_) => std::thread::sleep(Duration::from_millis(200).min(patience)),
+        }
     }
 }
 
@@ -1539,6 +1596,7 @@ mod tests {
         let fixture = Fixture::new();
         let steps = handed_over(|data, epoch, _| {
             assert_eq!(epoch, "before");
+            assert_eq!(way_back(data), Some(serde_json::json!({ "from": "9.9.9", "to": "1.0.0" })), "it is open before the new runtime is asked anything");
             assert_eq!(std::fs::read_link(root_of(data).join("current")).unwrap(), Path::new("versions/1.0.0"), "current has not moved before ready");
             bail!("the updated TerminalX runtime did not answer after the handover")
         });
@@ -1547,6 +1605,7 @@ mod tests {
         fixture.assert_unchanged();
         let data = fixture._dir.path().join("data");
         assert_eq!(std::fs::read_to_string(data.join("restarted")).unwrap(), "versions/1.0.0", "the old version was started again");
+        assert!(way_back(&data).is_some(), "it is the old version's start that ends it");
         match record.progress {
             Progress::Failed { version, running, rolled_back, message, .. } => {
                 assert_eq!((version.as_str(), running.as_str(), rolled_back), ("9.9.9", "1.0.0", true));
@@ -1555,6 +1614,30 @@ mod tests {
             other => panic!("expected failed, got {other:?}"),
         }
         assert_eq!(record.helper_pid, None);
+    }
+
+    /// Answering once is not staying up: another runtime in its place, or
+    /// lasting silence, is a version that did not come up. One slow answer is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_that_answers_once_and_ends_did_not_come_up() {
+        let (now, soon) = (Duration::ZERO, Duration::from_millis(50));
+        stays_up("new", now, soon, || Ok("new".into())).unwrap();
+
+        let ended = stays_up("new", now, Duration::from_secs(60), || Ok("the old one again".into())).unwrap_err();
+        assert!(format!("{ended:#}").contains("ended again"), "{ended:#}");
+
+        let silent = stays_up("new", now, soon, || bail!("connection refused")).unwrap_err();
+        assert!(format!("{silent:#}").contains("stopped answering") && format!("{silent:#}").contains("connection refused"), "{silent:#}");
+
+        let mut asked = 0;
+        stays_up("new", now, Duration::from_secs(60), || {
+            asked += 1;
+            if asked < 3 { bail!("busy") }
+            Ok("new".into())
+        })
+        .unwrap();
+        assert_eq!(asked, 3, "it was asked again until it answered");
     }
 
     /// The runtime that took over says the new version: only then does
@@ -1572,8 +1655,30 @@ mod tests {
         assert_eq!(ended, Ended::Updated);
         assert_eq!(fixture.current(), Path::new("versions/9.9.9"));
         assert!(!fixture._dir.path().join("data/restarted").exists(), "nothing was restarted");
+        assert_eq!(way_back(&fixture._dir.path().join("data")), None, "nobody goes back from an update that is done");
         assert!(matches!(record.progress, Progress::Updated { ref from, ref to, .. } if from == "1.0.0" && to == "9.9.9"), "{record:?}");
         assert_eq!(versions_on_disk(&fixture.root).iter().map(ToString::to_string).collect::<Vec<_>>(), ["9.9.9", "1.0.0"]);
+    }
+
+    fn way_back(data: &Path) -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(data.join("run/go-back.json")).ok()?).ok()
+    }
+
+    /// Refused, or waiting for work: nothing began, so nothing is left behind
+    /// that would let an older version in one day.
+    #[test]
+    fn an_update_that_never_began_leaves_no_way_back() {
+        use crate::serve_cli::handover::Handed;
+        let ready = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("nothing was handed over") };
+        type Begin = fn(&Path, &Path, &[String], bool) -> Result<Handed>;
+        let begins: [Begin; 3] = [|_, _, _, _| Ok(Handed::Refused("busy".into())), |_, _, _, _| Ok(Handed::Waits), |_, _, _, _| bail!("no answer")];
+        for begin in begins {
+            let fixture = Fixture::new();
+            let (ended, _) = fixture.update_with(&Steps { begin, ..handed_over(ready) });
+            assert_eq!(ended, Ended::Failed { rolled_back: false });
+            assert_eq!(way_back(&fixture._dir.path().join("data")), None);
+            fixture.assert_unchanged();
+        }
     }
 
     /// A release whose signature does not verify fails before anything is

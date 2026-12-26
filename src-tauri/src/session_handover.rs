@@ -443,9 +443,6 @@ impl ProcessTable {
 }
 
 impl SessionManager {
-    /// The agents this format cannot hand over now, by name: one driven over
-    /// its standard input and output, while it has work. Read without
-    /// holding anything, to ask about before a handover begins.
     /// What goes on in the agents' tabs now: a turn, a question to the
     /// reader, a prompt not yet given. A handover carries all of it. An
     /// update nobody asked for waits for it all the same.
@@ -473,6 +470,9 @@ impl SessionManager {
             .collect()
     }
 
+    /// The agents this format cannot hand over now, by name: one driven over
+    /// its standard input and output, while it has work. Read without
+    /// holding anything, to ask about before a handover begins.
     pub(crate) fn unadoptable(&self) -> Vec<Work> {
         let tabs: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         // A tab held up elsewhere is not waited on for long: the handover

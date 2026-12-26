@@ -330,7 +330,7 @@ const MAKE_WAY_EVERY: u32 = 120;
 /// works or asks, no terminal is open, and nothing else would be cut short.
 fn makes_way(data: &std::path::Path, manager: &crate::session::SessionManager) -> bool {
     let Ok(own) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else { return false };
-    crate::data_version::may_take_over(data, &own, crate::remote::machine_update::helper_alive)
+    crate::data_version::may_take_over(data, &own)
         && !manager.has_active_ptys()
         && !manager.has_active_structured_agents()
         && !manager.has_background_work()

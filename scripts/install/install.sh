@@ -144,7 +144,6 @@ verify_listed() {
   [ "$actual" = "$expected" ] || fail "$1 of $TAG does not match its signed SHA-256 (expected $expected, got $actual); the download was refused and nothing was installed"
 }
 
-# Point $1 (a symlink) at $2 in one rename: GNU `mv -T`, BSD `mv -h`.
 # older A B: version A is lower than version B, both <n>.<n>.<n>.
 older() {
   awk -v a="$1" -v b="$2" 'BEGIN {
@@ -167,6 +166,7 @@ check_data() {
   fi
 }
 
+# Point $1 (a symlink) at $2 in one rename: GNU `mv -T`, BSD `mv -h`.
 swap_link() {
   link=$1
   target=$2

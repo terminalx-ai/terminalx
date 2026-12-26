@@ -187,6 +187,12 @@ txs_put_back() {
   if [ -n "$TXS_THERE" ]; then ln -s "$TXS_THERE" "$TXS_ROOT/.current.$$" && { mv -fT "$TXS_ROOT/.current.$$" "$TXS_ROOT/current" 2>/dev/null || rm -f "$TXS_ROOT/.current.$$"; }; else rm -f "$TXS_ROOT/current"; fi
   [ -n "$TXS_STOP" ] || return 0
   TXS_LEFT=nothingRuns
+  # The new version may have written its number beside the data already.
+  TXS_WROTE="$(sed -n 's/.*"version" *: *"\([0-9.]*\)".*/\1/p' "$TXS_ROOT/data/written-by.json" 2>/dev/null | head -n 1)"
+  TXS_WAS="$("$TXS_OLD" --version 2>/dev/null </dev/null | sed -n 's/^terminalx-serve //p' | head -n 1)"
+  if [ "$TXS_WROTE" = "$TXS_VERSION" ] && [ -n "$TXS_WAS" ] && [ "$TXS_WAS" != "$TXS_VERSION" ]; then
+    printf '{"from":"%s","to":"%s"}' "$TXS_WROTE" "$TXS_WAS" > "$TXS_ROOT/data/run/go-back.json"
+  fi
   TERMINALX_MACHINE_HOST_PORT=6768 nohup "$TXS_OLD" --data-dir "$TXS_ROOT/data" --log-file "$TXS_ROOT/logs/serve-6768.log" >"$TXS_ROOT/run/serve-6768.boot.log" 2>&1 </dev/null &
   txs_pid=$!
   n=0
