@@ -147,6 +147,7 @@ mod drag_text;
 #[cfg(feature = "desktop")]
 mod transcription;
 mod events;
+mod file_changes;
 mod files;
 mod workspace_file;
 mod foreground;

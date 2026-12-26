@@ -23,7 +23,7 @@ fn affects(paths: &[PathBuf], event: &Event) -> bool {
 fn start(paths: Vec<PathBuf>, changed: impl Fn() -> bool + Send + 'static) -> anyhow::Result<ConfigurationWatch> {
     let (send, receive) = mpsc::channel();
     let events = send.clone();
-    let mut watcher = notify::recommended_watcher(move |event| { let _ = events.send(Signal::Event(event)); })?;
+    let mut watcher = crate::file_changes::watcher(move |event| { let _ = events.send(Signal::Event(event)); })?;
     let mut watched = directories(&paths);
     for directory in &watched { watcher.watch(directory, RecursiveMode::NonRecursive)?; }
     std::thread::Builder::new().name("configuration-watch".into()).spawn(move || {

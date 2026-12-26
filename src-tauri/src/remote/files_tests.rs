@@ -357,6 +357,30 @@ async fn a_change_in_the_workspace_is_notified_without_staging_temporaries() {
     assert!(seen.iter().all(|path| !is_staging_name(path)), "{seen:?}");
 }
 
+/// A paired computer answers a change by looking again: at the folder, at the
+/// file it has open, at what git says. Were its looking announced as a change,
+/// the two would go on for as long as the file tree is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_at_the_workspace_is_not_announced_as_a_change() {
+    let f = fixture();
+    std::fs::create_dir(f.root.join("src")).unwrap();
+    std::fs::write(f.root.join("src/main.rs"), "fn main() {}").unwrap();
+    crate::git::run(&f.root, &["init", "-q"]).unwrap();
+    let (manager, mut events) = peer(&f.rpc, "device-a", Authority::Manage).await;
+    call(&f.rpc, &manager, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["fs/1", "git/1"] })).await.unwrap();
+    call(&f.rpc, &manager, "fs.watch", json!({})).await.unwrap();
+    // What was written before the watch began may still arrive (macOS).
+    while tokio::time::timeout(std::time::Duration::from_secs(1), events.recv()).await.is_ok() {}
+    for (method, params) in [("fs.list", json!({ "path": "src" })), ("fs.stat", json!({ "path": "src/main.rs" })), ("fs.read", json!({ "path": "src/main.rs" })), ("git.status", json!({}))] {
+        call(&f.rpc, &manager, method, params).await.unwrap();
+        let said = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv()).await;
+        assert!(said.is_err(), "{method}: {said:?}");
+    }
+    std::fs::write(f.root.join("src/main.rs"), "fn main() { }").unwrap();
+    let said = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await.expect("a change is announced").unwrap();
+    assert_eq!(said["event"], "fs.changed");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_to_an_ancestor_lists_under_the_path_asked_for() {

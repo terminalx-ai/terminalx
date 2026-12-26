@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
 const RECORD: &str = "terminalx-root-mirror.json";
@@ -577,7 +577,7 @@ pub fn start(project: &Path, source: &Path, confirmed: bool) -> Result<Status> {
     // following `start()` are never missed while the background thread boots.
     let watcher_common = common.clone();
     let watcher_tx = wake_tx.clone();
-    let watcher: Option<RecommendedWatcher> = notify::recommended_watcher(move |res: notify::Result<Event>| {
+    let watcher = crate::file_changes::watcher(move |res: notify::Result<Event>| {
         if let Ok(event) = res {
             if !is_mirror_internal_event(&event, &watcher_common) {
                 let _ = watcher_tx.send(true);

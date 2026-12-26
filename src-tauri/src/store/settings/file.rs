@@ -823,11 +823,14 @@ fn wait_settle(rx: &mpsc::Receiver<WatchMsg>, duration: Duration) -> bool {
 pub struct Watcher {
     stop: mpsc::Sender<WatchMsg>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// How often it looked at the file.
+    #[cfg(test)]
+    looks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Watcher {
     fn at(path: PathBuf, changed: impl Fn() + Send + 'static) -> Result<Self> {
-        use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
+        use notify::{Event, RecursiveMode, Watcher as NotifyWatcher};
 
         let (tx, rx) = mpsc::channel::<WatchMsg>();
         let mut previous = std::fs::read(&path).map_err(|error| error.kind());
@@ -838,7 +841,7 @@ impl Watcher {
 
         let target_name = path.file_name().map(|n| n.to_os_string());
         let tx_events = tx.clone();
-        let mut os_watcher: Option<RecommendedWatcher> = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        let mut os_watcher = crate::file_changes::watcher(move |res: notify::Result<Event>| {
             let relevant = match res {
                 Ok(event) => {
                     event.need_rescan()
@@ -874,6 +877,10 @@ impl Watcher {
             }
         }
 
+        #[cfg(test)]
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[cfg(test)]
+        let looked = looks.clone();
         let thread = std::thread::Builder::new().name("settings-file".into()).spawn(move || {
             // Keep the OS watcher alive for the lifetime of this thread.
             let _watcher = os_watcher;
@@ -899,6 +906,8 @@ impl Watcher {
                         return;
                     }
                 }
+                #[cfg(test)]
+                looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let current = std::fs::read(&path).map_err(|error| error.kind());
                 if current == previous { continue; }
                 // A save in place truncates before it writes: a read between the two sees an
@@ -914,7 +923,12 @@ impl Watcher {
                 changed();
             }
         })?;
-        Ok(Self { stop: tx, thread: Some(thread) })
+        Ok(Self {
+            stop: tx,
+            thread: Some(thread),
+            #[cfg(test)]
+            looks,
+        })
     }
 
     pub fn start(sink: Arc<dyn crate::sink::EventSink>) -> Result<Self> {
@@ -1401,6 +1415,33 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         wait();
         assert!(FILES.lock().unwrap()[&path].good.notifications);
+    }
+
+    /// Its own look is a read too: were that an event, one read by anybody
+    /// would keep it looking for as long as it runs.
+    #[test]
+    fn a_settings_file_that_is_only_read_wakes_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        let (send, receive) = mpsc::channel();
+        let watcher = Watcher::at(path.clone(), move || { send.send(()).unwrap(); }).unwrap();
+        let looks = || watcher.looks.load(std::sync::atomic::Ordering::SeqCst);
+        // It comes to rest by itself, after the file's creation and after a change.
+        let at_rest = || (0..20).any(|_| {
+            let before = looks();
+            std::thread::sleep(Duration::from_millis(300));
+            looks() == before
+        });
+        assert!(at_rest(), "{} looks and no end", looks());
+        let before = looks();
+        for _ in 0..20 { std::fs::read(&path).unwrap(); }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(looks(), before, "nothing changed");
+        std::fs::write(&path, r#"{"notifications":false}"#).unwrap();
+        receive.recv_timeout(Duration::from_secs(5)).expect("a change is seen");
+        assert!(looks() > before);
+        assert!(at_rest(), "{} looks and no end", looks());
     }
 
     #[test]

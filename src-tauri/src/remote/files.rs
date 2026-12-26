@@ -672,10 +672,11 @@ impl WorkspaceFiles {
         relative: &str,
         on_change: impl Fn(Option<Vec<String>>) + Send + 'static,
     ) -> Result<(Box<dyn Send>, String), RpcError> {
-        use notify_debouncer_mini::{new_debouncer, notify::RecursiveMode, DebounceEventResult};
+        use crate::file_changes::Changes;
+        use notify_debouncer_mini::{new_debouncer_opt, notify::RecursiveMode, Config, DebounceEventResult};
         let path = self.existing_path(relative)?;
         let files = Arc::downgrade(self);
-        let mut debouncer = new_debouncer(Duration::from_millis(250), move |result: DebounceEventResult| {
+        let mut debouncer = new_debouncer_opt::<_, Changes>(Config::default().with_timeout(Duration::from_millis(250)), move |result: DebounceEventResult| {
             let (Ok(events), Some(files)) = (result, files.upgrade()) else { return };
             let mut paths: Vec<String> = events
                 .iter()
