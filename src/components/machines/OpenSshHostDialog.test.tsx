@@ -558,6 +558,60 @@ describe("OpenSshHostDialog", () => {
     );
   });
 
+  it("asks about a second legacy host after Not now was chosen for the first in the same dialog", async () => {
+    localStorage.clear();
+    const { resetOldCopiesForTests } = await import("@/lib/oldServerCopy");
+    resetOldCopiesForTests();
+    const lookedFor = (pid: number) => ({
+      look: { copies: [{ path: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82", version: "0.2.82", installed: "byTheApp", pid, current: false }] },
+      way: { way: "restartNeeded", pid, from: "0.2.82" },
+      newest: "0.2.83",
+      noVersion: null,
+    });
+    connectAndPairHandler = (args) => {
+      const req = (args.request ?? {}) as { target?: string };
+      const target = req.target ?? "dev-box.internal";
+      const isSecond = target === "gpu-cluster-east";
+      return {
+        deploy: makeResult({ status: "adopted", target, binaryPath: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82" }),
+        tunnel: makeTunnel({ target }),
+        machine: pairedMachine({
+          ...PAIRED_DEV_BOX,
+          machineId: isSecond ? "ssh-gpu-2" : "ssh-dev-1",
+          name: target,
+          ssh: { ...PAIRED_DEV_BOX.ssh!, target },
+        }),
+        fallbackToManualPair: false,
+        fallbackReason: null,
+      };
+    };
+    const baseInvoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === "server_look") {
+        const server = args.server as { target?: string };
+        return lookedFor(server?.target === "gpu-cluster-east" ? 444 : 333);
+      }
+      return baseInvoke(command, args);
+    });
+
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
+
+    // Host A: shows old copy prompt, user clicks Not now.
+    fireEvent.click(rows[0]);
+    expect(await within(dialog).findByText("dev-box.internal was set up by an earlier version of this app.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(within(dialog).queryByText("dev-box.internal was set up by an earlier version of this app.")).toBeNull());
+
+    // Host B in the same dialog: must still show its own old copy prompt.
+    fireEvent.click(rows[1]);
+    expect(await within(dialog).findByText("gpu-cluster-east was set up by an earlier version of this app.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Bring it up to date" })).toBeTruthy();
+    resetOldCopiesForTests();
+    localStorage.clear();
+  });
+
   it.each([
     [
       "says that it cannot be set up or started again while no release for servers is signed",

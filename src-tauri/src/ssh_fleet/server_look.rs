@@ -406,6 +406,16 @@ pub enum Left {
     Unknown,
 }
 
+/// Whether `bring_up` may run for `way` with `stop`, and the process (if any)
+/// it may stop. `None` means nothing is done (`BroughtUp::NotDone`).
+fn stop_for_bring_up(way: &Way, stop: Option<u32>) -> Option<Option<u32>> {
+    match way {
+        Way::HandOver { .. } => Some(None),
+        Way::RestartNeeded { pid, .. } if stop.is_none_or(|stop| stop == *pid) => Some(stop),
+        _ => None,
+    }
+}
+
 /// Bring the copy this app put on a server to the signed version. Looks again
 /// first, so that nothing rests on what a window still shows. Without `stop`
 /// nothing is ended: the running copy goes on as the new version, agents and
@@ -413,11 +423,7 @@ pub enum Left {
 /// a person then agreed to stop, agents and all; any other is left alone.
 pub fn bring_up(server: &ServerRequest, stop: Option<u32>) -> Result<BroughtUp, String> {
     let (Looked { look, way, .. }, release) = looked(server)?;
-    let stop = match &way {
-        Way::HandOver { .. } => None,
-        Way::RestartNeeded { pid, .. } if stop.is_none_or(|stop| stop == *pid) => stop,
-        _ => return Ok(BroughtUp::NotDone { way }),
-    };
+    let Some(stop) = stop_for_bring_up(&way, stop) else { return Ok(BroughtUp::NotDone { way }) };
     let (Some(release), Some(asset)) = (release, look.asset) else { return Ok(BroughtUp::NotDone { way }) };
     let said = run_there(server, &bring_up_script(&release, &asset, stop))?;
     Ok(read_brought_up(&said, release.version))
@@ -556,6 +562,21 @@ mod tests {
     fn a_running_copy_is_not_stopped_where_no_service_can_take_over() {
         let look = read_look(&TWO_COPIES.replace("TXL service yes", "TXL service no")).unwrap();
         assert_eq!(way(&look, Some(&version("0.2.83")), &[]), Way::Refused(Refused::NoService));
+    }
+
+    #[test]
+    fn bring_up_allows_handover_first_for_restart_needed_and_stops_only_the_looked_pid() {
+        let restart = Way::RestartNeeded { pid: 118, from: Some(version("0.2.70")) };
+        let handover = Way::HandOver { pid: 118, from: version("0.2.70") };
+        // First press sends stop: None so handover is tried before asking to stop anything.
+        assert_eq!(stop_for_bring_up(&restart, None), Some(None));
+        assert_eq!(stop_for_bring_up(&restart, Some(118)), Some(Some(118)));
+        assert_eq!(stop_for_bring_up(&restart, Some(999)), None);
+        assert_eq!(stop_for_bring_up(&handover, None), Some(None));
+        assert_eq!(stop_for_bring_up(&handover, Some(118)), Some(None));
+        assert_eq!(stop_for_bring_up(&Way::Nothing, None), None);
+        assert_eq!(stop_for_bring_up(&Way::SetUp, None), None);
+        assert_eq!(stop_for_bring_up(&Way::Refused(Refused::NoService), None), None);
     }
 
     /// Run here, in a home of its own: it says something, and changes nothing.

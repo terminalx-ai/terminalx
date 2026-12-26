@@ -1202,7 +1202,7 @@ function ConnectStatusBanner({
   onOpenProjectPicker?: () => void;
   onManualPair?: () => void;
 }) {
-  const [answered, setAnswered] = useState(false);
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
@@ -1265,7 +1265,7 @@ function ConnectStatusBanner({
   const isWarning = status === "needUpload";
   const isError = status === "error";
   const { tunnel, tunnelError, machine, fallbackToManualPair, fallbackReason } = state;
-  const asksOldCopy = !answered && asksAtConnect(machine, isOldCopy(state.result));
+  const asksOldCopy = !!machine && answeredFor !== machine.machineId && asksAtConnect(machine, isOldCopy(state.result));
 
   if (isWarning) {
     return (
@@ -1376,11 +1376,12 @@ function ConnectStatusBanner({
       {machine && asksOldCopy && (
         <div className="rounded-md border border-hairline bg-well px-2.5 py-2 text-foreground">
           <OldServerCopy
+            key={machine.machineId}
             machine={machine}
             client={() => resolveMachineClient(machine.machineId)}
             fresh
             onNotNow={() => {
-              setAnswered(true);
+              setAnsweredFor(machine.machineId);
               onOpenProjectPicker?.();
             }}
           />

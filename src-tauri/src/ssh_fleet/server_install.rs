@@ -184,7 +184,9 @@ pub(super) fn bring_up_script(release: &SignedRelease, asset: &str, stop: Option
 const BRING_UP: &str = r#"
 TXS_LEFT=unchanged
 TXS_RUNS=""
+TXS_RUNS_START=""
 TXS_OLD=""
+TXS_WAS_ACTIVE=""
 TXS_UNIT="$HOME/.config/systemd/user/terminalx.service"
 
 txs_fails() { printf 'TXU error %s\nTXU left %s\n' "$1" "$TXS_LEFT"; exit 0; }
@@ -192,8 +194,19 @@ txs_fails() { printf 'TXU error %s\nTXU left %s\n' "$1" "$TXS_LEFT"; exit 0; }
 # The addresses the usual port listens on, as the kernel's table has them.
 txs_listens() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" && $2 ~ /:1A70$/ { print substr($2, 1, length($2) - 5) }' | sort -u; }
 
+txs_proc_exe() { txs_pe="$(readlink "/proc/$1/exe" 2>/dev/null || true)"; printf '%s\n' "${txs_pe% (deleted)}"; }
+txs_proc_start() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
+txs_proc_serves() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q -- "terminalx-serve.* --data-dir $TXS_ROOT/data "; }
+
+# Whether the process that ran before is still that same TerminalX runtime.
+txs_same_serving() {
+  [ -n "$TXS_RUNS" ] && [ -n "$TXS_RUNS_START" ] || return 1
+  [ "$(txs_proc_start "$TXS_RUNS")" = "$TXS_RUNS_START" ] || return 1
+  txs_proc_serves "$TXS_RUNS"
+}
+
 # Whether the copy that ran before runs still, as it was.
-txs_old_runs() { [ -n "$TXS_RUNS" ] && [ "$(readlink "/proc/$TXS_RUNS/exe" 2>/dev/null)" = "$TXS_OLD" ]; }
+txs_old_runs() { txs_same_serving && [ "$(txs_proc_exe "$TXS_RUNS")" = "$TXS_OLD" ]; }
 
 # The new program comes up on an empty folder of its own and stays up, before
 # anything that runs is touched.
@@ -219,18 +232,37 @@ txs_put_back() {
   if [ -e "$TXS_KEEP/unit" ]; then cp "$TXS_KEEP/unit" "$TXS_UNIT"; else rm -f "$TXS_UNIT"; fi
   systemctl --user daemon-reload >/dev/null 2>&1
   [ "$TXS_ENABLED" = enabled ] && systemctl --user enable terminalx.service >/dev/null 2>&1
-  if [ -n "$TXS_THERE" ]; then ln -s "$TXS_THERE" "$TXS_ROOT/.current.$$" && { mv -fT "$TXS_ROOT/.current.$$" "$TXS_ROOT/current" 2>/dev/null || rm -f "$TXS_ROOT/.current.$$"; }; else rm -f "$TXS_ROOT/current"; fi
+  if [ -n "$TXS_THERE" ]; then ln -s "$TXS_THERE" "$TXS_ROOT/.current.$$" && { mv -fT "$TXS_ROOT/.current.$$" "$TXS_ROOT/current" 2>/dev/null || mv -fh "$TXS_ROOT/.current.$$" "$TXS_ROOT/current" 2>/dev/null || rm -f "$TXS_ROOT/.current.$$"; }; else rm -f "$TXS_ROOT/current"; fi
   txs_old_runs && return 0
   [ -n "$TXS_OLD" ] || return 0
-  # It had gone on as the new version, which does not do.
-  if kill -TERM "$TXS_RUNS" 2>/dev/null; then n=0; while kill -0 "$TXS_RUNS" 2>/dev/null && [ "$n" -lt 40 ]; do n=$((n + 1)); sleep 0.5; done; fi
+  # It had gone on as the new version, which does not do: end only that exact process.
+  if txs_same_serving && kill -TERM "$TXS_RUNS" 2>/dev/null; then
+    n=0; while txs_same_serving && [ "$n" -lt 40 ]; do n=$((n + 1)); sleep 0.5; done
+    if txs_same_serving; then
+      kill -KILL "$TXS_RUNS" 2>/dev/null
+      n=0; while txs_same_serving && [ "$n" -lt 10 ]; do n=$((n + 1)); sleep 0.5; done
+    fi
+  fi
+  TXS_RUNS=""
+  TXS_RUNS_START=""
   TXS_LEFT=nothingRuns
   # The new version may have written its number beside the data already.
   TXS_WROTE="$(sed -n 's/.*"version" *: *"\([0-9.]*\)".*/\1/p' "$TXS_ROOT/data/written-by.json" 2>/dev/null | head -n 1)"
   TXS_WAS="$("$TXS_OLD" --version 2>/dev/null </dev/null | sed -n 's/^terminalx-serve //p' | head -n 1)"
   if [ "$TXS_WROTE" = "$TXS_VERSION" ] && [ -n "$TXS_WAS" ] && [ "$TXS_WAS" != "$TXS_VERSION" ]; then
+    mkdir -p "$TXS_ROOT/data/run"
     printf '{"from":"%s","to":"%s"}' "$TXS_WROTE" "$TXS_WAS" > "$TXS_ROOT/data/run/go-back.json"
   fi
+  if [ "$TXS_WAS_ACTIVE" = active ] && systemctl --user start terminalx.service >/dev/null 2>&1; then
+    n=0
+    while [ "$n" -lt 40 ]; do
+      if systemctl --user is-active terminalx.service >/dev/null 2>&1 && { [ -z "$TXS_LISTENED" ] || [ -n "$(txs_listens)" ]; }; then TXS_LEFT=back; return 0; fi
+      n=$((n + 1)); sleep 0.5
+    done
+    return 0
+  fi
+  [ -x "$TXS_OLD" ] || return 0
+  mkdir -p "$TXS_ROOT/logs" "$TXS_ROOT/run"
   TERMINALX_MACHINE_HOST_PORT=6768 nohup "$TXS_OLD" --data-dir "$TXS_ROOT/data" --log-file "$TXS_ROOT/logs/serve-6768.log" >"$TXS_ROOT/run/serve-6768.boot.log" 2>&1 </dev/null &
   txs_pid=$!
   n=0
@@ -246,37 +278,48 @@ txs_bring_up() {
   if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR; fi
   systemctl --user list-units --no-legend >/dev/null 2>&1 || txs_fails no_service
   if [ -n "$TXS_STOP" ]; then
-    TXS_OLD="$(readlink "/proc/$TXS_STOP/exe" 2>/dev/null)"
+    TXS_OLD="$(txs_proc_exe "$TXS_STOP")"
     case "$TXS_OLD" in "$TXS_ROOT"/bin/terminalx-serve-*) ;; *) txs_fails not_the_copy_any_more ;; esac
     [ -x "$TXS_OLD" ] || txs_fails not_the_copy_any_more
-    tr '\0' ' ' <"/proc/$TXS_STOP/cmdline" | grep -q -- "--data-dir $TXS_ROOT/data " || txs_fails not_the_copy_any_more
+    txs_proc_serves "$TXS_STOP" || txs_fails not_the_copy_any_more
     TXS_RUNS="$TXS_STOP"
+    TXS_RUNS_START="$(txs_proc_start "$TXS_STOP")"
+    [ -n "$TXS_RUNS_START" ] || txs_fails not_the_copy_any_more
     # The service has the usual port and no other.
     [ "$(cat "$TXS_ROOT/run/serve-6768.pid" 2>/dev/null)" = "$TXS_STOP" ] || txs_fails on_another_port
   fi
   if [ -z "$TXS_STOP" ]; then
     [ -n "$(txs_serving)" ] || { TXS_LEFT=nothingRuns; txs_fails nothing_runs; }
     for txs_p in $(txs_serving); do
-      case "$(readlink "/proc/$txs_p/exe" 2>/dev/null)" in "$TXS_ROOT"/bin/terminalx-serve-*) TXS_RUNS="$txs_p"; TXS_OLD="$(readlink "/proc/$txs_p/exe")" ;; esac
+      txs_e="$(txs_proc_exe "$txs_p")"
+      case "$txs_e" in "$TXS_ROOT"/bin/terminalx-serve-*|"$TXS_ROOT"/versions/*/terminalx-serve|"$TXS_ROOT"/data/runtime/*/terminalx-serve)
+        TXS_RUNS="$txs_p"; TXS_OLD="$txs_e"; TXS_RUNS_START="$(txs_proc_start "$txs_p")" ;; esac
     done
+    [ -n "$TXS_RUNS" ] && [ -n "$TXS_RUNS_START" ] || txs_fails not_the_copy_any_more
   fi
   txs_install "$TXS_ASSET" || txs_fails "$TXS_SAID"
   txs_tries || txs_fails "$TXS_SAID"
 
+  mkdir -p "$TXS_ROOT/run"
   TXS_KEEP="$(mktemp -d "$TXS_ROOT/run/.before.XXXXXX")" || txs_fails cannot_write
   trap 'rm -rf "$TXS_KEEP"' EXIT
   [ ! -e "$TXS_UNIT" ] || cp "$TXS_UNIT" "$TXS_KEEP/unit" || txs_fails cannot_write
   TXS_ENABLED="$(systemctl --user is-enabled terminalx.service 2>/dev/null)"
+  TXS_WAS_ACTIVE="$(systemctl --user is-active terminalx.service 2>/dev/null)"
   TXS_LISTENED="$(txs_listens)"
   if [ -n "$TXS_STOP" ]; then
+    txs_old_runs || txs_fails not_the_copy_any_more
     # An installed one that never came up would start the moment this one ends.
     systemctl --user stop terminalx.service >/dev/null 2>&1
     kill -TERM "$TXS_STOP"
     n=0
-    while kill -0 "$TXS_STOP" 2>/dev/null; do
+    while txs_same_serving; do
       n=$((n + 1)); if [ "$n" -gt 60 ]; then TXS_LEFT=stopping; txs_fails does_not_stop; fi
       sleep 0.5
     done
+    # Stopped and gone: never signal this pid again after it may be reused.
+    TXS_RUNS=""
+    TXS_RUNS_START=""
   fi
   if ! txs_make_current || ! txs_as_service; then txs_put_back; txs_fails "$TXS_SAID"; fi
   if [ -n "$TXS_STOP" ]; then
@@ -290,17 +333,22 @@ txs_bring_up() {
     # Never reachable from more places than before.
     if TXS_MORE="$(txs_opens_more "$TXS_LISTENED" "$(txs_listens)")"; then txs_put_back; txs_fails "opens_more:$TXS_MORE"; fi
   fi
-  # Gone on as the new version: it has to stay up too, as the same process.
+  # Gone on as the new version: it has to stay up too, as the same process,
+  # and never reachable from more places than before.
   if [ -z "$TXS_STOP" ] && [ -n "$TXS_RUNS" ] && ! txs_old_runs; then
     n=0
-    while [ "$n" -lt 10 ] && kill -0 "$TXS_RUNS" 2>/dev/null; do n=$((n + 1)); sleep 1; done
-    kill -0 "$TXS_RUNS" 2>/dev/null && { [ -z "$TXS_LISTENED" ] || [ -n "$(txs_listens)" ]; } || { txs_put_back; txs_fails service_does_not_stay_up; }
+    while [ "$n" -lt 10 ] && txs_same_serving; do n=$((n + 1)); sleep 1; done
+    txs_same_serving && { [ -z "$TXS_LISTENED" ] || [ -n "$(txs_listens)" ]; } || { txs_put_back; txs_fails service_does_not_stay_up; }
+    if TXS_MORE="$(txs_opens_more "$TXS_LISTENED" "$(txs_listens)")"; then txs_put_back; txs_fails "opens_more:$TXS_MORE"; fi
   fi
   # Not stopped and not handed over: something on it would be cut short. The
   # service waits and takes over when the old copy ends.
   if [ -z "$TXS_STOP" ]; then
+    if txs_old_runs; then
+      printf 'TXU told %s\nTXU done waits\n' "$(printf '%s' "$TXS_TOLD" | tr '\n' ' ' | cut -c 1-1500)"; exit 0
+    fi
     for txs_p in $(txs_serving); do
-      case "$(readlink "/proc/$txs_p/exe")" in "$TXS_ROOT"/bin/*) printf 'TXU told %s\nTXU done waits\n' "$(printf '%s' "$TXS_TOLD" | tr '\n' ' ' | cut -c 1-1500)"; exit 0 ;; esac
+      case "$(txs_proc_exe "$txs_p")" in "$TXS_ROOT"/bin/*) printf 'TXU told %s\nTXU done waits\n' "$(printf '%s' "$TXS_TOLD" | tr '\n' ' ' | cut -c 1-1500)"; exit 0 ;; esac
     done
   fi
   # From here on it is the service's: disconnecting this app must not stop it.
@@ -439,5 +487,241 @@ mod tests {
         // Without a service manager it ends one question earlier.
         assert!(["TXU error not_the_copy_any_more\nTXU left unchanged\n", "TXU error no_service\nTXU left unchanged\n"].contains(&said.as_str()), "{said}");
         assert!(!home.path().join(".terminalx/current").exists());
+    }
+
+    fn run_bring_up(home: &Path, release: &SignedRelease, stop: Option<u32>, overrides: &str) -> Output {
+        let definitions = BRING_UP.strip_suffix("txs_bring_up\n").expect("BRING_UP ends with txs_bring_up");
+        let script = format!(
+            "set -u\numask 077\n{}TXS_ASSET={}\nTXS_STOP={}\n{STEPS}{definitions}\n{overrides}\ntxs_bring_up\n",
+            assignments(Some(release), ""),
+            sh_single_quote(ASSET),
+            stop.map_or_else(|| "''".to_owned(), |pid| pid.to_string()),
+        );
+        Command::new("sh").arg("-c").arg(script).env("HOME", home).output().unwrap()
+    }
+
+    fn write_executable(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn trial_requires_ready_and_staying_up() {
+        let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let definitions = BRING_UP.strip_suffix("txs_bring_up\n").unwrap();
+        let run_trial = |binary: &str| {
+            let release = release(files.path(), binary);
+            let place = home.path().join(".terminalx/versions/0.2.83");
+            write_executable(&place.join("terminalx-serve"), binary);
+            let script = format!(
+                "set -u\n{}{STEPS}{definitions}\nsleep() {{ /bin/sleep 0.05; }}\ntxs_tries && echo ok || echo \"no:$TXS_SAID\"\n",
+                assignments(Some(&release), ""),
+            );
+            let output = Command::new("sh").arg("-c").arg(script).env("HOME", home.path()).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        assert_eq!(run_trial("#!/bin/sh\n/bin/echo '{\"type\":\"ready\"}'\nwhile :; do /bin/sleep 1; done\n"), "ok\n");
+        assert_eq!(run_trial("#!/bin/sh\n/bin/echo '{\"type\":\"ready\"}'\nexit 0\n"), "no:does_not_run_here\n");
+        assert_eq!(run_trial("#!/bin/sh\nwhile :; do /bin/sleep 1; done\n"), "no:does_not_run_here\n");
+    }
+
+    #[test]
+    fn handover_tracks_bin_versions_and_runtime_copies_and_waits_when_refused() {
+        for (rel_old, handed_over) in [
+            ("bin/terminalx-serve-0.2.82", false),
+            ("versions/0.2.82/terminalx-serve", false),
+            ("data/runtime/oldhash/terminalx-serve", false),
+            ("bin/terminalx-serve-0.2.82", true),
+            ("versions/0.2.82/terminalx-serve", true),
+            ("data/runtime/oldhash/terminalx-serve", true),
+        ] {
+            let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let release = release(files.path(), PROGRAM);
+            let old_path = home.path().join(".terminalx").join(rel_old);
+            write_executable(&old_path, "#!/bin/sh\n[ \"$1\" = --version ] && echo terminalx-serve 0.2.82\n");
+            let overrides = format!(
+                r#"
+FAKE_PID=424242
+printf '%s\n' "$TXS_ROOT/{rel_old}" > "$HOME/exe"
+printf '100\n' > "$HOME/start"
+printf '0100007F\n' > "$HOME/listens"
+sleep() {{ printf 's\n' >> "$HOME/sleeps"; }}
+systemctl() {{ return 0; }}
+txs_tries() {{ return 0; }}
+txs_serving() {{ printf '%s\n' "$FAKE_PID"; }}
+txs_proc_exe() {{ [ "$1" = "$FAKE_PID" ] && cat "$HOME/exe"; }}
+txs_proc_start() {{ [ "$1" = "$FAKE_PID" ] && cat "$HOME/start"; }}
+txs_proc_serves() {{ [ "$1" = "$FAKE_PID" ] && [ -f "$HOME/start" ]; }}
+txs_listens() {{ cat "$HOME/listens"; }}
+txs_as_service() {{
+  TXS_TOLD="ok"
+  if [ "{handed}" = "1" ]; then printf '%s\n' "$TXS_ROOT/data/runtime/newhash/terminalx-serve" > "$HOME/exe"; fi
+  return 0
+}}
+"#,
+                handed = u8::from(handed_over),
+            );
+            let out = said(&run_bring_up(home.path(), &release, None, &overrides));
+            if handed_over {
+                assert!(out.contains("TXU done service\n"), "{rel_old}: {out}");
+                let sleeps = std::fs::read_to_string(home.path().join("sleeps")).unwrap_or_default();
+                assert_eq!(sleeps.lines().count(), 10, "{rel_old}: post-handover watch must run 10 steps");
+            } else {
+                assert!(out.contains("TXU done waits\n"), "{rel_old}: {out}");
+                assert!(!home.path().join("sleeps").exists(), "{rel_old}: refused handover must not run post-handover watch");
+            }
+        }
+    }
+
+    #[test]
+    fn handover_rolls_back_on_wider_listen_and_sigkills_hung_runtime() {
+        let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let release = release(files.path(), PROGRAM);
+        let old_path = home.path().join(".terminalx/bin/terminalx-serve-0.2.82");
+        write_executable(&old_path, "#!/bin/sh\n[ \"$1\" = --version ] && echo terminalx-serve 0.2.82 && exit 0\necho 0100007F > \"$HOME/listens\"\nwhile :; do /bin/sleep 1; done\n");
+        let overrides = r#"
+FAKE_PID=424242
+printf '%s\n' "$TXS_ROOT/bin/terminalx-serve-0.2.82" > "$HOME/exe"
+printf '100\n' > "$HOME/start"
+printf '0100007F\n' > "$HOME/listens"
+sleep() { :; }
+systemctl() { return 0; }
+txs_tries() { return 0; }
+txs_serving() { printf '%s\n' "$FAKE_PID"; }
+txs_proc_exe() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/exe" 2>/dev/null; }
+txs_proc_start() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/start" 2>/dev/null; }
+txs_proc_serves() { [ "$1" = "$FAKE_PID" ] && [ -f "$HOME/start" ]; }
+txs_listens() { cat "$HOME/listens"; }
+txs_as_service() {
+  TXS_TOLD="handed over"
+  printf '%s\n' "$TXS_ROOT/data/runtime/newhash/terminalx-serve" > "$HOME/exe"
+  # Widens from 127.0.0.1 to 0.0.0.0.
+  printf '00000000\n' > "$HOME/listens"
+  return 0
+}
+kill() {
+  if [ "$2" = "$FAKE_PID" ]; then
+    printf '%s %s\n' "$1" "$2" >> "$HOME/kills"
+    # Ignores SIGTERM, exits only on SIGKILL.
+    if [ "$1" = "-KILL" ]; then rm -f "$HOME/start"; fi
+    return 0
+  fi
+  command kill "$@"
+}
+"#;
+        let out = said(&run_bring_up(home.path(), &release, None, overrides));
+        // Clean up the restarted old copy from the test before assertions.
+        if let Ok(pid) = std::fs::read_to_string(home.path().join(".terminalx/run/serve-6768.pid")) {
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+        assert_eq!(out, "TXU error opens_more:00000000\nTXU left back\n");
+        let kills = std::fs::read_to_string(home.path().join("kills")).unwrap();
+        assert_eq!(kills, "-TERM 424242\n-KILL 424242\n", "hung handed-over runtime must be SIGKILLed after SIGTERM timeout");
+        assert!(!home.path().join(".terminalx/current").exists(), "current link restored");
+    }
+
+    #[test]
+    fn put_back_never_signals_a_recycled_pid_on_handover_or_stop_paths() {
+        // 1. Handover path: runtime crashes early and its PID is recycled to another process.
+        {
+            let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let release = release(files.path(), PROGRAM);
+            let old_path = home.path().join(".terminalx/bin/terminalx-serve-0.2.82");
+            write_executable(&old_path, "#!/bin/sh\n[ \"$1\" = --version ] && echo terminalx-serve 0.2.82 && exit 0\necho 0100007F > \"$HOME/listens\"\nwhile :; do /bin/sleep 1; done\n");
+            let overrides = r#"
+FAKE_PID=424242
+printf '%s\n' "$TXS_ROOT/bin/terminalx-serve-0.2.82" > "$HOME/exe"
+printf '100\n' > "$HOME/start"
+printf '0100007F\n' > "$HOME/listens"
+sleep() { :; }
+systemctl() { return 0; }
+txs_tries() { return 0; }
+txs_serving() { printf '%s\n' "$FAKE_PID"; }
+txs_proc_exe() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/exe" 2>/dev/null; }
+txs_proc_start() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/start" 2>/dev/null; }
+txs_proc_serves() { [ "$1" = "$FAKE_PID" ] && [ "$(cat "$HOME/start" 2>/dev/null)" = "100" ]; }
+txs_listens() { cat "$HOME/listens"; }
+txs_as_service() {
+  TXS_TOLD="handed over"
+  # Crashed immediately and PID was recycled to an unrelated process (start time 999).
+  printf '/usr/bin/unrelated\n' > "$HOME/exe"
+  printf '999\n' > "$HOME/start"
+  printf '' > "$HOME/listens"
+  return 0
+}
+kill() {
+  if [ "$2" = "$FAKE_PID" ]; then
+    printf '%s %s\n' "$1" "$2" >> "$HOME/kills"
+    return 0
+  fi
+  command kill "$@"
+}
+"#;
+            let out = said(&run_bring_up(home.path(), &release, None, overrides));
+            if let Ok(pid) = std::fs::read_to_string(home.path().join(".terminalx/run/serve-6768.pid")) {
+                if let Ok(pid) = pid.trim().parse::<i32>() {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+            assert_eq!(out, "TXU error service_does_not_stay_up\nTXU left back\n");
+            assert!(!home.path().join("kills").exists(), "recycled PID must never be signaled");
+        }
+
+        // 2. TXS_STOP path: TXS_STOP exits cleanly, PID is recycled, then service fails to come up.
+        {
+            let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let release = release(files.path(), PROGRAM);
+            let old_path = home.path().join(".terminalx/bin/terminalx-serve-0.2.82");
+            write_executable(&old_path, "#!/bin/sh\n[ \"$1\" = --version ] && echo terminalx-serve 0.2.82 && exit 0\necho 0100007F > \"$HOME/listens\"\nwhile :; do /bin/sleep 1; done\n");
+            std::fs::create_dir_all(home.path().join(".terminalx/run")).unwrap();
+            std::fs::write(home.path().join(".terminalx/run/serve-6768.pid"), "424242\n").unwrap();
+            let overrides = r#"
+FAKE_PID=424242
+printf '%s\n' "$TXS_ROOT/bin/terminalx-serve-0.2.82" > "$HOME/exe"
+printf '100\n' > "$HOME/start"
+printf '0100007F\n' > "$HOME/listens"
+sleep() { :; }
+systemctl() {
+  case "$2" in
+    is-active) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+txs_tries() { return 0; }
+txs_proc_exe() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/exe" 2>/dev/null; }
+txs_proc_start() { [ "$1" = "$FAKE_PID" ] && cat "$HOME/start" 2>/dev/null; }
+txs_proc_serves() { [ "$1" = "$FAKE_PID" ] && [ "$(cat "$HOME/start" 2>/dev/null)" = "100" ]; }
+txs_listens() { cat "$HOME/listens"; }
+txs_as_service() {
+  TXS_TOLD="started"
+  printf '' > "$HOME/listens"
+  return 0
+}
+kill() {
+  if [ "$2" = "$FAKE_PID" ]; then
+    printf '%s %s\n' "$1" "$2" >> "$HOME/kills"
+    # Exits on stop, and PID is immediately recycled to another process (start time 999).
+    printf '999\n' > "$HOME/start"
+    return 0
+  fi
+  command kill "$@"
+}
+"#;
+            let out = said(&run_bring_up(home.path(), &release, Some(424242), overrides));
+            if let Ok(pid) = std::fs::read_to_string(home.path().join(".terminalx/run/serve-6768.pid")) {
+                if let Ok(pid) = pid.trim().parse::<i32>() {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+            assert_eq!(out, "TXU error service_does_not_come_up\nTXU left back\n");
+            let kills = std::fs::read_to_string(home.path().join("kills")).unwrap();
+            assert_eq!(kills, "-TERM 424242\n", "TXS_STOP PID must only be signaled once when stopping it, never again in txs_put_back");
+        }
     }
 }

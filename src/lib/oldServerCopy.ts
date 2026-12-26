@@ -55,6 +55,15 @@ export function isOldCopy(found: Pick<DeployRemoteServeResult, "status" | "binar
 
 const serverOf = (ssh: SshMachineTransport) => ({ target: ssh.target, sshPort: ssh.sshPort ?? null, identityFile: ssh.identityFile ?? null, configPath: ssh.configPath ?? null });
 
+/** Whether `looked` already has the newest version installed as `current`, waiting for the running copy to hand over or end. */
+export function isWaitingForNewest(looked: ServerLooked): boolean {
+  return (
+    (looked.way.way === "restartNeeded" || looked.way.way === "handOver") &&
+    !!looked.newest &&
+    looked.look.copies.some((copy) => copy.current && copy.version === looked.newest)
+  );
+}
+
 /** Look at the server once; nothing is changed there. Again only when `again` is asked for. */
 export async function lookForOldCopy(machine: PairedMachine, again = false): Promise<void> {
   const { machineId, name, ssh } = machine;
@@ -62,7 +71,8 @@ export async function lookForOldCopy(machine: PairedMachine, again = false): Pro
   if (!ssh || now.phase === "looking" || now.phase === "working" || (now.phase !== "unknown" && !again)) return;
   set(machineId, { phase: "looking" });
   try {
-    set(machineId, { phase: "looked", looked: await lookAtServer(serverOf(ssh)) });
+    const looked = await lookAtServer(serverOf(ssh));
+    set(machineId, isWaitingForNewest(looked) ? { phase: "waits", looked, version: looked.newest! } : { phase: "looked", looked });
   } catch (error) {
     set(machineId, { phase: "ended", good: false, text: `${ThisComputer} could not look at ${name}: ${errorMessage(error)}` });
   }

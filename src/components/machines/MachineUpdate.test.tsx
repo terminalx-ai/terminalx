@@ -266,6 +266,32 @@ describe("a server that keeps itself up to date (#2149)", () => {
     resetOldCopiesForTests();
   });
 
+  it("keeps showing MachineOldCopy with retry and End it now after reload when a legacy <=0.2.82 server already waits for a newer installed version", async () => {
+    const looked = {
+      look: {
+        copies: [
+          { path: "/home/dev/.terminalx/bin/terminalx-serve-0.2.82", version: "0.2.82", installed: "byTheApp", pid: 333, current: false },
+          { path: "/home/dev/.terminalx/versions/0.2.83/terminalx-serve", version: "0.2.83", installed: "version", pid: null, current: true },
+        ],
+      },
+      way: { way: "restartNeeded", pid: 333, from: "0.2.82" },
+      newest: "0.2.83",
+      noVersion: null,
+    };
+    vi.mocked(invoke).mockImplementation(async (command) => (command === "server_look" ? looked : null));
+    // After waits, current points to 0.2.83 so <=0.2.82 reports method: installer, available: null, kept: ["0.2.83"].
+    const client = fakeClient(ALL, "0.2.82", updateStatus({ method: "installer", current: "0.2.82", available: null, kept: ["0.2.83"], checkedAt: 1, auto: "neverAsked" }));
+    attach(pairedMachine({ ...CI_BOX, version: "0.2.82", ssh: { target: "ci", remotePort: 6768 } }), LIVE, client);
+    render(<MachinePage machineId="ci" onBack={() => undefined} />);
+    const section = await screen.findByTestId("machine-old-copy");
+    expect(await within(section).findByText("TerminalX 0.2.83 is ready on ci-box, and nothing was ended.")).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "End it now…" })).toBeTruthy();
+    expect(screen.queryByTestId("machine-keep-up-to-date")).toBeNull();
+    vi.mocked(invoke).mockImplementation(async () => null);
+    resetOldCopiesForTests();
+  });
+
   it("says why an update failed and what runs now", async () => {
     await open({ auto: "on", available: { version: "0.2.34" }, waits: "failed", progress: { phase: "failed", version: "0.2.34", at: 1, message: "It did not come up.", running: "0.2.33", rolledBack: true } });
     const section = await screen.findByTestId("machine-keep-up-to-date");

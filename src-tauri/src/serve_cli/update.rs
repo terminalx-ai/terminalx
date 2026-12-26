@@ -268,11 +268,15 @@ fn take_beside(root: &Path, data: &Path, version: &semver::Version, stop: &[Stri
         Ok(Handed::NotRunning) => println!("The runtime is not running; it starts as terminalx-serve {to}."),
         Ok(Handed::Exec { epoch }) => {
             if let Err(error) = (steps.ready)(data, &epoch, version) {
-                let again = match (steps.restart)(root, data) {
-                    Ok(()) => "it was started again".to_string(),
-                    Err(error) => format!("it could not be started again ({error:#}); start it with `terminalx-serve service install`"),
-                };
-                reporter.failed(&to, format!("TerminalX {to} did not come up after the handover ({error:#}); {again}."), false);
+                // Said first: restarting the service may end this process too.
+                let message = format!("TerminalX {to} did not come up after the handover ({error:#}); it was started again.");
+                eprintln!("terminalx-serve update: {message}");
+                reporter.ended(Progress::Failed { version: to.clone(), at: record::now_ms(), message, running: to.clone(), rolled_back: false });
+                if let Err(restart_error) = (steps.restart)(root, data) {
+                    let message = format!("TerminalX {to} did not come up after the handover ({error:#}); it could not be started again ({restart_error:#}); start it with `terminalx-serve service install`.");
+                    eprintln!("terminalx-serve update: {message}");
+                    reporter.ended(Progress::Failed { version: to.clone(), at: record::now_ms(), message, running: to, rolled_back: false });
+                }
                 return Ended::Failed { rolled_back: false };
             }
             println!("The running runtime now is terminalx-serve {to}; its agents and terminals kept running.");
@@ -1756,9 +1760,28 @@ mod tests {
         assert_eq!((ended, restarted), (Ended::Updated, false));
         assert!(matches!(progress, Progress::Updated { ref from, ref to, .. } if from == "1.0.0" && to == "9.9.9"), "{progress:?}");
 
-        let (ended, progress, restarted) = take(&handed_over(|_, _, _| bail!("no answer")));
+        let (ended, progress, restarted) = take(&Steps {
+            restart: |root, data| {
+                // The failure record must be written before restart, because restart may end this helper.
+                let before = record::read_record(&record::status_path(data)).progress;
+                assert!(
+                    matches!(before, Progress::Failed { ref version, ref running, rolled_back: false, ref message, .. } if version == "9.9.9" && running == "9.9.9" && message.contains("started again")),
+                    "expected failure recorded before restart, got {before:?}"
+                );
+                std::fs::write(data.join("restarted"), std::fs::read_link(root.join("current")).unwrap().to_string_lossy().as_bytes())?;
+                Ok(())
+            },
+            ..handed_over(|_, _, _| bail!("no answer"))
+        });
         assert_eq!((ended, restarted), (Ended::Failed { rolled_back: false }, true));
-        assert!(matches!(progress, Progress::Failed { ref message, rolled_back: false, .. } if message.contains("did not come up") && message.contains("started again")), "{progress:?}");
+        assert!(matches!(progress, Progress::Failed { ref running, ref message, rolled_back: false, .. } if running == "9.9.9" && message.contains("did not come up") && message.contains("started again")), "{progress:?}");
+
+        let (ended, progress, restarted) = take(&Steps {
+            restart: |_, _| bail!("systemd down"),
+            ..handed_over(|_, _, _| bail!("no answer"))
+        });
+        assert_eq!((ended, restarted), (Ended::Failed { rolled_back: false }, false));
+        assert!(matches!(progress, Progress::Failed { ref running, ref message, rolled_back: false, .. } if running == "9.9.9" && message.contains("could not be started again") && message.contains("systemd down")), "{progress:?}");
 
         let never = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("nothing was handed over") };
         let (_, progress, _) = take(&Steps { begin: |_, _, _, _| Ok(Handed::Waits), ..handed_over(never) });

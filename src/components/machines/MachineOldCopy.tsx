@@ -59,6 +59,10 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
       </p>
     );
   }
+  const notNow = () => {
+    sayNotNow(machine.machineId);
+    onNotNow?.();
+  };
   if (copy.phase === "waits") {
     return (
       <div role="group" aria-label={`End what runs on ${name}?`} className="grid gap-2 text-xs">
@@ -67,6 +71,7 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
           <p className="mt-0.5 text-muted-foreground">Something runs there that the new version cannot take along. When that has ended, press again; or end it now.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {onNotNow && <Button size="sm" variant="outline" disabled={preparing} onClick={notNow}>Not now</Button>}
           <Button size="sm" variant="outline" disabled={preparing} onClick={() => void bringUpOldCopy(machine, copy.looked, false)}>Try again</Button>
           <Button size="sm" variant="outline" disabled={preparing} onClick={() => void ask(copy.looked)}>End it now…</Button>
         </div>
@@ -87,10 +92,6 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
   }
   if (copy.phase !== "looked") return null;
   const { looked } = copy;
-  const notNow = () => {
-    sayNotNow(machine.machineId);
-    onNotNow?.();
-  };
   return (
     <div role="group" aria-label={`Bring ${name} up to date?`} className="grid gap-2 text-xs">
       <div>

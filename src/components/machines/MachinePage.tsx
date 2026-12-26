@@ -23,7 +23,7 @@ import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { refreshPairedMachines } from "@/lib/machineConnections";
-import { machineHasFeature } from "@/lib/machineFeatures";
+import { compareVersions, machineHasFeature } from "@/lib/machineFeatures";
 import { useMachineProjects } from "@/lib/machineCatalog";
 import { renameMachine } from "@/lib/machinePage";
 import {
@@ -135,8 +135,14 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
   const tone = machineTone(view.state);
   const connected = (view.state.state === "direct" || view.state.state === "relay") && view.granted !== null;
   const meta = machineMetaParts(view, entry.status?.method ?? null);
+  // A <=0.2.82 server that already had the newer version installed beside it (`waits`)
+  // switches to `method: "installer"` with `available: null`, while `kept` holds the newer version.
+  const newerInstalledBeside =
+    entry.status?.method === "installer" &&
+    !entry.status.available &&
+    entry.status.kept.some((version) => compareVersions(version, entry.status!.current) > 0);
   // It cannot update itself, and this computer can reach it over SSH: brought up to date from here, or named why not.
-  const oldCopy = !!machine.ssh && (entry.status?.method === "unmanaged" || copy.phase === "working" || copy.phase === "waits");
+  const oldCopy = !!machine.ssh && (entry.status?.method === "unmanaged" || newerInstalledBeside || copy.phase === "working" || copy.phase === "waits");
   // Install and Sign in on the machine need `machine/4`; without it the agents show and nothing is offered.
   const setupGranted = machineHasFeature(view.granted ?? [], "machine/4") && !!view.granted;
   // Adding and removing projects need `machine/6`; without it the projects are listed and nothing is offered.

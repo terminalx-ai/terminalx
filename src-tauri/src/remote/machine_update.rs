@@ -495,8 +495,15 @@ impl Environment {
     /// The installed version when it is newer than the one that runs: put
     /// beside it while work went on that a handover could not carry.
     fn beside(&self) -> Option<semver::Version> {
-        let running = semver::Version::parse(own_version()).ok()?;
-        self.installed().filter(|installed| *installed > running)
+        #[cfg(unix)]
+        {
+            let running = semver::Version::parse(own_version()).ok()?;
+            self.installed().filter(|installed| *installed > running)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 }
 
