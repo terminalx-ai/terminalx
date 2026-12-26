@@ -973,12 +973,19 @@ export async function setProjectLogo(path: string, source: string | null) {
  */
 export async function removeWorkspace(projectPath: string, path: string, options: WorkspaceRemoveOptions) {
   const report = await api.removeWorkspace(projectPath, path, options);
+  const current = state.workspaces[projectPath];
+  const patch: Partial<State> = {};
   if (state.newSessionPreset?.projectPath === projectPath && state.newSessionPreset.cwd === path) {
-    set({ newSessionPreset: { projectPath, cwd: projectPath } });
+    patch.newSessionPreset = { projectPath, cwd: projectPath };
   }
+  if (current) {
+    patch.workspaces = { ...state.workspaces, [projectPath]: current.filter((w) => w.path !== path) };
+  }
+  if (Object.keys(patch).length > 0) set(patch);
   if (options.keepSessions) for (const session of report.sessions) upsertSession(session);
   else removeSessions(report.sessions.map((s) => s.id));
-  await refreshWorkspaces(projectPath);
+  // Reconcile the full workspace list without blocking the caller or UI.
+  void refreshWorkspaces(projectPath);
   return report;
 }
 

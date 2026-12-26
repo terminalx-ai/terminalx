@@ -8,14 +8,15 @@ import { Switch } from "@/components/ui/controls";
 import { CONVERSATION_DELETION } from "@/lib/conversationRetention";
 import type { ArchiveFailure } from "@terminalx/portable/workspace";
 import { ArchiveTerminal } from "@/components/terminal/ArchiveTerminal";
-import { archiveFailure, archiveFailureDetail, archiveFailureTitle, useArchiveTerminal } from "@/lib/archiveScript";
+import { archiveFailureDetail, archiveFailureTitle, useArchiveTerminal } from "@/lib/archiveScript";
 import { errorMessage } from "@/lib/api";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { closeWorkspaceRemove, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
 import { initialDeleteBranch, loadRemoveWorkspaceBehavior } from "@/lib/removeWorkspaceBehavior";
 import { relocateSession } from "@/lib/sessions";
 import { localWorkspaceHost, type WorkspaceHost } from "@/lib/workspaceRemoval";
-import { confirmRiskyRemoval, reportBranchOutcome } from "@/lib/worktreeConfirm";
+import { dismissWorkspaceRemoval, startWorkspaceRemoval, useWorkspaceRemovalJob } from "@/lib/workspaceRemoveRun";
+import { confirmRiskyRemoval } from "@/lib/worktreeConfirm";
 import type { Landed, WorkspaceDisposition } from "@/types/session";
 
 const MERGED_HOW: Record<NonNullable<Landed["merged"]>, string> = {
@@ -48,12 +49,14 @@ export function WorkspaceRemoveDialog() {
   // could not be verified.
   const [checkFailed, setCheckFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"remove" | "relocate" | "verify" | null>(null);
+  const [busy, setBusy] = useState<"relocate" | "verify" | null>(null);
   // A create the host never verified blocks the check; the host can settle it by URL.
   const [pendingPr, setPendingPr] = useState<string | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(true);
   const userToggledDeleteBranch = useRef(false);
   const [deleteConversations, setDeleteConversations] = useState(false);
+  const activeRequest = useRef(request);
+  activeRequest.current = request;
 
   const check = useCallback(async (host: WorkspaceHost, projectPath: string | null, isLive: () => boolean = () => true) => {
     setDisp(null);
@@ -85,23 +88,87 @@ export function WorkspaceRemoveDialog() {
 
   // The host that owns the workspace: this computer, unless the request names a cloud runtime.
   const host = useMemo(() => (request ? (request.host ?? localWorkspaceHost(request.projectPath, request.path)) : null), [request]);
+  const job = useWorkspaceRemovalJob(host?.key ?? null);
+  const attachedJob = job && (job.status === "running" || (request?.removalJobId !== undefined && job.id === request.removalJobId)) ? job : null;
+  const attachedJobId = attachedJob?.id ?? null;
+  const attachedJobStatus = attachedJob?.status ?? null;
+  const attachedJobRef = useRef(attachedJob);
+  attachedJobRef.current = attachedJob;
 
   useEffect(() => {
-    if (!host) return;
+    if (!host || !request) return;
+    setBusy(null);
+    const currentJob = attachedJobRef.current;
+    if (currentJob?.status === "running") {
+      setShowLog(false);
+      return;
+    }
+    if (currentJob?.status === "failed") {
+      setShowLog(false);
+      setDeleteConversations(currentJob.deleteConversations);
+      userToggledDeleteBranch.current = true;
+      setDeleteBranch(currentJob.deleteBranch);
+      if (currentJob.archiveFailure) {
+        setFailure(currentJob.archiveFailure);
+        setError(null);
+        setDisp(currentJob.disposition);
+        setCheckFailed(false);
+        setPendingPr(null);
+        return;
+      }
+      setFailure(null);
+      setError(currentJob.error);
+      let live = true;
+      void check(host, request.projectPath, () => live);
+      return () => {
+        live = false;
+      };
+    }
+    if (job && job.status !== "running") {
+      dismissWorkspaceRemoval(job.key);
+    }
     setError(null);
-    setFailure(request?.archiveFailure ?? null);
+    setFailure(request.archiveFailure ?? null);
     setShowLog(false);
     setDeleteConversations(false);
     userToggledDeleteBranch.current = false;
     setDeleteBranch(false);
     let live = true;
-    void check(host, request?.projectPath ?? null, () => live);
+    void check(host, request.projectPath, () => live);
     return () => {
       live = false;
     };
-  }, [host, check, request?.archiveFailure, request?.projectPath]);
+  }, [host, check, request, attachedJobId, attachedJobStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!request || !host) return null;
+
+  const close = () => {
+    if (attachedJob?.status === "failed") dismissWorkspaceRemoval(attachedJob.key);
+    closeWorkspaceRemove();
+  };
+
+  if (attachedJob?.status === "running") {
+    return (
+      <Dialog open onOpenChange={(o) => !o && close()}>
+        <DialogContent width="max-w-[30rem]">
+          <DialogHeader>
+            <DialogTitle className="pr-6">{attachedJob.deleteConversations ? "Deleting conversations and workspace" : "Removing workspace"}</DialogTitle>
+            <DialogDescription>
+              <span className="font-mono text-foreground">{request.name}</span> is being removed in the background. You can close this dialog and keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-3 flex items-center gap-2 rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground">
+            <ProcessingMark tone="current" decorative className="size-3.5" /> {archivePane ? "Running archive script…" : "Removing workspace…"}
+          </div>
+          {archivePane && <div className="mt-3"><ArchiveTerminal pane={archivePane} /></div>}
+          <DialogFooter className="mt-4">
+            <Button variant="outline" onClick={close}>Hide</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   const settle = !deleteConversations;
   const keepUnavailable = host.keepConversationsUnavailable;
   const landed = disp?.landed ?? null;
@@ -121,58 +188,51 @@ export function WorkspaceRemoveDialog() {
   const remove = async (bypass?: string, retry?: string) => {
     if (settle && keepUnavailable) return;
     if (risky && !(await confirmRiskyRemoval(request.path, losses))) return;
-    setBusy("remove");
-    setError(null);
-    setFailure(null);
-    setShowLog(false);
-    try {
-      const report = await host.remove({
+    startWorkspaceRemoval({
+      request,
+      host,
+      options: {
         keepSessions: settle,
         deleteBranch,
         confirmedDigest: risky ? (landed?.digest ?? null) : null,
         expectedSessions: disp?.sessionIds ?? [],
         ...(bypass ? { archiveFailure: bypass } : {}),
         ...(retry ? { archiveRetry: retry } : {}),
-      });
-      closeWorkspaceRemove();
-      await reportBranchOutcome(report);
-    } catch (e) {
-      // It may have changed since it was checked, or been partly removed:
-      // read it again before the next attempt is offered.
-      await check(host, request.projectPath);
-      const failed = archiveFailure(errorMessage(e));
-      setFailure(failed);
-      setError(failed ? null : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+      },
+      disposition: disp,
+      deleteConversations,
+      deleteBranch,
+    });
   };
 
   const verifyPendingPr = async () => {
     if (!pendingPr || !host.reconcilePrCreation) return;
+    const sameRequest = () => activeRequest.current === request;
     setBusy("verify");
     setError(null);
     try {
       await host.reconcilePrCreation(pendingPr);
-      await check(host, request.projectPath);
+      if (!sameRequest()) return;
+      await check(host, request.projectPath, sameRequest);
     } catch (e) {
-      setError(errorMessage(e));
+      if (sameRequest()) setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      if (sameRequest()) setBusy(null);
     }
   };
 
   const relocate = async () => {
     if (!request.sessionId) return;
+    const sameRequest = () => activeRequest.current === request;
     setBusy("relocate");
     setError(null);
     try {
       await relocateSession(request.sessionId);
-      closeWorkspaceRemove();
+      if (sameRequest()) closeWorkspaceRemove();
     } catch (e) {
-      setError(errorMessage(e));
+      if (sameRequest()) setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      if (sameRequest()) setBusy(null);
     }
   };
 
@@ -180,7 +240,7 @@ export function WorkspaceRemoveDialog() {
   if (failure) {
     // The archive script failed or timed out: nothing was removed. Ask only this, as its own small dialog.
     return (
-      <Dialog open onOpenChange={(o) => !o && !busy && closeWorkspaceRemove()}>
+      <Dialog open onOpenChange={(o) => !o && close()}>
         <DialogContent width="max-w-[30rem]">
           <DialogHeader>
             <DialogTitle className="pr-6">{archiveFailureTitle(failure)}</DialogTitle>
@@ -195,9 +255,9 @@ export function WorkspaceRemoveDialog() {
             <Button variant="ghost" size="sm" onClick={() => setShowLog(!showLog)}>
               <FileText /> {showLog ? "Hide log" : "Open log"}
             </Button>
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={closeWorkspaceRemove}>Keep workspace</Button>
+            <Button variant="outline" size="sm" onClick={close}>Keep workspace</Button>
             <Button variant="destructive" size="sm" disabled={!removable} onClick={() => void remove(failure.token)}>
-              {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Remove anyway
+              Remove anyway
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -206,7 +266,7 @@ export function WorkspaceRemoveDialog() {
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && !busy && closeWorkspaceRemove()}>
+    <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent width="max-w-[30rem]">
         <DialogHeader>
           <DialogTitle className="pr-6">{settle ? "Remove workspace, keep conversations" : "Permanently delete conversations and workspace"}</DialogTitle>
@@ -311,13 +371,12 @@ export function WorkspaceRemoveDialog() {
         )}
 
         {request.archiveNotice && <p className="mt-3 text-xs text-warning">{request.archiveNotice}</p>}
-        {busy === "remove" && archivePane && <ArchiveTerminal pane={archivePane} />}
         <DialogFooter className="mt-4">
-          <Button variant="ghost" onClick={closeWorkspaceRemove} disabled={!!busy}>
+          <Button variant="ghost" onClick={close}>
             {settle ? "Keep as is" : "Cancel"}
           </Button>
           {settle && keepUnavailable && host.bulkCleanupAvailable && (
-            <Button variant="outline" disabled={!!busy} onClick={() => { closeWorkspaceRemove(); openWorktreeCleanup(); }}>
+            <Button variant="outline" disabled={!!busy} onClick={() => { close(); openWorktreeCleanup(); }}>
               Clean up worktrees…
             </Button>
           )}
@@ -327,7 +386,7 @@ export function WorkspaceRemoveDialog() {
             </Button>
           )}
           <Button variant={risky || !settle ? "destructive" : "default"} onClick={() => void remove()} disabled={!removable}>
-            {busy === "remove" ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
+            <Trash2 /> {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
           </Button>
         </DialogFooter>
       </DialogContent>
