@@ -13,6 +13,7 @@ import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
 import { errorMessage } from "@/lib/api";
+import { pipelineRowStatus, useSessionPipelines } from "@/lib/issuePipeline";
 import { machineSessionStatus, updateMachineSession, type MachineProjectNode, type MachineSessionRow } from "@/lib/machineCatalog";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { conversationTime } from "@/lib/messageActivity";
@@ -161,13 +162,16 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
 /**
  * A session on a machine, as a local row: its status mark, its name, and the
  * open PR's number or when it was last active (PRO-159: a mark and metadata,
- * no status label).
+ * no status label). An Autopilot run marks it as it marks its card on the
+ * Overview.
  */
 export function MachineSessionItem({ row, projectName, machineName, reachable, selected }: { row: MachineSessionRow; projectName?: string; machineName?: string; reachable: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
   const connections = useMachineConnections();
   const { machine, connection } = machineConnection(connections, row.machineId);
-  const status = detailedStatus(row.rowStatus ?? { tabs: [{ status: machineSessionStatus(row) }] });
+  const agents = machineSessionStatus(row);
+  const run = useSessionPipelines().get(row.key);
+  const status = pipelineRowStatus(run, agents) ?? detailedStatus(row.rowStatus ?? { tabs: [{ status: agents }] });
   const meta = rowMeta(status, { additions: 0, deletions: 0 });
   const unread = row.tabs.some((tab) => tab.unread);
   const menu = useRowMenu();

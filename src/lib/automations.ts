@@ -99,6 +99,9 @@ export function useAutomationStore(): State {
   );
 }
 
+/** Hear of changes to it. Reading them starts nothing. */
+export const subscribeAutomationStore = __subscribe_listeners;
+
 export function getAutomationStore(): State {
   return state;
 }

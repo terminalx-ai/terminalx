@@ -1,9 +1,11 @@
 import { inTrial, pipelineGroup, pipelineHeadline, pipelineListHeadline, type PipelineHeadline, type PipelineSummary, type PipelineTone, type StageMark } from "@terminalx/portable/pipelineSummary";
-import { useMemo, useSyncExternalStore } from "react";
+import { SESSION_STATUSES, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { issuePipelines as pipelinesApi, type PrCheck } from "@/lib/api";
 import { checkBucket, requiredCheckCounts } from "@/lib/checks";
 import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeCloudPipelines } from "@/lib/cloudPipelines";
+import { getMachinePipelines, subscribeMachinePipelines } from "@/lib/machineAutomations";
 import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
 import type { CiFixAction, CiFixRound, CiFixStop, IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
@@ -46,7 +48,7 @@ export async function bootIssuePipelines() {
   booted = true;
   const since = announcements;
   const countWaiting = () => notePipelinesWaiting(new Set([...getSessionPipelines()].flatMap(([id, { group }]) => (group === "needs" ? [id] : []))));
-  subscribeIssuePipelines(countWaiting);
+  subscribeSessionPipelines(countWaiting);
   countWaiting();
   try {
     await listen<IssuePipeline>("issue_pipeline", (event) => upsertPipeline(event.payload));
@@ -87,7 +89,7 @@ function allPipelines(): IssuePipeline[] {
   return combined.all;
 }
 
-function subscribeIssuePipelines(listener: () => void) {
+export function subscribeIssuePipelines(listener: () => void) {
   listeners.add(listener);
   const stopCloud = subscribeCloudPipelines(listener);
   return () => {
@@ -564,13 +566,53 @@ export function withPipelines<T extends { id: string }>(sessions: readonly T[], 
   });
 }
 
+/** The sidebar's own mark for each tone. A run that stopped, or whose pull request was closed, leaves the row its session's. */
+const ROW_STATUS: Partial<Record<PipelineTone, string>> = { add: "ready_to_merge", warning: "needs_attention", info: "working", merged: "merged", failed: "checks_failing" };
+
+/**
+ * A sidebar row's status by its session's run, for a session whose computer
+ * tells nothing of the pull request; null where the session's own status is
+ * the news. As on a card, an agent that waits comes before its run. So does
+ * one at work after its run is over.
+ */
+export function pipelineRowStatus(pipeline: PipelineSummary | null | undefined, agents: "waiting" | "in_progress" | "completed" | "idle"): StatusDescription | null {
+  if (!pipeline || agents === "waiting" || (agents === "in_progress" && pipeline.group === null)) return null;
+  const mark = SESSION_STATUSES.find(({ id }) => id === ROW_STATUS[pipeline.headline.tone]);
+  if (!mark) return null;
+  const { label } = pipeline.headline;
+  // As the other rows do: at work or merged, a row ends in its time, not in the pull request.
+  const pr = mark.id === "working" || mark.id === "merged" ? null : pipeline.pr?.number ?? null;
+  return { ...mark, label, detail: label, tooltip: pipeline.note ? `${label}: ${pipeline.note}` : `${label}.`, pr };
+}
+
+let everywhere: { here: readonly IssuePipeline[]; machines: readonly IssuePipeline[]; all: readonly IssuePipeline[] } | null = null;
+
+/**
+ * Where the run of each session stands, on this computer, in the cloud and on
+ * paired machines. A machine's runs are only shown here: `useIssuePipelines`
+ * leaves them out, since what acts on that list acts on this computer. The
+ * same map until one of them changes.
+ */
 export function getSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
-  return sessionPipelines(getIssuePipelines());
+  const here = getIssuePipelines();
+  const machines = getMachinePipelines();
+  if (everywhere?.here !== here || everywhere.machines !== machines) {
+    everywhere = { here, machines, all: machines.length ? [...here, ...machines] : here };
+  }
+  return sessionPipelines(everywhere.all);
+}
+
+function subscribeSessionPipelines(listener: () => void) {
+  const stopHere = subscribeIssuePipelines(listener);
+  const stopMachines = subscribeMachinePipelines(listener);
+  return () => {
+    stopHere();
+    stopMachines();
+  };
 }
 
 export function useSessionPipelines(): ReadonlyMap<string, PipelineSummary> {
-  const pipelines = useIssuePipelines();
-  return useMemo(() => sessionPipelines(pipelines), [pipelines]);
+  return useSyncExternalStore(subscribeSessionPipelines, getSessionPipelines, getSessionPipelines);
 }
 
 /**

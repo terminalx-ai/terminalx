@@ -8,6 +8,7 @@ import type { MachineDashboardSession } from "@/lib/machineDashboard";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { setPrefs } from "@/lib/prefs";
 import { pairedMachine } from "@/components/machines/machineFixtures.test-utils";
+import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { AgentDashboard } from "./AgentDashboard";
 
 /** PRO-346: machine sessions in the overview, with a Where column and an All machines menu while a machine is paired. */
@@ -16,6 +17,8 @@ const state = vi.hoisted(() => ({
   cloud: [] as unknown[],
   machineSessions: [] as unknown[],
   machines: [] as PairedMachine[],
+  pipelines: [] as unknown[],
+  tickets: { cards: [], unread: [], inUse: false },
   states: {} as Record<string, MachineConnectionState>,
   select: vi.fn(),
   openMachine: vi.fn(),
@@ -38,6 +41,8 @@ vi.mock("@/lib/machineDashboard", async (original) => ({
   useMachineDashboard: () => (state.machines.length ? state.machineSessions : []),
   openMachineSession: state.openMachine,
 }));
+vi.mock("@/lib/machineAutomations", () => ({ getMachinePipelines: () => state.pipelines, subscribeMachinePipelines: () => () => {} }));
+vi.mock("@/lib/tickets", () => ({ useTickets: () => state.tickets }));
 vi.mock("@/components/dashboard/AgentCard", () => ({
   AgentCard: ({ session }: { session: SessionEntry }) => <div>{session.title}</div>,
   CloudAgentCard: ({ session }: { session: CloudDashboardSession }) => <div>{session.title}</div>,
@@ -91,6 +96,7 @@ beforeEach(async () => {
   state.sessions = [local("Notarize release builds")];
   state.cloud = [cloudSession("Push org events")];
   state.machines = [MINI, SERVER];
+  state.pipelines = [];
   state.states = { [MINI.machineId]: { state: "direct", route: { kind: "lan" }, rttMs: 4 } as MachineConnectionState };
   state.machineSessions = [
     ...(await machineSessions(MINI, [{ id: "Bisect the flaky relay e2e", status: "waiting" }, { id: "Add read markers", status: "in_progress" }])),
@@ -108,6 +114,20 @@ it("shows machine sessions on the board, opening them in their machine's view", 
   fireEvent.click(needs.getByRole("button", { name: "Bisect the flaky relay e2e on Mac mini" }));
   expect(state.openMachine).toHaveBeenCalledWith(`machine:${MINI.machineId}:P1:Bisect the flaky relay e2e`);
   expect(within(screen.getByRole("region", { name: "Working" })).getByText("Nightly soak run on dev-server")).toBeDefined();
+});
+
+it("files a machine session by its Autopilot run: ready to merge needs you, though its agents rest", async () => {
+  const run = (session: string, change: object) => ({
+    ...wirePipeline(session, "working", at), projectPath: `machine:${SERVER.machineId}:P1`, author: { sessionId: `machine:${SERVER.machineId}:P1:${session}`, tabId: "t" }, ...change,
+  });
+  const sessions = await machineSessions(SERVER, ["Cart total", "Sort orders", "Email receipt"].map((id) => ({ id, status: "idle" as const })));
+  state.machineSessions = sessions.map((session) => ({ ...session, lastMessageAt: at }));
+  state.pipelines = [run("Cart total", { state: "readyToMerge" }), run("Sort orders", { state: "merged" }), run("Email receipt", { state: "working", stage: "review" })];
+  render(<AgentDashboard />);
+  const column = (name: string) => within(screen.getByRole("region", { name }));
+  expect(column("Needs you").getByText("Cart total on dev-server")).toBeDefined();
+  expect(column("Working").getByText("Email receipt on dev-server")).toBeDefined();
+  expect(column("Done").getByText("Sort orders on dev-server")).toBeDefined();
 });
 
 it("adds a Where column after Project: This Mac, the machine's name, or Cloud", async () => {

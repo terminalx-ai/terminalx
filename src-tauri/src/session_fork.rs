@@ -325,7 +325,16 @@ pub(crate) fn fork_workspace(src: &SessionEntry, tab: &TabEntry, entry: &mut Ses
                 None => git::run(Path::new(&src.cwd), &["rev-parse", "HEAD"]).map_err(err)?.trim().to_owned(),
             })
         } else { src.branch.clone() };
-        let (mut wt, created_commit) = git::create_fork_worktree(project_path, &name, base.as_deref()).map_err(err)?;
+        let outside = match crate::outside_code::from(src) {
+            Some(from) => Some(from.to_owned()),
+            None => base.as_deref().map(|base| crate::outside_code::of_branch(project_path, base)).transpose().map_err(err)?.flatten(),
+        };
+        let (mut wt, created_commit) = git::create_fork_worktree_from(project_path, &name, base.as_deref(), outside.as_deref()).map_err(err)?;
+        if let Some(from) = &outside {
+            crate::outside_code::mark(entry, from, true);
+            // Autopilot was turned on in that session, not in this one.
+            if entry.auto_pr.on == Some(true) { entry.auto_pr.on = None; }
+        }
         if let Some(provenance) = &mut wt.worktree_base {
             if let Some(branch) = recovery_branch {
                 provenance.from = Some(branch.into());
@@ -430,6 +439,11 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             entry.tabs[0].title = Some(entry.title.clone());
             // A fork of a bot's chat, or of what a bot started, still works for the bot (PRO-468).
             crate::bots::chat::keep_on_fork(&src, &mut entry);
+            // One in the same folder; a worktree of its own is marked as it is made.
+            if let Some(from) = crate::outside_code::from(&src) {
+                crate::outside_code::mark(&mut entry, from, crate::outside_code::held(&src));
+                if entry.auto_pr.on == Some(true) { entry.auto_pr.on = None; }
+            }
             let mut note = fork_workspace(&src, &tab, &mut entry, at, &mut allocation)?;
             if at.is_some() && entry.worktree_name.is_none() {
                 note = Some(non_worktree_fork_note(scratch_copy.as_ref()));
@@ -518,6 +532,10 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             Ok(result) => { allocation.commit(); result }
             Err(error) => return Err(allocation.rollback(error)),
         };
+        // On another repository's code its setup waits, and has to be there for the person to start.
+        if entry.worktree_name.is_some() && crate::outside_code::held(&entry) {
+            if let Err(error) = crate::workspace_setup::prepare(&entry) { log::warn!("Record workspace setup for {}: {error:#}", entry.id); }
+        }
         Ok((entry, note))
     }
 }

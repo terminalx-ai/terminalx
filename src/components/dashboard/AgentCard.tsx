@@ -472,7 +472,7 @@ export function MachineAgentCard({
 
 /** One line of what was said: who said it, then as much as fits. */
 /** A card's leading edge in its column's colour. Still: the status badge's pinwheel is what moves. */
-function ColumnStripe({ column }: { column: DashboardState }) {
+export function ColumnStripe({ column }: { column: DashboardState }) {
   return (
     <span
       aria-hidden

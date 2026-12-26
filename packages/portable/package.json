@@ -22,6 +22,7 @@
     "./platformProfiles": "./src/platformProfiles.ts",
     "./textLinks": "./src/textLinks.ts",
     "./ticketRuns": "./src/ticketRuns.ts",
+    "./tickets": "./src/tickets.ts",
     "./repositoryIdentity": "./src/repositoryIdentity.ts",
     "./recovery": "./src/recovery.ts",
     "./rpc": "./src/rpc.ts",

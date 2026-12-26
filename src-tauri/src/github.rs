@@ -383,7 +383,7 @@ pub fn list_prs(cwd: &Path, flags: &[&str]) -> Result<Vec<Value>> {
 /// repository: any GitHub spelling, and also an SSH host alias from
 /// `~/.ssh/config` (`git@github-work:owner/repo.git`), which only names the
 /// host differently. Only compared with heads `gh` itself returned.
-fn remote_repo(url: &str) -> Option<String> {
+pub(crate) fn remote_repo(url: &str) -> Option<String> {
     if let Some(repo) = crate::issues::github_repo_from_url(url) {
         return Some(repo);
     }
@@ -619,9 +619,26 @@ pub fn pr_reviewer_search(url: &str, query: &str) -> Result<Vec<String>> {
 /// One pull request by number, for command-palette task URLs.
 pub fn pr_details(cwd: &Path, number: u64) -> Result<PullRequest> {
     let _request = crate::github_process::scope();
-    let out = run(cwd, &["pr", "view", &number.to_string(), "--json", FIELDS])?;
-    let value: Value = serde_json::from_str(&out)?;
-    Ok(parse_pr(&value))
+    pr_to_start_with(cwd, number, run).map(|(pr, _)| pr)
+}
+
+/// The pull request a session starts from, and whose code it is when that is
+/// not this repository's.
+pub(crate) fn starting_pr(cwd: &Path, number: u64) -> Result<(PullRequest, Option<String>)> {
+    let _request = crate::github_process::scope();
+    pr_to_start_with(cwd, number, run)
+}
+
+fn pr_to_start_with(cwd: &Path, number: u64, run: impl FnOnce(&Path, &[&str]) -> Result<String>) -> Result<(PullRequest, Option<String>)> {
+    let fields = format!("{FIELDS},isCrossRepository,headRepository,headRepositoryOwner");
+    let value: Value = serde_json::from_str(&run(cwd, &["pr", "view", &number.to_string(), "--json", &fields])?)?;
+    Ok((parse_pr(&value), outside_head(&value)))
+}
+
+/// Whose code a pull request holds. Only GitHub's own word that it comes from
+/// this repository makes it this repository's: no answer does not.
+fn outside_head(pr: &Value) -> Option<String> {
+    (pr["isCrossRepository"].as_bool() != Some(false)).then(|| head_repository(pr).unwrap_or_else(|| crate::outside_code::SOMEBODY_ELSE.into()))
 }
 
 /// An associated PR is addressed by its full identity, not a number in the
@@ -3870,11 +3887,12 @@ fn open_prs_with(cwd: &Path, mut run: impl FnMut(&Path, &[&str]) -> Result<Strin
 }
 
 /// gh resolves both same-repository and fork heads. No force, and no main checkout is touched.
-pub fn checkout_pr(cwd: &Path, number: u64, branch: &str) -> Result<()> {
+/// Without `hooks`, no Git hook runs in it.
+pub(crate) fn checkout_pr_hooks(cwd: &Path, number: u64, branch: &str, hooks: bool) -> Result<()> {
     let _request = crate::github_process::scope();
     checkout_pr_with(cwd, number, branch, |cwd, args| {
         let mut command = gh()?;
-        let skip_hooks = crate::git::is_only_git_lfs_hook(cwd, "post-checkout");
+        let skip_hooks = !hooks || crate::git::is_only_git_lfs_hook(cwd, "post-checkout");
         crate::git::apply_no_lfs_smudge_env(&mut command, skip_hooks);
         command.current_dir(cwd).args(args);
         let output = crate::github_process::git_host_output(command, cwd, GH_TIMEOUT)?;
@@ -3967,6 +3985,26 @@ mod start_from_tests {
             "statusCheckRollup": checks, "isCrossRepository": fork.is_some(),
             "headRepositoryOwner": { "login": fork.unwrap_or("terminalx-ai") },
         })
+    }
+
+    #[test]
+    fn a_pull_request_is_the_projects_own_only_on_githubs_word() {
+        let from = |more: Value| {
+            let mut answer = serde_json::json!({ "number": 12, "title": "Fix", "url": "https://github.com/acme/app/pull/12" });
+            answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            pr_to_start_with(Path::new("/repo"), 12, |_, args| {
+                assert_eq!(args[..4], ["pr", "view", "12", "--json"]);
+                assert!(args[4].ends_with(",isCrossRepository,headRepository,headRepositoryOwner"), "{args:?}");
+                Ok(answer.to_string())
+            }).unwrap().1
+        };
+        let head = serde_json::json!({ "headRepository": { "name": "app" }, "headRepositoryOwner": { "login": "sam" } });
+        let with = |cross: Value| { let mut value = head.clone(); value["isCrossRepository"] = cross; value };
+        assert_eq!(from(with(true.into())).as_deref(), Some("sam/app"));
+        assert_eq!(from(with(false.into())), None);
+        assert_eq!(from(head.clone()).as_deref(), Some("sam/app"), "no answer is not a yes");
+        // Its fork was deleted.
+        assert_eq!(from(serde_json::json!({ "isCrossRepository": true, "headRepository": null, "headRepositoryOwner": null })).as_deref(), Some(crate::outside_code::SOMEBODY_ELSE));
     }
 
     #[test]

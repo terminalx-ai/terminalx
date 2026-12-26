@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
+import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { AppDestinations, DEFAULT_SIDEBAR_VISIBILITY, setSidebarVisibilityOverrides } from "./ProjectRail";
 import { resetPortfolioStoresForTests, seedPortfolioQuotaPaceForTests } from "@/components/portfolio/portfolioData";
@@ -12,6 +13,8 @@ let sessionView: string = "agents";
 const openCloudVmsMock = vi.fn();
 const openPortfolioMock = vi.fn();
 let mockSessions: { id: string; archived?: boolean; modified: string; tabs: { status: string }[] }[] = [];
+let mockMachineSessions: object[] = [];
+let mockMachinePipelines: object[] = [];
 let mockLocalSections: { id: string; name: string; sessions: string[]; workstream?: { state: string; managerSessionIds: string[]; compactSidebar: boolean } }[] = [];
 let cloudOrgs: Record<string, { workspaces: { workspace: { id: string; orgId: string; state: string }; latestOperation: null }[] }> = {};
 vi.mock("@/lib/sessions", () => ({
@@ -24,9 +27,10 @@ vi.mock("@/lib/localSections", () => ({
   refreshLocalSections: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/machineDashboard", () => ({
-  useMachineDashboard: () => [],
+  useMachineDashboard: () => mockMachineSessions,
   openMachineSession: vi.fn(),
 }));
+vi.mock("@/lib/machineAutomations", () => ({ getMachinePipelines: () => mockMachinePipelines, subscribeMachinePipelines: () => () => {} }));
 let automations: { lastOutcome?: string }[] = [];
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations }) }));
 vi.mock("@/lib/cloudCatalog", () => {
@@ -41,6 +45,8 @@ beforeEach(() => {
   automations = [];
   cloudOrgs = {};
   mockSessions = [];
+  mockMachineSessions = [];
+  mockMachinePipelines = [];
   mockLocalSections = [];
   openCloudVmsMock.mockReset();
   openPortfolioMock.mockReset();
@@ -81,6 +87,16 @@ it("defaults showBots to true for the sidebar section above Projects without dup
 });
 
 const OVERVIEW = "Overview, 0 needs you, 0 working, 0 done, 0 not started";
+
+it("counts the sessions of paired machines in Overview's totals, by their Autopilot runs", () => {
+  const key = (id: string) => `machine:box:P1:${id}`;
+  const session = (id: string, status: string) => ({ kind: "machine", id: key(id), key: key(id), archived: false, modified: "2026-12-24T01:00:00Z", tabs: [{ status }] });
+  mockMachineSessions = [session("asks", "waiting"), session("ready", "completed"), session("works", "in_progress")];
+  mockMachinePipelines = [wirePipeline("p1", "readyToMerge", "2026-12-24T01:00:00Z", { author: { sessionId: key("ready"), tabId: "t" } })];
+  const open = vi.fn();
+  render(<AppDestinations onOpenHome={open} onNewSession={open} onSearch={open} onOpenIssues={open} onOpenAgents={open} onOpenAutomations={open} onOpenSkills={open} />);
+  expect(screen.getByRole("button", { name: "Overview, 2 needs you, 1 working, 0 done, 0 not started" })).toBeTruthy();
+});
 
 it("does not bring Overview back for someone who hid it", () => {
   const open = vi.fn();

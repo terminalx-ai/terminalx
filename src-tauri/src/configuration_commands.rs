@@ -123,7 +123,7 @@ fn codex_project(session_id: &str, tab_id: &str) -> anyhow::Result<Option<CodexP
 pub async fn codex_project_left_out(session_id: String, tab_id: String) -> CmdResult<Option<CodexProjectLeftOut>> {
     tauri::async_runtime::spawn_blocking(move || codex_project(&session_id, &tab_id))
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
-        .map(|project| project.map(|project| CodexProjectLeftOut { approvable: project.found.hash.is_some(), files: project.found.files }))
+        .map(|project| project.map(|project| CodexProjectLeftOut { approvable: project.found.hash.is_some() && !crate::git::setup_waits(&project.cwd), files: project.found.files }))
 }
 
 /// Ask the person at this computer, in a window of its own: an agent can ask

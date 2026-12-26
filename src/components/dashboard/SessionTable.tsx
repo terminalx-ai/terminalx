@@ -24,7 +24,7 @@ export interface SessionTableRow extends DashboardTableRow {
   ownerCell?: ReactNode;
   locationCell?: ReactNode;
   place?: SessionPlace;
-  prs: readonly PrAssociation[];
+  prs: readonly (Pick<PrAssociation, "number" | "url"> & Partial<PrAssociation>)[];
   additions: number | null;
   deletions: number | null;
   /** The harness of the session's first tab, for the agent's mark. */
