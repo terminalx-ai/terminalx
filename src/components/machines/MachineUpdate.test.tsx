@@ -283,6 +283,11 @@ it.each([
   expect(said).toBe(`The update to 0.2.34 did not finish: ${message}`);
 });
 
+it("says what runs where the server named only a longer number that contains it", () => {
+  const said = updateFailureText("build-box", updateStatus({ progress: { phase: "failed", version: "0.3.10", at: 1, message: "The download of 0.3.10 broke off.", running: "0.3.1", rolledBack: false } }));
+  expect(said).toBe("The update to 0.3.10 did not finish: The download of 0.3.10 broke off. build-box runs 0.3.1.");
+});
+
 describe("a machine's view (PRO-354)", () => {
   const devServer = pairedMachine({ machineId: "dev", name: "dev-server", os: { family: "linux", version: "24.04" }, version: "0.2.29" });
 
