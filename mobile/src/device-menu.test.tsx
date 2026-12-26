@@ -386,6 +386,7 @@ describe("one list of machines (#987)", () => {
     const sheet = container.querySelector("[data-modal]")?.textContent;
     expect(sheet).toContain("choose Pair Phone (QR)");
     expect(sheet).toContain("in your own terminal app, not in TerminalX, and run:~/.terminalx/current/terminalx-serve pair --phone");
+    expect(sheet).toContain("Not found? Run the install command there first:curl -fsSL https://terminalx.ai/install.sh | sh");
     expect(mocks.app.pairAvailable).not.toHaveBeenCalled();
   });
 

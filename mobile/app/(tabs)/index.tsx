@@ -16,7 +16,7 @@ import {
   type LiveStatusGroup,
 } from "@mobile/data/session-list";
 import { useApp } from "@mobile/state/AppProvider";
-import { SERVER_QR_COMMAND, SERVER_QR_HELP, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
+import { SERVER_INSTALL_COMMAND, SERVER_QR_COMMAND, SERVER_QR_HELP, SERVER_QR_NOT_FOUND, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
 import { requestSplitSession } from "@mobile/state/split-session-handoff";
 import { useConnectionState, type ConnectionState } from "@mobile/state/connection-view";
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
@@ -658,7 +658,7 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
           <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={12}><X color={palette.ink} /></Pressable>
         </View>
         <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.modalBody, { paddingBottom: insets.bottom + 16 }]}>
-          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text></> : null}
+          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
           <View style={[styles.segment, { backgroundColor: palette.raised }]}>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.card }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
             <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.card }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>
