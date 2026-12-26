@@ -379,6 +379,10 @@ def validate(workflow):
     # Single-compile Linux library tests: linux-rust-build archives once; linux-rust-tests runs 4 shards from the archive.
     rust_build = jobs["linux-rust-build"]
     assert any("cargo nextest archive --locked --lib --archive-file" in s.get("run", "") for s in rust_build["steps"]), "linux-rust-build creates a single nextest archive"
+    names = [s.get("name") for s in rust_build["steps"]]
+    assert "Add swap for the compiler" in names and names.index("Add swap for the compiler") < names.index("Archive the library's test binary"), "the compiler gets its swap before it starts"
+    swap = rust_build["steps"][names.index("Add swap for the compiler")]
+    assert "if" not in swap and swap.get("continue-on-error") is None and "fallocate -l 12G /swapfile-build" in swap["run"] and "swapon /swapfile-build" in swap["run"], "the swap is added on every run"
     build_nextest = next(s for s in rust_build["steps"] if s.get("name") == "Install cargo-nextest")
     validate_nextest_install(build_nextest, 'echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check')
     tests = jobs["linux-rust-tests"]
@@ -823,6 +827,15 @@ class WorkflowSecurity(unittest.TestCase):
         self.rejects(lambda w: self.step(w, "linux-rust-build", name="Install Linux build dependencies").update({"run": self.step(w, "linux-rust-build", name="Install Linux build dependencies")["run"].replace(" -o Acquire::http::Timeout=30", "", 1)}))
         self.rejects(lambda w: self.step(w, "webkit-layout-linux", name="Install WebKit and the libraries it needs").update({"run": "pnpm exec playwright install --with-deps webkit"}))
         self.rejects(lambda w: self.step(w, "webkit-layout-linux", name="Install WebKit and the libraries it needs").update({"run": "pnpm exec playwright install webkit"}))
+
+    def test_library_build_without_its_swap_is_rejected(self):
+        swap = lambda w: self.step(w, "linux-rust-build", name="Add swap for the compiler")
+        steps = lambda w: w["jobs"]["linux-rust-build"]["steps"]
+        self.rejects(lambda w: steps(w).remove(swap(w)))
+        self.rejects(lambda w: steps(w).append(steps(w).pop(steps(w).index(swap(w)))))
+        self.rejects(lambda w: swap(w).update({"if": "false"}))
+        self.rejects(lambda w: swap(w).update({"continue-on-error": "true"}))
+        self.rejects(lambda w: swap(w).update({"run": swap(w)["run"].replace("sudo swapon /swapfile-build\n", "")}))
 
     def test_missing_vitest_shell_is_rejected(self):
         self.rejects(lambda w: w["jobs"]["vitest"]["steps"].remove(self.step(w, "vitest", name="Install shells")))

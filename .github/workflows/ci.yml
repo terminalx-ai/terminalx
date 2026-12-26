@@ -474,6 +474,18 @@ jobs:
           restore-keys: |
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      # One rustc compiles the whole library with its tests and needs about
+      # 15 GB, on a runner with 16 GB and 3 GB of swap. Without more it is
+      # killed or runs into the time limit, and the library's tests are skipped.
+      # Neither fewer build jobs nor a build without incremental lowers that.
+      - name: Add swap for the compiler
+        run: |
+          sudo fallocate -l 12G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          df -h /
       - name: Archive the library's test binary
         id: build
         working-directory: src-tauri
