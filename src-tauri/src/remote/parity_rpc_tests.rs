@@ -370,6 +370,7 @@ fn seed_automation_and_pending_review(
     version: &str,
 ) {
     let automation = Automation {
+        tickets: None,
         id: automation_id.to_string(),
         name: name.to_string(),
         enabled: true,

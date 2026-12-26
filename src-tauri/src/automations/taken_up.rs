@@ -73,7 +73,8 @@ pub(crate) fn after_handover() -> Vec<TakenUp> {
 /// had a hand in it: it may go on with nobody there.
 fn unattended(pipeline: &Pipeline, entry: &index::SessionEntry) -> Option<AutomationRun> {
     let author = entry.tab(&pipeline.author.tab_id)?;
-    if pipeline.stopped || entry.archived || !ticket_folder::is_of_a_ticket_run(entry, author) { return None; }
+    // An Autopilot run in a session that looked for upkeep was started by a person.
+    if pipeline.stopped || entry.archived || entry.issue.is_none() || !ticket_folder::is_of_a_ticket_run(entry, author) { return None; }
     let stamp = entry.automation.as_ref()?;
     let run = automation_store::list_runs(&stamp.id).ok()?.into_iter().find(|run| run.run_id == stamp.run_id)?;
     // Pending: its prompt never reached the agent, which would not know what to

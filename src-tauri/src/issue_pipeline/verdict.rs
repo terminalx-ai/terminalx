@@ -144,6 +144,12 @@ impl Verdict {
         self.findings.iter().filter(|finding| finding.severity >= Severity::Medium)
     }
 
+    /// Findings that hold no merge and are worth the work all the same. A nit
+    /// is taste, and stays with the review.
+    pub fn small(&self) -> impl Iterator<Item = &Finding> {
+        self.findings.iter().filter(|finding| finding.severity == Severity::Low)
+    }
+
     pub fn security_flagged(&self) -> bool {
         self.security_pass == SecurityPass::Flagged || self.findings.iter().any(|finding| finding.security)
     }
@@ -188,6 +194,15 @@ pub enum LocalChecks {
     Failed,
     /// The project has nothing to run.
     None,
+}
+
+/// Whether a reply says in so many words that the checks failed. Anything
+/// short of that, "not run" included, is no failure.
+pub fn says_checks_failed(message: &str) -> bool {
+    last_block(message, STATUS_FENCE)
+        .and_then(|block| serde_json::from_str::<Value>(&block).ok())
+        .and_then(|value| text_field(&value, &["checks"]))
+        .is_some_and(|checks| ReviewChecks::parse(Some(&checks)) == ReviewChecks::Failed)
 }
 
 /// The explicit check result, including reports that say work is blocked.

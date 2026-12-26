@@ -1,7 +1,7 @@
 use super::*;
 
 fn need(harness: &str, mode: &str, github: bool) -> Need {
-    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, autopilot: github, tickets: github }
+    Need { project: "/repo".into(), harness: harness.into(), mode: mode.into(), github, pushes: github, autopilot: github, tickets: github, unasked: false }
 }
 
 fn all_there() -> Facts {
@@ -113,12 +113,26 @@ fn needed(change: serde_json::Value) -> Need {
 }
 
 #[test]
+fn one_that_only_opens_tickets_needs_the_sign_in_and_no_push() {
+    let mut facts = all_there();
+    facts.github = Some(GithubFacts { gh: Gh::Connected, push: Push::Refused, name: false, email: false, account: false });
+    let alone = Need { pushes: false, autopilot: false, tickets: false, ..need("claude", "auto", true) };
+    let report = judge(&alone, &facts);
+    assert!(report.ready && report.tickets, "{report:?}");
+    assert_eq!(report.items.iter().map(|item| item.id).collect::<Vec<_>>(), ["agent", "gh"]);
+    facts.github.as_mut().unwrap().gh = Gh::SignedOut;
+    assert!(!judge(&alone, &facts).ready);
+}
+
+#[test]
 fn github_is_needed_by_a_trigger_there_and_by_autopilot() {
     let input = |change| needed(change).github;
     assert!(!input(serde_json::json!({})));
     assert!(input(serde_json::json!({ "issueTrigger": { "provider": "github", "repo": "acme/web", "query": "label:bot" } })));
     assert!(input(serde_json::json!({ "pipeline": { "autoMerge": true, "resolveConflicts": true } })));
     assert!(!input(serde_json::json!({ "pipeline": { "autoMerge": false, "resolveConflicts": false } })));
+    assert!(input(serde_json::json!({ "tickets": { "repo": "acme/widgets", "labels": ["upkeep"], "maxOpen": 3 } })));
+    assert!(!input(serde_json::json!({ "tickets": null })));
 }
 
 #[test]
@@ -145,6 +159,22 @@ fn only_what_tickets_start_asks_which_agent_it_is_and_every_tracker_has_tickets(
     }
     assert!(!refused("opencode", serde_json::json!({})), "a clock");
     assert!(!refused("opencode", event(serde_json::json!({ "kind": "githubPullRequest", "repo": "acme/web", "events": ["opened"] }))));
+}
+
+/// A run would fail at its start: it is said before the automation is on.
+#[test]
+fn an_agent_that_cannot_be_held_to_its_own_tools_is_not_switched_on_for_what_nobody_looks_at_first() {
+    let trigger = serde_json::json!({ "issueTrigger": { "provider": "github", "repo": "acme/web", "query": "label:bot" } });
+    let upkeep = serde_json::json!({ "tickets": { "repo": "acme/web", "labels": ["upkeep"], "maxOpen": 3 } });
+    // Each event waits for a person first, as such an automation is made.
+    let event = serde_json::json!({ "eventTrigger": { "source": { "kind": "githubIssue", "repo": "acme/web" } } });
+    for (mut change, held) in [(trigger, true), (upkeep, true), (event, false), (serde_json::json!({}), false)] {
+        for (harness, holds) in [("opencode", held), ("claude", false), ("codex", false), ("gemini", false)] {
+            change["harness"] = harness.into();
+            let report = judge(&needed(change.clone()), &all_there());
+            assert_eq!((report.ready, report.items.iter().any(|item| item.id == "ticketAgent")), (!holds, holds), "{harness}: {change}");
+        }
+    }
 }
 
 #[test]

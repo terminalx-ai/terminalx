@@ -373,6 +373,43 @@ End your reply with the `{STATUS_FENCE}` block as before.",
     )
 }
 
+/// The review passed, and what it found is too small to hold the merge. The
+/// author may leave all of it: the reviewed commit is merged then.
+pub fn mend_small(findings: &[Finding], commit: &str, pr_url: &str) -> String {
+    format!(
+        "The independent reviewer passed commit {} of the pull request ({pr_url}). Before it is merged, look at the small findings it left:\n\n\
+{}\n\n\
+Fix those that are right and small, on this branch, and nothing else. Leave a finding as it is when it is wrong, or when fixing it needs more than a few lines or a decision, and say why in your reply. If you change code, run the project's checks and commit. Do not push: TerminalX pushes and has the new commit reviewed. If you change nothing, commit nothing, and end with `done`: the reviewed commit is merged as it is. If you find something that has to hold the merge after all, or a person tells you here to wait, end with `blocked` and the reason: then nothing is merged and a person is asked.\n\n\
+{OWNS_REVIEW}\n\n\
+End your reply with the `{STATUS_FENCE}` block as before.",
+        short(commit),
+        findings_markdown(findings),
+    )
+}
+
+/// In the body of every follow-up issue. A run started from one opens none of
+/// its own, so an automation that takes every open issue cannot keep itself in
+/// work. Words a reader sees, since Linear does not keep an HTML comment, and
+/// at the start, since a long text is cut at its end.
+pub const FOLLOW_UP_MARKER: &str = "Opened by TerminalX for what a review left open.";
+
+/// Title and body of the issue for what a merge left open.
+pub fn follow_up_issue(findings: &[Finding], number: u64, commit: &str, pr_url: &str) -> (String, String) {
+    let title = match findings {
+        [only] => format!("Follow-up to #{number}: {}", only.title.trim()),
+        several => format!("Follow-up to #{number}: {} small findings from its review", several.len()),
+    };
+    let one = findings.len() == 1;
+    let body = format!(
+        "{FOLLOW_UP_MARKER} The review of {pr_url} left {} open. {} did not hold the merge of `{}`. A finding may be wrong: check it before changing anything.\n\n{}",
+        if one { "this small finding" } else { "these small findings" },
+        if one { "It" } else { "They" },
+        short(commit),
+        findings_markdown(findings),
+    );
+    (title, without_closing_references(&body))
+}
+
 /// The author's words, unable to close anything. A session's summary can say
 /// "fixes #12" about some other issue, or repeat text it read in one; in a
 /// pull request description that would close #12 on merge. The reference is

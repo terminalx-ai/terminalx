@@ -170,6 +170,8 @@ Usage:
   terminalx pipelines resolve PIPELINE --restart [--project PROJECT] [--json]
   terminalx pipelines resolve-conflicts PIPELINE on|off [--project PROJECT] [--json]
   terminalx pipelines stop|resume|advance|review|merge|refresh PIPELINE [--project PROJECT] [--json]
+  terminalx prove --check COMMAND --breaks FILE.json [--setup COMMAND] [--minutes N] [--json]
+      (breaks each rule in a fresh copy of the commit and says whether the check notices)
   terminalx runs create --from PLAN.json|- [--lead SESSION] [--json]
   terminalx runs start|show|stop [RUN] [--json]
   terminalx runs list [--lead SESSION] [--all] [--json]
@@ -269,6 +271,8 @@ pub(crate) enum Action {
         name: &'static str,
         guide: &'static str,
     },
+    /// Runs here, with or without the app.
+    Prove(crate::prove::Asked),
     VmRecipeDoctor {
         recipe_id: String,
         repo_path: Option<String>,
@@ -411,6 +415,7 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
             };
             (0, written)
         }
+        Action::Prove(asked) => prove(out, parsed.json, asked),
         Action::VmRecipeDoctor {
             recipe_id,
             repo_path,
@@ -514,6 +519,20 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
             Err(error) => (1, print_error(out, error, parsed.json)),
         },
     }
+}
+
+fn prove(out: &mut Output, json_output: bool, asked: crate::prove::Asked) -> (i32, io::Result<()>) {
+    // Told as it goes: a run of the check for every rule takes a while.
+    let proof = crate::prove::asked(asked, |step| {
+        let _ = emit(out.stderr, step);
+    });
+    let code = crate::prove::exit_code(&proof);
+    let written = match proof {
+        Err(error) => print_error(out, invalid(format!("{error:#}")), json_output),
+        Ok(proof) if json_output => print_response(out, &ControlResponse::success("local", json!(proof)), true),
+        Ok(proof) => emit(out.stdout, &proof.text()),
+    };
+    (code, written)
 }
 
 /// `wait` on several local sessions or tabs: one call the runtime answers
@@ -851,6 +870,7 @@ fn parse_with_stdin(
                 Ok(Action::Rpc { command: format!("vm.{action}"), params, timeout })
             }
         }
+        "prove" => crate::prove::parse(&std::mem::take(&mut tokens.values)).map(Action::Prove).map_err(|error| invalid(format!("{error:#}"))),
         "skills" => {
             expect_word(&mut tokens, "get", "skills")?;
             let name = tokens.required_front("skill name")?;
@@ -4589,3 +4609,17 @@ mod bot_handoffs_tests;
 #[cfg(test)]
 #[path = "cli_bot_channels_tests.rs"]
 mod bot_channels_tests;
+
+#[cfg(test)]
+mod prove_tests {
+    use super::*;
+
+    #[test]
+    fn prove_needs_a_check_and_a_list_and_runs_without_the_app() {
+        let words = |args: &[&str]| parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        let parsed = words(&["prove", "--check", "npm test", "--breaks", "rules.json", "--json"]).unwrap();
+        assert!(parsed.json);
+        assert_eq!(parsed.action, Action::Prove(crate::prove::Asked { check: "npm test".into(), setup: None, breaks: "rules.json".into(), minutes: crate::prove::DEFAULT_MINUTES }));
+        assert!(words(&["prove"]).is_err() && words(&["prove", "--check", "make", "--breaks", "r", "more"]).is_err());
+    }
+}

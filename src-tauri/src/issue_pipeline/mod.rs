@@ -152,6 +152,7 @@ pub struct Event {
     /// `started`, `workDone`, `pullRequest`, `tracker`, `reviewRequested`,
     /// `reviewPending`, `reviewAgain` (a review set aside because the branch
     /// moved during it, asked again in the same round), `verdict`, `findingsPosted`, `findingsSent`, `pushed`,
+    /// `followUp` (an issue for the small findings a merge left open),
     /// `reminder`, `waiting`, `readyToMerge`, `needsYou`, `answered`, `merged`,
     /// `stopped`, `resumed`, `participantsReleased`, `lateReply`, `autoMerge`, `resolveConflicts`, `projectSettings`,
     /// `resolutionRequested`, `resolutionPending` (a resolver waiting on work
@@ -311,6 +312,18 @@ pub struct Pipeline {
     /// The last review whose findings reached the author.
     #[serde(default)]
     pub findings_sent_round: u32,
+    /// The passed review whose small findings went to the author before the
+    /// merge. Once for a pull request: what is open after that waits for
+    /// `follow_up`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mended_round: u32,
+    /// Somebody wrote to the author, answered or stopped it while it looked at
+    /// them. Its silence then no longer sends the reviewed commit on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_spoke: bool,
+    /// The issue opened for the small findings the merge left open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
     /// The reviewer's last verdict, with the findings still open at its commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
@@ -359,6 +372,16 @@ pub struct Pipeline {
     pub events: Vec<Event>,
     pub created: String,
     pub modified: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUp {
+    /// `#12`, or `ENG-12`.
+    pub identifier: String,
+    pub url: String,
+    /// How many findings it lists.
+    pub findings: u32,
 }
 
 /// The checks on a pull request's head while its merge waits on them, or

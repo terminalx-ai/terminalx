@@ -287,6 +287,12 @@ fn stop(child: &mut std::process::Child) {
 /// in `dir`, with `set` added to and `unset` removed from this process's
 /// environment, and say what an automation run would do.
 pub fn execute(command: &str, timeout: Duration, dir: &Path, set: &[(String, String)], unset: &[&str]) -> PrecheckTrial {
+    execute_told(command, timeout, dir, set, unset, |_| {})
+}
+
+/// [`execute`], which tells `running` the process id once there is one. On
+/// Unix that is also the command's process group.
+pub(crate) fn execute_told(command: &str, timeout: Duration, dir: &Path, set: &[(String, String)], unset: &[&str], running: impl FnOnce(u32)) -> PrecheckTrial {
     let started = Instant::now();
     #[cfg(unix)]
     let mut process = Command::new("/bin/sh");
@@ -349,6 +355,7 @@ pub fn execute(command: &str, timeout: Duration, dir: &Path, set: &[(String, Str
             return failed(format!("The first check could not start in {}: {error}", dir.display()), started.elapsed().as_millis() as u64);
         }
     };
+    running(child.id());
     let stdout = capture(child.stdout.take(), STDOUT_CAP, true);
     let stderr = capture(child.stderr.take(), STDERR_CAP, false);
     let (Some((stdout, stdout_done)), Some((stderr, stderr_done))) = (stdout, stderr) else {

@@ -43,10 +43,10 @@ impl Rig {
     }
 }
 
-fn ready(_: &Need) -> Report { Report { ready: true, repository: None, items: Vec::new() } }
+fn ready(_: &Need) -> Report { Report { ready: true, repository: None, tickets: true, items: Vec::new() } }
 
 fn signed_out(_: &Need) -> Report {
-    Report { ready: false, repository: None, items: vec![Item { id: "gh", standing: Standing::Missing, text: "The GitHub CLI is not signed in.".into(), commands: Vec::new() }] }
+    Report { ready: false, repository: None, tickets: true, items: vec![Item { id: "gh", standing: Standing::Missing, text: "The GitHub CLI is not signed in.".into(), commands: Vec::new() }] }
 }
 
 fn never(_: &Need) -> Report { panic!("nothing is switched on, so nothing is looked at") }
@@ -75,6 +75,38 @@ fn one_that_is_on_can_be_changed_and_switched_off_whatever_is_missing() {
     input.name = "Renamed".into();
     assert_eq!(save_with(&host(), Some(&on.id), input, None, &never).unwrap().name, "Renamed");
     assert!(!set_enabled_with(&host(), &on.id, false, None, &never).unwrap().enabled);
+}
+
+#[test]
+fn one_that_is_on_does_not_change_to_an_agent_that_may_not_do_it() {
+    let rig = Rig::new();
+    let input = |harness: &str, tickets: bool| {
+        let mut input = rig.input(true);
+        input.harness = harness.into();
+        if tickets { input.issue_trigger = Some(serde_json::from_value(json!({ "provider": "github", "repo": "acme/web", "query": "label:bot" })).unwrap()); }
+        input
+    };
+    let on = save_with(&host(), None, input("claude", true), None, &ready).unwrap();
+    let asked = |input: &AutomationInput| agent_stays_allowed(Some(&on.id), input, Need::is_refused_its_agent, &signed_out);
+    assert!(matches!(why(asked(&input("opencode", true))), Refused::NotReady(_)));
+    // On the way out of the window it is the same.
+    assert!(matches!(why(save(&host(), Some(&on.id), input("opencode", true), None)), Refused::NotReady(report) if report.missing().contains("Claude Code, Codex and Gemini")));
+    assert_eq!(automation_store::get(&on.id).unwrap().harness, "claude", "and nothing was written");
+    for allowed in [input("codex", true), input("opencode", false), AutomationInput { enabled: false, ..input("opencode", true) }] {
+        asked(&allowed).unwrap();
+    }
+    // Upkeep has no trigger, and is refused from here and from another computer.
+    let upkeep = |harness: &str| AutomationInput { tickets: Some(Some(crate::automations::upkeep::AutomationTickets { repo: "acme/web".into(), labels: vec!["upkeep".into()], max_open: 3 })), ..input(harness, false) };
+    let looks = save_with(&host(), None, upkeep("claude"), None, &ready).unwrap();
+    for wrong in [Need::is_refused_its_agent as fn(&Need) -> bool, Need::is_refused_from_elsewhere] {
+        assert!(matches!(why(agent_stays_allowed(Some(&looks.id), &upkeep("opencode"), wrong, &signed_out)), Refused::NotReady(_)));
+        agent_stays_allowed(Some(&looks.id), &upkeep("codex"), wrong, &signed_out).unwrap();
+    }
+    // One from before the rule, with the agent it always had.
+    let mut old = automation_store::get(&on.id).unwrap();
+    old.harness = "opencode".into();
+    automation_store::replace(old).unwrap();
+    asked(&AutomationInput { name: "Renamed".into(), ..input("opencode", true) }).unwrap();
 }
 
 #[test]
