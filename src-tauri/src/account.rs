@@ -709,8 +709,44 @@ pub struct AccountManager {
     /// [`Self::flush_pending`], [`Self::shutdown`], and
     /// [`Self::pause_refreshes_and_flush`] coordinate cleanly.
     refresh_activity: (Mutex<RefreshActivity>, Condvar),
+    /// The access token the server last refused, while it is still the
+    /// session's or was a moment ago ([`Self::note_refused`]).
+    refused: Mutex<Option<RefusedToken>>,
     #[cfg(test)]
     store_root: OnceLock<PathBuf>,
+    /// Tests: how the account service answers a renewal. Without one it is
+    /// unreachable: no test asks the real one.
+    #[cfg(test)]
+    renewals: Mutex<Option<Renewals>>,
+}
+
+#[cfg(test)]
+type Renewals = Box<dyn FnMut(&DesktopSession) -> Result<DesktopSession, CloudError> + Send>;
+
+/// An access token the server refused before it was due to expire: its
+/// session ended there. Nothing is sent with it any more; it is renewed, or
+/// the renewal is refused too and the person is signed out.
+struct RefusedToken {
+    token: String,
+    at: Instant,
+    /// Renewals tried for it and for the refused ones just before it.
+    tries: u32,
+    renew_at: Instant,
+}
+
+/// The first renewal waits this long, so that the call that was refused still
+/// ends as itself and not as one whose session changed under it.
+const REFUSED_RENEW_FIRST: Duration = Duration::from_secs(1);
+/// Then twice as long each time, from this to [`REFUSED_RENEW_MAX`]: an account
+/// service that cannot answer, or that gives out tokens it refuses again.
+const REFUSED_RENEW_NEXT: Duration = Duration::from_secs(30);
+const REFUSED_RENEW_MAX: Duration = Duration::from_secs(10 * 60);
+
+fn refused_renew_wait(tries: u32) -> Duration {
+    match tries {
+        0 => REFUSED_RENEW_FIRST,
+        tries => REFUSED_RENEW_NEXT.saturating_mul(1 << (tries - 1).min(8)).min(REFUSED_RENEW_MAX),
+    }
 }
 
 #[derive(Default)]
@@ -809,6 +845,25 @@ impl AccountManager {
                 phase2_readiness: serde_json::Value::Null,
             },
         });
+    }
+
+    /// Tests: the account service gives out each of `tokens` in turn, then refuses the session for good. How often it was asked.
+    #[cfg(test)]
+    pub(crate) fn renew_with_for_test(&self, tokens: &[&str]) -> Arc<std::sync::atomic::AtomicUsize> {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (seen, mut tokens) = (asked.clone(), tokens.iter().map(|token| token.to_string()).collect::<std::collections::VecDeque<_>>());
+        *self.renewals.lock().unwrap() = Some(Box::new(move |session| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let access_token = tokens.pop_front().ok_or(CloudError::SessionRejected)?;
+            Ok(DesktopSession { access_token, ..session.clone() })
+        }));
+        asked
+    }
+
+    /// Tests: the wait before the next renewal of a refused token is over.
+    #[cfg(test)]
+    pub(crate) fn renewal_due_for_test(&self) {
+        if let Some(refused) = self.refused.lock().unwrap().as_mut() { refused.renew_at = Instant::now(); }
     }
 
     /// Tests: the member Organizations and whether the server authorizes by membership.
@@ -1069,6 +1124,43 @@ impl AccountManager {
         }
         self.cached_context()
             .filter(|next| next.access_token != rejected.access_token)
+    }
+
+    /// The server refused `token` with a 401 before it was due to expire.
+    /// Asks nothing itself: the next [`Self::context`] renews it when due.
+    pub(crate) fn note_refused(&self, token: &str) {
+        self.note_refused_at(token, Instant::now());
+    }
+
+    fn note_refused_at(&self, token: &str, now: Instant) {
+        let mut refused = self.refused.lock().unwrap();
+        let tries = match refused.as_ref() {
+            Some(known) if known.token == token => return,
+            // The token that took the place of a refused one is refused too.
+            Some(before) if now.saturating_duration_since(before.at) < REFUSED_RENEW_MAX => before.tries,
+            _ => 0,
+        };
+        log::info!("the account service refused this session before it expired; renewing it");
+        *refused = Some(RefusedToken { token: token.into(), at: now, tries, renew_at: now + refused_renew_wait(tries) });
+    }
+
+    /// Whether the server refused `token`: nothing is sent with it.
+    pub(crate) fn is_refused(&self, token: &str) -> bool {
+        self.refused.lock().unwrap().as_ref().is_some_and(|refused| refused.token == token)
+    }
+
+    fn refused_renewal_due(&self, token: &str, now: Instant) -> bool {
+        self.refused.lock().unwrap().as_ref().is_some_and(|refused| refused.token == token && refused.renew_at <= now)
+    }
+
+    /// `token` is about to be renewed. Under the refresh gate, so whoever
+    /// waited for it finds the next one not due yet.
+    fn note_renewal_try(&self, token: &str, now: Instant) {
+        if let Some(refused) = self.refused.lock().unwrap().as_mut().filter(|refused| refused.token == token) {
+            refused.tries += 1;
+            refused.at = now;
+            refused.renew_at = now + refused_renew_wait(refused.tries);
+        }
     }
 
     fn cached_context(&self) -> Option<AccountContext> {
@@ -1949,7 +2041,17 @@ impl AccountManager {
     /// Returns the generation it was asked for and whether what the webview
     /// sees changed; the caller announces outside the lock.
     fn rotate_if_needed(&self, rejected: Option<(u64, &str)>) -> Option<(u64, bool)> {
-        self.rotate_if_needed_with(rejected, refresh)
+        self.rotate_if_needed_with(rejected, |session| self.ask_for_renewal(session))
+    }
+
+    #[cfg(not(test))]
+    fn ask_for_renewal(&self, session: &DesktopSession) -> Result<DesktopSession, CloudError> {
+        refresh(session)
+    }
+
+    #[cfg(test)]
+    fn ask_for_renewal(&self, session: &DesktopSession) -> Result<DesktopSession, CloudError> {
+        self.renewals.lock().unwrap().as_mut().map_or(Err(CloudError::Transport), |answer| answer(session))
     }
 
     fn rotate_if_needed_with(
@@ -1970,7 +2072,7 @@ impl AccountManager {
                     Some((generation, token)) => {
                         inner.generation == generation && session.access_token == token
                     }
-                    None => should_refresh(session.expires_at, now_ms()),
+                    None => should_refresh(session.expires_at, now_ms()) || self.refused_renewal_due(&session.access_token, Instant::now()),
                 };
                 due.then(|| (inner.generation, session.clone()))
             })
@@ -1994,6 +2096,7 @@ impl AccountManager {
                 (None, None) => None,
             };
             let Some((generation, session)) = due() else { return adopted };
+            self.note_renewal_try(&session.access_token, Instant::now());
             let result = do_refresh.take().expect("refresh closure runs once")(&session);
             let changed = self.apply_refresh(generation, &session, result);
             let persist_changed = self.persist(generation, Some(REFRESH_NOT_SAVED));
@@ -2841,6 +2944,7 @@ fn exchange_code(pending: &PendingAuth, code: &str, links: DesktopLinks) -> Resu
     .and_then(normalize_session)
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn refresh(session: &DesktopSession) -> Result<DesktopSession, CloudError> {
     post_json(
         REFRESH_PATH,
@@ -4342,6 +4446,29 @@ mod tests {
 
         assert!(manager.apply_refresh(generation, &session, Err(CloudError::SessionRejected)));
         assert!(matches!(manager.snapshot().state, AccountPhase::SignedOut));
+    }
+
+    #[test]
+    fn a_refused_token_is_renewed_after_growing_waits_while_the_service_cannot_answer() {
+        assert_eq!([0, 1, 2, 3, 40].map(|tries| refused_renew_wait(tries).as_secs()), [1, 30, 60, 120, 600]);
+        let manager = signed_in("org-a");
+        let token = manager.context().unwrap().access_token;
+        let start = Instant::now();
+        manager.note_refused_at(&token, start);
+        assert!(manager.is_refused(&token) && !manager.is_refused("another"));
+        assert!(!manager.refused_renewal_due(&token, start) && manager.refused_renewal_due(&token, start + Duration::from_secs(1)));
+        // Refused again meanwhile, by calls sent before it was known: the wait does not begin anew.
+        manager.note_refused_at(&token, start + Duration::from_millis(900));
+        assert!(manager.refused_renewal_due(&token, start + Duration::from_secs(1)));
+        // The service cannot be reached: still signed in, and asked once for however many ask here.
+        manager.renewal_due_for_test();
+        for _ in 0..5 { assert_eq!(manager.context().unwrap().access_token, token); }
+        assert_eq!(manager.refused.lock().unwrap().as_ref().unwrap().tries, 1);
+        // A new token refused as well goes on where the last one was, not from the start.
+        manager.note_refused("next");
+        let refused = manager.refused.lock().unwrap();
+        assert_eq!(refused.as_ref().unwrap().tries, 1);
+        assert!(refused.as_ref().unwrap().renew_at > Instant::now() + Duration::from_secs(20));
     }
 
     #[test]
