@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import cases from "./pipelineNeedsPersonCases.json";
 import trialCases from "./pipelineInTrialCases.json";
-import { inTrial, isAuthorWorkStop, needsPerson, pipelineAttention, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
+import { inTrial, isAuthorWorkStop, needsPerson, pipelineAttention, pipelineAttentionDismissKey, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
 
 it.each(cases)("$name: needs a person is $needsPerson", ({ pipeline, needsPerson: expected }) => {
   expect(needsPerson(pipeline)).toBe(expected);
@@ -139,4 +139,11 @@ it("hides pre-merge author stops while the author tab is actively working, but k
     note: "Reviewed and checks passed. Ready to merge.",
   };
   expect(pipelineAttention(ready, { authorWorking: true })?.label).toBe("Ready to merge");
+});
+
+it("includes reason.detail in the dismissal key when note is empty so a new detail surfaces", () => {
+  const first = { state: "needsYou", stage: "work", reason: { kind: "authorNotDone", detail: "Which table holds plans?" } };
+  const second = { state: "needsYou", stage: "work", reason: { kind: "authorNotDone", detail: "Which column holds owners?" } };
+  expect(pipelineAttentionDismissKey("pipe-1", first)).not.toBe(pipelineAttentionDismissKey("pipe-1", second));
+  expect(pipelineAttentionDismissKey("pipe-1", first)).toBe(pipelineAttentionDismissKey("pipe-1", { ...first, note: "" }));
 });

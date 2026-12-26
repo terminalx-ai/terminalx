@@ -169,14 +169,29 @@ fn an_agents_turn_on_a_pre_merge_stop_shows_working_and_restores_the_stop_if_uns
     assert_eq!(run.answered_turn(&done("Committed the file.")).stage, Stage::Review);
     drop(run);
 
-    // At the merge stage, author_started on a failed check still never clears NeedsYou or pushes.
+    // At the merge stage, author_started on a failed check still never clears NeedsYou or pushes,
+    // even if asked_by_person() would return true (stale or raced asker state).
     let run = fixing_ci(FakeHost::new(&github_issue()));
-    run.host.world().by_agent.insert(key(&author_tab()));
     run.host.agent(&author_tab(), false);
     assert_eq!(run.author(&not_done("Still failing.")).state, State::NeedsYou);
     run.host.agent(&author_tab(), true);
     author_started(&run.host, "author", "t1");
     assert_eq!((run.pipeline().state, run.pipeline().answered), (State::NeedsYou, None));
+    run.host.commit(C2);
+    run.answered_turn(&done("Fixed the test."));
+    nothing_pushed(&run);
+    drop(run);
+
+    // Even before the merge stage, author_started never records a person "answered" event
+    // when asked_by_person() happens to be true.
+    let run = Run::start(&github_issue(), true);
+    run.host.world().workspace.dirty = vec!["notes.txt".into()];
+    assert_eq!(run.author(&done("Done.")).state, State::NeedsYou);
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    let working = run.pipeline();
+    assert_eq!((working.state, working.events.last().unwrap().kind.as_str()), (State::Working, "working"));
+    assert_eq!(run.kinds().iter().filter(|kind| *kind == "answered").count(), 0);
 }
 
 #[test]

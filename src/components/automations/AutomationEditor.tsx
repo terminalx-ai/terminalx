@@ -494,7 +494,7 @@ export function AutomationEditor({
     defaults,
     !isGit ? "Automation needs a Git branch." : ticketSource === "jiraIssue" ? "Autopilot does not carry Jira issues." : undefined,
     undefined,
-    ticket ? "issue" : pullRequestTrigger ? { autoMerge: false, resolveConflicts: false } : "unattended",
+    ticket ? "issue" : pullRequestTrigger ? "pullRequest" : "unattended",
   );
   // Saved while its project was in Trial: its runs still start in it, until a person says here that they merge.
   const savedInTrial = !!input.pipeline?.trial && !pipelineChoice.trial && !autopilotUnread;

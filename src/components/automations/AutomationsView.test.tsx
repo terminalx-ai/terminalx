@@ -823,6 +823,38 @@ describe("event trigger sources", () => {
     }
   });
 
+  it("preserves Trial mode when creating or editing a GitHub pull request automation on a Trial project", async () => {
+    const original = sessionProjects[0]!;
+    sessionProjects[0] = {
+      ...original,
+      issuePipeline: { enabled: true, trial: true, trialSessions: "all" },
+    } as typeof original;
+    try {
+      // Existing PR automation saved with trial: true keeps trial: true on edit/save.
+      const eventTrigger = {
+        source: { kind: "githubPullRequest" as const, repo: "acme/widgets", events: ["opened" as const], base: null, author: null, labels: [], draft: null, fromForks: false },
+        pollIntervalMinutes: 5,
+        maxRunsPerTick: 3,
+      };
+      automationStore.automations = automationStore.automations.map((value) =>
+        value.id === "automation-1"
+          ? { ...value, workspace: "newWorktree", eventTrigger, pipeline: { autoMerge: false, resolveConflicts: true, trial: true } }
+          : value,
+      );
+      render(<AutomationsView />);
+      fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      await screen.findByTestId("automation-editor-canvas");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(updateAutomation).toHaveBeenLastCalledWith(
+        "automation-1",
+        expect.objectContaining({ pipeline: expect.objectContaining({ autoMerge: false, resolveConflicts: true, trial: true }) }),
+      ));
+    } finally {
+      sessionProjects[0] = original;
+    }
+  });
+
   it("keeps the event trigger when the automation is switched off, and shows the trigger's notice", async () => {
     const eventTrigger = { source: { kind: "githubPullRequest" as const, repo: "acme/widgets", events: ["pushed" as const], base: null, author: null, labels: [], draft: null, fromForks: false }, pollIntervalMinutes: 5, maxRunsPerTick: 3 };
     automationStore.automations = automationStore.automations.map((value) => value.id === "automation-1" ? { ...value, workspace: "newWorktree", eventTrigger } : value);

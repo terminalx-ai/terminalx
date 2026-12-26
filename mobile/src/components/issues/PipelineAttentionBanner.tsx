@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { CircleAlert, ExternalLink, GitMerge, X } from "lucide-react-native";
-import { pipelineAttention, type PipelineAttentionInput } from "@terminalx/portable/pipelineSummary";
+import {
+  pipelineAttention,
+  pipelineAttentionDismissKey,
+  type PipelineAttentionInput,
+} from "@terminalx/portable/pipelineSummary";
 import { openSafeExternalUrlWithConfirmation } from "./issue-format";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
@@ -26,10 +30,7 @@ export function mobilePipelineAttentionDismissKey(
   scopeKey: string,
   pipeline: PipelineAttentionInput,
 ): string {
-  const reasonKind = typeof pipeline.reason === "string"
-    ? pipeline.reason
-    : pipeline.reason?.kind ?? "";
-  return `${scopeKey}:${pipeline.state}:${pipeline.stage ?? ""}:${reasonKind}:${pipeline.note ?? ""}`;
+  return pipelineAttentionDismissKey(scopeKey, pipeline);
 }
 
 export function dismissMobilePipelineAttention(key: string) {

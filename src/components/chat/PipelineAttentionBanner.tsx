@@ -1,5 +1,9 @@
 import { useState, useSyncExternalStore } from "react";
-import { pipelineAttention, type PipelineAttention } from "@terminalx/portable/pipelineSummary";
+import {
+  pipelineAttention,
+  pipelineAttentionDismissKey as portableDismissKey,
+  type PipelineAttention,
+} from "@terminalx/portable/pipelineSummary";
 import { CircleAlert, ExternalLink, GitMerge, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -65,16 +69,14 @@ function notifyDismissed() {
 }
 
 /**
- * Stable dismissal key for a pipeline attention notice. Intentionally omits
- * `modified` so closing a notice keeps it hidden across unrelated chat turns
- * that restore the exact same stop, while any new state, stage, reason, or
- * detail surfaces again.
+ * Stable dismissal key for a pipeline attention notice. Delegates to
+ * `@terminalx/portable/pipelineSummary` so desktop and mobile hash the same
+ * fields (including `reason.detail` when `note` is empty) while omitting `modified`.
  */
 export function pipelineAttentionDismissKey(
   pipeline: Pick<IssuePipeline, "id" | "state" | "stage" | "reason" | "note">,
 ): string {
-  const reasonKind = typeof pipeline.reason === "object" && pipeline.reason ? pipeline.reason.kind : "";
-  return `${pipeline.id}:${pipeline.state}:${pipeline.stage}:${reasonKind}:${pipeline.note ?? ""}`;
+  return portableDismissKey(pipeline.id, pipeline);
 }
 
 export function dismissPipelineAttention(key: string) {

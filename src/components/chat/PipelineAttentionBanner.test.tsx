@@ -323,6 +323,14 @@ describe("PipelineAttentionBanner", () => {
     // A genuinely different attention state or detail surfaces again.
     rerender(<PipelineAttentionBanner pipeline={pipeline({ state: "readyToMerge", note: "Reviewed and checks passed. Ready to merge." })} canAct />);
     expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Ready to merge");
+
+    // When note is absent, a new reason.detail with the same reason.kind still surfaces.
+    const firstAsk = pipeline({ stage: "work", state: "needsYou", reason: { kind: "authorNotDone", detail: "Which table?" }, note: undefined });
+    rerender(<PipelineAttentionBanner pipeline={firstAsk} canAct />);
+    fireEvent.click(screen.getByRole("button", { name: "Hide notification" }));
+    expect(screen.queryByTestId("pipeline-attention-banner")).toBeNull();
+    rerender(<PipelineAttentionBanner pipeline={{ ...firstAsk, reason: { kind: "authorNotDone", detail: "Which column?" } }} canAct />);
+    expect(screen.getByTestId("pipeline-attention-banner").textContent).toContain("Which column?");
   });
 
   it("lets the user hide the checkout reservation notification", () => {

@@ -198,6 +198,25 @@ export function isAuthorWorkStop(pipeline: PipelineAttentionInput | null | undef
   }
 }
 
+function attentionDetailText(pipeline: PipelineAttentionInput): string {
+  const note = pipeline.note?.trim() || "";
+  if (note) return note;
+  return typeof pipeline.reason === "object" && pipeline.reason && typeof pipeline.reason.detail === "string"
+    ? pipeline.reason.detail.trim()
+    : "";
+}
+
+/**
+ * Stable dismissal key for a pipeline attention banner. Intentionally omits
+ * `modified` so closing a notice keeps it hidden across unrelated turns that
+ * restore the same stop, while including `reason.detail` when `note` is empty
+ * so a new detail with the same reason kind surfaces again.
+ */
+export function pipelineAttentionDismissKey(scopeKey: string, pipeline: PipelineAttentionInput): string {
+  const kind = attentionReasonKind(pipeline.reason) ?? "";
+  return `${scopeKey}:${pipeline.state}:${pipeline.stage ?? ""}:${kind}:${attentionDetailText(pipeline)}`;
+}
+
 /**
  * Why a session's Auto PR pipeline needs a person, for the banner inside the
  * chat view on desktop and mobile. Returns null when the pipeline is working,
@@ -214,11 +233,8 @@ export function pipelineAttention(
   if (!needsPerson({ state: pipeline.state, standby: pipeline.standby, stage: pipeline.stage, reason: kind ? { kind } : null, note: pipeline.note })) {
     return null;
   }
-  const note = pipeline.note?.trim() || "";
-  const reasonDetail = typeof pipeline.reason === "object" && pipeline.reason && typeof pipeline.reason.detail === "string"
-    ? pipeline.reason.detail.trim()
-    : "";
-  const detail = note || reasonDetail || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
+  const detail = attentionDetailText(pipeline)
+    || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
   const failed = pipeline.state === "needsYou" && kind === "checksFailed";
   const label = pipeline.state === "readyToMerge" ? "Ready to merge" : failed ? "Required check failed" : "Needs you";
   const tone: PipelineAttention["tone"] = pipeline.state === "readyToMerge" ? "add" : failed ? "failed" : "warning";
