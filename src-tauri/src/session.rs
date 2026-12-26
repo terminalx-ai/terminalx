@@ -4128,17 +4128,15 @@ impl SessionManager {
                 }
                 ProviderKind::Gemini => extra_args.extend(crate::outside_work::gemini_args()),
                 ProviderKind::Antigravity => {
-                    let use_isolated_home = account_key != "local"
-                        || matches!(
-                            auth_method.as_deref().unwrap_or("oauth-personal"),
-                            "gemini-api-key" | "agent-platform" | "oauth-business"
-                        );
-                    let source_dir = if use_isolated_home {
-                        crate::structured_chat::acp::dialects::antigravity::default_antigravity_profile_dir(&account_key)
-                    } else {
-                        dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".gemini")
-                    };
-                    let isolated = crate::outside_work::antigravity_isolated_dir(&session_id, &tab_id, &source_dir)?;
+                    let isolated = crate::outside_work::prepare_antigravity_outside_dir(
+                        &session_id,
+                        &tab_id,
+                        Path::new(tab_cwd),
+                        &account_key,
+                        auth_method.as_deref(),
+                        gcp_project.as_deref(),
+                        gcp_location.as_deref(),
+                    )?;
                     extra_args.extend(crate::outside_work::antigravity_args(&isolated));
                     env.insert("GEMINI_HOME".into(), isolated.to_string_lossy().into_owned());
                 }
@@ -9781,7 +9779,21 @@ impl SessionManager {
         let mut plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
         if outside {
             self.say_outside_notice(rt);
-            plan.args.extend(crate::outside_work::gemini_args());
+            if tab.harness == "antigravity" {
+                let isolated = crate::outside_work::prepare_antigravity_outside_dir(
+                    &entry.id,
+                    &tab.id,
+                    Path::new(cwd),
+                    "local",
+                    None,
+                    None,
+                    None,
+                )?;
+                plan.args.extend(crate::outside_work::antigravity_args(&isolated));
+                plan.env.push(("GEMINI_HOME".into(), isolated.to_string_lossy().into_owned()));
+            } else {
+                plan.args.extend(crate::outside_work::gemini_args());
+            }
         }
         // The built-in TerminalX MCP server, as Claude Code and Codex get it
         // (Experimental › Agent tools over MCP).
@@ -9805,7 +9817,8 @@ impl SessionManager {
         // the provider for it. The next reply rechecks its privacy ticket.
         let _opening = self.prepare_acp_opening_settings(rt)?;
         let custom = matches!(crate::harness::HarnessId::parse(&tab.harness), crate::harness::HarnessId::Custom(_));
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, custom.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
+        let pass_env = custom || (outside && tab.harness == "antigravity");
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, pass_env.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
         Ok(())
     }
 

@@ -225,9 +225,15 @@ pub fn save_api_key(account_key: &str, api_key: &str) -> anyhow::Result<Antigrav
 /// Delete the saved API key secret file for `account_key`.
 pub fn remove_api_key(account_key: &str) -> anyhow::Result<AntigravityAuthConfig> {
     let key = normalized_key(account_key);
-    let secret_path = api_key_secret_path(key);
-    if secret_path.exists() {
-        std::fs::remove_file(&secret_path)?;
+    {
+        let _cred_guard = profile_credential_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let secret_path = api_key_secret_path(key);
+        if secret_path.exists() {
+            std::fs::remove_file(&secret_path)?;
+        }
+        crate::outside_work::remove_all_antigravity_isolated_dirs_locked()?;
     }
     let existing = load_auth_config(key);
     save_auth_config(
@@ -350,6 +356,7 @@ pub fn sign_out(account_key: &str) -> anyhow::Result<AntigravitySignInStatus> {
                 remove_file_if_present(&p, "Antigravity host OAuth credential")?;
             }
         }
+        crate::outside_work::remove_all_antigravity_isolated_dirs_locked()?;
     }
     invalidate_cache(&ProviderKind::Antigravity);
     let mut mgr = manager().lock().unwrap_or_else(|e| e.into_inner());

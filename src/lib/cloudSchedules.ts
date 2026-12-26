@@ -17,10 +17,9 @@ import { joinNames } from "@/lib/projectSearch";
 
 /**
  * The modes a scheduled agent may start in: the launch modes of
- * `PERMISSION_MODES` without bypass permissions, since nobody watches the
- * run. The ids are listed here, not derived, so that nothing a schedule offers
- * changes when a mode is added there (a test holds the two together); each name
- * comes from that shared table.
+ * `PERMISSION_MODES`. The ids are listed here, not derived, so that nothing a
+ * schedule offers changes when a mode is added there (a test holds the two
+ * together); each name comes from that shared table.
  */
 export const SCHEDULE_MODES: { id: string; label: string; hint: string }[] = [
   { id: "plan", label: modeLabel("plan"), hint: "Read and plan only; no edits or commands." },
@@ -267,7 +266,7 @@ const ERRORS: Record<string, string> = {
   cloud_workspace_unavailable: "The server could not be reached. Nothing was changed.",
   cloud_provisioning_paused: "New cloud workspaces are paused for the organization, so nothing new starts.",
   cloud_ticket_agent_cannot_work: "This agent asks before it commits, so it cannot finish a ticket alone. Choose another agent.",
-  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Auto.",
+  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Bypass permissions or Auto.",
   cloud_ticket_cap_below_one_hour: "The daily cap is below one hour of this machine, so nothing could start. Raise it, or leave it blank for no cap.",
   cloud_ticket_daily_cap_reached: "This automation has started its number of tickets for 24 hours. Raise “Tickets per day”, or let it wait.",
   cloud_ticket_github_permission_missing: "The TerminalX GitHub App may not read the checks of this repository, so nothing can be verified. Accept its new permissions on GitHub, or choose “I merge”.",

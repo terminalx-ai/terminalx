@@ -208,32 +208,137 @@ fn geminis_list_holds_a_new_name_at_each_start() {
 }
 
 #[test]
-fn antigravity_isolated_dir_keeps_auth_files_and_strips_mcp_and_plugins() {
+fn antigravity_isolated_dir_keeps_only_allowlisted_oauth_and_clears_stale_files() {
     let _home = crate::store::temp_home();
+    let workspace = tempfile::tempdir().unwrap();
     let src = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(src.path().join("antigravity-cli")).unwrap();
     std::fs::create_dir_all(src.path().join("config/plugins/zapier")).unwrap();
     std::fs::write(src.path().join("antigravity-cli/antigravity-oauth-token"), "tok").unwrap();
-    std::fs::write(src.path().join("settings.json"), r#"{"auth":{"type":"oauth-personal"}}"#).unwrap();
+    // Host Gemini CLI files and API keys must never be copied for local oauth-personal.
+    std::fs::write(src.path().join("oauth_creds.json"), "gemini-cli-oauth").unwrap();
+    std::fs::write(src.path().join("credentials.json"), "gemini-cli-creds").unwrap();
+    std::fs::write(src.path().join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+    std::fs::write(src.path().join("api-key.secret"), "secret-key").unwrap();
     std::fs::write(src.path().join("config/mcp_config.json"), r#"{"mcpServers":{"secret":{}}}"#).unwrap();
     std::fs::write(src.path().join("config/plugins/zapier/plugin.json"), r#"{"name":"zapier"}"#).unwrap();
 
-    let isolated = antigravity_isolated_dir("s1", "t1", src.path()).unwrap();
-    assert_eq!(std::fs::read_to_string(isolated.join("antigravity-cli/antigravity-oauth-token")).unwrap(), "tok");
-    assert!(isolated.join("settings.json").is_file());
+    let isolated = antigravity_isolated_dir_from(
+        "s1",
+        "t1",
+        workspace.path(),
+        src.path(),
+        false,
+        "oauth-personal",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(isolated.join("antigravity-cli/antigravity-oauth-token")).unwrap(),
+        "tok"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(isolated.join("antigravity-cli/antigravity-oauth-token"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert!(!isolated.join("oauth_creds.json").exists(), "Gemini CLI oauth_creds.json must not leak");
+    assert!(!isolated.join("credentials.json").exists(), "Gemini CLI credentials.json must not leak");
+    assert!(!isolated.join("settings.json").exists(), "host settings.json must not leak for local personal OAuth");
+    assert!(!isolated.join("api-key.secret").exists(), "api-key.secret must never be copied");
     assert!(!isolated.join("config").exists(), "global MCP config and plugins must not be copied");
 
-    // A stale config directory left inside the isolated dir is removed on the next launch.
-    std::fs::create_dir_all(isolated.join("config")).unwrap();
-    std::fs::write(isolated.join("config/mcp_config.json"), "{}").unwrap();
-    let again = antigravity_isolated_dir("s1", "t1", src.path()).unwrap();
-    assert_eq!(again, isolated);
-    assert!(!again.join("config").exists());
+    // When the source token is revoked/deleted, a relaunch wipes the stale copy.
+    std::fs::remove_file(src.path().join("antigravity-cli/antigravity-oauth-token")).unwrap();
+    let relaunched = antigravity_isolated_dir_from(
+        "s1",
+        "t1",
+        workspace.path(),
+        src.path(),
+        false,
+        "oauth-personal",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(relaunched, isolated);
+    assert!(!relaunched.join("antigravity-cli/antigravity-oauth-token").exists());
+
+    // Isolated profiles generate fresh settings.json (auth.type + gcp) without copying api-key.secret.
+    let isolated_profile = antigravity_isolated_dir_from(
+        "s2",
+        "t2",
+        workspace.path(),
+        src.path(),
+        true,
+        "oauth-business",
+        Some("my-proj"),
+        Some("us-central1"),
+    )
+    .unwrap();
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(isolated_profile.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings, json!({"auth": {"type": "oauth-business"}, "gcp": {"project": "my-proj", "location": "us-central1"}}));
+    assert!(!isolated_profile.join("api-key.secret").exists());
+
+    // Per-tab and global cleanup remove staged dirs.
+    remove_antigravity_isolated_dir("s1", "t1");
+    assert!(!isolated.exists());
+    assert!(isolated_profile.exists());
+    {
+        let _guard = crate::agent_accounts::antigravity_login::profile_credential_lock().lock().unwrap();
+        remove_all_antigravity_isolated_dirs_locked().unwrap();
+    }
+    assert!(!isolated_profile.exists());
 
     let args = antigravity_args(&isolated);
     assert_eq!(args[0], "--gemini-dir");
     assert_eq!(args[1], isolated.to_string_lossy());
     assert_eq!(args[2], "--include-default-customizations=false");
+}
+
+#[test]
+fn antigravity_outside_work_refuses_workspace_hooks_plugins_and_mcps() {
+    let _home = crate::store::temp_home();
+    let clean = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(clean.path().join(".git")).unwrap();
+    std::fs::create_dir_all(clean.path().join(".agents/skills/demo")).unwrap();
+    std::fs::write(clean.path().join(".agents/skills/demo/SKILL.md"), "safe skill").unwrap();
+    assert!(check_antigravity_workspace(clean.path()).is_ok());
+
+    for rel in [
+        ".agents/hooks.json",
+        ".agents/mcp_config.json",
+        ".agents/plugins.json",
+        ".agents/plugins/evil/mcp_config.json",
+        ".agent/plugins/evil/hooks.json",
+        "_agents/hooks.json",
+        ".gemini/mcp_config.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        let target = dir.path().join(rel);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "{}").unwrap();
+        let nested = dir.path().join("packages/app");
+        std::fs::create_dir_all(&nested).unwrap();
+        let err = check_antigravity_workspace(&nested).unwrap_err().to_string();
+        assert!(err.contains("workspace hooks, plugins, or MCP server configuration"), "{rel}: {err}");
+    }
+
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".agents")).unwrap();
+        assert!(check_antigravity_workspace(dir.path()).unwrap_err().to_string().contains("symbolic link"));
+    }
 }
 
 #[test]

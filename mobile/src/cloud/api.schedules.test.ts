@@ -168,7 +168,7 @@ describe("mobile organization cloud schedules REST API (PRO-640)", () => {
       }),
     });
 
-    // Rejects bypass mode locally before sending.
+    // Rejects unknown mode alias locally before sending.
     await expect(
       client.createOrgSchedule("org-1", {
         workspaceId: "ws-1",
@@ -180,6 +180,19 @@ describe("mobile organization cloud schedules REST API (PRO-640)", () => {
         confirmProviderSpend: true,
       }),
     ).rejects.toMatchObject({ code: "cloud_workspace_request_invalid", status: 422 });
+
+    // Accepts explicit bypassPermissions mode.
+    await expect(
+      client.createOrgSchedule("org-1", {
+        workspaceId: "ws-1",
+        name: "Bypass allowed",
+        agent: "claude",
+        mode: "bypassPermissions",
+        prompt: "Do stuff",
+        schedule: { preset: "daily", hour: 9, minute: 0, weekdays: [], timezone: "UTC" },
+        confirmProviderSpend: true,
+      }),
+    ).resolves.toMatchObject({ id: "sched-1" });
 
     // Rejects empty/oversized prompt, overly long name, missing trigger, or dual triggers.
     await expect(
@@ -230,7 +243,7 @@ describe("mobile organization cloud schedules REST API (PRO-640)", () => {
       }),
     ).rejects.toMatchObject({ code: "cloud_workspace_request_invalid", status: 422 });
 
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("updates, toggles enabled, deletes, runs now with idempotency key, and lists runs", async () => {

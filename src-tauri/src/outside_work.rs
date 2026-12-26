@@ -166,10 +166,31 @@ pub(crate) fn antigravity_args(isolated_dir: &Path) -> [String; 3] {
     ]
 }
 
-/// Prepare a clean per-tab Antigravity directory under TerminalX's home that
-/// contains only auth/settings files copied from `source_dir` and never user
-/// MCP servers, plugins, hooks, or skills.
-pub(crate) fn antigravity_isolated_dir(session_id: &str, tab_id: &str, source_dir: &Path) -> Result<std::path::PathBuf> {
+const ANTIGRAVITY_WORKSPACE_DIRS: [&str; 6] = [
+    ".agents",
+    ".agent",
+    "_agents",
+    "_agent",
+    ".gemini",
+    ".antigravity",
+];
+
+const ANTIGRAVITY_FORBIDDEN_ENTRIES: [&str; 8] = [
+    "hooks.json",
+    "mcp_config.json",
+    "plugins.json",
+    "plugin.json",
+    "plugins",
+    ".antigravity-plugin",
+    ".gemini-plugin",
+    ".claude-plugin",
+];
+
+fn outside_antigravity_root() -> Result<std::path::PathBuf> {
+    Ok(crate::store::root()?.join("outside-antigravity"))
+}
+
+fn outside_antigravity_tab_dir(session_id: &str, tab_id: &str) -> Result<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
@@ -177,25 +198,228 @@ pub(crate) fn antigravity_isolated_dir(session_id: &str, tab_id: &str, source_di
     hasher.update(b":");
     hasher.update(tab_id.as_bytes());
     let key = format!("{:x}", hasher.finalize());
-    let dir = crate::store::root()?.join("outside-antigravity").join(&key[..24]);
-    std::fs::create_dir_all(&dir).with_context(|| format!("create isolated Antigravity directory {}", dir.display()))?;
+    Ok(outside_antigravity_root()?.join(&key[..24]))
+}
+
+/// Remove the isolated Antigravity directory staged for one tab.
+pub(crate) fn remove_antigravity_isolated_dir(session_id: &str, tab_id: &str) {
+    let _cred_guard = crate::agent_accounts::antigravity_login::profile_credential_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Ok(dir) = outside_antigravity_tab_dir(session_id, tab_id) {
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Remove every staged outside-work Antigravity directory. Callers that already
+/// hold `antigravity_login::profile_credential_lock()` should call this directly.
+pub(crate) fn remove_all_antigravity_isolated_dirs_locked() -> Result<()> {
+    let root = outside_antigravity_root()?;
+    match std::fs::remove_dir_all(&root) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(anyhow::Error::new(err)
+            .context(format!("remove isolated Antigravity directory {}", root.display()))),
+    }
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("create private file {}", path.display()))?;
+    file.write_all(bytes)
+        .with_context(|| format!("write private file {}", path.display()))?;
+    Ok(())
+}
+
+fn inspect_antigravity_customization_tree(dir: &Path) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .with_context(|| format!("read workspace customization directory {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry
+            .with_context(|| format!("read entry in {}", dir.display()))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .with_context(|| format!("inspect {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!(
+                "Antigravity cannot be started on text from outside because {} is a symbolic link.",
+                path.display()
+            );
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if ANTIGRAVITY_FORBIDDEN_ENTRIES
+            .iter()
+            .any(|forbidden| name_str.eq_ignore_ascii_case(forbidden))
+        {
+            bail!(
+                "Antigravity cannot be started on text from outside in a folder with workspace hooks, plugins, or MCP server configuration ({}).",
+                path.display()
+            );
+        }
+        if meta.is_dir() {
+            inspect_antigravity_customization_tree(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn workspace_dirs_up_to_git_root(start: &Path) -> Vec<std::path::PathBuf> {
+    let mut walked = Vec::new();
+    let mut current = Some(start);
+    let mut found_git = false;
+    while let Some(dir) = current {
+        walked.push(dir.to_path_buf());
+        if dir.join(".git").exists() {
+            found_git = true;
+            break;
+        }
+        current = dir.parent();
+    }
+    if found_git {
+        walked
+    } else {
+        vec![start.to_path_buf()]
+    }
+}
+
+/// Refuse to start Antigravity on outside work if `cwd` (or any ancestor up to
+/// the repository root, checking both lexical and canonical paths) defines
+/// workspace hooks, plugins, or MCP servers that `agy acp` would execute.
+pub(crate) fn check_antigravity_workspace(cwd: &Path) -> Result<()> {
+    let canonical = std::fs::canonicalize(cwd)
+        .with_context(|| format!("resolve Antigravity workspace directory {}", cwd.display()))?;
+    let mut dirs = workspace_dirs_up_to_git_root(cwd);
+    for dir in workspace_dirs_up_to_git_root(&canonical) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    for dir in dirs {
+        for dot_name in ANTIGRAVITY_WORKSPACE_DIRS {
+            let candidate = dir.join(dot_name);
+            let meta = match std::fs::symlink_metadata(&candidate) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(anyhow::Error::new(err).context(format!(
+                        "inspect workspace customization path {}",
+                        candidate.display()
+                    )));
+                }
+            };
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "Antigravity cannot be started on text from outside because {} is a symbolic link.",
+                    candidate.display()
+                );
+            }
+            if meta.is_dir() {
+                inspect_antigravity_customization_tree(&candidate)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prepare a clean per-tab Antigravity directory under TerminalX's home that
+/// contains only allowlisted OAuth credentials (and generated `settings.json`
+/// for isolated profiles) and never user MCP servers, plugins, hooks, Gemini
+/// CLI credentials, or unused API-key files.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_antigravity_outside_dir(
+    session_id: &str,
+    tab_id: &str,
+    cwd: &Path,
+    account_key: &str,
+    auth_method: Option<&str>,
+    gcp_project: Option<&str>,
+    gcp_location: Option<&str>,
+) -> Result<std::path::PathBuf> {
+    let key = account_key.trim();
+    let normalized_key = if key.is_empty() { "local" } else { key };
+    let method = auth_method.unwrap_or("oauth-personal");
+    let use_isolated = crate::agent_accounts::antigravity_login::uses_isolated_profile(normalized_key, method);
+    let source_dir = if use_isolated {
+        crate::structured_chat::acp::dialects::antigravity::default_antigravity_profile_dir(normalized_key)
+    } else {
+        dirs::home_dir()
+            .context("cannot determine home directory for Antigravity outside-work isolation")?
+            .join(".gemini")
+    };
+    antigravity_isolated_dir_from(
+        session_id,
+        tab_id,
+        cwd,
+        &source_dir,
+        use_isolated,
+        method,
+        gcp_project,
+        gcp_location,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn antigravity_isolated_dir_from(
+    session_id: &str,
+    tab_id: &str,
+    cwd: &Path,
+    source_dir: &Path,
+    use_isolated_profile: bool,
+    auth_method: &str,
+    gcp_project: Option<&str>,
+    gcp_location: Option<&str>,
+) -> Result<std::path::PathBuf> {
+    check_antigravity_workspace(cwd)?;
+
+    let _cred_guard = crate::agent_accounts::antigravity_login::profile_credential_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let dir = outside_antigravity_tab_dir(session_id, tab_id)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .with_context(|| format!("clear stale isolated Antigravity directory {}", dir.display()))?;
+    }
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("create isolated Antigravity directory {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    let config_dir = dir.join("config");
-    if config_dir.exists() {
-        std::fs::remove_dir_all(&config_dir).with_context(|| format!("clear {}", config_dir.display()))?;
-    }
 
-    let mut allowlisted = vec!["settings.json", "terminalx-auth.json", "api-key.secret"];
-    allowlisted.extend_from_slice(crate::agent_accounts::antigravity_login::OAUTH_CREDENTIAL_FILES);
+    let allowlisted = if use_isolated_profile {
+        crate::agent_accounts::antigravity_login::OAUTH_CREDENTIAL_FILES
+    } else {
+        crate::agent_accounts::antigravity_login::HOST_ANTIGRAVITY_OAUTH_FILES
+    };
     for rel in allowlisted {
         let src = source_dir.join(rel);
-        if !src.is_file() {
+        let meta = match std::fs::symlink_metadata(&src) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(anyhow::Error::new(err)
+                    .context(format!("inspect Antigravity auth file {rel}")));
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
             continue;
         }
+        let bytes = std::fs::read(&src)
+            .with_context(|| format!("read Antigravity auth file {rel}"))?;
         let dst = dir.join(rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -205,13 +429,25 @@ pub(crate) fn antigravity_isolated_dir(session_id: &str, tab_id: &str, source_di
                 let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
             }
         }
-        std::fs::copy(&src, &dst).with_context(|| format!("copy Antigravity auth file {rel}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private_file(&dst, &bytes)?;
     }
+
+    if use_isolated_profile {
+        let mut settings = serde_json::json!({ "auth": { "type": auth_method } });
+        let mut gcp = serde_json::Map::new();
+        if let Some(proj) = gcp_project.map(str::trim).filter(|s| !s.is_empty()) {
+            gcp.insert("project".into(), serde_json::json!(proj));
+        }
+        if let Some(loc) = gcp_location.map(str::trim).filter(|s| !s.is_empty()) {
+            gcp.insert("location".into(), serde_json::json!(loc));
+        }
+        if !gcp.is_empty() {
+            settings["gcp"] = serde_json::Value::Object(gcp);
+        }
+        let encoded = format!("{settings}\n");
+        write_private_file(&dir.join("settings.json"), encoded.as_bytes())?;
+    }
+
     Ok(dir)
 }
 
