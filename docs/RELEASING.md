@@ -578,7 +578,7 @@ It then:
    `terminalx-serve-linux-x64`, `terminalx-serve-linux-arm64`,
    `terminalx-serve-macos-arm64`, `terminalx-serve.json` and `SHA256SUMS`,
    **unsigned**;
-4. deletes runtime prereleases (and their tags) beyond the newest 10, except
+4. deletes runtime prereleases (and their tags) beyond the newest 30, except
    the newest signed one, which headless servers install.
 
 The timestamp is the commit's, not the run's, so a tag says when its code was
@@ -634,7 +634,7 @@ script:
 
 A release that is already signed is left alone; `--resign` replaces its
 signature. Sign before the next run can prune the release: pruning always keeps
-the newest signed release, but deletes unsigned ones beyond the newest 10.
+the newest signed release, but deletes unsigned ones beyond the newest 30.
 
 Only the signature is uploaded. If a release's assets do not match its
 `SHA256SUMS`, the script refuses to sign it. Do not sign it by hand: publish a

@@ -12,7 +12,7 @@ name: Release terminalx-serve
 # else, including a re-run of an old CI or release run, is a skip, so a
 # publish can never roll the fleet back. Prereleases are never marked latest
 # (the desktop updater's latest.json is never involved), and only the newest
-# 10 are kept. Nothing here touches any other release.
+# 30 are kept. Nothing here touches any other release.
 #
 # Releases are published unsigned. The owner signs SHA256SUMS locally with
 # `scripts/release/sign-runtime.py`, which uploads SHA256SUMS.sig; the signing
@@ -43,7 +43,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   RUNTIME_TAG_PATTERN: '^runtime-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]{14}-[0-9a-f]{7}$'
-  KEEP_RUNTIME_RELEASES: 10
+  KEEP_RUNTIME_RELEASES: 30
 
 jobs:
   plan:
