@@ -3,7 +3,7 @@ import type { MachineSessionRow } from "@/lib/machineCatalog";
 
 const m = vi.hoisted(() => ({
   update: vi.fn(async () => undefined), remove: vi.fn(async () => ({})), showError: vi.fn(), archived: false, working: [] as { status: string }[], noWorktree: false, undo: vi.fn(), confirm: vi.fn(async () => true), welcome: vi.fn(), select: vi.fn(),
-  store: { selectedSessionId: null as string | null, navigationVersion: 1 }, client: null as null | Record<string, unknown>, tabs: [] as unknown[],
+  store: { selectedSessionId: null as string | null, navigationVersion: 1 }, client: null as null | Record<string, unknown>, tabs: [] as unknown[], events: [] as unknown[], stop: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)) }));
 vi.mock("@/lib/archiveNotices", () => ({ offerCustomArchiveUndo: m.undo }));
@@ -20,6 +20,8 @@ const KEY = "machine:m-mini:p:s";
 const ROW = { key: KEY, machineId: "m-mini", projectId: "p", sessionId: "s", title: "Add read markers", worktreeName: "read-markers", tabs: [] } as unknown as MachineSessionRow;
 const { askToDeleteMachineSession, forkMachineSession, setMachineSessionArchived } = await import("./machineSessionActions");
 
+const turn = (seq: number, status = "ok", more: object = {}) => ({ seq, payload: { type: "turn_completed", status }, ...more });
+
 beforeEach(() => {
   vi.clearAllMocks();
   m.confirm.mockResolvedValue(true);
@@ -28,7 +30,9 @@ beforeEach(() => {
   m.archived = false;
   m.working = [];
   m.noWorktree = false;
-  m.client = { listAgentTabs: vi.fn(async () => [{ tabId: "t", lastSeq: 7 }]), forkAgentTab: vi.fn(async () => ({ sessionId: "forked", tabId: "t2" })) };
+  // As a runtime writes a chat: after each turn comes its checkpoint.
+  m.events = [turn(6), { seq: 7, payload: { type: "turn_checkpoint" } }];
+  m.client = { subscribeSession: vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void) => { m.events.forEach(onEvent); return m.stop; }), forkAgentTab: vi.fn(async () => ({ sessionId: "forked", tabId: "t2" })) };
 });
 
 describe("archiving", () => {
@@ -146,14 +150,21 @@ describe("deleting", () => {
 });
 
 describe("forking", () => {
-  it("copies the chat as far as it goes and opens the copy", async () => {
+  it("copies the chat up to its last finished turn, not to what the runtime wrote after it, and opens the copy", async () => {
     await forkMachineSession(ROW, "t");
-    expect(m.client!.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s", tabId: "t", endSeq: 7, into: "session" });
+    expect(m.client!.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s", tabId: "t", endSeq: 6, into: "session" });
     expect(m.select).toHaveBeenCalledWith("machine:m-mini:p:forked");
+    expect(m.stop).toHaveBeenCalledOnce();
+  });
+
+  it("leaves out a turn that failed, one that still runs, and a subagent's", async () => {
+    m.events = [turn(6), turn(12, "error"), turn(15, "ok", { subagent: { id: "a" } }), { seq: 20, payload: { type: "turn_started" } }];
+    await forkMachineSession(ROW, "t");
+    expect(m.client!.forkAgentTab).toHaveBeenCalledWith(expect.objectContaining({ endSeq: 6 }));
   });
 
   it("says so where there is nothing to copy, or no machine to ask", async () => {
-    m.client!.listAgentTabs = vi.fn(async () => []);
+    m.events = [];
     await expect(forkMachineSession(ROW, "t")).rejects.toThrow("Nothing to fork in this chat yet.");
     m.client = null;
     await expect(forkMachineSession(ROW, "t")).rejects.toThrow("The machine is not connected");

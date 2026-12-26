@@ -1,9 +1,9 @@
 import { offerCustomArchiveUndo } from "@/lib/archiveNotices";
 import { errorMessage } from "@/lib/api";
-import { getCloudAgents } from "@/lib/cloudAgents";
 import { NEEDS_SECOND_CONFIRMATION } from "@/lib/cloudSessions";
 import { confirmInApp } from "@/lib/confirm";
-import { deleteMachineSession, findMachineSession, liveMachineClient, machineAgentScope, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
+import { lastFinishedTurn } from "@/lib/lastFinishedTurn";
+import { deleteMachineSession, findMachineSession, liveMachineClient, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
 import { machineConnection, getMachineConnections } from "@/lib/machineConnections";
 import { getSessionStore, openWelcome, selectCloudSession } from "@/lib/sessions";
 import { reportSessionDeletion, WORKTREE_GOES_TOO } from "@/lib/worktreeConfirm";
@@ -39,9 +39,8 @@ export async function setMachineSessionArchived(key: string, archived: boolean):
 export async function forkMachineSession(row: MachineSessionRow, tabId: string): Promise<void> {
   const client = liveMachineClient(row.machineId);
   if (!client) throw new Error("The machine is not connected");
-  const known = getCloudAgents(machineAgentScope(row.machineId)).tabs.find((tab) => tab.tabId === tabId)?.info.lastSeq ?? 0;
-  const endSeq = known > 0 ? known : (await client.listAgentTabs()).find((tab) => tab.tabId === tabId)?.lastSeq ?? 0;
-  if (endSeq <= 0) throw new Error("Nothing to fork in this chat yet.");
+  const endSeq = await lastFinishedTurn(client, row.sessionId, tabId);
+  if (!endSeq) throw new Error("Nothing to fork in this chat yet.");
   const created = await client.forkAgentTab({ sessionId: row.sessionId, tabId, endSeq, into: "session" });
   selectCloudSession(machineSessionKey(row.machineId, row.projectId, created.sessionId));
 }

@@ -70,6 +70,7 @@ class FakeMachine {
     this.sessions = this.sessions.filter((item) => item.id !== sessionId);
     return { sessionId, deleted: [sessionId] };
   });
+  subscribeSession = vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void) => { onEvent({ seq: 6, payload: { type: "turn_completed", status: "ok" } }); onEvent({ seq: 7, payload: { type: "turn_checkpoint" } }); return () => {}; });
   forkAgentTab = vi.fn(async () => ({ sessionId: "s-forked", tabId: "t", note: null, tab: null }));
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   hasCapability(capability: string) {
@@ -318,7 +319,7 @@ describe("a machine's sidebar section (PRO-346)", () => {
     };
     await open();
     fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
-    await waitFor(() => expect(mini.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s-read", tabId: "s-read-tab", endSeq: 7, into: "session" }));
+    await waitFor(() => expect(mini.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s-read", tabId: "s-read-tab", endSeq: 6, into: "session" }));
     await waitFor(() => expect(sessions.getSessionStore().selectedSessionId).toBe("machine:m-mini:p-tx:s-forked"));
 
     await open();
