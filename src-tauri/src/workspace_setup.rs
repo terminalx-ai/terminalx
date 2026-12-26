@@ -38,6 +38,22 @@ pub struct Setup {
     // Never resume one of those, even if its status was pending.
     #[serde(default)]
     local_script: bool,
+    /// What waits in a workspace on another repository's code until a person
+    /// starts its setup ([`crate::outside_code`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Waits {
+    /// Whose code it is: `owner/name`.
+    pub from: String,
+    /// The project's ignored files which are copied then, the first of them.
+    pub files: Vec<String>,
+    pub more_files: usize,
+    /// The names of the "Run after setup" actions which start then.
+    pub actions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -102,13 +118,39 @@ fn script(entry: &SessionEntry) -> Result<Option<String>> {
 }
 fn attempt(entry: &SessionEntry, command: String) -> Setup {
     Setup { privacy: Some(crate::github_process::ticket()), session_id: entry.id.clone(), pane_id: format!("{}:{SETUP_PANE}{}", entry.id, uuid::Uuid::now_v7()),
-        command, status: Status::Pending, exit_code: None, error: None, log: String::new(), has_pane: false, local_script: true }
+        command, status: Status::Pending, exit_code: None, error: None, log: String::new(), has_pane: false, local_script: true, waits: None }
+}
+
+/// Most files named in [`Waits`].
+const WAITING_FILES: usize = 20;
+
+/// The setup of a workspace on another repository's code, before a person has
+/// started it. Stopped, for a window or a phone that knows nothing of it: it
+/// shows the sentence, and its Rerun starts the setup.
+fn waiting(entry: &SessionEntry) -> Setup {
+    let from = crate::outside_code::from(entry).unwrap_or(crate::outside_code::SOMEBODY_ELSE);
+    let project = Path::new(&entry.project_path);
+    let files: Vec<String> = crate::worktree_files::preview(project, None, None).map(|preview| {
+        preview.patterns.into_iter().flat_map(|pattern| {
+            let more = pattern.omitted;
+            pattern.matches.into_iter().chain((more > 0).then(|| format!("{more} more for {}", pattern.pattern)))
+        }).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }).unwrap_or_default();
+    let mut setup = attempt(entry, script(entry).ok().flatten().unwrap_or_default());
+    setup.status = Status::Stopped;
+    setup.error = Some(format!("This is code from {from}. Setup has not run, Git hooks and the project's Claude and Codex settings are off here, and no private files were copied. Run setup when you have looked at the code."));
+    setup.waits = Some(Waits {
+        from: from.into(), more_files: files.len().saturating_sub(WAITING_FILES), files: files.into_iter().take(WAITING_FILES).collect(),
+        actions: crate::action_runner::names_after_setup(&entry.project_path),
+    });
+    setup
 }
 
 /// Called only after a new worktree (including its configured file copies) and
 /// index entry exist. The caller logs persistence failure without failing creation.
 pub fn prepare(entry: &SessionEntry) -> Result<()> {
     if entry.worktree_name.is_none() { return Ok(()) }
+    if crate::outside_code::held(entry) { return save(&waiting(entry)) }
     match script(entry) {
         Ok(Some(command)) => save(&attempt(entry, command))?,
         Ok(None) => {}
@@ -134,6 +176,9 @@ fn schedule(manager: &SessionManager, session: &str, rerun: bool, timeout: Durat
     let _run = RUN_LOCK.lock();
     let previous = read(session)?;
     if controls().lock().contains_key(session) { bail!("Setup is already queued or running"); }
+    // Another repository's code: only a person starts it.
+    let held = crate::outside_code::held(&entry);
+    if held && !rerun { return Ok(previous) }
     if !rerun && !previous.as_ref().is_some_and(|setup| setup.local_script && setup.status == Status::Pending) {
         return Ok(previous);
     }
@@ -142,7 +187,12 @@ fn schedule(manager: &SessionManager, session: &str, rerun: bool, timeout: Durat
     }
     // Read local settings again. Neither an old snapshot nor a git pull can
     // choose code to run, including after an owner restart or on explicit Rerun.
-    let command = script(&entry)?.context("Save a setup script in this repository's Scripts settings first")?;
+    let command = match script(&entry)? {
+        Some(command) => command,
+        // Its hooks, files and actions wait all the same.
+        None if held => String::new(),
+        None => bail!("Save a setup script in this repository's Scripts settings first"),
+    };
     if let Some(previous) = &previous {
         if manager.terminals().is_running(&previous.pane_id) { bail!("Stop the previous setup before rerunning it"); }
         if !previous.pane_id.is_empty() { manager.terminals().kill(&previous.pane_id); }
@@ -172,6 +222,11 @@ fn execute(job: Job) {
 fn execute_admitted(job: Job) {
     let result = (|| -> Result<Option<archive_script::ScriptResult>> {
         let runner = Runner { terminals: job.manager.terminals(), sink: job.manager.sink(), unattended: false };
+        // Before the locks below: copying the project's files can take a while.
+        let entry = store::index::get(&job.session)?;
+        if crate::outside_code::held(&entry) && !job.cancel.load(Ordering::Acquire) {
+            crate::outside_code::release(&job.manager, &entry)?;
+        }
         let run = {
             // Serialize stop/removal with launch, then release admission for
             // the entire script duration so agents can work alongside setup.
@@ -184,7 +239,11 @@ fn execute_admitted(job: Job) {
             if setup.pane_id != job.pane || setup.status != Status::Pending || job.cancel.load(Ordering::Acquire) { return Ok(None) }
             if entry.worktree_removed || entry.worktree_name.is_none() { bail!("The setup workspace is no longer available"); }
             // A queued run is invalidated when the person changes/clears its script.
-            if script(&entry)?.as_deref() != Some(setup.command.as_str()) { bail!("The saved setup script changed while queued. Rerun to use the current script."); }
+            let saved = script(&entry)?;
+            if saved.is_none() && setup.command.is_empty() {
+                return Ok(Some(archive_script::ScriptResult { code: Some(0), timed_out: false, stopped: false, log: String::new() }));
+            }
+            if saved.as_deref() != Some(setup.command.as_str()) { bail!("The saved setup script changed while queued. Rerun to use the current script."); }
             let env = archive_script::environment(Path::new(&entry.project_path), Path::new(&entry.cwd), Some(&entry));
             // Record the claim before executing; failure/restart never repeats it.
             setup.status = Status::Running;
@@ -316,6 +375,8 @@ pub fn recover(manager: &SessionManager) {
     let result = (|| -> Result<()> {
         for entry in store::index::load()? {
             let Some(mut setup) = read(&entry.id)? else { continue };
+            // Asked for, and the app went before anything was let go: it waits again.
+            if setup.status == Status::Pending && crate::outside_code::held(&entry) { publish(manager, &waiting(&entry))?; continue }
             if setup.status == Status::Pending && setup.local_script { start_pending(manager, &entry.id); continue }
             if setup.status.active() {
                 manager.terminals().stop_keep_output(&setup.pane_id, Duration::from_secs(5));

@@ -129,6 +129,7 @@ impl TransferStore {
             }
         }
 
+        crate::outside_code::may_be_sent(cwd).map_err(|error| RpcError::new("refused", format!("{error:#}")))?;
         let packed = git_bundle::pack_workspace(cwd, project_name_hint)
             .map_err(map_transfer_error)?;
         let (session_artifacts_manifest, session_artifacts_archive_b64) = match artifact_sources {

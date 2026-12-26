@@ -517,6 +517,7 @@ fn setup_wire(setup: &crate::workspace_setup::Setup) -> Value {
         "exitCode": setup.exit_code,
         "error": setup.error,
         "hasPane": setup.has_pane,
+        "waits": setup.waits,
     })
 }
 

@@ -339,3 +339,46 @@ fn a_reviewers_session_never_gets_a_run_of_its_own() {
     assert!(view("s").unwrap().unavailable.unwrap().contains("reviews another one's work"));
     assert_eq!(store::list().unwrap().len(), 1);
 }
+
+#[test]
+fn on_another_repositorys_code_only_a_persons_own_switch_starts_a_run() {
+    let rig = rig(json!({}));
+    let mut entry = index::get("s").unwrap();
+    crate::outside_code::mark(&mut entry, "sam/app", true);
+    index::save(&[entry]).unwrap();
+    let before = view("s").unwrap();
+    assert_eq!((before.on, before.note.as_deref()), (false, Some(crate::outside_code::AUTOPILOT_WAITS)));
+    assert_eq!(prompt(&rig.manager, "s", "t", "Fix the date".into()), "Fix the date");
+    // Not by default, not with a launch's switches, not by an agent.
+    for (method, more) in [("standBy", json!({})), ("start", json!({ "autoMerge": true })), ("continue", json!({ "options": { "autoMerge": true, "resolveConflicts": true } })), ("startAgent", json!({ "caller": { "session": "s", "tab": "t" } }))] {
+        let mut params = json!({ "sessionId": "s", "tabId": "t" });
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let refused = rig.manager.pipeline(method, params).unwrap_err().to_string();
+        assert!(refused.contains("off for this session") || refused == crate::outside_code::AUTOPILOT_WAITS, "{method}: {refused}");
+        assert!(run_of("s").is_none(), "{method}");
+    }
+    // Switched off by hand it stays off, too.
+    choose(&rig.manager, "s", Choice { on: Some(false), ..Default::default() }).unwrap();
+    assert!(rig.manager.pipeline("start", json!({ "sessionId": "s", "tabId": "t" })).is_err());
+
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert!(prompt(&rig.manager, "s", "t", "Fix the date".into()).len() > "Fix the date".len());
+    assert!(run_of("s").is_some());
+}
+
+#[test]
+fn a_session_from_before_the_mark_waits_by_what_its_branch_says() {
+    let rig = rig(json!({}));
+    let session = index::get("s").unwrap();
+    assert!(crate::outside_code::from(&session).is_none());
+    for (key, value) in [("remote", "https://github.com/sam/app.git"), ("merge", "refs/heads/fix")] {
+        crate::git::run(std::path::Path::new(&session.cwd), &["config", &format!("branch.{}.{key}", session.branch.as_deref().unwrap()), value]).unwrap();
+    }
+    let refused = rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" })).unwrap_err().to_string();
+    assert_eq!(refused, crate::outside_code::AUTOPILOT_WAITS);
+    assert!(run_of("s").is_none());
+    let marked = index::get("s").unwrap();
+    assert_eq!((crate::outside_code::from(&marked), crate::outside_code::held(&marked)), (Some("sam/app"), false));
+    choose(&rig.manager, "s", Choice { on: Some(true), ..Default::default() }).unwrap();
+    assert!(rig.manager.pipeline("standBy", json!({ "sessionId": "s", "tabId": "t" })).is_ok());
+}

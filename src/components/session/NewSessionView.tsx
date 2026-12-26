@@ -37,7 +37,7 @@ import { AttachButton, DropHint, useAttachments } from "@/components/chat/useIma
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
 import { useAccount } from "@/lib/account";
-import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest, type SlashCommand } from "@/lib/api";
+import { agent as agentApi, api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest, type SlashCommand } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
 import { initialSessionTitle } from "@/lib/sessionNames";
@@ -59,8 +59,9 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
+import { chooseMode } from "@/lib/dialogs";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
+import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, modeIsUnguarded, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
 import { AGENT_MODEL_MENU_CONTENT_CLASS, AgentModelMenu, useAgentModelMenu, type AgentModelMenuAgent } from "@/components/models/AgentModelMenu";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
@@ -523,6 +524,16 @@ function useNewSessionSlashPicker({
   };
 }
 
+/** The modes in which an agent asks before it does something (`ASKING_MODES` in outside_code.rs). */
+const ASKING_MODES = ["plan", FIRST_RUN_PERMISSION_MODE];
+
+/** The runtime starts a fork's code in a mode that asks. The person saw here whose code it is and picked another: that holds. If it cannot be set, the agent asks. */
+async function keepPickedMode(session: SessionEntry, picked: string) {
+  const tab = session.tabs[0];
+  if (!tab || tab.permissionMode === picked) return;
+  await agentApi.setPermissionMode(session.id, tab.id, picked).then(() => { tab.permissionMode = picked; }).catch((cause) => console.error("the picked mode was not set, so the agent asks", cause));
+}
+
 /**
  * Where a session is born. The box sits at the bottom, where the composer
  * will be once the session exists, so the first prompt and every follow-up
@@ -772,7 +783,14 @@ export function NewSessionView({
       });
   const setupCommand = !projectless && !remote ? setupScriptSummary(project?.scripts?.setup) : null;
   // A project's own default account comes first (#980); a chat has none.
-  const agentSelection = useSessionAgent(harnesses, !remote, modelClient, undefined, remote ? undefined : readiness.values, projectless || remote ? null : project?.path ?? null);
+  const savedSelection = useSessionAgent(harnesses, !remote, modelClient, undefined, remote ? undefined : readiness.values, projectless || remote ? null : project?.path ?? null);
+  // A fork's code starts in a mode that asks, whatever was picked last; another mode is for this start alone, not kept.
+  const outsideCode = pullRequest?.headRepository ?? null;
+  const [outsideMode, setOutsideMode] = useState<string | null>(null);
+  useEffect(() => setOutsideMode(null), [pullRequest?.url]);
+  const agentSelection = outsideCode
+    ? { ...savedSelection, mode: outsideMode ?? (ASKING_MODES.includes(savedSelection.mode) ? savedSelection.mode : FIRST_RUN_PERMISSION_MODE), selectMode: (id: string) => chooseMode(savedSelection.harness?.id ?? "", id, setOutsideMode) }
+    : savedSelection;
   const { harness, modelId, effort, mode, accountId } = agentSelection;
   const placement = useCloudPlacement({
     sections: projectless ? [] : cloudChoices,
@@ -797,7 +815,7 @@ export function NewSessionView({
     cloud ? "Cloud workspaces require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
     // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
-    issue ? "issue" : cloud ? "unattended" : "session");
+    issue ? "issue" : cloud ? "unattended" : outsideCode ? "outside" : "session");
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.
@@ -1786,6 +1804,7 @@ export function NewSessionView({
       // The session and its worktree exist from here. A later failure is never rolled back, or the
       // session would be left on the backend with nothing in the window showing it: it opens with
       // the first message marked unsent and the prompt back in its composer.
+      if (outsideCode && outsideMode) await keepPickedMode(s, outsideMode);
       const tabId = s.tabs[0].id;
       let first = previewPrompt;
       let stage: "issue" | "pipeline" | "swarm" = "issue";
@@ -1865,6 +1884,7 @@ export function NewSessionView({
         // Any run it leads waits for the person's Approve, whatever the project's setting.
         ...(orchestrate ? { orchestrate: true } : {}),
       });
+      if (outsideCode && outsideMode) await keepPickedMode(s, outsideMode);
       upsertSession(s);
       let first = pickedPr ? [promptText.trim(), `Continue work on pull request #${pickedPr.number}: ${pickedPr.title}\n${pickedPr.url}`].filter(Boolean).join("\n\n") : promptText;
       if (pickedIssue) {
@@ -2299,6 +2319,12 @@ export function NewSessionView({
                 </div>
               )}
             </div>
+
+            {outsideCode && !remote && (
+              <p role="note" data-testid="outside-code-start" className="px-2 pb-1.5 text-xs text-muted-foreground">
+                This is code from <span className="text-foreground">{outsideCode}</span>. Setup, Git hooks, the project's Claude and Codex settings and private files wait until you run the setup there, the agent asks before it acts, and Auto PR starts off.
+              </p>
+            )}
 
             {/* Inner rounded textarea box (16px, 0.5px rim). */}
             <div

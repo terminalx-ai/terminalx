@@ -240,6 +240,10 @@ export interface SessionEntry {
   manualStatus?: ManualStatus;
   /** What a person chose for Auto PR here (`auto_pr::Choice`); absent, the session follows its project. */
   autoPr?: AutoPrChoice;
+  /** Whose code it works on (`owner/name`), when it started from another repository's pull request (outside_code.rs). */
+  outsideCode?: string;
+  /** Its setup, Git hooks and private files wait there until a person runs the setup. */
+  outsideCodeHeld?: boolean;
   id: string;
   kind?: SessionKind;
   /** Absent for a session no other session started. */

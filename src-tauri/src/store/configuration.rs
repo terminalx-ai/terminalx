@@ -850,7 +850,9 @@ pub fn is_agent_trusted(cwd: &Path) -> bool {
     let Ok(store) = Store::current() else { return false };
     let (key, _) = agent_trust_identity_and_roots(cwd);
     let Ok(hash) = agent_trust_hash(cwd) else { return false };
-    store.trusted_key(&key, &hash)
+    // The hash is of the settings, not of the programs they start: another
+    // repository's code may have changed those. They wait with its setup.
+    store.trusted_key(&key, &hash) && !crate::git::setup_waits(cwd)
 }
 
 /// Record explicit hash-bound user trust for Claude/Codex agent config in `cwd`.

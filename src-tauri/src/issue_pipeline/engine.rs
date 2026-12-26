@@ -3421,6 +3421,7 @@ fn carried_by_another(host: &dyn Host, own: Option<&str>, session: &SessionEntry
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
+    if crate::outside_code::autopilot_waits(session) || crate::outside_code::found_on_its_branch(session) { bail!(crate::outside_code::AUTOPILOT_WAITS); }
     let session_id = &session.id;
     let issue = session.issue.clone();
     let settings = host.settings(&session.project_path).context("The project's Autopilot settings could not be read.")?;

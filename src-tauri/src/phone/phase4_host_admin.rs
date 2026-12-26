@@ -486,7 +486,8 @@ fn format_setup_status(
     let script_preview = saved_script
         .as_deref()
         .map(|s| truncate_chars(s, MAX_ACTION_PREVIEW_CHARS));
-    let can_rerun = has_script
+    // On another repository's code its hooks and files wait too, with or without a script.
+    let can_rerun = (has_script || crate::outside_code::held(entry))
         && !entry.worktree_removed
         && entry.worktree_name.is_some()
         && entry.cwd != entry.project_path;
