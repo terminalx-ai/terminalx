@@ -265,7 +265,7 @@ describe("sshFleet client wrappers", () => {
       route: "relayAndNearby",
       pairedAt: 1,
       lastSeenAt: 2,
-      ssh: { target: "ubuntu@37.27.224.90", sshPort: 2222, remotePort: 6768 },
+      ssh: { target: "ubuntu@203.0.113.10", sshPort: 2222, remotePort: 6768 },
       relay: {
         directorUrl: "https://relay.terminalx.ai",
         cellUrl: "https://cell-1.relay.terminalx.ai",
@@ -280,7 +280,7 @@ describe("sshFleet client wrappers", () => {
     expect(withRelay.map((c) => ({ id: c.routeId, kind: c.kind }))).toEqual([
       { id: "ws://192.168.1.25:6768/machine/1", kind: "lan" },
       { id: "ws://gpu.tail123.ts.net:6768/machine/1", kind: "tailscale" },
-      { id: "ssh://ubuntu@37.27.224.90:2222/6768", kind: "ssh-tunnel" },
+      { id: "ssh://ubuntu@203.0.113.10:2222/6768", kind: "ssh-tunnel" },
       { id: "relay", kind: "relay" },
     ]);
 

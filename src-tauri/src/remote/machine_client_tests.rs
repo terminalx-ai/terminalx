@@ -895,7 +895,7 @@ async fn a_handover_that_ends_otherwise_leaves_a_plain_reconnect() {
 #[test]
 fn ssh_route_candidates_rank_via_federation_and_skip_stale_loopback_endpoints() {
     let ssh = SshRouteConfig {
-        target: "ubuntu@37.27.224.90".into(),
+        target: "ubuntu@203.0.113.10".into(),
         ssh_port: Some(2222),
         identity_file: None,
         config_path: None,

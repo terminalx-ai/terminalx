@@ -330,7 +330,7 @@ describe("machine attach error formatting and SSH Keychain recovery", () => {
     name: "Ubuntu-VM",
     os: { family: "linux", version: null },
     ssh: {
-      target: "root@37.27.224.90",
+      target: "root@203.0.113.10",
       sshPort: 22,
       identityFile: "~/.ssh/projectx",
       configPath: null,
@@ -376,7 +376,7 @@ describe("machine attach error formatting and SSH Keychain recovery", () => {
           if (attachAttempts === 1) throw "machine_token_missing";
           return "conn-m-ssh";
         case "inspect_ssh_host_key":
-          return { known: true, changed: false, host: "37.27.224.90", fingerprints: ["SHA256:abc"] };
+          return { known: true, changed: false, host: "203.0.113.10", fingerprints: ["SHA256:abc"] };
         case "ssh_connect_and_pair":
           return { machine: SSH_VM, fallbackToManualPair: false };
         case "cloud_remote_detach":
@@ -407,7 +407,7 @@ describe("machine attach error formatting and SSH Keychain recovery", () => {
         case "machine_remote_attach":
           throw "machine_token_missing";
         case "inspect_ssh_host_key":
-          return { known: true, changed: true, host: "37.27.224.90", fingerprints: ["SHA256:new"] };
+          return { known: true, changed: true, host: "203.0.113.10", fingerprints: ["SHA256:new"] };
         case "ssh_connect_and_pair":
           throw new Error("should not auto-pair when host key changed");
         case "cloud_remote_detach":

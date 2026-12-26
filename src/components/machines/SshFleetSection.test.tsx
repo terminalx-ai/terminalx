@@ -338,7 +338,7 @@ describe("SshFleetSection (PRO-608)", () => {
     activeTunnels = [
       makeTunnel({
         tunnelId: "tun-adhoc-1",
-        target: "root@37.27.224.90",
+        target: "root@203.0.113.10",
         localPort: 54321,
         remotePort: 6768,
         endpoint: "ws://127.0.0.1:54321/machine/1",
@@ -348,10 +348,10 @@ describe("SshFleetSection (PRO-608)", () => {
 
     const activeSection = await screen.findByTestId("ssh-active-tunnels");
     const row = within(activeSection).getByTestId("ssh-active-tunnel");
-    expect(row.textContent).toContain("root@37.27.224.90");
+    expect(row.textContent).toContain("root@203.0.113.10");
     expect(row.textContent).toContain("127.0.0.1:54321 → :6768");
 
-    fireEvent.click(within(row).getByRole("button", { name: "Disconnect root@37.27.224.90" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Disconnect root@203.0.113.10" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("stop_ssh_tunnel", { tunnelId: "tun-adhoc-1" }));
     expect(screen.queryByTestId("ssh-active-tunnels")).toBeNull();
   });

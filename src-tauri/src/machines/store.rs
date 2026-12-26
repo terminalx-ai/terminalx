@@ -328,7 +328,7 @@ mod connection_fields_tests {
         // SSH-backed record persists camelCase transport fields cleanly.
         let mut ssh_machine = crate::machines::store::tests_support::machine("ssh-1");
         ssh_machine.ssh = Some(SshMachineTransport {
-            target: "root@37.27.224.90".into(),
+            target: "root@203.0.113.10".into(),
             ssh_port: Some(2222),
             identity_file: Some("~/.ssh/id_ed25519".into()),
             remote_port: 6768,
@@ -350,7 +350,7 @@ mod connection_fields_tests {
         assert_eq!(
             ssh_json,
             json!({
-                "target": "root@37.27.224.90",
+                "target": "root@203.0.113.10",
                 "sshPort": 2222,
                 "identityFile": "~/.ssh/id_ed25519",
                 "remotePort": 6768,
