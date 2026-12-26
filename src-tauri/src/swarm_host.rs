@@ -30,6 +30,19 @@ use crate::swarm_board::{
 
 /// How long a killed worker's agent is given to exit before its worktree is kept instead.
 const WORKER_EXIT_WAIT: Duration = Duration::from_secs(10);
+/// How long after a worker was killed its agent is still stopped on a device that was away. A
+/// stop ends whatever runs in the chat, and by then that may be a person's own turn.
+const STOP_LATE_WITHIN_HOURS: i64 = 1;
+/// Who writes on the board what no member did.
+const HOST_HANDLE: &str = "terminalx";
+
+/// Whether `member` was killed too long ago to be stopped now. Its last activity is the kill:
+/// nothing a device says of a killed worker is taken for its own. Unknown or in the future is no
+/// "long ago": it is stopped then.
+fn killed_long_ago(member: &SwarmMember, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let killed = member.last_active_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    killed.is_some_and(|at| now.signed_duration_since(at) > chrono::Duration::hours(STOP_LATE_WITHIN_HOURS))
+}
 
 /// Deep-link URL identifying a live swarm board inside TerminalX.
 pub fn swarm_url(swarm_id: &str) -> String {
@@ -1844,9 +1857,24 @@ impl SwarmHost {
 
     fn resume_swarm(&self, snap: &SwarmSnapshot) -> usize {
         for member in snap.workers.iter().filter(|m| m.stop_pending) {
-            if self.stop_worker(member).is_ok() {
-                if let Err(err) = self.manager.set_stop_pending(&snap.swarm_id, &member.id, false) {
-                    log::warn!("record the stop of '@{}': {err:#}", member.name);
+            let late = killed_long_ago(member, chrono::Utc::now());
+            if !late && self.stop_worker(member).is_err() {
+                continue;
+            }
+            // Before the line: it is written once, whatever happens to it.
+            if let Err(err) = self.manager.set_stop_pending(&snap.swarm_id, &member.id, false) {
+                log::warn!("record the stop of '@{}': {err:#}", member.name);
+                continue;
+            }
+            if late {
+                // Its name without the @: that would be a mention, and wake others whose names
+                // begin with it.
+                let text = format!(
+                    "The worker {} was taken off more than an hour ago, while its device was away. Nothing was stopped there now, since somebody may have gone on in that chat. If its work still runs, stop it there.",
+                    member.name
+                );
+                if let Err(err) = self.manager.post_message(&snap.swarm_id, HOST_HANDLE, text) {
+                    log::warn!("say that '@{}' was not stopped: {err:#}", member.name);
                 }
             }
         }
@@ -4347,6 +4375,70 @@ mod tests {
         swarm.host.resume_remote_workers();
         assert_eq!(swarm.device.cancelled.lock().unwrap().len(), 1, "stopped once");
         swarm.add("w1");
+    }
+
+    /// A stop has no eyes: by then a person may work in the chat, and it would
+    /// cut their turn off. It is said on the board instead.
+    #[test]
+    fn a_worker_killed_long_before_its_device_answers_is_not_stopped_and_the_board_says_so() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        let (sid, tid) = (worker.session_id.clone().unwrap(), worker.tab_id.clone().unwrap());
+        swarm.device.offline.store(true, Ordering::SeqCst);
+        swarm.host.kill_worker_reported(&swarm.swarm_id, "w1").unwrap();
+        swarm.host.manager().set_last_active_for_tests(&swarm.swarm_id, "w1", chrono::Utc::now() - chrono::Duration::hours(2));
+        // A person goes on in the chat; what the device says of it does not make the kill younger.
+        swarm.device.set_busy(&sid, &tid, true);
+        swarm.host.notify_remote_turn_completed(&sid, &tid, Some("theirs"), false, None, Some(9)).unwrap();
+        let said = || -> Vec<SwarmBoardMessage> {
+            let snap = swarm.host.manager().get_swarm_snapshot(&swarm.swarm_id).unwrap();
+            snap.messages.into_iter().filter(|m| m.sender == HOST_HANDLE).collect()
+        };
+
+        swarm.device.offline.store(false, Ordering::SeqCst);
+        swarm.host.resume_remote_workers();
+        swarm.host.resume_remote_workers();
+        assert!(swarm.device.cancelled.lock().unwrap().is_empty(), "their turn goes on");
+        assert!(!swarm.member("w1").stop_pending);
+        assert_eq!(said().len(), 1, "said once: {:?}", said());
+        assert!(said()[0].text.starts_with("The worker w1 was taken off") && said()[0].text.contains("stop it there"), "{:?}", said());
+        assert!(said()[0].mentions.is_empty() && !said()[0].text.contains('@'), "it wakes nobody, not w1-2 either");
+        // Its name is free again.
+        assert!(swarm.add("w1").is_live());
+    }
+
+    #[test]
+    fn a_worker_killed_minutes_before_its_device_answers_is_stopped_though_it_is_busy() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let worker = swarm.add("w1");
+        swarm.device.set_busy(worker.session_id.as_deref().unwrap(), worker.tab_id.as_deref().unwrap(), true);
+        swarm.device.offline.store(true, Ordering::SeqCst);
+        swarm.host.kill_worker_reported(&swarm.swarm_id, "w1").unwrap();
+        swarm.host.manager().set_last_active_for_tests(&swarm.swarm_id, "w1", chrono::Utc::now() - chrono::Duration::minutes(10));
+        swarm.device.offline.store(false, Ordering::SeqCst);
+        swarm.host.resume_remote_workers();
+        assert_eq!(swarm.device.cancelled.lock().unwrap().len(), 1);
+        assert!(!swarm.member("w1").stop_pending);
+        let snap = swarm.host.manager().get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        assert!(snap.messages.iter().all(|m| m.sender != HOST_HANDLE));
+    }
+
+    #[test]
+    fn only_a_kill_known_to_be_old_is_too_late_to_stop() {
+        let _home = crate::store::temp_home();
+        let swarm = RemoteSwarm::new();
+        let mut member = swarm.add("w1");
+        let now = chrono::Utc::now();
+        for (ago, late) in [(chrono::Duration::minutes(59), false), (chrono::Duration::minutes(61), true), (chrono::Duration::hours(-3), false)] {
+            member.last_active_at = Some((now - ago).to_rfc3339());
+            assert_eq!(killed_long_ago(&member, now), late, "{ago}");
+        }
+        for unknown in [None, Some("yesterday".to_string())] {
+            member.last_active_at = unknown;
+            assert!(!killed_long_ago(&member, now), "stopped, as before");
+        }
     }
 
     #[test]
