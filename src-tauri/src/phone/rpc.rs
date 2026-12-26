@@ -3057,12 +3057,24 @@ fn tail_event_byte_limit(request_id: &str, response_limit: usize) -> Result<usiz
 }
 
 fn read_event_tail(path: &Path, before: Option<u64>, turn_limit: usize, byte_limit: usize) -> Result<(Vec<AgentEvent>, bool)> {
-    let mut lines = match summaries::TailLines::open_unbounded(path) {
+    let start_offset = match before {
+        Some(cursor) => match crate::session::find_before_offset(path, cursor) {
+            Ok(offset) => offset,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let opened = match start_offset {
+        Some(offset) => summaries::TailLines::open_at_offset(path, offset),
+        None => summaries::TailLines::open_unbounded(path),
+    };
+    let mut lines = match opened {
         Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
         Err(error) => return Err(error.into()),
     };
-    select_event_tail(std::iter::from_fn(|| next_tail_event(&mut lines).transpose()), before, turn_limit, byte_limit)
+    select_event_tail(std::iter::from_fn(|| next_tail_event(&mut lines, before).transpose()), before, turn_limit, byte_limit)
 }
 
 /// Read newest first and return a contiguous suffix in sequence order. Limits may split a turn;
@@ -3104,9 +3116,16 @@ fn select_event_tail(
     Ok((events, has_more))
 }
 
-fn next_tail_event(lines: &mut summaries::TailLines) -> Result<Option<AgentEvent>> {
+fn next_tail_event(lines: &mut summaries::TailLines, before: Option<u64>) -> Result<Option<AgentEvent>> {
     loop {
         let Some(line) = lines.next_line()? else { return Ok(None) };
+        if let Some(cursor) = before {
+            if let Some(seq) = crate::session::fast_scan_event_header(line.as_bytes()).0 {
+                if seq >= cursor {
+                    continue;
+                }
+            }
+        }
         if let Ok(event) = serde_json::from_str(&line) {
             return Ok(Some(event));
         }

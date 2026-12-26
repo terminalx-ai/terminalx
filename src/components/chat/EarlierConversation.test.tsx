@@ -1,4 +1,4 @@
-import { cleanup, render as baseRender, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { TabEntry } from "@/types/session";
@@ -12,8 +12,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { applyEvent } from "@/lib/agentEvents";
-import { EarlierConversation, handoffSource } from "./EarlierConversation";
+import { applyEvent, dropTabLog } from "@/lib/agentEvents";
+import { EARLIER_INITIAL_TURNS, EarlierConversation, handoffSource } from "./EarlierConversation";
 
 const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 
@@ -119,10 +119,13 @@ describe("the conversation before a switch", () => {
     expect(screen.queryAllByRole("button", { name: "Copy answer" })).toHaveLength(0);
   });
 
-  it("loads all older tail pages of a handed-off tab so multi-hop handoff chains stay intact", async () => {
+  it("loads only the newest tail page of a handed-off tab initially and reveals multi-hop handoffs on demand", async () => {
+    dropTabLog(SESSION, "hop-1");
+    dropTabLog(SESSION, "hop-2");
     const hop1 = turn("hop-1", "claude", "Original question", "Original answer");
     const hop2Start = turn("hop-2", "antigravity", handoffFrom("hop-1", "claude"), "Middle answer 1");
     const hop2Tail = turn("hop-2", "antigravity", "Follow-up in hop-2", "Middle answer 2");
+    mocks.invoke.mockClear();
     mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string; before?: number }) => {
       if (cmd === "load_tab_events_tail") {
         if (args?.tabId === "hop-2") {
@@ -150,10 +153,149 @@ describe("the conversation before a switch", () => {
     );
     const earlier = await screen.findByTestId("earlier-conversation");
     await waitFor(() => {
+      expect(earlier.textContent).toContain("Middle answer 2");
+    });
+    // Initial mount fetches only hop-2's tail and never eagerly drains older pages or hop-1.
+    expect(earlier.textContent).not.toContain("Original answer");
+    expect(earlier.textContent).not.toContain("Middle answer 1");
+    const initialTailCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "load_tab_events_tail");
+    expect(initialTailCalls).toHaveLength(1);
+
+    // Clicking "Load earlier messages" loads hop-2's older page and follows the handoff back to hop-1.
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => {
       expect(earlier.textContent).toContain("Original answer");
       expect(earlier.textContent).toContain("Middle answer 1");
       expect(earlier.textContent).toContain("Middle answer 2");
     });
+  });
+
+  it("bounds rendered turns on cold and warm mounts when the predecessor tab has many cached turns", async () => {
+    dropTabLog(SESSION, "huge-predecessor");
+    const totalTurns = 40;
+    const allEvents = Array.from({ length: totalTurns }, (_, i) =>
+      turn("huge-predecessor", "claude", `Old question ${i}`, `Old answer ${i}`),
+    ).flat();
+    const pageSize = 15 * 4;
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string; before?: number }) => {
+      if (cmd === "load_tab_events_tail" && args?.tabId === "huge-predecessor") {
+        const end = args.before != null ? allEvents.findIndex((e) => e.seq >= args.before!) : allEvents.length;
+        const sliceEnd = end < 0 ? allEvents.length : end;
+        const sliceStart = Math.max(0, sliceEnd - pageSize);
+        const events = allEvents.slice(sliceStart, sliceEnd);
+        return { events, hasMoreOlder: sliceStart > 0, oldestSeq: events[0]?.seq ?? null };
+      }
+      return null;
+    });
+    const hugeTabs = [tab("huge-predecessor", "claude"), current];
+    const view = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={hugeTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("huge-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    });
+    // Only a single tail read occurred on cold mount.
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "load_tab_events_tail")).toHaveLength(1);
+    expect(view.container.textContent).toContain(`Old answer ${totalTurns - 1}`);
+    expect(view.container.textContent).not.toContain("Old answer 0");
+
+    // Clicking "Load earlier messages" reveals the next bounded batch of already-loaded turns.
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(15);
+    });
+
+    // Switching away and remounting resets to the bounded initial window instead of mounting all cached turns.
+    view.unmount();
+    const remount = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={hugeTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("huge-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    expect(remount.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    remount.unmount();
+  });
+
+  it("reveals cached turns before showing older-load errors and retries loadOlderTabEvents on Retry", async () => {
+    dropTabLog(SESSION, "retry-predecessor");
+    const olderPage = turn("retry-predecessor", "claude", "Page 1 prompt", "Page 1 answer");
+    const newestPage = Array.from({ length: 10 }, (_, i) =>
+      turn("retry-predecessor", "claude", `Recent prompt ${i}`, `Recent answer ${i}`),
+    ).flat();
+    let failNextOlder = true;
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string; before?: number }) => {
+      if (cmd === "load_tab_events_tail" && args?.tabId === "retry-predecessor") {
+        if (args.before == null) {
+          return { events: newestPage, hasMoreOlder: true, oldestSeq: newestPage[0].seq };
+        }
+        if (failNextOlder) {
+          failNextOlder = false;
+          throw new Error("disk busy");
+        }
+        return { events: olderPage, hasMoreOlder: false, oldestSeq: olderPage[0].seq };
+      }
+      return null;
+    });
+    const retryTabs = [tab("retry-predecessor", "claude"), current];
+    const view = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={retryTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("retry-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    });
+    // Reveal the rest of the cached newest page, then trigger the older-page fetch which fails.
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(10);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByTestId("earlier-load-more-error");
+
+    // Remount while olderLoadError is still set and hiddenCount > 0: shows Load earlier (not a broken Retry).
+    view.unmount();
+    const remount = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={retryTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("retry-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    expect(remount.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    expect(screen.queryByTestId("earlier-load-more-error")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByTestId("earlier-load-more-error");
+
+    // Clicking Retry at hiddenCount === 0 calls loadOlderTabEvents and loads the older page.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(remount.container.textContent).toContain("Page 1 answer");
+    });
+    expect(screen.queryByTestId("earlier-load-more-error")).toBeNull();
+    remount.unmount();
   });
 
   it("draws nothing when the conversation did not come from a switch in this session", () => {

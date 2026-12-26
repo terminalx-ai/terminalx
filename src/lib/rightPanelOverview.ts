@@ -282,6 +282,7 @@ export function extractOverviewPullRequests(
 export function extractOverviewSubagents(
   events: readonly AgentEvent[],
   swarmWorkers: readonly SwarmWorker[],
+  precomputedTranscript?: Transcript,
 ): RightPanelSubagentSummary[] {
   const list: RightPanelSubagentSummary[] = [];
   const seen = new Set<string>();
@@ -300,7 +301,7 @@ export function extractOverviewSubagents(
   }
 
   if (events.length > 0) {
-    const transcript = buildTranscript(events as AgentEvent[], false);
+    const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
     for (const turn of transcript.turns) {
       for (const call of iterWorkToolCalls(turn.work)) {
         const tool = normalizeToolName(call.name);
@@ -639,11 +640,12 @@ export function extractBackgroundTasksFromTranscript(
 export function extractOverviewBackgroundTasks(
   events: readonly AgentEvent[],
   terminalTasks: readonly RightPanelBackgroundTask[],
+  precomputedTranscript?: Transcript,
 ): RightPanelBackgroundTask[] {
   if (events.length === 0) {
     return terminalTasks.map((t) => ({ ...t, kind: t.kind ?? "shell" }));
   }
-  const transcript = buildTranscript(events as AgentEvent[], false);
+  const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
   return extractBackgroundTasksFromTranscript(transcript, terminalTasks);
 }
 
@@ -651,7 +653,10 @@ export function extractOverviewBackgroundTasks(
  * Extract Goals from `/goal` prompts and the latest live checklist/plan steps
  * using the same snapshots and task updates as the chat card.
  */
-export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelGoalSummary[] {
+export function extractOverviewGoals(
+  events: readonly AgentEvent[],
+  precomputedTranscript?: Transcript,
+): RightPanelGoalSummary[] {
   if (events.length === 0) return [];
   const goals: RightPanelGoalSummary[] = [];
   const seenTitles = new Set<string>();
@@ -684,7 +689,7 @@ export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelG
     goals.push({ id: `goal-msg:${event.id}`, title, status: "in_progress" });
   }
 
-  const transcript = buildTranscript(events as AgentEvent[], false);
+  const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
   let latestSteps: RunningStepItem[] | undefined;
   for (const turn of transcript.turns) {
     latestSteps = extractTurnSteps(turn.work)?.items ?? latestSteps;
@@ -713,6 +718,7 @@ export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelG
 export function extractOverviewArtifacts(
   events: readonly AgentEvent[],
   localArtifacts: readonly LocalArtifactRecord[] = [],
+  precomputedTranscript?: Transcript,
 ): RightPanelArtifactSummary[] {
   const list: RightPanelArtifactSummary[] = [];
   const seen = new Set<string>();
@@ -731,7 +737,7 @@ export function extractOverviewArtifacts(
   }
 
   if (events.length > 0) {
-    const transcript = buildTranscript(events as AgentEvent[], false);
+    const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
     for (const turn of transcript.turns) {
       for (const call of iterWorkToolCalls(turn.work)) {
         const tool = normalizeToolName(call.name);

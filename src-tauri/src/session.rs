@@ -278,6 +278,486 @@ pub fn select_events_tail(
     Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
 }
 
+/// Skip a JSON string starting at the opening `"` byte. Returns false if unterminated.
+fn skip_json_string(bytes: &[u8], i: &mut usize) -> bool {
+    if bytes.get(*i) != Some(&b'"') {
+        return false;
+    }
+    *i += 1;
+    while *i < bytes.len() {
+        match bytes[*i] {
+            b'\\' => *i += 2,
+            b'"' => {
+                *i += 1;
+                return true;
+            }
+            _ => *i += 1,
+        }
+    }
+    false
+}
+
+/// Skip a single JSON value starting at `bytes[*i]`. Returns false on malformed input.
+fn skip_json_value(bytes: &[u8], i: &mut usize) -> bool {
+    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+    let Some(&first) = bytes.get(*i) else { return false };
+    match first {
+        b'"' => skip_json_string(bytes, i),
+        b'{' | b'[' => {
+            let mut depth = 1usize;
+            *i += 1;
+            while *i < bytes.len() {
+                match bytes[*i] {
+                    b'"' => {
+                        if !skip_json_string(bytes, i) {
+                            return false;
+                        }
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        *i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        *i += 1;
+                        if depth == 0 {
+                            return true;
+                        }
+                    }
+                    _ => *i += 1,
+                }
+            }
+            false
+        }
+        _ => {
+            while *i < bytes.len()
+                && !matches!(bytes[*i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+            {
+                *i += 1;
+            }
+            true
+        }
+    }
+}
+
+/// Read an unescaped JSON string token starting at `"`. Returns `None` if escaped or invalid.
+fn read_unescaped_json_string<'a>(bytes: &'a [u8], i: &mut usize) -> Option<&'a [u8]> {
+    if bytes.get(*i) != Some(&b'"') {
+        return None;
+    }
+    *i += 1;
+    let start = *i;
+    while *i < bytes.len() {
+        match bytes[*i] {
+            b'\\' => return None,
+            b'"' => {
+                let slice = &bytes[start..*i];
+                *i += 1;
+                return Some(slice);
+            }
+            _ => *i += 1,
+        }
+    }
+    None
+}
+
+/// Zero-allocation scanner for a JSONL `AgentEvent` line that extracts the
+/// top-level `seq` and `payload.type` without parsing or allocating payload bodies.
+/// Returns `None` for any field it cannot unambiguously read so callers can fall
+/// back to `serde_json::from_slice`.
+pub(crate) fn fast_scan_event_header(line: &[u8]) -> (Option<u64>, Option<&[u8]>) {
+    let mut i = 0;
+    while i < line.len() && line[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if line.get(i) != Some(&b'{') {
+        return (None, None);
+    }
+    i += 1;
+    let mut seq = None;
+    let mut payload_type = None;
+    while i < line.len() {
+        while i < line.len() && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if line.get(i) == Some(&b'}') {
+            break;
+        }
+        let Some(key) = read_unescaped_json_string(line, &mut i) else {
+            return (seq, payload_type);
+        };
+        while i < line.len() && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if line.get(i) != Some(&b':') {
+            return (seq, payload_type);
+        }
+        i += 1;
+        while i < line.len() && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if key == b"seq" {
+            let start = i;
+            let mut val = 0u64;
+            let mut ok = false;
+            while i < line.len() && line[i].is_ascii_digit() {
+                ok = true;
+                match val.checked_mul(10).and_then(|v| v.checked_add((line[i] - b'0') as u64)) {
+                    Some(next) => val = next,
+                    None => return (seq, payload_type),
+                }
+                i += 1;
+            }
+            if ok && i > start && line.get(i).is_none_or(|b| matches!(b, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n')) {
+                seq = Some(val);
+                if payload_type.is_some() {
+                    return (seq, payload_type);
+                }
+            } else {
+                return (seq, payload_type);
+            }
+        } else if key == b"payload" && line.get(i) == Some(&b'{') {
+            i += 1;
+            while i < line.len() {
+                while i < line.len() && line[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if line.get(i) == Some(&b'}') {
+                    i += 1;
+                    break;
+                }
+                let Some(pkey) = read_unescaped_json_string(line, &mut i) else {
+                    return (seq, payload_type);
+                };
+                while i < line.len() && line[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if line.get(i) != Some(&b':') {
+                    return (seq, payload_type);
+                }
+                i += 1;
+                while i < line.len() && line[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if pkey == b"type" {
+                    let Some(ty) = read_unescaped_json_string(line, &mut i) else {
+                        return (seq, payload_type);
+                    };
+                    payload_type = Some(ty);
+                    if seq.is_some() {
+                        return (seq, payload_type);
+                    }
+                } else if !skip_json_value(line, &mut i) {
+                    return (seq, payload_type);
+                }
+                while i < line.len() && line[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if line.get(i) == Some(&b',') {
+                    i += 1;
+                } else if line.get(i) == Some(&b'}') {
+                    i += 1;
+                    break;
+                } else {
+                    return (seq, payload_type);
+                }
+            }
+        } else if !skip_json_value(line, &mut i) {
+            return (seq, payload_type);
+        }
+        while i < line.len() && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if line.get(i) == Some(&b',') {
+            i += 1;
+        } else if line.get(i) == Some(&b'}') {
+            break;
+        } else {
+            return (seq, payload_type);
+        }
+    }
+    (seq, payload_type)
+}
+
+/// Whether a JSONL line's `payload.type` participates in cold-open runtime
+/// reconciliation (held queue, queued followups, lapsed permissions, input
+/// waits, compaction continuity, or history recovery).
+fn is_reconciliation_payload_type(ty: &[u8]) -> bool {
+    matches!(
+        ty,
+        b"held_queue"
+            | b"user_message"
+            | b"conversation"
+            | b"prompt_absorbed"
+            | b"turn_started"
+            | b"prompt_withdrawn"
+            | b"permission_requested"
+            | b"questions_asked"
+            | b"permission_decided"
+            | b"turn_completed"
+            | b"input_occupied"
+            | b"context_compaction_lifecycle"
+            | b"recovery"
+            | b"status"
+    )
+}
+
+/// Whether a payload type can clear a prior `RecoveryKind::Timeout` in
+/// `recovery::from_history`.
+fn is_timeout_progress_payload_type(ty: &[u8]) -> bool {
+    matches!(
+        ty,
+        b"tool_call_started"
+            | b"tool_call_completed"
+            | b"assistant_text"
+            | b"reasoning"
+            | b"file_edits"
+            | b"model_request_started"
+            | b"delta"
+    )
+}
+
+#[derive(Deserialize)]
+struct TimeoutProgressProbe {
+    #[serde(default)]
+    subagent: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    payload: Option<TimeoutProgressPayloadProbe>,
+}
+
+#[derive(Deserialize)]
+struct TimeoutProgressPayloadProbe {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    delta: Option<String>,
+}
+
+fn line_clears_timeout_recovery(line: &[u8]) -> bool {
+    let Ok(probe) = serde_json::from_slice::<TimeoutProgressProbe>(line) else {
+        return false;
+    };
+    if probe.subagent.is_some() {
+        return false;
+    }
+    let Some(payload) = probe.payload else {
+        return false;
+    };
+    match payload.kind.as_str() {
+        "tool_call_started"
+        | "tool_call_completed"
+        | "assistant_text"
+        | "reasoning"
+        | "file_edits"
+        | "model_request_started" => true,
+        "delta" => matches!(
+            payload.delta.as_deref(),
+            Some("text_delta" | "thinking_delta" | "input_delta")
+        ),
+        _ => false,
+    }
+}
+
+/// Stream a JSONL log line-by-line to compute `max_seq` and collect only the
+/// small subset of lifecycle/control events needed for cold-open runtime
+/// initialization and reconciliation, skipping JSON parsing of bulk content
+/// lines (`tool_call_completed`, `assistant_text`, `reasoning`, etc.).
+fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
+    use std::io::BufRead;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
+        Err(error) => return Err(error.into()),
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
+    let mut reader = std::io::BufReader::with_capacity(128 * 1024, file);
+    let mut buf = Vec::with_capacity(16 * 1024);
+    let mut max_seq = 0u64;
+    let mut events = Vec::new();
+    let mut timeout_recovery_open = false;
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let line = buf.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        let (seq_opt, ty_opt) = fast_scan_event_header(line);
+        if let Some(seq) = seq_opt {
+            max_seq = max_seq.max(seq);
+        }
+        match ty_opt {
+            Some(ty) if is_reconciliation_payload_type(ty) => {
+                match serde_json::from_slice::<AgentEvent>(line) {
+                    Ok(ev) => {
+                        max_seq = max_seq.max(ev.seq);
+                        if ev.subagent.is_none() {
+                            match &ev.payload {
+                                Payload::Recovery { kind } => {
+                                    timeout_recovery_open = *kind == Some(RecoveryKind::Timeout);
+                                }
+                                Payload::UserMessage { queued: false, .. }
+                                | Payload::TurnStarted { .. }
+                                | Payload::Conversation { .. } => {
+                                    timeout_recovery_open = false;
+                                }
+                                Payload::TurnCompleted { status: crate::events::TurnStatus::Ok, auth_failed: false, .. } => {
+                                    timeout_recovery_open = false;
+                                }
+                                Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE => {
+                                    timeout_recovery_open = false;
+                                }
+                                _ => {}
+                            }
+                        }
+                        events.push(ev);
+                    }
+                    Err(error) => {
+                        log::warn!("skipping unreadable log line in {name}: {error}");
+                    }
+                }
+            }
+            Some(ty) if timeout_recovery_open && is_timeout_progress_payload_type(ty) => {
+                if line_clears_timeout_recovery(line) {
+                    timeout_recovery_open = false;
+                    events.push(AgentEvent {
+                        id: String::new(),
+                        session_id: String::new(),
+                        tab_id: String::new(),
+                        harness: String::new(),
+                        seq: seq_opt.unwrap_or(max_seq),
+                        ts: String::new(),
+                        message_ts: None,
+                        prompt_request_id: None,
+                        subagent: None,
+                        payload: Payload::ModelRequestStarted,
+                    });
+                }
+            }
+            Some(_) if seq_opt.is_some() => {
+                // Bulk non-reconciliation line (`tool_call_completed`, `assistant_text`, etc.):
+                // `max_seq` is already updated; skip JSON deserialization completely.
+            }
+            _ => {
+                match serde_json::from_slice::<AgentEvent>(line) {
+                    Ok(ev) => {
+                        max_seq = max_seq.max(ev.seq);
+                        events.push(ev);
+                    }
+                    Err(error) => {
+                        log::warn!("skipping unreadable log line in {name}: {error}");
+                    }
+                }
+            }
+        }
+    }
+    Ok((max_seq, events))
+}
+
+/// Read the `seq` of the first valid JSONL line starting at or after `start`
+/// (skipping any partial line when `start > 0`). Returns `(line_start, line_end, seq)`.
+fn read_line_seq_at(file: &mut std::fs::File, start: u64, len: u64) -> std::io::Result<Option<(u64, u64, u64)>> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    if start >= len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = std::io::BufReader::with_capacity(8192, file);
+    let mut pos = start;
+    let mut buf = Vec::with_capacity(1024);
+    if start > 0 {
+        let skipped = reader.read_until(b'\n', &mut buf)?;
+        pos += skipped as u64;
+        if skipped == 0 || pos >= len {
+            return Ok(None);
+        }
+    }
+    while pos < len {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let line_start = pos;
+        pos += n as u64;
+        let trimmed = buf.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(seq) = fast_scan_event_header(trimmed)
+            .0
+            .or_else(|| serde_json::from_slice::<AgentEvent>(trimmed).ok().map(|e| e.seq))
+        {
+            return Ok(Some((line_start, pos, seq)));
+        }
+    }
+    Ok(None)
+}
+
+/// Binary-search a monotonic append-only JSONL log for a byte offset at or
+/// shortly after the first line with `seq >= before`, so `TailLines::open_at_offset`
+/// starts right next to the requested page instead of scanning from EOF.
+pub(crate) fn find_before_offset(path: &Path, before: u64) -> std::io::Result<Option<u64>> {
+    const MIN_BINARY_SEARCH_BYTES: u64 = 128 * 1024;
+    const WINDOW_BYTES: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len <= MIN_BINARY_SEARCH_BYTES {
+        return Ok(None);
+    }
+    let Some((_, _, first_seq)) = read_line_seq_at(&mut file, 0, len)? else {
+        return Ok(None);
+    };
+    if first_seq >= before {
+        return Ok(Some(0));
+    }
+    let mut tail = crate::summaries::TailLines::open_unbounded(path)?;
+    let mut last_seq = None;
+    while let Some(line) = tail.next_line()? {
+        if let Some(seq) = fast_scan_event_header(line.as_bytes())
+            .0
+            .or_else(|| serde_json::from_str::<AgentEvent>(&line).ok().map(|e| e.seq))
+        {
+            last_seq = Some(seq);
+            break;
+        }
+    }
+    let Some(last_seq) = last_seq else {
+        return Ok(None);
+    };
+    if last_seq < first_seq {
+        // Non-monotonic log: fall back to full EOF scan.
+        return Ok(None);
+    }
+    if last_seq < before {
+        return Ok(Some(len));
+    }
+    let mut lo = 0u64;
+    let mut hi = len;
+    for _ in 0..64 {
+        if hi.saturating_sub(lo) <= WINDOW_BYTES {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2;
+        match read_line_seq_at(&mut file, mid, len)? {
+            Some((line_start, line_end, seq)) if line_start < hi => {
+                if seq >= before {
+                    hi = line_start;
+                } else {
+                    lo = line_end.min(hi);
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(Some(hi))
+}
+
 fn read_tail_page_from_disk(
     path: &Path,
     before: Option<u64>,
@@ -287,7 +767,26 @@ fn read_tail_page_from_disk(
     strip_copies: bool,
     find_leading_conversation: bool,
 ) -> Result<EventsTailPage> {
-    let mut lines = match crate::summaries::TailLines::open_unbounded(path) {
+    let start_offset = match before {
+        Some(cursor) => match find_before_offset(path, cursor) {
+            Ok(offset) => offset,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(EventsTailPage {
+                    events: Vec::new(),
+                    has_more_older: false,
+                    oldest_seq: None,
+                    leading_conversation: None,
+                });
+            }
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let opened = match start_offset {
+        Some(offset) => crate::summaries::TailLines::open_at_offset(path, offset),
+        None => crate::summaries::TailLines::open_unbounded(path),
+    };
+    let mut lines = match opened {
         Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(EventsTailPage {
@@ -307,6 +806,13 @@ fn read_tail_page_from_disk(
     let mut leading_conversation: Option<String> = None;
     let mut stopped_event: Option<AgentEvent> = None;
     while let Some(line) = lines.next_line()? {
+        if let Some(cursor) = before {
+            if let Some(seq) = fast_scan_event_header(line.as_bytes()).0 {
+                if seq >= cursor {
+                    continue;
+                }
+            }
+        }
         let mut event_bytes = line.len();
         let mut event = match serde_json::from_str::<AgentEvent>(&line) {
             Ok(event) => event,
@@ -559,6 +1065,305 @@ mod events_tail_tests {
         let result = manager.load_events_tail("../traversal-probe-dir", "t1", None, Some(5), true);
         assert!(result.is_err());
         assert!(!probe.exists(), "load_events_tail must not create directories for unknown sessions");
+    }
+
+    #[test]
+    fn fast_scan_event_header_ignores_nested_seq_and_payload_type_in_strings() {
+        let ev = text_event(42, r#"{"seq":999,"payload":{"type":"recovery"}} \"escaped\""#);
+        let json = serde_json::to_string(&ev).unwrap();
+        let (seq, ty) = fast_scan_event_header(json.as_bytes());
+        assert_eq!(seq, Some(42));
+        assert_eq!(ty, Some(b"assistant_text".as_slice()));
+
+        // Reordered keys where `payload` appears before `seq` still extract both accurately.
+        let reordered = r#"{"payload":{"text":"{\"seq\":1}","type":"tool_call_completed"},"id":"x","seq":777}"#;
+        let (seq2, ty2) = fast_scan_event_header(reordered.as_bytes());
+        assert_eq!(seq2, Some(777));
+        assert_eq!(ty2, Some(b"tool_call_completed".as_slice()));
+    }
+
+    #[test]
+    fn find_before_offset_and_read_tail_page_paginate_large_log_without_gaps_or_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.jsonl");
+        let pad = "a".repeat(2048);
+        let mut expected_seqs = Vec::new();
+        let mut out = String::new();
+        let mut seq = 0u64;
+        for turn in 0..80 {
+            seq += 1;
+            expected_seqs.push(seq);
+            out.push_str(&serde_json::to_string(&user_event(seq, &format!("turn {turn}"))).unwrap());
+            out.push('\n');
+            seq += 1;
+            expected_seqs.push(seq);
+            out.push_str(&serde_json::to_string(&text_event(seq, &format!("reply {turn}: {pad}"))).unwrap());
+            out.push('\n');
+        }
+        std::fs::write(&path, &out).unwrap();
+        assert!(out.len() > 160 * 1024, "fixture must exceed binary-search threshold");
+
+        // Walk backwards across every page using binary-searched `before` offsets.
+        let mut cursor: Option<u64> = None;
+        let mut collected = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            let page = read_tail_page_from_disk(&path, cursor, 10, 64 * 1024, Some(1024 * 1024), true, false).unwrap();
+            pages += 1;
+            let page_seqs: Vec<u64> = page.events.iter().map(|e| e.seq).collect();
+            collected.splice(0..0, page_seqs);
+            if !page.has_more_older {
+                break;
+            }
+            cursor = page.oldest_seq;
+            assert!(pages < 50, "pagination did not converge");
+        }
+        assert!(pages >= 4, "expected multiple pages across the large log, got {pages}");
+        assert_eq!(collected, expected_seqs);
+    }
+
+    #[test]
+    fn cold_load_events_tail_and_reconcile_history_skip_bulk_payloads_while_reconciling_state() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("tail-recon-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-tail-recon",
+            "projectPath": cwd,
+            "cwd": cwd,
+            "title": "Tail Recon",
+            "created": "now",
+            "modified": "now",
+            "tabs": [
+                { "id": "t-agy", "harness": "antigravity", "model": "", "created": "now" }
+            ]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+        let tab_id = session.tabs[0].id.clone();
+        let path = store::log_path(&session.id, &tab_id).unwrap();
+
+        let big_output = "output-line\n".repeat(400);
+        let mut lines = Vec::new();
+        let mut seq = 0u64;
+        // 30 older turns with large tool outputs + a stale permission request on the newest turn.
+        for turn in 0..30 {
+            seq += 1;
+            lines.push(serde_json::to_string(&AgentEvent {
+                id: format!("u-{seq}"),
+                session_id: session.id.clone(),
+                tab_id: tab_id.clone(),
+                harness: "antigravity".into(),
+                seq,
+                ts: "2026-12-25T00:00:00Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload: Payload::UserMessage {
+                    author: None,
+                    bot: None,
+                    text: format!("Prompt {turn}"),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    baseline: None,
+                    queued: false,
+                    cwd: None,
+                },
+            }).unwrap());
+            seq += 1;
+            lines.push(serde_json::to_string(&AgentEvent {
+                id: format!("tc-{seq}"),
+                session_id: session.id.clone(),
+                tab_id: tab_id.clone(),
+                harness: "antigravity".into(),
+                seq,
+                ts: "2026-12-25T00:00:01Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload: Payload::ToolCallCompleted {
+                    call_id: format!("call-{turn}"),
+                    result: crate::events::ToolResult {
+                        text: big_output.clone(),
+                        is_error: false,
+                        structured: None,
+                        exit_code: Some(0),
+                        images: Vec::new(),
+                        safety_check: None,
+                    },
+                },
+            }).unwrap());
+            seq += 1;
+            lines.push(serde_json::to_string(&AgentEvent {
+                id: format!("done-{seq}"),
+                session_id: session.id.clone(),
+                tab_id: tab_id.clone(),
+                harness: "antigravity".into(),
+                seq,
+                ts: "2026-12-25T00:00:02Z".into(),
+                message_ts: None,
+                prompt_request_id: None,
+                subagent: None,
+                payload: Payload::TurnCompleted {
+                    status: crate::events::TurnStatus::Ok,
+                    final_text: None,
+                    usage: None,
+                    duration_ms: Some(100),
+                    head: None,
+                    auth_failed: false,
+                    detail: None,
+                },
+            }).unwrap());
+        }
+        // Leave an unanswered permission request on the newest turn so cold reconciliation must retire it as Lapsed.
+        seq += 1;
+        lines.push(serde_json::json!({
+            "id": format!("perm-{seq}"),
+            "sessionId": session.id,
+            "tabId": tab_id,
+            "harness": "antigravity",
+            "seq": seq,
+            "ts": "2026-12-25T00:01:00Z",
+            "payload": {
+                "type": "permission_requested",
+                "requestId": "req-stale",
+                "toolUseId": "tool-stale",
+                "toolName": "Bash",
+                "input": { "command": "echo hi" },
+                "options": []
+            }
+        }).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        LOAD_EVENTS_READ_CALLS.with(|c| c.set(0));
+        let page = manager.load_events_tail(&session.id, &tab_id, None, Some(5), true).unwrap();
+        assert_eq!(LOAD_EVENTS_READ_CALLS.with(|c| c.get()), 0, "cold load_events_tail must not fall back to full store::read_lines");
+        assert!(page.has_more_older);
+        assert!(
+            page.events.iter().any(|ev| matches!(&ev.payload, Payload::PermissionDecided { request_id, label, .. } if request_id == "req-stale" && label == "Lapsed")),
+            "cold streaming reconciliation must retire stale permission requests",
+        );
+
+        // Warm reconcile_history (used by mobile reads) must still retire a newly
+        // written unanswered permission ask without reading the full log.
+        let next_seq = page.events.last().map(|e| e.seq).unwrap_or(seq) + 1;
+        store::append_line(
+            &path,
+            &serde_json::json!({
+                "id": format!("perm-warm-{next_seq}"),
+                "sessionId": session.id,
+                "tabId": tab_id,
+                "harness": "antigravity",
+                "seq": next_seq,
+                "ts": "2026-12-25T00:02:00Z",
+                "payload": {
+                    "type": "permission_requested",
+                    "requestId": "req-warm-lapsed",
+                    "toolUseId": "tool-warm",
+                    "toolName": "Bash",
+                    "input": { "command": "echo warm" },
+                    "options": []
+                }
+            }).to_string(),
+        ).unwrap();
+        assert!(manager.reconcile_history(&session.id, &tab_id).unwrap().is_none());
+        let after_warm = read_tail_page_from_disk(&path, None, 5, DEFAULT_TAIL_MAX_BYTES, None, false, false).unwrap();
+        assert!(
+            after_warm.events.iter().any(|ev| matches!(&ev.payload, Payload::PermissionDecided { request_id, label, .. } if request_id == "req-warm-lapsed" && label == "Lapsed")),
+            "warm reconcile_history must retire newly lapsed asks on disk",
+        );
+    }
+
+    #[test]
+    fn cold_streaming_reconciliation_clears_timeout_recovery_only_on_main_agent_progress() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("timeout-recon-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-timeout-recon",
+            "projectPath": cwd,
+            "cwd": cwd,
+            "title": "Timeout Recon",
+            "created": "now",
+            "modified": "now",
+            "tabs": [
+                { "id": "t-cleared", "harness": "antigravity", "model": "", "created": "now" },
+                { "id": "t-preserved", "harness": "antigravity", "model": "", "created": "now" }
+            ]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+
+        // Tab 1: Timeout recovery followed by a bulk main-agent tool completion -> timeout clears.
+        let cleared_path = store::log_path(&session.id, "t-cleared").unwrap();
+        let cleared_lines = [
+            serde_json::json!({
+                "id": "c-1", "seq": 1, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:00Z",
+                "payload": { "type": "user_message", "text": "Run check", "queued": false }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-2", "seq": 2, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:01Z",
+                "payload": { "type": "recovery", "kind": "timeout" }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-3", "seq": 3, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:02Z",
+                "payload": { "type": "tool_call_completed", "callId": "call-1", "result": { "text": "ok".repeat(500), "isError": false } }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-4", "seq": 4, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:03Z",
+                "payload": { "type": "turn_completed", "status": "error" }
+            }).to_string(),
+        ];
+        std::fs::write(&cleared_path, format!("{}\n", cleared_lines.join("\n"))).unwrap();
+
+        // Tab 2: Timeout recovery followed only by a subagent progress event -> timeout stays active.
+        let preserved_path = store::log_path(&session.id, "t-preserved").unwrap();
+        let preserved_lines = [
+            serde_json::json!({
+                "id": "p-1", "seq": 1, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:00Z",
+                "payload": { "type": "user_message", "text": "Run check", "queued": false }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-2", "seq": 2, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:01Z",
+                "payload": { "type": "recovery", "kind": "timeout" }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-3", "seq": 3, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:02Z",
+                "subagent": { "id": "sub-1" },
+                "payload": { "type": "tool_call_completed", "callId": "call-sub", "result": { "text": "subagent progress", "isError": false } }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-4", "seq": 4, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:03Z",
+                "payload": { "type": "turn_completed", "status": "error" }
+            }).to_string(),
+        ];
+        std::fs::write(&preserved_path, format!("{}\n", preserved_lines.join("\n"))).unwrap();
+
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        manager.reconcile_history(&session.id, "t-cleared").unwrap();
+        let cleared_recovery = manager.runtime(&session.id, "t-cleared").unwrap().lock().unwrap().recovery;
+        assert_eq!(cleared_recovery, None, "main-agent bulk progress must clear prior timeout recovery");
+
+        manager.reconcile_history(&session.id, "t-preserved").unwrap();
+        let preserved_recovery = manager.runtime(&session.id, "t-preserved").unwrap().lock().unwrap().recovery;
+        assert_eq!(preserved_recovery, Some(RecoveryKind::Timeout), "subagent progress must not clear main-agent timeout recovery");
     }
 }
 #[path = "session_agent_failover.rs"]
@@ -6631,14 +7436,16 @@ impl SessionManager {
     }
 
     fn runtime(&self, session_id: &str, tab_id: &str) -> Result<Arc<Mutex<TabRuntime>>> {
-        Ok(self.runtime_loading(session_id, tab_id)?.runtime)
+        Ok(self.runtime_loading_with(session_id, tab_id, false)?.runtime)
     }
 
     /// Look up or initialize a tab's runtime without holding `self.tabs` across
-    /// disk I/O. When newly created, also returns the single-pass parsed log
-    /// events and the resulting `seq` so `load_events` can reuse them without
-    /// re-reading the JSONL file.
-    fn runtime_loading(&self, session_id: &str, tab_id: &str) -> Result<LoadedRuntime> {
+    /// disk I/O. When `full_history` is true (used by `load_events`), reads and
+    /// parses the entire JSONL file once so the caller can reuse `preloaded`.
+    /// When `full_history` is false (used by `runtime`, `reconcile_history`,
+    /// `load_events_tail`, and cold `send`), streams the log with byte-level
+    /// payload filtering so bulk content lines are never deserialized.
+    fn runtime_loading_with(&self, session_id: &str, tab_id: &str, full_history: bool) -> Result<LoadedRuntime> {
         let key = key_of(session_id, tab_id);
         if let Some(runtime) = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
             return Ok(LoadedRuntime { runtime, preloaded: None });
@@ -6670,10 +7477,15 @@ impl SessionManager {
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
         let log_path = log_path_for_tab(session_id, tab)?;
-        #[cfg(test)]
-        LOAD_EVENTS_READ_CALLS.with(|c| c.set(c.get() + 1));
-        let mut events: Vec<AgentEvent> = store::read_lines(&log_path)?;
-        let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
+        let (last_seq, mut events) = if full_history {
+            #[cfg(test)]
+            LOAD_EVENTS_READ_CALLS.with(|c| c.set(c.get() + 1));
+            let events: Vec<AgentEvent> = store::read_lines(&log_path)?;
+            let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
+            (last_seq, events)
+        } else {
+            scan_reconciliation_events(&log_path)?
+        };
         let seq = last_seq.max(tab.unknown.get("resetSeq").and_then(Value::as_u64).unwrap_or(0));
         let mut held_queue = held::Queue::replay(&events);
         let interrupted = held_queue.sending.take().is_some();
@@ -7323,7 +8135,7 @@ impl SessionManager {
     /// survives a restart, so a replayed card would have dead buttons.
     pub fn load_events(&self, session_id: &str, tab_id: &str) -> Result<Vec<AgentEvent>> {
         let path = store::log_path(session_id, tab_id)?;
-        let LoadedRuntime { runtime: rt_arc, preloaded } = match self.runtime_loading(session_id, tab_id) {
+        let LoadedRuntime { runtime: rt_arc, preloaded } = match self.runtime_loading_with(session_id, tab_id, true) {
             Ok(loaded) => loaded,
             Err(error) => {
                 // Closed tabs are evicted from `self.tabs` on `close_tab` and moved
@@ -7392,14 +8204,74 @@ impl SessionManager {
         Ok(events)
     }
 
+    /// Run canonical cold-open reconciliation (lapsed asks, held queue, input
+    /// waits, compaction continuity, history recovery) using byte-filtered
+    /// streaming instead of deserializing the full JSONL log. When
+    /// `history_reconciled` is already true (warm reads, including mobile
+    /// reconcile), reads only the newest tail window from disk to retire any
+    /// newly lapsed or superseded asks without scanning the full log.
+    /// Returns any in-memory-only fallback held-queue event if disk save failed.
+    pub fn reconcile_history(&self, session_id: &str, tab_id: &str) -> Result<Option<AgentEvent>> {
+        let LoadedRuntime { runtime: rt_arc, preloaded } = self.runtime_loading_with(session_id, tab_id, false)?;
+        let mut rt = rt_arc.lock().unwrap();
+        if rt.history_reconciled {
+            let mut page = read_tail_page_from_disk(
+                &rt.log_path,
+                None,
+                DEFAULT_TAIL_TURNS,
+                DEFAULT_TAIL_MAX_BYTES,
+                None,
+                false,
+                false,
+            )?;
+            self.reconcile_lapsed_under_rt(&mut rt, &mut page.events);
+            return Ok(None);
+        }
+        let path = rt.log_path.clone();
+        let mut events: Vec<AgentEvent> = match preloaded {
+            Some((events, init_seq)) if rt.seq == init_seq => events,
+            _ => scan_reconciliation_events(&path)?.1,
+        };
+        self.reconcile_lapsed_under_rt(&mut rt, &mut events);
+        let mut fallback_held = None;
+        if rt.held_queue.sending.is_none() && held::Queue::replay(&events) != rt.held_queue {
+            let queue = rt.held_queue.clone();
+            match self.save_held(&mut rt, queue.clone()) {
+                Ok(event) => events.push(event),
+                Err(error) => {
+                    log::warn!("persist restored held queue while reconciling history: {error:#}");
+                    let event = Self::held_event(&rt, queue);
+                    rt.seq = event.seq;
+                    events.push(event.clone());
+                    fallback_held = Some(event);
+                }
+            }
+        }
+        self.reconcile_input_waits(&mut rt, &mut events);
+        self.reconcile_compactions(&mut rt, &mut events)?;
+        let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
+        let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
+        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal {
+            if let Some(kind) = recovery::from_history(&events) {
+                let kind = match &tab {
+                    Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
+                    _ => kind,
+                };
+                self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::History);
+            }
+        }
+        rt.history_reconciled = true;
+        Ok(fallback_held)
+    }
+
     /// Read a bounded tail page of a tab's saved conversation, newest turns
     /// first, returning events in ascending `seq` order. Validates tab
     /// existence before touching the filesystem so callers cannot create
     /// directories via unknown or traversal session ids. On cold open
-    /// (`before: None` before reconciliation), runs the same canonical
-    /// reconciliation as [`Self::load_events`] once and slices only the newest
-    /// window; warm opens and older-page fetches (`before: Some(seq)`) read
-    /// backwards directly from the JSONL file without loading the full log.
+    /// (`before: None` before reconciliation), runs byte-filtered streaming
+    /// reconciliation without deserializing bulk log payloads, then reads only
+    /// the newest window directly from disk; warm opens and older-page fetches
+    /// (`before: Some(seq)`) seek backwards directly from the JSONL file.
     pub fn load_events_tail(
         &self,
         session_id: &str,
@@ -7480,21 +8352,25 @@ impl SessionManager {
                 multi_conversation,
             );
         }
-        let events = self.load_events(session_id, tab_id)?;
-        let source = events.into_iter().rev().map(|event| {
-            let bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(0);
-            Ok((event, bytes))
-        });
-        select_events_tail(
-            source,
+        let fallback_held = self.reconcile_history(session_id, tab_id)?;
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        let mut page = read_tail_page_from_disk(
+            &rt.log_path,
             None,
             turn_limit,
-            DEFAULT_TAIL_MAX_EVENTS,
             DEFAULT_TAIL_MAX_BYTES,
             Some(MAX_DIRECT_TAIL_BYTES),
             strip_copies,
             multi_conversation,
-        )
+        )?;
+        self.reconcile_lapsed_under_rt(&mut rt, &mut page.events);
+        if let Some(mut held_ev) = fallback_held {
+            recovery::sanitize(&mut held_ev.payload);
+            page.events.push(held_ev);
+        }
+        page.oldest_seq = page.events.first().map(|event| event.seq);
+        Ok(page)
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {

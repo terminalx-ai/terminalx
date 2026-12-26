@@ -1191,7 +1191,7 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             match method {
                 "reconcile" => {
                     if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
-                    manager.load_events(session, tab)?;
+                    manager.reconcile_history(session, tab)?;
                     Ok(Value::Null)
                 }
                 _ => {

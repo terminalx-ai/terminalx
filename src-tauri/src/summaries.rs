@@ -73,6 +73,23 @@ impl TailLines {
         Self::open_with_limit(path, None)
     }
 
+    /// Open for backwards line iteration starting at byte `offset` (clamped to
+    /// the file's length) so cursor-based tail paging can seek directly to a
+    /// line boundary instead of re-reading from EOF.
+    pub fn open_at_offset(path: &Path, offset: u64) -> io::Result<Self> {
+        let file = fs::File::open(path)?;
+        let start = offset.min(file.metadata()?.len());
+        Ok(Self {
+            file,
+            start,
+            block: Vec::new(),
+            cursor: 0,
+            tail_chunks: Vec::new(),
+            scanned: 0,
+            max_scan: None,
+        })
+    }
+
     fn open_with_limit(path: &Path, max_scan: Option<u64>) -> io::Result<Self> {
         let file = fs::File::open(path)?;
         let start = file.metadata()?.len();

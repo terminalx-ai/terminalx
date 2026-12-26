@@ -39,6 +39,7 @@ const observers: ResizeObserverCallback[] = [];
 const heightOf = (el: Element) => {
   // A spacer standing for turns that are not drawn is as tall as its style says.
   if (el.hasAttribute("data-spacer")) return parseFloat((el as HTMLElement).style.height) || 0;
+  if (el.hasAttribute("data-before-turns")) return heights.get("__before_turns__") ?? 0;
   const key = el.getAttribute("data-turn");
   return key ? heights.get(key) ?? TURN : OTHER;
 };
@@ -806,6 +807,59 @@ describe("chat scroll follow", () => {
     output();
     expect(top).toBe(kept);
     expect(latestShown()).toBe(true);
+  });
+
+  it("anchors scrollTop across beforeTurns mount, async growth taller than scrollTop, and unmount", () => {
+    const transcript = buildTranscript(syntheticLog(40, false), false);
+    const props = {
+      sessionId: "s",
+      transcript,
+      cwd: "/tmp/repo",
+      stream: [] as StreamBlock[],
+      live: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      beforeTurns: <div data-testid="anchored-earlier">Earlier</div>,
+      footer: null,
+    };
+    heights.set("__before_turns__", 2500);
+    const view = render(<Chat {...props} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+
+    // Pinned at the bottom of a 40-turn chat: beforeTurns is deferred (start > 0).
+    expect(screen.queryByTestId("anchored-earlier")).toBeNull();
+
+    // Unpin and scroll up into the top overscan window so start transitions to 0
+    // and beforeTurns mounts with height 2500 (taller than remaining scrollTop).
+    const anchorTurn = transcript.turns[4]!;
+    wheel(-50);
+    setTop(1100);
+    frame();
+    expect(screen.getByTestId("anchored-earlier")).toBeTruthy();
+    const anchoredRectAfterMount = content.querySelector<HTMLElement>(`[data-turn="${anchorTurn.key}"]`)!.getBoundingClientRect();
+    // Anchor turn stays on screen rather than teleporting +2500px offscreen into beforeTurns.
+    expect(anchoredRectAfterMount.bottom).toBeGreaterThan(0);
+    expect(anchoredRectAfterMount.top).toBeLessThan(VIEWPORT);
+
+    // Async growth of beforeTurns taller than current scrollTop keeps the anchor turn fixed.
+    heights.set("__before_turns__", 6500);
+    frame();
+    const anchoredTopAfterGrow = content.querySelector<HTMLElement>(`[data-turn="${anchorTurn.key}"]`)!.getBoundingClientRect().top;
+    expect(anchoredTopAfterGrow).toBe(anchoredRectAfterMount.top);
+
+    // Scrolling back down past OVERSCAN_PX unmounts beforeTurns and subtracts its removed
+    // height from scrollTop so the turn in view moves by the wheel delta, not delta + 6500px.
+    const downAnchor = transcript.turns[6]!;
+    expect(screen.getByTestId("anchored-earlier")).toBeTruthy();
+    const downTopBeforeUnmount = content.querySelector<HTMLElement>(`[data-turn="${downAnchor.key}"]`)!.getBoundingClientRect().top;
+    wheel(700);
+    expect(screen.queryByTestId("anchored-earlier")).toBeNull();
+    const downTopAfterUnmount = content.querySelector<HTMLElement>(`[data-turn="${downAnchor.key}"]`)!.getBoundingClientRect().top;
+    expect(downTopBeforeUnmount - downTopAfterUnmount).toBe(700);
+    view.unmount();
   });
 });
 
@@ -1634,5 +1688,41 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     const backdrop = screen.getByTestId("chat-footer-backdrop");
     expect(backdrop.className).toContain("var(--color-chat)_1.5rem");
     expect(backdrop.className).not.toContain("var(--color-chat)_70%");
+  });
+
+  it("defers beforeTurns when the chat is pinned below the first turn and mounts it when turn 0 is in view", () => {
+    const many = buildTranscript(syntheticLog(40, false), false);
+    const view = render(
+      <Chat
+        sessionId="s"
+        transcript={many}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    // With 40 turns pinned at the tail, turn 0 is outside the virtualized band so beforeTurns stays unmounted.
+    expect(screen.queryByTestId("deferred-earlier")).toBeNull();
+
+    // With a short conversation (turn 0 in view), beforeTurns mounts immediately.
+    const few = buildTranscript(syntheticLog(2, false), false);
+    view.rerender(
+      <Chat
+        sessionId="s"
+        transcript={few}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    expect(screen.getByTestId("deferred-earlier")).toBeTruthy();
   });
 });
