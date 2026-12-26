@@ -2563,6 +2563,17 @@ impl StructuredChatEngine {
             Some(e) => e,
             None => return Ok(false),
         };
+        // Claude Code refuses this switch to Bypass as root, and says so to nobody
+        // here. Taken on this side alone, it would allow every command the agent asks
+        // about, so it is not taken, whichever way the mode came.
+        let (claude, cwd) = {
+            let config = entry.config.lock().unwrap_or_else(|e| e.into_inner());
+            (config.provider == ProviderKind::Claude, config.cwd.clone())
+        };
+        let mode = claude
+            .then(|| crate::harness::claude::root::instead_of(mode, &cwd, crate::harness::claude::root::Start::Pipes))
+            .flatten()
+            .unwrap_or(mode);
         entry
             .config
             .lock()
@@ -4619,6 +4630,47 @@ done
                 return failures;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The stand-in asks to run a command as soon as it is told a mode, as an
+    /// agent does whose chat was set to Bypass while it was starting.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_told_to_bypass_as_root_still_asks_before_it_runs_a_command() {
+        use std::os::unix::fs::PermissionsExt;
+        // The user's settings are read here, and another test may declare a sandbox in its own.
+        let _home = crate::store::temp_home();
+        for root in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (agent, got) = (dir.path().join("claude"), dir.path().join("got"));
+            let ask = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu1","input":{"command":"id"}}}"#;
+            std::fs::write(&agent, format!("#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *set_permission_mode*) printf '%s\\n' '{ask}' ;; esac\ndone\n", got.display())).unwrap();
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            if root { crate::harness::claude::root::stand_in::as_root(dir.path(), false); }
+
+            let engine = StructuredChatEngine::new();
+            let config = StructuredSessionConfig {
+                cwd: dir.path().to_path_buf(),
+                binary: Some(agent),
+                extra_args: Vec::new(),
+                permission_mode: Some("auto".into()),
+                ..stand_in_agent("s-root", None)
+            };
+            engine.start_session(config, None).unwrap();
+            assert!(engine.set_permission_mode("s-root", "t", "bypassPermissions").unwrap());
+
+            let told = || std::fs::read_to_string(&got).unwrap_or_default();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (asks, allowed) = loop {
+                let now = (!engine.pending_requests("s-root", "t").is_empty(), told().contains(r#""behavior":"allow""#));
+                if now.0 || now.1 { break now; }
+                assert!(Instant::now() < deadline, "root: {root}: the command was neither allowed nor asked about: {}", told());
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!((asks, allowed), (root, !root), "root: {root}: {}", told());
+            assert_eq!(told().contains("bypassPermissions"), !root, "root: {root}: {}", told());
+            engine.stop_session("s-root", "t").unwrap();
         }
     }
 

@@ -622,7 +622,8 @@ impl Host for ManagerHost {
         // The project's own check, the one its pipelines run before a merge.
         let project_check = crate::store::projects::issue_pipeline_settings(&run.project_path).ok().and_then(|settings| settings.local_check_command);
         // The mode the worker was started in decides, with the person's approval, whether its commands are run unasked.
-        let commands = verify::may_run_commands(run.approval.is_some(), piece.started_mode.as_deref().unwrap_or_else(|| piece.mode(&run.worker_mode)));
+        let started = piece.started_mode.as_deref().unwrap_or_else(|| piece.mode(&run.worker_mode));
+        let commands = verify::may_run_commands(run.approval.is_some(), mode_it_ran_in(&piece.agent, started, Path::new(&session.cwd)));
         let marks = crate::store::root().ok().map(|root| root.join("run-checks"));
         verify::gates(&Checkout { cwd: session.cwd.into(), base, branch: piece.branch.clone(), commands, marks }, piece, project_check.as_deref(), verify::COMMAND_TIMEOUT, known)
     }
@@ -1001,6 +1002,15 @@ impl Checkouts for ManagerHost {
     }
 }
 
+/// The mode a worker `started` in really ran in. Claude Code takes no Bypass as
+/// root: its worker went on in Auto (`claude::root`), so it did not run the
+/// commands of its piece unasked, and TerminalX may not either.
+fn mode_it_ran_in<'a>(agent: &str, started: &'a str, cwd: &Path) -> &'a str {
+    use crate::harness::claude::root;
+    if agent != "claude" { return started; }
+    root::instead_of(started, cwd, root::Start::Terminal).unwrap_or(started)
+}
+
 #[cfg(test)]
 mod tests {
     use super::activity_of;
@@ -1009,6 +1019,21 @@ mod tests {
 
     fn git(cwd: &std::path::Path, args: &[&str]) -> String {
         crate::git::run(cwd, args).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_claude_worker_moved_to_auto_as_root_has_no_commands_run_for_it_unasked() {
+        let _home = crate::store::temp_home();
+        let (root, sandbox, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        crate::harness::claude::root::stand_in::as_root(root.path(), false);
+        crate::harness::claude::root::stand_in::as_root(sandbox.path(), true);
+        let runs = |approved: bool, agent: &str, mode: &str, cwd: &std::path::Path| super::verify::may_run_commands(approved, super::mode_it_ran_in(agent, mode, cwd));
+        assert!(!runs(false, "claude", "bypassPermissions", root.path()));
+        assert!(runs(true, "claude", "bypassPermissions", root.path()), "a person approved the plan");
+        assert!(runs(false, "codex", "bypassPermissions", root.path()), "Codex does take it as root");
+        assert!(runs(false, "claude", "bypassPermissions", sandbox.path()), "the owner declared a sandbox, so it ran in Bypass");
+        assert!(runs(false, "claude", "bypassPermissions", other.path()), "another user");
+        assert!(!runs(false, "claude", "auto", other.path()));
     }
 
     #[cfg(unix)]
