@@ -437,6 +437,30 @@ describe("OpenSshHostDialog", () => {
     expect(onManualPair).toHaveBeenCalledTimes(1);
   });
 
+  it("asks about an old copy before it opens the folders, and opens them after a Not now", async () => {
+    localStorage.clear();
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", binaryPath: "/home/ubuntu/.terminalx/bin/terminalx-serve-0.2.82" }),
+      tunnel: makeTunnel(),
+      machine: { ...PAIRED_DEV_BOX, ssh: { target: "gpu-box", remotePort: 6768 } },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    const known = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) =>
+      command === "server_look" ? { look: { copies: [] }, way: { way: "restartNeeded", pid: 7, from: "0.2.82" }, newest: "0.2.83", noVersion: null } : known(command, args),
+    );
+    mocks.workspaceConnection.mockResolvedValue({ client: makeFakeRpcClient() });
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    fireEvent.change(screen.getByPlaceholderText("user@host:port"), { target: { value: "root@203.0.113.10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const question = await screen.findByRole("group", { name: /^Bring .* up to date\?$/ });
+    expect(screen.queryByRole("dialog", { name: /folder|project/i })).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("dialog", { name: /folder|project/i })).toBeTruthy();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "server_bring_up")).toBe(false);
+  });
+
   it("supports disconnecting an active tunnel cleanly", async () => {
     const onTunnelStopped = vi.fn();
     render(

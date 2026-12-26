@@ -36,6 +36,7 @@ import {
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { isOldCopy } from "@/lib/oldServerCopy";
 import { getMachineConnections, refreshPairedMachines } from "@/lib/machineConnections";
 import {
   inspectSshHostKey,
@@ -52,6 +53,7 @@ import {
 import { MACHINE_CODE_PREFIX, type PairedMachine } from "@/types/machines";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
+import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
 import { startMachineSession } from "./machineNewSession";
 import { useMachinePairing } from "./useMachinePairing";
 
@@ -537,7 +539,8 @@ function OpenSshHostModal({
         });
         onConnected?.(connectedResult, payload, tunnel);
         onPaired?.(machine);
-        void openProjectBrowserFor(machine);
+        // An old copy is asked about first; the folders come after the answer.
+        if (!asksAtConnect(machine, isOldCopy(deploy))) void openProjectBrowserFor(machine);
         return;
       }
 
@@ -1198,6 +1201,7 @@ function ConnectStatusBanner({
   onOpenProjectPicker?: () => void;
   onManualPair?: () => void;
 }) {
+  const [answered, setAnswered] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
@@ -1260,6 +1264,7 @@ function ConnectStatusBanner({
   const isWarning = status === "needUpload";
   const isError = status === "error";
   const { tunnel, tunnelError, machine, fallbackToManualPair, fallbackReason } = state;
+  const asksOldCopy = !answered && asksAtConnect(machine, isOldCopy(state.result));
 
   if (isWarning) {
     return (
@@ -1365,6 +1370,19 @@ function ConnectStatusBanner({
               <Unplug className="size-3" /> Disconnect
             </Button>
           )}
+        </div>
+      )}
+      {machine && asksOldCopy && (
+        <div className="rounded-md border border-hairline bg-well px-2.5 py-2 text-foreground">
+          <OldServerCopy
+            machine={machine}
+            client={() => resolveMachineClient(machine.machineId)}
+            fresh
+            onNotNow={() => {
+              setAnswered(true);
+              onOpenProjectPicker?.();
+            }}
+          />
         </div>
       )}
       {machine && onOpenProjectPicker && (

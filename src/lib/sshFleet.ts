@@ -183,6 +183,50 @@ export interface ThreadHandoffPayload {
   checksumSha256: string;
 }
 
+/** A server reached over SSH, as `server_look` and `server_bring_up` take it. */
+export interface ServerRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+}
+
+/** What may be done with a server, and what stands in the way (`ssh_fleet::server_look::Way`). */
+export type ServerWay =
+  | { way: "nothing" }
+  | { way: "setUp" }
+  | { way: "handOver"; pid: number; from: string }
+  | { way: "restartNeeded"; pid: number; from: string | null }
+  | { way: "refused"; reason: "system" | "noVersion" | "noService" | "portTaken" }
+  | { way: "refused"; reason: "olderThanThere"; there: string; newest: string }
+  | { way: "refused"; reason: "noRoom"; freeKb: number }
+  | { way: "refused"; reason: "somebodyElses"; path: string };
+
+export interface ServerLooked {
+  look: { copies: { path: string; version: string | null; installed: "version" | "byTheApp" | "otherwise"; pid: number | null; current: boolean }[] };
+  way: ServerWay;
+  /** The signed version it would get. */
+  newest: string | null;
+  /** Why there is none, when the list could not be read or did not hold. */
+  noVersion: string | null;
+}
+
+export type ServerBroughtUp =
+  | { ended: "done"; version: string; said: string }
+  | { ended: "waits"; version: string; said: string }
+  | { ended: "notDone"; way: ServerWay }
+  | { ended: "failed"; why: string; left: "unchanged" | "back" | "stopping" | "nothingRuns" | "unknown" };
+
+/** Look at a server over SSH. Changes nothing there. */
+export function lookAtServer(server: ServerRequest): Promise<ServerLooked> {
+  return invoke<ServerLooked>("server_look", { server });
+}
+
+/** Bring the copy this app put on a server to the signed version. Without `stop` nothing is ended: it goes on as the new one, or answers `waits`. `stop` is the process a person agreed to stop. */
+export function bringServerUp(server: ServerRequest, stop: number | null): Promise<ServerBroughtUp> {
+  return invoke<ServerBroughtUp>("server_bring_up", { server, stop });
+}
+
 export interface SshHostKeyFingerprint {
   keyType: string;
   sha256: string;

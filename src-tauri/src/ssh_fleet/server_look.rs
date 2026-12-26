@@ -407,13 +407,15 @@ pub enum Left {
 }
 
 /// Bring the copy this app put on a server to the signed version. Looks again
-/// first, so that nothing rests on what a window still shows. `stop` is the
-/// process a person agreed to stop, agents and all; any other is left alone.
+/// first, so that nothing rests on what a window still shows. Without `stop`
+/// nothing is ended: the running copy goes on as the new version, agents and
+/// terminals with it, or answers `Waits` when it cannot. `stop` is the process
+/// a person then agreed to stop, agents and all; any other is left alone.
 pub fn bring_up(server: &ServerRequest, stop: Option<u32>) -> Result<BroughtUp, String> {
     let (Looked { look, way, .. }, release) = looked(server)?;
     let stop = match &way {
         Way::HandOver { .. } => None,
-        Way::RestartNeeded { pid, .. } if stop == Some(*pid) => stop,
+        Way::RestartNeeded { pid, .. } if stop.is_none_or(|stop| stop == *pid) => stop,
         _ => return Ok(BroughtUp::NotDone { way }),
     };
     let (Some(release), Some(asset)) = (release, look.asset) else { return Ok(BroughtUp::NotDone { way }) };

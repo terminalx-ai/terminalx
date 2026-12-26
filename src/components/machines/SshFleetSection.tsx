@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { errorMessage, sshTunnels, type SshTunnelStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { isOldCopy } from "@/lib/oldServerCopy";
 import { refreshPairedMachines } from "@/lib/machineConnections";
 import {
   inspectSshHostKey,
@@ -37,6 +38,7 @@ import type { PairedMachine } from "@/types/machines";
 import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
+import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
 import { startMachineSession } from "./machineNewSession";
 import { soft } from "./machineText";
 import {
@@ -308,7 +310,8 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
         },
       }));
 
-      if (machine) {
+      // An old copy is asked about first; the folders come after the answer.
+      if (machine && !asksAtConnect(machine, isOldCopy(deploy))) {
         void openProjectBrowserFor(machine);
       }
     } catch (err) {
@@ -639,6 +642,7 @@ function DeployStatusLine({
   onOpenProject?: () => void;
   onManualPair?: () => void;
 }) {
+  const [answered, setAnswered] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
@@ -704,6 +708,7 @@ function DeployStatusLine({
   const isWarning = status === "needUpload";
   const isError = status === "error";
   const details = resultSummaryParts(result);
+  const asksOldCopy = !answered && asksAtConnect(machine, isOldCopy(result));
 
   if (isWarning) {
     return (
@@ -777,6 +782,19 @@ function DeployStatusLine({
           tunnel={tunnel}
           onDisconnect={() => onDisconnectTunnel(tunnel.tunnelId)}
         />
+      )}
+      {machine && asksOldCopy && (
+        <div className="rounded-md border border-hairline bg-well px-2.5 py-2">
+          <OldServerCopy
+            machine={machine}
+            client={() => resolveMachineClient(machine.machineId)}
+            fresh
+            onNotNow={() => {
+              setAnswered(true);
+              onOpenProject?.();
+            }}
+          />
+        </div>
       )}
       {machine && onOpenProject && (
         <div className="flex items-center gap-2 pt-0.5">

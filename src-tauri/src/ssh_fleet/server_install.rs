@@ -76,6 +76,14 @@ txs_not_older() {
   done
 }
 
+# The signed list and its signature into the folder $1, each whole or not at all.
+txs_put_list() {
+  printf '%s' "$TXS_SUMS" > "$1/.sums.$$" && printf '%s' "$TXS_SIGNATURE" > "$1/.sig.$$" && chmod 600 "$1/.sums.$$" "$1/.sig.$$" \
+    && mv -f "$1/.sums.$$" "$1/SHA256SUMS" && mv -f "$1/.sig.$$" "$1/SHA256SUMS.sig" && return 0
+  rm -f "$1/.sums.$$" "$1/.sig.$$"
+  return 1
+}
+
 # $1 is the asset's name.
 txs_install() {
   case "$1" in
@@ -86,7 +94,12 @@ txs_install() {
   esac
   if [ -z "$TXS_SHA" ]; then TXS_SAID="not_in_the_signed_release:$1"; return 1; fi
   if [ -e "$TXS_PLACE" ]; then
-    if [ "$(txs_sha256 "$TXS_PLACE/terminalx-serve" 2>/dev/null || true)" = "$TXS_SHA" ]; then return 0; fi
+    if [ "$(txs_sha256 "$TXS_PLACE/terminalx-serve" 2>/dev/null || true)" = "$TXS_SHA" ]; then
+      # A running copy hands over only to one with the signed list beside it,
+      # and an earlier install command left that out.
+      txs_put_list "$TXS_PLACE" || { TXS_SAID="cannot_write"; return 1; }
+      return 0
+    fi
     # Another build of it, or one nobody can check: not replaced from here.
     TXS_SAID="another_build_there:$TXS_VERSION"; return 1
   fi
@@ -96,9 +109,7 @@ txs_install() {
   TXS_IS="$(txs_sha256 "$TXS_NEW/terminalx-serve" || true)"
   if [ -z "$TXS_IS" ]; then rm -rf "$TXS_NEW"; TXS_SAID="no_program_to_check_sha256"; return 1; fi
   if [ "$TXS_IS" != "$TXS_SHA" ]; then rm -rf "$TXS_NEW"; TXS_SAID="sha256_mismatch"; return 1; fi
-  printf '%s' "$TXS_SUMS" > "$TXS_NEW/SHA256SUMS"
-  printf '%s' "$TXS_SIGNATURE" > "$TXS_NEW/SHA256SUMS.sig"
-  chmod 600 "$TXS_NEW/SHA256SUMS" "$TXS_NEW/SHA256SUMS.sig"
+  txs_put_list "$TXS_NEW" || { rm -rf "$TXS_NEW"; TXS_SAID="cannot_write"; return 1; }
   chmod 755 "$TXS_NEW" "$TXS_NEW/terminalx-serve"
   TXS_RAN="$("$TXS_NEW/terminalx-serve" --version 2>&1 </dev/null | head -n 1 || true)"
   if [ "$TXS_RAN" != "terminalx-serve $TXS_VERSION" ]; then
@@ -305,6 +316,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("current/SHA256SUMS.sig")).unwrap(), release.signature);
         assert_eq!(std::fs::metadata(root.join("current/terminalx-serve")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(std::fs::read_dir(root.join("versions")).unwrap().count(), 1, "nothing is left over");
+    }
+
+    /// The install command of 0.2.82 put the program there without its list,
+    /// and a running copy hands over to none without it.
+    #[test]
+    fn a_program_that_is_there_already_gets_the_list_it_lacks() {
+        let (home, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let release = release(files.path(), PROGRAM);
+        let place = home.path().join(".terminalx/versions/0.2.83");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("terminalx-serve"), PROGRAM).unwrap();
+        std::fs::set_permissions(place.join("terminalx-serve"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(said(&run(home.path(), &release, ALL)), "done\n");
+        assert_eq!(std::fs::read_to_string(place.join("SHA256SUMS")).unwrap(), release.sums);
+        assert_eq!(std::fs::read_to_string(place.join("SHA256SUMS.sig")).unwrap(), release.signature);
+        assert_eq!(std::fs::metadata(place.join("SHA256SUMS.sig")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&place).unwrap().count(), 3, "nothing is left over");
+        // Another build under this number gets neither the list nor a new program.
+        std::fs::remove_file(place.join("SHA256SUMS.sig")).unwrap();
+        std::fs::write(place.join("terminalx-serve"), "another build").unwrap();
+        assert_eq!(said(&run(home.path(), &release, ALL)), "no: another_build_there:0.2.83\n");
+        assert!(!place.join("SHA256SUMS.sig").exists());
     }
 
     #[test]

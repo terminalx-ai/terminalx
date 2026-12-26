@@ -334,6 +334,29 @@ describe("SshFleetSection (PRO-608)", () => {
     expect(within(gpuRow).getByTestId("ssh-deploy-status").textContent).toContain("Permission denied (publickey).");
   });
 
+  it("asks about an old copy before it opens the folders, and opens them after a Not now", async () => {
+    localStorage.clear();
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", binaryPath: "/home/ubuntu/.terminalx/bin/terminalx-serve-0.2.82" }),
+      tunnel: makeTunnel(),
+      machine: { ...PAIRED_GPU, ssh: { target: "gpu-box", remotePort: 6768 } },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    const known = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) =>
+      command === "server_look" ? { look: { copies: [] }, way: { way: "restartNeeded", pid: 7, from: "0.2.82" }, newest: "0.2.83", noVersion: null } : known(command, args),
+    );
+    mocks.workspaceConnection.mockResolvedValue({ client: makeFakeRpcClient() });
+    render(<SshFleetSection machineId="mac_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
+    const question = await screen.findByRole("group", { name: /^Bring .* up to date\?$/ });
+    expect(screen.queryByRole("dialog", { name: /folder|project/i })).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("dialog", { name: /folder|project/i })).toBeTruthy();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "server_bring_up")).toBe(false);
+  });
+
   it("surfaces active ad-hoc SSH connections and supports disconnecting them", async () => {
     activeTunnels = [
       makeTunnel({
