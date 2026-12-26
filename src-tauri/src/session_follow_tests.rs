@@ -638,6 +638,29 @@ fn a_codex_refused_at_startup_stays_the_agents_tab_with_a_sign_in_on_a_desktop()
     assert_eq!(rig.said("t1"), ["user: fix the build", "recovery: SignedOut", "turn Error", "recovery: SignedOut"]);
 }
 
+/// TerminalX starts Claude Code in Auto as root, unless it takes the computer
+/// for a sandbox. Where that is wrong the CLI refuses and ends.
+#[cfg(unix)]
+#[test]
+fn a_mode_refused_as_root_keeps_the_conversation_it_was_to_resume() {
+    let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
+    let transcript = rig.dir.path().join("claude.jsonl");
+    let pane = rig.launched_running("t1", CliKind::Claude, &transcript, "sh -c 'read line; echo \"--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\"; exit 1'");
+    {
+        let rt_arc = rig.runtime("t1");
+        let mut rt = rt_arc.lock().unwrap();
+        if let Engine::Cli(cli) = &mut rt.engine {
+            cli.command = format!("claude --resume {CLAUDE_ID}");
+        }
+        let prompt = PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, shared_connection: None, author: None, agent: "fix the build".into(), display: "fix the build".into() };
+        rig.manager.record_composer_prompt(&mut rt, &prompt, Vec::new(), rig.dir.path().to_str().unwrap(), None);
+    }
+    rig.exit(&pane);
+    rig.wait("the refusal to be settled", || matches!(rig.runtime("t1").lock().unwrap().engine, Engine::None));
+    assert_eq!(rig.tab().provider_session_id.as_deref(), Some(CLAUDE_ID), "nothing is wrong with the conversation");
+    assert_eq!(rig.runtime("t1").lock().unwrap().recovery, Some(RecoveryKind::Failed));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_crash_at_startup_says_what_the_cli_said_and_is_no_sign_in() {
