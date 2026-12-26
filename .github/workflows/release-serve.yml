@@ -137,7 +137,8 @@ jobs:
           - runner: macos-15
             asset: terminalx-serve-macos-arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # The macOS build alone takes 40 to 45 minutes, and its tests and upload follow.
+    timeout-minutes: 75
     # Shipped terminalx-serve keeps the full-fat release optimisation. The Cargo
     # `[profile.release]` default is thin LTO + parallel codegen for fast local
     # builds; these overrides restore fat LTO + a single codegen unit so the
