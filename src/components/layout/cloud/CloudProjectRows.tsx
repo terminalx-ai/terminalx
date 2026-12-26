@@ -11,6 +11,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
+import { lastFinishedTurn } from "@/lib/lastFinishedTurn";
 import { reportSessionDeletion, WORKTREE_GOES_TOO } from "@/lib/worktreeConfirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -50,7 +51,7 @@ import { useAccount } from "@/lib/account";
 import { refreshCloudWorkspaces } from "@/lib/cloudCatalog";
 import { NEW_SESSION_ADMIN_REASON } from "@/lib/cloudCollab";
 import { connectedCloudClient, useCloudConnection } from "@/lib/cloudConnections";
-import { getCloudAgents, markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
+import { markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
 import { cloudSessionMark, useCloudDashboard, type CloudDashboardTab } from "@/lib/cloudDashboard";
 import { offerCustomArchiveUndo } from "@/lib/archiveNotices";
 import { archiving, checkpointText, deletion, lifecycleErrorMessage, machineRunning, operationFailureText } from "@/lib/cloudLifecycle";
@@ -790,12 +791,8 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const forkSession = () => {
     if (!client || !frontTabId) return;
     void act(async () => {
-      let endSeq = getCloudAgents(scope).tabs.find((t) => t.tabId === frontTabId)?.info.lastSeq ?? 0;
-      if (endSeq <= 0 && typeof client.listAgentTabs === "function") {
-        const listed = await client.listAgentTabs();
-        endSeq = listed.find((t) => t.tabId === frontTabId)?.lastSeq ?? 0;
-      }
-      if (endSeq <= 0) throw new Error("Nothing to fork in this chat yet.");
+      const endSeq = await lastFinishedTurn(client, row.sessionId, frontTabId);
+      if (!endSeq) throw new Error("Nothing to fork in this chat yet.");
       const created = await client.forkAgentTab({ sessionId: row.sessionId, tabId: frontTabId, endSeq, into: "session" });
       selectCloudSession(cloudSessionKey(row.orgId, row.workspaceId, created.sessionId));
     });
