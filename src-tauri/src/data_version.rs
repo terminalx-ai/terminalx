@@ -35,6 +35,8 @@ const GO_BACK: &str = "run/go-back.json";
 /// In the data directory's `run/`: the installed service that waits for the
 /// runtime serving it to end ([`Waiting`]).
 const WAITS: &str = "run/service-waits.json";
+/// Beside it, held locked by that service for as long as it waits.
+const WAITS_LOCK: &str = "run/service-waits.lock";
 /// Copies kept: of the last two updates.
 const KEEP: usize = 2;
 /// The folders that hold stores, and how deep: the JSON files in them are
@@ -123,9 +125,10 @@ fn write(path: &Path, version: &Version) -> Result<()> {
     crate::store::write_atomic(path, &serde_json::to_vec(&Written { version: version.clone() })?).with_context(|| format!("write {}", path.display()))
 }
 
-/// A service that waits for its data directory. It holds the file locked, so
+/// A service that waits for its data directory. It holds [`WAITS_LOCK`], so
 /// that one that was killed, or a machine that went down, waits for nothing:
-/// a process number would belong to anybody by then.
+/// a process number would belong to anybody by then. The lock is a file of its
+/// own because Windows lets nobody read a file another process has locked.
 #[derive(Serialize, Deserialize)]
 struct Waiting {
     version: Version,
@@ -144,28 +147,55 @@ impl Drop for Announced {
 }
 
 pub(crate) fn announce_waiting(data: &Path, own: &Version) -> Result<Announced> {
-    let path = data.join(WAITS);
+    let (path, lock) = (data.join(WAITS), data.join(WAITS_LOCK));
+    if let Some(run) = lock.parent() {
+        std::fs::create_dir_all(run).with_context(|| format!("create {}", run.display()))?;
+    }
+    // The lock's file stays when this ends: whoever removed it could remove
+    // one that the next service holds already.
+    let held = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).with_context(|| format!("open {}", lock.display()))?;
+    // Another service that waits, or somebody who looks right now, has it:
+    // the caller tries again.
+    held.try_lock().with_context(|| format!("lock {}", lock.display()))?;
     crate::store::write_atomic(&path, &serde_json::to_vec(&Waiting { version: own.clone() })?).with_context(|| format!("write {}", path.display()))?;
-    let held = std::fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
-    // Somebody who reads may hold it for a moment.
-    held.lock().with_context(|| format!("lock {}", path.display()))?;
     Ok(Announced { path, _held: held })
 }
 
-/// The version of the service that lives and waits for `data`.
-pub(crate) fn who_waits(data: &Path) -> Option<Version> {
-    let mut file = std::fs::File::open(data.join(WAITS)).ok()?;
-    let mut said = String::new();
-    std::io::Read::read_to_string(&mut file, &mut said).ok()?;
-    let held = matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock));
-    held.then(|| serde_json::from_str::<Waiting>(&said).ok()).flatten().map(|waiting| waiting.version)
+/// The version of the service that lives and waits for `data`. `None`: nobody
+/// does. An error: that cannot be told, which is not the same.
+pub(crate) fn who_waits(data: &Path) -> Result<Option<Version>> {
+    let (path, lock) = (data.join(WAITS), data.join(WAITS_LOCK));
+    let file = match std::fs::File::open(&lock) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        opened => opened.with_context(|| format!("open {}", lock.display()))?,
+    };
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Ok(()) => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("look at the lock of {}", lock.display())),
+    }
+    // It lives. Its word is missing only while it begins or ends to wait.
+    match std::fs::read(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        said => serde_json::from_slice::<Waiting>(&said.with_context(|| format!("read {}", path.display()))?)
+            .map(|waiting| Some(waiting.version))
+            .with_context(|| format!("understand {}", path.display())),
+    }
 }
 
 /// Whether the installed service waits for `data` and may take over from
 /// `own`: it lives, and it is at least as new. An older one would refuse the
 /// data, and then nobody would serve this machine.
 pub(crate) fn may_take_over(data: &Path, own: &Version) -> bool {
-    let Some(waiting) = who_waits(data) else { return false };
+    let waiting = match who_waits(data) {
+        Ok(Some(waiting)) => waiting,
+        Ok(None) => return false,
+        // It may be an older one: this machine keeps the runtime it has.
+        Err(error) => {
+            log::warn!("whether a service waits for this data directory cannot be told, so none takes over: {error:#}");
+            return false;
+        }
+    };
     let wanted = written_by(data).filter(|written| written > own).unwrap_or_else(|| own.clone());
     if waiting < wanted {
         log::warn!("the installed service waits for this data directory and is TerminalX {waiting}, older than {wanted}; it does not take over");
@@ -645,18 +675,56 @@ mod tests {
         assert!(!ask(), "nobody waits");
         for (waits, takes_over) in [("0.2.83", false), ("0.2.84", true), ("0.2.85", true)] {
             let announced = announce_waiting(dir.path(), &version(waits)).unwrap();
-            assert_eq!((ask(), who_waits(dir.path())), (takes_over, Some(version(waits))), "{waits}");
+            assert_eq!((ask(), who_waits(dir.path()).unwrap()), (takes_over, Some(version(waits))), "{waits}");
             drop(announced);
             assert!(!ask(), "it says so only while it waits");
         }
-        // One that was killed leaves its file, and nobody who holds it.
+        // One that was killed leaves its files, and nobody who holds the lock.
+        assert!(dir.path().join(WAITS_LOCK).exists());
         std::fs::write(dir.path().join(WAITS), r#"{"version":"0.2.85"}"#).unwrap();
         assert!(!ask());
-        assert_eq!(who_waits(dir.path()), None);
+        assert_eq!(who_waits(dir.path()).unwrap(), None);
         // A newer version than this one wrote the data: that counts.
         write(&dir.path().join(FILE), &version("0.2.86")).unwrap();
-        let _announced = announce_waiting(dir.path(), &version("0.2.85")).unwrap();
+        let first = announce_waiting(dir.path(), &version("0.2.85")).unwrap();
         assert!(!ask());
+        // A second service does not hang, nor take the first one's word away.
+        assert!(announce_waiting(dir.path(), &version("0.2.87")).is_err());
+        assert_eq!(who_waits(dir.path()).unwrap(), Some(version("0.2.85")));
+        drop(first);
+        let _second = announce_waiting(dir.path(), &version("0.2.87")).unwrap();
+        assert!(ask());
+    }
+
+    #[test]
+    fn a_service_that_cannot_be_read_is_not_taken_for_nobody() {
+        let dir = data("x");
+        let (path, own) = (dir.path().join(WAITS), version("0.2.84"));
+        let announced = announce_waiting(dir.path(), &version("0.2.85")).unwrap();
+        // It lives and has not said its version yet, or not any more.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(who_waits(dir.path()).unwrap(), None);
+        // Something is there that is no word of it: a folder, half a text.
+        std::fs::create_dir(&path).unwrap();
+        assert!(who_waits(dir.path()).is_err());
+        assert!(!may_take_over(dir.path(), &own), "it could be an older one");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"vers"#).unwrap();
+        assert!(who_waits(dir.path()).is_err());
+        assert!(!may_take_over(dir.path(), &own));
+        // Once it has ended, what it left is nobody's word.
+        drop(announced);
+        std::fs::write(&path, r#"{"vers"#).unwrap();
+        assert_eq!(who_waits(dir.path()).unwrap(), None);
+        // The lock itself cannot be opened.
+        let lock = dir.path().join(WAITS_LOCK);
+        std::fs::remove_file(&lock).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&lock, &lock).unwrap();
+            assert!(who_waits(dir.path()).is_err());
+            assert!(!may_take_over(dir.path(), &own));
+        }
     }
 
     #[test]
