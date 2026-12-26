@@ -90,6 +90,8 @@ let orgs: Record<string, CloudOrg> = {};
 let localRuns: Record<string, "asking" | "read" | "failed"> = {};
 let state: TicketsState = { cards: [], unread: [], inUse: false };
 const listeners = new Set<() => void>();
+/** Those of them whose reader looks at tickets now, and wants to see a new one soon. */
+const watching = new Set<() => void>();
 let stop: (() => void) | null = null;
 
 const worksOnTickets = (automation: Automation) => !!automation.issueTrigger || !!automation.eventTrigger;
@@ -323,6 +325,10 @@ function refused(error: unknown): boolean {
   return status === 403 || status === 404 || code === "organization_admin_required" || code === "cloud_workspace_not_found";
 }
 
+/** A ticket of it is being worked on, or waits its turn. */
+const atWork = ({ row, runs }: CloudAutomationTickets) =>
+  liveTickets(ticketCounts(row.tickets)) > 0 || runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); });
+
 const mayChange = ({ row, runs, failed }: CloudAutomationTickets) =>
   failed || row.state === "active" || liveTickets(ticketCounts(row.tickets)) > 0 || runs.some((run) => { const ticket = ticketRun(run); return ticket !== null && ticketActive(ticket); });
 
@@ -369,12 +375,18 @@ async function readOrg(orgId: string) {
   }
 }
 
-/** Ask each organization that is due: every half minute while a ticket of it can change, else every few minutes. */
+/**
+ * Ask each organization that is due: every half minute while a ticket of it
+ * can change, else every few minutes. Where tickets are only a part of what is
+ * on screen, as in the sidebar, the half minute is for tickets at work alone.
+ */
 function look() {
   if (document.hidden || !stop) return;
   for (const orgId of liveCloudOrgIds(getAccount().status)) {
     const org = orgs[orgId];
-    const every = org && !org.failed && !Object.values(org.automations).some(mayChange) ? QUIET_REFRESH_MS : TICKETS_REFRESH_MS;
+    const automations = Object.values(org?.automations ?? {});
+    const often = watching.size ? !org || org.failed || automations.some(mayChange) : automations.some(atWork);
+    const every = often ? TICKETS_REFRESH_MS : QUIET_REFRESH_MS;
     // The timer may come a moment early.
     if (!org || Date.now() - org.askedAt >= every - 1_000) void readOrg(orgId);
   }
@@ -412,9 +424,10 @@ function start(): () => void {
   };
 }
 
-/** Hear of changes to the tickets. They are read while at least one listens. */
-export function subscribeTickets(listener: () => void): () => void {
+/** Hear of changes to the tickets. They are read while at least one listens; one that only glances at them has a quiet cloud asked less often. */
+export function subscribeTickets(listener: () => void, { glance = false }: { glance?: boolean } = {}): () => void {
   listeners.add(listener);
+  if (!glance) watching.add(listener);
   if (!stop) {
     stop = start();
     const live = liveCloudOrgIds(getAccount().status);
@@ -422,9 +435,10 @@ export function subscribeTickets(listener: () => void): () => void {
     readLocal(true);
     publish();
     look();
-  }
+  } else if (!glance) look();
   return () => {
     listeners.delete(listener);
+    watching.delete(listener);
     if (listeners.size || !stop) return;
     stop();
     stop = null;
@@ -437,4 +451,11 @@ export function getTickets(): TicketsState {
 
 export function useTickets(): TicketsState {
   return useSyncExternalStore(subscribeTickets, getTickets, getTickets);
+}
+
+const subscribeGlance = (listener: () => void) => subscribeTickets(listener, { glance: true });
+
+/** The same tickets, for a place that is on screen all day. */
+export function useTicketsAtAGlance(): TicketsState {
+  return useSyncExternalStore(subscribeGlance, getTickets, getTickets);
 }

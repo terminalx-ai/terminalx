@@ -1,9 +1,9 @@
 import { ticketsOfToday, type TicketCard } from "@terminalx/portable/tickets";
-import { ChevronDown, CircleCheck, GitMerge, GitPullRequest } from "@/icons";
+import { ChevronDown, Circle, CircleCheck, GitMerge, GitPullRequest } from "@/icons";
 import { ticketEnd, ticketTitle, whenText } from "@/components/dashboard/overviewTickets";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { useTickets } from "@/lib/tickets";
+import { useTicketsAtAGlance } from "@/lib/tickets";
 import { parseCloudWorkspaceKey, type CloudProject } from "@/types/target";
 import { useFold } from "../useFold";
 
@@ -22,7 +22,7 @@ export function finishedTickets(cards: readonly TicketCard[], orgId: string, pro
 }
 
 export function FinishedCloudTickets({ orgId, projects }: { orgId: string; projects: readonly CloudProject[] }) {
-  const { cards } = useTickets();
+  const { cards } = useTicketsAtAGlance();
   const [open, toggle] = useFold(`cloud-finished-tickets:${orgId}`, true);
   const now = new Date();
   const tickets = finishedTickets(cards, orgId, projects, now);
@@ -59,11 +59,12 @@ function FinishedTicketRow({ ticket, now }: { ticket: TicketCard; now: Date }) {
   const end = ticketEnd(ticket);
   const at = ticket.endedAt === null ? null : whenText(ticket.endedAt, now);
   // One that ended without a merge may have left its pull request open: the plain sign says neither.
-  const Icon = ticket.headline.tone === "merged" ? GitMerge : GitPullRequest;
+  const merged = ticket.headline.tone === "merged";
+  const Icon = pr ? (merged ? GitMerge : GitPullRequest) : merged ? CircleCheck : Circle;
   const content = (
     <>
       <span className="flex min-w-0 items-center gap-2">
-        {pr ? <Icon aria-hidden className="size-3 shrink-0 text-faint" /> : <CircleCheck aria-hidden className="size-3 shrink-0 text-faint" />}
+        <Icon aria-hidden className="size-3 shrink-0 text-faint" />
         <span className="min-w-0 flex-1 truncate text-xs">{ticket.issue?.title || ticketTitle(ticket)}</span>
         {pr && <span className="shrink-0 text-2xs tabular-nums text-faint">#{pr.number}</span>}
       </span>

@@ -4,7 +4,7 @@ import { cloudTicket, type CloudRun, type TicketCard } from "@terminalx/portable
 import { cloudSessionKey, type CloudProject } from "@/types/target";
 
 const state = vi.hoisted(() => ({ cards: [] as unknown[], open: vi.fn() }));
-vi.mock("@/lib/tickets", () => ({ useTickets: () => ({ cards: state.cards, unread: [], inUse: true }) }));
+vi.mock("@/lib/tickets", () => ({ useTicketsAtAGlance: () => ({ cards: state.cards, unread: [], inUse: true }) }));
 vi.mock("@/lib/externalUrl", () => ({ openExternalWebUrl: state.open }));
 const { FinishedCloudTickets } = await import("./FinishedCloudTickets");
 const { setPrefs } = await import("@/lib/prefs");
