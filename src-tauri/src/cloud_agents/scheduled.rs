@@ -134,7 +134,9 @@ pub enum TargetError {
     /// Its agent is in a turn or stopped at a permission request.
     Busy,
     /// The tab cannot run unattended: another agent, a CLI started by hand
-    /// in its terminal, or an absent, empty, or unknown permission mode.
+    /// in its terminal, an absent, empty, or unknown permission mode, or
+    /// bypass permissions (current or requested) when the run did not
+    /// explicitly ask for it.
     Unfit,
     /// Its agent would start with no way to sign in (PRO-78).
     SignInRequired,
@@ -1103,9 +1105,12 @@ impl Agent for ManagerAgent {
         let entry = crate::store::index::get(session_id).map_err(|_| TargetError::Gone)?;
         let tab = entry.tab(tab_id).ok_or(TargetError::Gone)?;
         // A mode someone asked for in the tab counts too: it applies at the
-        // agent's next start, which this prompt may be.
+        // agent's next start, which this prompt may be. Bypass permissions on
+        // the tab is accepted only when the run itself explicitly asked for it.
+        let run_mode = run.mode.as_deref();
+        let mode_allowed = |mode: &str| MODES.contains(&mode) && (mode != crate::harness::settings::BYPASS_MODE || run_mode == Some(crate::harness::settings::BYPASS_MODE));
         let modes = [Some(tab.permission_mode.as_str()), tab.requested_permission_mode.as_deref()];
-        if tab.harness != run.agent || tab.by_hand() || !modes.into_iter().flatten().all(|mode| MODES.contains(&mode)) {
+        if tab.harness != run.agent || tab.by_hand() || !run_mode.is_some_and(|mode| MODES.contains(&mode)) || !modes.into_iter().flatten().all(mode_allowed) {
             return Err(TargetError::Unfit);
         }
         if self.manager.turn_open(session_id, tab_id) || self.manager.switching_route(session_id, tab_id) || self.awaiting_approval(session_id, tab_id) {

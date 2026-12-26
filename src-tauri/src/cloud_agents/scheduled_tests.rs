@@ -865,6 +865,107 @@ fn scheduled_run_wire_format_and_targeted_messages() {
     a_message_past_its_limit_is_interrupted_and_reported_timed_out();
     a_claim_names_the_tab_of_a_message_and_a_run_without_one_starts_a_tab();
 }
+
+#[test]
+fn manager_agent_send_into_enforces_tab_permission_modes() {
+    use crate::store::index;
+
+    const SESSION: &str = "session-7";
+    const TAB: &str = "tab-7";
+    let _home = crate::store::temp_home();
+    let home = crate::store::root().unwrap();
+    let checkout = home.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    // Point Claude at a nonexistent path so accepted runs fail immediately
+    // at spawn (`TargetError::NotSent`) instead of launching a real CLI.
+    let _claude = crate::harness::claude::pty::claude_program_for_tests(home.join("no-such-claude"));
+
+    let sink: Arc<dyn crate::sink::EventSink> = Arc::new(crate::sink::BroadcastSink::new(64));
+    let manager = crate::session::SessionManager::new(
+        sink.clone(),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(crate::harness::host::Host::new()),
+        Arc::new(crate::pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let agent = ManagerAgent::new(manager, sink, checkout.to_string_lossy().into_owned(), std::sync::Weak::new());
+
+    let save_tab = |tab: Value| {
+        let entry = json!({
+            "id": SESSION,
+            "projectPath": checkout,
+            "cwd": checkout,
+            "title": "Public API session",
+            "created": index::now(),
+            "modified": index::now(),
+            "tabs": [tab],
+        });
+        index::save(&[serde_json::from_value(entry).unwrap()]).unwrap();
+    };
+    let tab_with = |mode: Option<&str>, requested: Option<&str>| {
+        let mut tab = json!({ "id": TAB, "harness": "claude", "transport": "structuredStdio", "created": index::now() });
+        let map = tab.as_object_mut().unwrap();
+        if let Some(mode) = mode {
+            map.insert("permissionMode".into(), json!(mode));
+        }
+        if let Some(requested) = requested {
+            map.insert("requestedPermissionMode".into(), json!(requested));
+        }
+        tab
+    };
+    let send = |mode: Option<&str>| {
+        let run = Run { mode: mode.map(String::from), ..message("turn_1") };
+        agent.send_into(&run, SESSION, TAB)
+    };
+
+    // A non-bypass run must never be typed into a tab that is in or queued for
+    // bypassPermissions (including tabs whose stored permissionMode is absent or
+    // empty and therefore deserializes to bypassPermissions).
+    for (label, tab) in [
+        ("current bypassPermissions", tab_with(Some("bypassPermissions"), None)),
+        ("requested bypassPermissions", tab_with(Some("acceptEdits"), Some("bypassPermissions"))),
+        ("absent permissionMode", tab_with(None, None)),
+        ("empty permissionMode", tab_with(Some(""), None)),
+    ] {
+        save_tab(tab);
+        for run_mode in ["plan", "manual", "auto", "acceptEdits"] {
+            let result = send(Some(run_mode));
+            assert!(
+                matches!(result, Err(TargetError::Unfit)),
+                "{label}: run mode {run_mode} must be refused as Unfit, got {result:?}",
+            );
+        }
+        // An explicit bypassPermissions run passes the fitness check and reaches send.
+        let result = send(Some("bypassPermissions"));
+        assert!(
+            matches!(result, Err(TargetError::NotSent(_))),
+            "{label}: explicit bypassPermissions run must pass Unfit check, got {result:?}",
+        );
+    }
+
+    // Unknown or empty tab/run modes remain refused even when bypassPermissions is present.
+    for (label, tab, run_mode) in [
+        ("unknown tab mode", tab_with(Some("yolo"), None), Some("bypassPermissions")),
+        ("unknown requested tab mode", tab_with(Some("acceptEdits"), Some("yolo")), Some("bypassPermissions")),
+        ("missing run mode", tab_with(Some("acceptEdits"), None), None),
+        ("empty run mode", tab_with(Some("acceptEdits"), None), Some("")),
+        ("unknown run mode", tab_with(Some("acceptEdits"), None), Some("yolo")),
+    ] {
+        save_tab(tab);
+        let result = send(run_mode);
+        assert!(
+            matches!(result, Err(TargetError::Unfit)),
+            "{label}: must be refused as Unfit, got {result:?}",
+        );
+    }
+
+    // A non-bypass run into a matching non-bypass tab passes the fitness check.
+    save_tab(tab_with(Some("acceptEdits"), None));
+    let result = send(Some("acceptEdits"));
+    assert!(matches!(result, Err(TargetError::NotSent(_))), "got {result:?}");
+}
 // ---- a run that carries a ticket -------------------------------------------------
 
 fn ticket(id: &str) -> Run {
