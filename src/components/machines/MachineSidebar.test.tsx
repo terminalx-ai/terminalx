@@ -54,6 +54,7 @@ const sessions = await import("@/lib/sessions");
 const experimental = await import("@/lib/experimentalSettings");
 const prefs = await import("@/lib/prefs");
 const filter = await import("@/lib/sidebarFilter");
+const confirm = await import("@/lib/confirm");
 const newSession = await import("./machineNewSession");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 
@@ -64,9 +65,15 @@ class FakeMachine {
   sessions: RuntimeSession[] = [];
   tabs: AgentTabInfo[] = [];
   updates: { sessionId: string; patch: unknown }[] = [];
+  capabilities = ["machine/1"];
+  deleteSession = vi.fn(async (sessionId: string, _options?: unknown) => {
+    this.sessions = this.sessions.filter((item) => item.id !== sessionId);
+    return { sessionId, deleted: [sessionId] };
+  });
+  forkAgentTab = vi.fn(async () => ({ sessionId: "s-forked", tabId: "t", note: null, tab: null }));
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   hasCapability(capability: string) {
-    return this.connection.state === "connected" && capability === "machine/1";
+    return this.connection.state === "connected" && this.capabilities.includes(capability);
   }
   onState(listener: (state: WorkspaceConnectionState) => void) {
     this.stateListeners.add(listener);
@@ -288,7 +295,7 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(titles()).toEqual(["Add read markers", "Bisect the flaky relay e2e"]);
     fireEvent.click(screen.getByRole("button", { name: "Session menu for Bisect the flaky relay e2e" }));
     const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim());
-    expect(items).toEqual(["Rename", "Pin", "Transfer to another machine…", "Archive"]);
+    expect(items).toEqual(["Rename", "Pin", "Fork", "Stop", "Mark unread", "Copy name", "Copy session ID", "Transfer to another machine…", "Archive", "Delete session…"]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Pin/ }));
     await waitFor(() => expect(mini.updates).toEqual([{ sessionId: "s-flaky", patch: { pinned: true } }]));
     // Pinned, the older session moves above the newer one, as a pinned local row does.
@@ -296,9 +303,43 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(within(rows("Mac mini")[0]).getByLabelText("Pinned")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Session menu for Bisect the flaky relay e2e" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Archive/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Archive/ }));
     await waitFor(() => expect(mini.updates.at(-1)).toEqual({ sessionId: "s-flaky", patch: { archived: true } }));
     await waitFor(() => expect(screen.queryByText("Bisect the flaky relay e2e")).toBeNull());
+  });
+
+  it("forks, copies and deletes a session from its row, each on the machine", async () => {
+    mini.capabilities = ["machine/1", "session/2", "session/6", "checkpoints/1", "agent-commands/1"];
+    await mountTwo();
+    mini.tabs = [{ tabId: "s-read-tab", sessionId: "s-read", lastSeq: 7 } as unknown as AgentTabInfo];
+    const open = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Session menu for Add read markers" }));
+      await screen.findAllByRole("menuitem");
+    };
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
+    await waitFor(() => expect(mini.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s-read", tabId: "s-read-tab", endSeq: 7, into: "session" }));
+    await waitFor(() => expect(sessions.getSessionStore().selectedSessionId).toBe("machine:m-mini:p-tx:s-forked"));
+
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete session…" }));
+    await waitFor(() => expect(confirm.pendingConfirm()).not.toBeNull());
+    expect(mini.deleteSession).not.toHaveBeenCalled();
+    act(() => confirm.answerConfirm(confirm.pendingConfirm()!.id, "action"));
+    await waitFor(() => expect(mini.deleteSession).toHaveBeenCalledWith("s-read", { removeWorktree: false, confirmedUnsafe: undefined }));
+    await waitFor(() => expect(screen.queryByText("Add read markers")).toBeNull());
+  });
+
+  it("shows what the TerminalX there is too old for, and says so", async () => {
+    await mountTwo();
+    fireEvent.click(screen.getByRole("button", { name: "Session menu for Add read markers" }));
+    const fork = await screen.findByRole("menuitem", { name: "Fork" });
+    expect(fork.getAttribute("aria-disabled")).toBe("true");
+    expect(fork.getAttribute("title")).toMatch(/^Mac mini runs .*TerminalX.*\. Update it to fork a chat from here\.$/);
+    // Copying needs nothing of the machine.
+    expect(screen.getByRole("menuitem", { name: "Copy session ID" }).getAttribute("aria-disabled")).toBeNull();
+    // An idle chat has nothing to stop.
+    expect(screen.queryByRole("menuitem", { name: "Stop" })).toBeNull();
   });
 
   it("keeps an unreachable machine's section dimmed with its last known sessions, and refuses changes there", async () => {

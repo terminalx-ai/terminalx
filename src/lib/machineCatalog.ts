@@ -1,4 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { remoteLayoutKey } from "@/lib/sessionTabs";
+import { NO_LAYOUT, saveTabLayout } from "@/lib/tabLayouts";
+import type { SessionDeletion } from "@/lib/worktreeConfirm";
 import type { AgentTabInfo, MachineProject, RuntimeIssueRef, RuntimeSession, RuntimeSessionPatch, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { applyLiveTabs, getCloudAgents, subscribeAllCloudAgents, useCloudAgents, watchLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
@@ -469,6 +472,23 @@ async function changeMachineSession(key: string, change: (client: WorkspaceRpcCl
   if (entry && isSession(updated)) {
     setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMessageTime(updated, session) : session)) });
   }
+}
+
+/**
+ * Delete a session and its transcripts on the machine. Its worktree goes with
+ * it only when no other session runs there, and, when it is not clean and
+ * merged, only with `confirmedUnsafe`: without it the machine refuses and says
+ * what would be lost.
+ */
+export async function deleteMachineSession(row: Pick<MachineSessionRow, "machineId" | "projectId" | "sessionId" | "worktreeName">, options: { confirmedUnsafe?: boolean } = {}): Promise<SessionDeletion> {
+  const client = liveMachineClient(row.machineId);
+  if (!client) throw new Error("The machine is not connected");
+  const result = await client.deleteSession(row.sessionId, { removeWorktree: !!row.worktreeName, confirmedUnsafe: options.confirmedUnsafe });
+  const deleted = result.deleted?.length ? result.deleted : [row.sessionId];
+  // What this window arranged of each deleted session's tabs goes with it. All that go share the worktree, so the project.
+  for (const sessionId of deleted) saveTabLayout(remoteLayoutKey(machineSessionKey(row.machineId, row.projectId, sessionId)), NO_LAYOUT);
+  forgetMachineSessions(row.machineId, deleted);
+  return { keptBranch: result.keptBranch, worktreeKept: result.worktreeKept };
 }
 
 /**

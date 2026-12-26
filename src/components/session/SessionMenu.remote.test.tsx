@@ -9,7 +9,7 @@ import { SessionDialogs } from "./SessionDialogs";
 import { SessionMenu } from "./SessionMenu";
 
 // A session that is kept elsewhere: in a cloud workspace or on a paired machine. Its menu offers the same in both, but for what a machine cannot have.
-const mocks = vi.hoisted(() => ({ update: vi.fn(async () => undefined), link: vi.fn(async () => undefined), archiveCloud: vi.fn(async () => undefined), message: vi.fn(async () => undefined), issues: vi.fn(async () => [] as unknown[]) }));
+const mocks = vi.hoisted(() => ({ update: vi.fn(async () => undefined), link: vi.fn(async () => undefined), archive: vi.fn(async () => undefined), archiveCloud: vi.fn(async () => undefined), message: vi.fn(async () => undefined), issues: vi.fn(async () => [] as unknown[]) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message, open: vi.fn() }));
 vi.mock("@/lib/machineCatalog", async (original) => ({
   ...(await original<object>()),
@@ -17,6 +17,7 @@ vi.mock("@/lib/machineCatalog", async (original) => ({
   linkMachineSessionIssue: mocks.link,
   findMachineSession: (key: string) => (key === "machine:m-mini:p:s" ? { key, title: "Add read markers" } : null),
 }));
+vi.mock("@/lib/machineSessionActions", () => ({ setMachineSessionArchived: mocks.archive }));
 vi.mock("@/lib/cloudSessions", async (original) => ({ ...(await original<object>()), archiveCloudSessionByKey: mocks.archiveCloud }));
 vi.mock("@/lib/api", async (original) => {
   const real = await original<typeof import("@/lib/api")>();
@@ -81,10 +82,10 @@ describe("the menu of a session kept elsewhere", () => {
   });
 
   it("archives each where it is kept, and says so when that fails", async () => {
-    mocks.update.mockRejectedValueOnce(new Error("The machine is not connected"));
+    mocks.archive.mockRejectedValueOnce(new Error("The machine is not connected"));
     show(MACHINE);
     choose(/^Archive session/);
-    expect(mocks.update).toHaveBeenCalledWith(MACHINE, { archived: true });
+    expect(mocks.archive).toHaveBeenCalledWith(MACHINE, true);
     await waitFor(() => expect(mocks.message).toHaveBeenCalledWith("The machine is not connected", { title: "Could not archive the session", kind: "error" }));
     cleanup();
     show(CLOUD);

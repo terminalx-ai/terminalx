@@ -18,7 +18,8 @@ import { archiveCloudSessionByKey } from "@/lib/cloudSessions";
 import { workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { readChangesChoice } from "@/lib/changesScope";
 import type { CloudSessionModel } from "@/lib/cloudSession";
-import { linkMachineSessionIssue, updateMachineSession } from "@/lib/machineCatalog";
+import { linkMachineSessionIssue } from "@/lib/machineCatalog";
+import { setMachineSessionArchived } from "@/lib/machineSessionActions";
 import { machineFeatureMessage } from "@/lib/machineFeatures";
 import { useDataPrivacy, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import { openLinkIssue, openRenameSession } from "@/lib/dialogs";
@@ -194,7 +195,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
     void (machine ? linkMachineSessionIssue(session.id, null) : cloudModel.client.unlinkSessionIssue(remoteSessionId))
       .catch(failed("Could not unlink the issue"));
   };
-  const archiveRemote = () => void (machine ? updateMachineSession(session.id, { archived: true }) : archiveCloudSessionByKey(session.id))
+  const archiveRemote = () => void (machine ? setMachineSessionArchived(session.id, true) : archiveCloudSessionByKey(session.id))
     .catch(failed("Could not archive the session"));
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
   useShortcut("session.linkIssue", linkIssue, { enabled: ((!cloud && !quick) || canLinkRemote) && !session.issue });

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Copy, EllipsisVertical, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, Check, ChevronDown, Copy, EllipsisVertical, Folder, FolderGit2, GitFork, Pencil, Pin, PinOff, Plus, Square, Trash2 } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
@@ -12,10 +12,14 @@ import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
+import type { WorkspaceCapability } from "@terminalx/portable/workspace";
 import { errorMessage } from "@/lib/api";
+import { markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
 import { pipelineRowStatus, useSessionPipelines } from "@/lib/issuePipeline";
-import { machineSessionStatus, updateMachineSession, type MachineProjectNode, type MachineSessionRow } from "@/lib/machineCatalog";
+import { machineAgentScope, machineSessionStatus, updateMachineSession, type MachineProjectNode, type MachineSessionRow } from "@/lib/machineCatalog";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
+import { machineFeatureMessage } from "@/lib/machineFeatures";
+import { askToDeleteMachineSession, forkMachineSession, setMachineSessionArchived } from "@/lib/machineSessionActions";
 import { conversationTime } from "@/lib/messageActivity";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -26,10 +30,10 @@ import { startMachineSession } from "./machineNewSession";
 /**
  * A paired machine's projects in its sidebar section (PRO-346, screen 21.01):
  * each project (folder and name), then its sessions drawn as local session
- * rows are, with the status mark and the PR number or time. A row's menu pins,
- * archives and renames the session on the machine; what only means something
- * on this Mac (Reveal in Finder, local git, sections, drag order) is not
- * offered. While the machine cannot be reached the rows are its last known
+ * rows are, with the status mark and the PR number or time. A row's menu does
+ * on the machine what a cloud session's does in its workspace; what only means
+ * something on this Mac (Reveal in Finder, local git) is not offered, and what
+ * the TerminalX there is too old for says so. While the machine cannot be reached the rows are its last known
  * ones, and changing them waits for it.
  */
 
@@ -193,6 +197,20 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
   };
   const client = connection?.client ?? null;
   const why = reachable ? undefined : "The machine is not connected";
+  /** Why an entry cannot be used now: the machine is away, or its TerminalX does not know it yet. */
+  const whyNot = (capability: WorkspaceCapability, action: string) => why ?? (client?.hasCapability(capability) ? undefined
+    : machineFeatureMessage(machine?.name ?? "This machine", machine?.version ?? null, { id: capability, label: action, capability, action }));
+  const noFork = whyNot("checkpoints/1", "fork a chat");
+  const noMark = whyNot("session/6", "mark a chat unread");
+  const noStop = whyNot("agent-commands/1", "stop agents");
+  const noDelete = whyNot("session/2", "delete a session");
+  const scope = machineAgentScope(row.machineId);
+  const frontTab = (row.tabs.find((tab) => tab.tabId === row.activeTab) ?? row.tabs[0])?.tabId ?? null;
+  const running = row.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting").map((tab) => tab.tabId);
+  const unreadTabs = row.tabs.filter((tab) => tab.unread).map((tab) => tab.tabId);
+  const toggleRead = () => act(() => (unread ? Promise.all(unreadTabs.map((tabId) => markCloudAgentRead(scope, tabId, client))) : markCloudAgentUnread(scope, frontTab!, client)));
+  const toggleArchive = () => act(() => setMachineSessionArchived(row.key, !row.archived));
+  const archiveLabel = row.archived ? `Unarchive ${row.title}` : `Archive ${row.title}`;
   return (
     <li>
       <div
@@ -251,6 +269,11 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
         )}
         {!renaming && (
           <RowActions persistent open={menu.open}>
+            <WithTooltip label={why ?? archiveLabel}>
+              <Button variant="ghost" size="icon-xs" aria-label={archiveLabel} disabled={!reachable} onClick={(event) => { event.stopPropagation(); void toggleArchive(); }}>
+                {row.archived ? <ArchiveRestore /> : <Archive />}
+              </Button>
+            </WithTooltip>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>
@@ -270,6 +293,28 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={!reachable} title={why} onSelect={() => void act(() => updateMachineSession(row.key, { pinned: !row.pinned }))}>
                   {row.pinned ? <PinOff /> : <Pin />} {row.pinned ? "Unpin" : "Pin"}
+                </DropdownMenuItem>
+                {frontTab && (
+                  <DropdownMenuItem disabled={!!noFork} title={noFork} onSelect={() => void act(() => forkMachineSession(row, frontTab))}>
+                    <GitFork /> Fork
+                  </DropdownMenuItem>
+                )}
+                {running.length > 0 && (
+                  <DropdownMenuItem disabled={!!noStop} title={noStop} onSelect={() => void act(() => Promise.all(running.map((tabId) => stopCloudAgent(scope, tabId, client))))}>
+                    <Square /> Stop
+                  </DropdownMenuItem>
+                )}
+                {frontTab && (
+                  <DropdownMenuItem disabled={!!noMark} title={noMark} onSelect={() => void toggleRead()}>
+                    <Check /> {unread ? "Mark read" : "Mark unread"}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void copyText(row.title)}>
+                  <Copy /> Copy name
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void copyText(row.sessionId)}>
+                  <Copy /> Copy session ID
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -294,8 +339,11 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
                   <ArrowLeftRight /> Transfer to another machine…
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem disabled={!reachable} title={why} onSelect={() => void act(() => updateMachineSession(row.key, { archived: !row.archived }))}>
+                <DropdownMenuItem disabled={!reachable} title={why} onSelect={() => void toggleArchive()}>
                   {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
+                </DropdownMenuItem>
+                <DropdownMenuItem destructive disabled={!!noDelete} title={noDelete} onSelect={() => void act(() => askToDeleteMachineSession(row))}>
+                  <Trash2 /> Delete session…
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </AsyncDropdownMenu>

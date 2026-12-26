@@ -11,6 +11,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
+import { reportSessionDeletion, WORKTREE_GOES_TOO } from "@/lib/worktreeConfirm";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { UnreadDot } from "@/components/ui/UnreadDot";
@@ -834,14 +835,15 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const remove = async () => {
     const yes = await confirmInApp({
       title: `Delete "${row.title}"?`,
-      body: `This permanently deletes the chat history on this Cloud VM.${row.worktreeName ? " Its worktree is also removed if no other session uses it." : ""} This cannot be undone.`,
+      body: `This permanently deletes the chat history on this Cloud VM.${row.worktreeName ? WORKTREE_GOES_TOO : ""} This cannot be undone.`,
       action: "Delete",
       destructive: true,
     });
     if (!yes) return;
     await act(async () => {
+      let outcome;
       try {
-        await deleteCloudSession(row);
+        outcome = await deleteCloudSession(row);
       } catch (refused) {
         // The runtime found the worktree not clean and merged: say what
         // would be lost and ask the second time before trying again.
@@ -854,8 +856,9 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           destructive: true,
         });
         if (!sure) return;
-        await deleteCloudSession(row, { confirmedUnsafe: true });
+        outcome = await deleteCloudSession(row, { confirmedUnsafe: true });
       }
+      reportSessionDeletion(row.title, outcome);
       // Read at the time of the action, not of the render.
       if (getSessionStore().selectedSessionId === row.key) openWelcome();
     });
