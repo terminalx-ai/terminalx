@@ -471,6 +471,7 @@ impl Rig {
             prepared_baseline: None,
             asker: Default::default(),
             history_reconciled: false,
+            unsaved_held_event: None,
             log_path: dir.path().join("tab.jsonl"),
             me: std::sync::Weak::new(),
         }));
