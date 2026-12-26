@@ -1775,6 +1775,17 @@ function RunTickets({ tickets }: { tickets: NonNullable<AutomationRun["tickets"]
           ))}
         </ul>
       )}
+      {!!tickets.kept?.length && (
+        <div role="note" className="mt-2 rounded-lg border border-hairline bg-well/80 px-2.5 py-2">
+          <p className="flex items-start gap-1.5 text-foreground">
+            <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
+            <span className="min-w-0 break-words">Kept from GitHub, because it may be about security and others can read a ticket. The run's reply says more.</span>
+          </p>
+          <ul className="mt-1.5 flex flex-col gap-1 pl-4.5 text-muted-foreground">
+            {tickets.kept.map((title) => <li key={title} className="break-words">{title}</li>)}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

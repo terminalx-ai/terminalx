@@ -156,7 +156,7 @@ it("saves it switched off where something is missing, and says when GitHub refus
 
 it("hands upkeep tickets on only when a person says so, and only to an automation that is there", async () => {
   open("upkeep");
-  await screen.findByText("You read the tickets and decide what is done with them.");
+  await screen.findByText(/^You read the tickets and decide/);
   cleanup();
 
   const calls = open("upkeep", [taker()]);
@@ -168,6 +168,29 @@ it("hands upkeep tickets on only when a person says so, and only to an automatio
   await waitFor(() => expect(calls.onSaved).toHaveBeenCalled());
   expect(saved()).toMatchObject({ schedule: { preset: "weekly", weekdays: ["TH"] }, tickets: { repo: "acme/widgets", labels: ["upkeep", "terminalx"], maxOpen: 1 }, issueTrigger: null });
   expect(ensureLabels).toHaveBeenCalledWith("/repo", "acme/widgets", ["upkeep", "terminalx"]);
+});
+
+it("says who takes upkeep tickets anyway, and asks for no yes then", async () => {
+  const asks = (query: string, more = {}) => ({ ...taker(), ...more, issueTrigger: { ...taker().issueTrigger!, query } }) as Automation;
+  // Every open issue, the upkeep label itself, and one of several.
+  for (const query of ["state:open", "label:upkeep state:open", 'is:open label:"needs work",Upkeep']) {
+    open("upkeep", [asks(query, { pipeline: { autoMerge: true, resolveConflicts: true } })]);
+    const note = await screen.findByText(/“Tickets of Widgets” starts on these tickets by itself/);
+    expect(note.textContent).toContain("merged without anybody having asked for it");
+    expect(screen.queryByText(/^You read the tickets/)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /worked on at once/ })).toBeNull();
+    fireEvent.click(turnOn());
+    await waitFor(() => expect(mocks.createAutomation).toHaveBeenCalled());
+    expect(saved().tickets?.labels).toEqual(["upkeep"]);
+    mocks.createAutomation.mockClear();
+    cleanup();
+  }
+  // Not one that is off, leaves them out, or asks for a label they do not get as well.
+  for (const other of [asks("state:open", { enabled: false }), asks("state:open -label:upkeep"), asks("label:upkeep label:small")]) {
+    open("upkeep", [other]);
+    await screen.findByText(/^You read the tickets and decide/);
+    cleanup();
+  }
 });
 
 it("starts only an agent that can be held to its own tools, since both work on what others wrote", async () => {
@@ -220,7 +243,7 @@ it("hands upkeep on only to one that is sure to take it, and opens all settings 
   const narrow = { ...taker(), issueTrigger: { ...taker().issueTrigger!, query: "label:terminalx label:small state:open" } } as Automation;
   vi.mocked(automationsApi.readiness).mockResolvedValue({ ready: false, items: [] });
   const calls = open("upkeep", [narrow]);
-  await screen.findByText("You read the tickets and decide what is done with them.");
+  await screen.findByText(/^You read the tickets and decide/);
   await screen.findByRole("button", { name: "Save switched off" });
   fireEvent.click(screen.getByRole("button", { name: "All settings" }));
   expect(calls.onAllSettings).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));

@@ -12,7 +12,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { automationsApi, errorMessage, issues as issuesApi } from "@/lib/api";
 import { AGENTS_HELD_TO_OWN_TOOLS } from "@/lib/automationReviews";
 import { HERE, useAutomationPlace, useAutomationPlaces } from "@/lib/automationPlace";
-import { labelProblem, PREPARE_PROMPT, starterMode, takesByLabelAlone, TICKET_LABEL, TICKET_LABEL_LIMIT, ticketLabelOf, ticketLabels, ticketStarter, ticketTrigger, UPKEEP_LABEL, upkeepStarter, type StarterAgent } from "@/lib/automationStarters";
+import { labelProblem, PREPARE_PROMPT, starterMode, takerOf, takesByLabelAlone, TICKET_LABEL, TICKET_LABEL_LIMIT, ticketLabelOf, ticketLabels, ticketStarter, ticketTrigger, UPKEEP_LABEL, upkeepStarter, type StarterAgent } from "@/lib/automationStarters";
 import { createAutomation } from "@/lib/automations";
 import { cn } from "@/lib/cn";
 import { modeLabel, useModels } from "@/lib/models";
@@ -191,7 +191,9 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
   const onRepo = repo ? automations.filter((automation) => ticketLabelOf(automation, repo)) : [];
   const twin = kind === "tickets" ? onRepo.find((automation) => ticketLabelOf(automation, repo!)!.toLowerCase() === label.trim().toLowerCase()) : undefined;
   const upkeepTwin = kind === "upkeep" && repo ? automations.find((automation) => automation.tickets?.repo.toLowerCase() === repo.toLowerCase()) : undefined;
-  const taker = onRepo.find((automation) => automation.enabled && takesByLabelAlone(automation, repo!));
+  // One that starts on these tickets as they are, with nothing left to say yes to.
+  const takesAnyway = kind === "upkeep" && repo ? takerOf(automations.filter((automation) => automation.enabled), repo, [UPKEEP_LABEL]) : undefined;
+  const taker = takesAnyway ? undefined : onRepo.find((automation) => automation.enabled && takesByLabelAlone(automation, repo!));
   const handOn = !!repo && handOnIn === repo;
   const startLabel = handOn && taker ? ticketLabelOf(taker, repo!) : null;
 
@@ -290,13 +292,18 @@ export function AutomationStarterDialog({ kind, automations, onOpenChange, onSav
               {waiting === 1 ? "Also start on the issue that has the label now" : `Also start on the ${waiting >= 50 ? "50 or more" : waiting} issues that have the label now`}
             </Checkbox>
           )}
-          {kind === "upkeep" && repo && !upkeepTwin && (
+          {takesAnyway && !upkeepTwin && (
+            <div role="note" className={`${AUTOMATION_WARNING_NOTE} mt-3`}>
+              “{takesAnyway.name}” starts on these tickets by itself, so an agent works on them before anybody has read them.{takesAnyway.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""} Switch it off, or let it ask for a label of its own, if you want to read them first.
+            </div>
+          )}
+          {kind === "upkeep" && repo && !upkeepTwin && !takesAnyway && (
             taker ? (
               <Checkbox className="mt-3 text-xs text-foreground" label="Have the tickets worked on at once" checked={handOn} onChange={(on) => setHandOnIn(on ? repo : null)}>
                 Have them worked on at once: they get the label <code className="font-mono">{ticketLabelOf(taker, repo)}</code>, which “{taker.name}” starts on. Nobody reads a ticket before that{taker.pipeline?.autoMerge ? ", and what passes the review is merged without anybody having asked for it" : ""}.
               </Checkbox>
             ) : (
-              <p className="mt-3 text-xs leading-relaxed text-muted-foreground">You read the tickets and decide what is done with them.</p>
+              <p className="mt-3 text-xs leading-relaxed text-muted-foreground">You read the tickets and decide what is done with them. In a public repository everybody can read them.</p>
             )
           )}
 

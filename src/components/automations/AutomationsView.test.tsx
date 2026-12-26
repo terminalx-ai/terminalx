@@ -1604,11 +1604,12 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
   });
   it("shows the tickets a run opened, and keeps them through the whole editor", async () => {
     automationStore.automations = [{ ...automation("a1", "Upkeep of Raccoon"), tickets: { repo: "acme/widgets", labels: ["upkeep"], maxOpen: 3 } }];
-    automationStore.runs = { a1: [{ runId: "r1", runNumber: 1, automationId: "a1", trigger: "scheduled", status: "completed", finalMessage: "I looked.", repeatCount: 1, startedAt: "2026-12-21T09:00:00Z", endedAt: "2026-12-21T09:04:00Z", tickets: { opened: [{ identifier: "#12", title: "Dead link in README", url: "https://github.com/acme/widgets/issues/12" }], note: "2 tickets proposed, 1 opened, 1 there already." } }] };
+    automationStore.runs = { a1: [{ runId: "r1", runNumber: 1, automationId: "a1", trigger: "scheduled", status: "completed", finalMessage: "I looked.", repeatCount: 1, startedAt: "2026-12-21T09:00:00Z", endedAt: "2026-12-21T09:04:00Z", tickets: { opened: [{ identifier: "#12", title: "Dead link in README", url: "https://github.com/acme/widgets/issues/12" }], kept: ["Any token is taken"], note: "2 tickets proposed, 1 opened, 1 there already." } }] };
     updateAutomation.mockResolvedValue(automationStore.automations[0]);
     render(<AutomationsView initialAutomationId="a1" />);
     fireEvent.click(screen.getByText("Completed", { selector: "td *, [role=row] *, button *" }));
     expect(await screen.findByText("2 tickets proposed, 1 opened, 1 there already.")).toBeTruthy();
+    expect(within(screen.getByText(/^Kept from GitHub/).closest('[role="note"]') as HTMLElement).getByText("Any token is taken")).toBeTruthy();
     fireEvent.click(screen.getByText("Dead link in README"));
     expect(openUrl).toHaveBeenCalledWith("https://github.com/acme/widgets/issues/12");
 
@@ -1668,7 +1669,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     await waitFor(() => expect(tickets().getByDisplayValue("acme/second")).toBeTruthy());
     expect(tickets().queryByDisplayValue("acme/widgets")).toBeNull();
     // Another automation starts on one of its labels there, and merges by itself.
-    expect(tickets().getByRole("note").textContent).toContain("“Tickets of Second” starts on one of these labels");
+    expect(tickets().getByRole("note").textContent).toContain("“Tickets of Second” starts on these tickets by itself");
     expect(tickets().getByRole("note").textContent).toContain("merged without anybody having asked for it");
   });
 
