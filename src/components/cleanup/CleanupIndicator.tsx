@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { freedText } from "@/components/cleanup/CleanupRunView";
+import { archiveFailureTitle, useArchiveTerminal } from "@/lib/archiveScript";
 import { clearCleanupRun, summarize, useCleanupRun, type CleanupRun } from "@/lib/cleanupRun";
-import { openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
+import { openWorkspaceRemove, openWorktreeCleanup, useDialogs } from "@/lib/dialogs";
 import { clearLeftoverRun, leftoverTotals, useLeftoverRun, useLeftoverRunWatched, type LeftoverRun } from "@/lib/leftoverRun";
 import { formatSize } from "@/lib/workspaceSizes";
+import { dismissWorkspaceRemoval, useWorkspaceRemovalJobs, workspaceRemoveKey, type WorkspaceRemovalJob } from "@/lib/workspaceRemoveRun";
 
 /** How long a result with nothing to look at stays before it goes by itself. */
 export const CLEAN_RESULT_MS = 8_000;
@@ -118,17 +121,20 @@ interface CardProps {
   label: string;
   /** Still going: there is progress to show, and nothing to dismiss. */
   progress: { done: number; total: number; text: string } | null;
+  /** Running without a numeric item count (single workspace removal). */
+  indeterminate?: boolean;
   title: string;
   detail: string | null;
   /** The result holds something to look at: it stays until it is dismissed. */
   problems: boolean;
-  open: string;
-  onOpen: () => void;
+  open: string | null;
+  onOpen?: () => void;
   onDismiss: () => void;
 }
 
-function Card({ label, progress, title, detail, problems, open, onOpen, onDismiss }: CardProps) {
-  const finishedClean = !progress && !problems;
+function Card({ label, progress, indeterminate, title, detail, problems, open, onOpen, onDismiss }: CardProps) {
+  const running = !!progress || !!indeterminate;
+  const finishedClean = !running && !problems;
   useEffect(() => {
     if (!finishedClean) return;
     const timer = window.setTimeout(onDismiss, CLEAN_RESULT_MS);
@@ -137,6 +143,7 @@ function Card({ label, progress, title, detail, problems, open, onOpen, onDismis
 
   let icon: ReactNode;
   if (progress) icon = <Ring {...progress} />;
+  else if (indeterminate) icon = <ProcessingMark size="icon" tone="current" decorative className="size-5 shrink-0" />;
   else if (problems) icon = <AlertCircle aria-hidden className="size-5 shrink-0 text-warning" />;
   else icon = <CheckCircle2 aria-hidden className="size-5 shrink-0 text-add" />;
 
@@ -146,25 +153,27 @@ function Card({ label, progress, title, detail, problems, open, onOpen, onDismis
       data-cleanup-indicator
       // The whole card opens it for the mouse; the button is the same action for the keyboard.
       onClick={onOpen}
-      className="pointer-events-auto flex max-w-full cursor-pointer items-center gap-2.5 rounded-xl bg-popover px-3 py-2.5 text-sm shadow-surface hairline animate-fade-in"
+      className={`pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl bg-popover px-3 py-2.5 text-sm shadow-surface hairline animate-fade-in ${onOpen ? "cursor-pointer" : ""}`}
     >
       {icon}
       <div role="status" className="min-w-0 flex-1">
         <div className="truncate font-medium">{title}</div>
         {detail && <div className="truncate text-xs tabular-nums text-muted-foreground">{detail}</div>}
       </div>
-      <Button
-        variant="secondary"
-        size="xs"
-        className="shrink-0"
-        onClick={(event) => {
-          event.stopPropagation();
-          onOpen();
-        }}
-      >
-        {open}
-      </Button>
-      {!progress && (
+      {open && onOpen && (
+        <Button
+          variant="secondary"
+          size="xs"
+          className="shrink-0"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+        >
+          {open}
+        </Button>
+      )}
+      {!running && (
         <button
           type="button"
           aria-label="Dismiss"
@@ -219,6 +228,52 @@ function leftoverCard(run: LeftoverRun): Omit<CardProps, "onOpen" | "onDismiss">
   return { label: "Leftover clean-up", progress: null, title: `Deleted ${sum.deleted}, freed ${formatSize(sum.freedBytes)}`, detail: sum.kept > 0 ? `${sum.kept} kept` : null, problems: sum.kept > 0, open: "Details" };
 }
 
+function WorkspaceRemovalCard({ job }: { job: WorkspaceRemovalJob }) {
+  const archivePane = useArchiveTerminal(job.status === "running" ? job.request.path : null);
+  const open = () => openWorkspaceRemove({ ...job.request, host: job.host, removalJobId: job.id });
+  const dismiss = () => dismissWorkspaceRemoval(job.key);
+  if (job.status === "running") {
+    return (
+      <Card
+        label="Workspace removal"
+        progress={null}
+        indeterminate
+        title={`${job.deleteConversations ? "Deleting" : "Removing"} ${job.request.name}…`}
+        detail={archivePane ? "Running archive script…" : "Working in the background"}
+        problems={false}
+        open="Show"
+        onOpen={open}
+        onDismiss={dismiss}
+      />
+    );
+  }
+  if (job.status === "failed") {
+    return (
+      <Card
+        label="Workspace removal"
+        progress={null}
+        title={`Could not remove ${job.request.name}`}
+        detail={job.archiveFailure ? archiveFailureTitle(job.archiveFailure) : job.error}
+        problems
+        open="Details"
+        onOpen={open}
+        onDismiss={dismiss}
+      />
+    );
+  }
+  return (
+    <Card
+      label="Workspace removal"
+      progress={null}
+      title={`${job.deleteConversations ? "Deleted" : "Removed"} ${job.request.name}`}
+      detail={null}
+      problems={false}
+      open={null}
+      onDismiss={dismiss}
+    />
+  );
+}
+
 /**
  * The corner's view of a clean-up that is not on screen: how far it is while
  * it runs, then what it came to. Opening it shows the whole thing where it
@@ -231,20 +286,26 @@ function leftoverCard(run: LeftoverRun): Omit<CardProps, "onOpen" | "onDismiss">
  */
 export function CleanupIndicator({ onOpenStorage }: { onOpenStorage: () => void }) {
   const run = useCleanupRun();
-  const { worktreeCleanup: dialogOpen } = useDialogs();
+  const { worktreeCleanup: dialogOpen, workspaceRemove } = useDialogs();
   const leftovers = useLeftoverRun();
   const watched = useLeftoverRunWatched();
+  const removalJobs = useWorkspaceRemovalJobs();
   const stack = useRef<HTMLDivElement>(null);
 
   // The dialog is the other view of the same run; the Storage tab of the same leftovers.
   const worktrees = run && !dialogOpen ? run : null;
   const storage = leftovers && !watched && !(leftovers.status === "done" && leftovers.seen) ? leftovers : null;
-  const lift = useLiftOffComposer(stack, !!worktrees || !!storage);
-  if (!worktrees && !storage) return null;
+  const openRemoveKey = workspaceRemove ? workspaceRemoveKey(workspaceRemove) : null;
+  const visibleRemovals = removalJobs.filter((job) => job.key !== openRemoveKey);
+  const lift = useLiftOffComposer(stack, !!worktrees || !!storage || visibleRemovals.length > 0);
+  if (!worktrees && !storage && visibleRemovals.length === 0) return null;
   return (
     <div ref={stack} className="flex shrink-0 flex-col items-end gap-2" style={lift ? { marginBottom: lift } : undefined}>
       {storage && <Card {...leftoverCard(storage)} onOpen={onOpenStorage} onDismiss={clearLeftoverRun} />}
       {worktrees && <Card {...worktreeCard(worktrees)} onOpen={openWorktreeCleanup} onDismiss={clearCleanupRun} />}
+      {visibleRemovals.map((job) => (
+        <WorkspaceRemovalCard key={job.id} job={job} />
+      ))}
     </div>
   );
 }

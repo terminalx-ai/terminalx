@@ -758,6 +758,161 @@ pub(crate) fn find_before_offset(path: &Path, before: u64) -> std::io::Result<Op
     Ok(Some(hi))
 }
 
+/// Binary-search a monotonic append-only JSONL log for a byte offset at or
+/// shortly before the first line with `seq > since`, so forward page reads
+/// (`session.subscribe`) skip past already-seen history in O(log N) instead
+/// of parsing from byte 0 on every page or reconnect.
+pub(crate) fn find_after_offset(path: &Path, since: u64) -> std::io::Result<Option<u64>> {
+    const MIN_BINARY_SEARCH_BYTES: u64 = 128 * 1024;
+    const WINDOW_BYTES: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(Some(0));
+    }
+    let Some((_, _, first_seq)) = read_line_seq_at(&mut file, 0, len)? else {
+        return Ok(None);
+    };
+    if first_seq > since {
+        return Ok(Some(0));
+    }
+    let mut tail = crate::summaries::TailLines::open_unbounded(path)?;
+    let mut last_seq = None;
+    while let Some(line) = tail.next_line()? {
+        if let Some(seq) = fast_scan_event_header(line.as_bytes())
+            .0
+            .or_else(|| serde_json::from_str::<AgentEvent>(&line).ok().map(|e| e.seq))
+        {
+            last_seq = Some(seq);
+            break;
+        }
+    }
+    let Some(last_seq) = last_seq else {
+        return Ok(None);
+    };
+    if last_seq < first_seq {
+        // Non-monotonic log: fall back to scanning from byte 0.
+        return Ok(None);
+    }
+    if last_seq <= since {
+        // Already caught up to EOF (the common reconnect/resume case): read zero lines.
+        return Ok(Some(len));
+    }
+    if len <= MIN_BINARY_SEARCH_BYTES {
+        return Ok(Some(0));
+    }
+    let mut lo = 0u64;
+    let mut hi = len;
+    for _ in 0..64 {
+        if hi.saturating_sub(lo) <= WINDOW_BYTES {
+            break;
+        }
+        let mid = lo + (hi - lo) / 2;
+        match read_line_seq_at(&mut file, mid, len)? {
+            Some((line_start, line_end, seq)) if line_start < hi => {
+                if seq > since {
+                    hi = line_start;
+                } else {
+                    lo = line_end.min(hi);
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(Some(lo))
+}
+
+/// One bounded forward slice of a tab's JSONL log (used by `session.subscribe`).
+#[derive(Debug, Clone)]
+pub struct EventsForwardPage {
+    pub events: Vec<AgentEvent>,
+    pub has_more: bool,
+}
+
+fn read_forward_page_from_disk(
+    path: &Path,
+    since: Option<u64>,
+    max_bytes: Option<usize>,
+    max_single_wire_bytes: usize,
+) -> Result<EventsForwardPage> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let start_offset = match since {
+        Some(cursor) => match find_after_offset(path, cursor) {
+            Ok(offset) => offset.unwrap_or(0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
+            }
+            Err(_) => 0,
+        },
+        None => 0,
+    };
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let len = file.metadata()?.len();
+    if start_offset >= len {
+        return Ok(EventsForwardPage { events: Vec::new(), has_more: false });
+    }
+    if start_offset > 0 {
+        file.seek(SeekFrom::Start(start_offset))?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(4096);
+    let mut events = Vec::new();
+    let mut has_more = false;
+    // Reserve room for the JSON-RPC response envelope (`id`, `ok`, `result` metadata).
+    let mut used_bytes: usize = 512;
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = buf.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(cursor) = since {
+            if let Some(seq) = fast_scan_event_header(trimmed).0 {
+                if seq <= cursor {
+                    continue;
+                }
+            }
+        }
+        let approx_entry_bytes = trimmed.len().min(max_single_wire_bytes).saturating_add(64);
+        if let Some(budget) = max_bytes {
+            if !events.is_empty() && used_bytes.saturating_add(approx_entry_bytes) > budget {
+                if let Ok(peek) = serde_json::from_slice::<AgentEvent>(trimmed) {
+                    if since.is_none_or(|cursor| peek.seq > cursor) {
+                        has_more = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        let mut event = match serde_json::from_slice::<AgentEvent>(trimmed) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        if since.is_some_and(|cursor| event.seq <= cursor) {
+            continue;
+        }
+        recovery::sanitize(&mut event.payload);
+        used_bytes = used_bytes.saturating_add(approx_entry_bytes);
+        events.push(event);
+    }
+    Ok(EventsForwardPage { events, has_more })
+}
+
 fn read_tail_page_from_disk(
     path: &Path,
     before: Option<u64>,
@@ -1119,6 +1274,58 @@ mod events_tail_tests {
             assert!(pages < 50, "pagination did not converge");
         }
         assert!(pages >= 4, "expected multiple pages across the large log, got {pages}");
+        assert_eq!(collected, expected_seqs);
+    }
+
+    #[test]
+    fn find_after_offset_and_read_forward_page_paginate_large_log_without_gaps_or_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forward-large.jsonl");
+        let pad = "b".repeat(2048);
+        let mut expected_seqs = Vec::new();
+        let mut out = String::new();
+        let mut seq = 0u64;
+        for turn in 0..100 {
+            seq += 1;
+            expected_seqs.push(seq);
+            out.push_str(&serde_json::to_string(&user_event(seq, &format!("turn {turn}"))).unwrap());
+            out.push('\n');
+            seq += 1;
+            expected_seqs.push(seq);
+            out.push_str(&serde_json::to_string(&text_event(seq, &format!("reply {turn}: {pad}"))).unwrap());
+            out.push('\n');
+        }
+        std::fs::write(&path, &out).unwrap();
+        let file_len = out.len() as u64;
+        assert!(file_len > 200 * 1024, "fixture must exceed binary-search threshold");
+
+        // Caught-up cursor at or past the last seq jumps straight to EOF with zero lines read.
+        assert_eq!(find_after_offset(&path, seq).unwrap(), Some(file_len));
+        let empty = read_forward_page_from_disk(&path, Some(seq), Some(64 * 1024), 512 * 1024).unwrap();
+        assert!(empty.events.is_empty());
+        assert!(!empty.has_more);
+
+        // Mid-log cursor skips ahead of byte 0 via binary search.
+        let mid_offset = find_after_offset(&path, seq / 2).unwrap().unwrap();
+        assert!(mid_offset > 0 && mid_offset < file_len, "expected binary search to narrow mid-log offset, got {mid_offset}");
+
+        // Walk forwards across every page using binary-searched `since` offsets.
+        let mut cursor: Option<u64> = None;
+        let mut collected = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            let page = read_forward_page_from_disk(&path, cursor, Some(48 * 1024), 512 * 1024).unwrap();
+            pages += 1;
+            for ev in &page.events {
+                collected.push(ev.seq);
+            }
+            if !page.has_more {
+                break;
+            }
+            cursor = page.events.last().map(|e| e.seq);
+            assert!(pages < 50, "forward pagination did not converge");
+        }
+        assert!(pages >= 4, "expected multiple forward pages across the large log, got {pages}");
         assert_eq!(collected, expected_seqs);
     }
 
@@ -2970,6 +3177,10 @@ pub struct TabRuntime {
     /// True once `load_events` has reconciled this tab's current log file,
     /// allowing warm tail reads to scan only the newest suffix from disk.
     pub(crate) history_reconciled: bool,
+    /// In-memory-only restored held-queue event kept when cold reconciliation
+    /// could not append it to disk, so multi-page forward replays still deliver
+    /// it on the final page until a subsequent `save_held` persists cleanly.
+    pub(crate) unsaved_held_event: Option<AgentEvent>,
     pub log_path: std::path::PathBuf,
     /// Back-reference so work finished off-thread (an HTTP reply) can re-enter.
     pub me: std::sync::Weak<Mutex<TabRuntime>>,
@@ -4942,6 +5153,19 @@ impl SessionManager {
                     extra_args.extend(crate::outside_work::codex_args(program, Path::new(tab_cwd), home.as_deref(), &given)?);
                 }
                 ProviderKind::Gemini => extra_args.extend(crate::outside_work::gemini_args()),
+                ProviderKind::Antigravity => {
+                    let isolated = crate::outside_work::prepare_antigravity_outside_dir(
+                        &session_id,
+                        &tab_id,
+                        Path::new(tab_cwd),
+                        &account_key,
+                        auth_method.as_deref(),
+                        gcp_project.as_deref(),
+                        gcp_location.as_deref(),
+                    )?;
+                    extra_args.extend(crate::outside_work::antigravity_args(&isolated));
+                    env.insert("GEMINI_HOME".into(), isolated.to_string_lossy().into_owned());
+                }
                 _ => {}
             }
         }
@@ -7592,6 +7816,7 @@ impl SessionManager {
             prepared_baseline: None,
             asker: Asker::default(),
             history_reconciled: false,
+            unsaved_held_event: None,
             log_path,
             me: std::sync::Weak::new(),
         }));
@@ -8212,6 +8437,7 @@ impl SessionManager {
                     // including a paused claim, when the disk cannot save it.
                     let event = Self::held_event(&rt, queue);
                     rt.seq = event.seq;
+                    rt.unsaved_held_event = Some(event.clone());
                     events.push(event);
                 }
             }
@@ -8273,6 +8499,7 @@ impl SessionManager {
                     log::warn!("persist restored held queue while reconciling history: {error:#}");
                     let event = Self::held_event(&rt, queue);
                     rt.seq = event.seq;
+                    rt.unsaved_held_event = Some(event.clone());
                     events.push(event.clone());
                     fallback_held = Some(event);
                 }
@@ -8402,6 +8629,78 @@ impl SessionManager {
         }
         page.oldest_seq = page.events.first().map(|event| event.seq);
         Ok(page)
+    }
+
+    /// Read a bounded forward page of events with `seq > since` directly from
+    /// the JSONL log without re-parsing the full history on every page or
+    /// reconnect. Runs cold/warm reconciliation once on page 1 (or before the
+    /// runtime has reconciled), then seeks via binary search (`find_after_offset`)
+    /// and stops reading as soon as `max_bytes` is reached.
+    pub fn load_events_page_after(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        since: Option<u64>,
+        max_bytes: Option<usize>,
+        max_single_wire_bytes: usize,
+    ) -> Result<EventsForwardPage> {
+        let key = key_of(session_id, tab_id);
+        let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let live_tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
+        let closed_tab = if live_rt.is_none() && live_tab.is_none() {
+            index::tab_state().ok().and_then(|state| {
+                state
+                    .closed
+                    .into_iter()
+                    .find(|c| c.session_id == session_id && c.tab.id == tab_id)
+                    .map(|c| c.tab)
+            })
+        } else {
+            None
+        };
+        if live_rt.is_none() && live_tab.is_none() && closed_tab.is_none() {
+            bail!("tab {tab_id} not found");
+        }
+        if live_rt.is_none() && live_tab.is_none() {
+            let tab = closed_tab.as_ref().context("tab not found")?;
+            let path = store::log_path_for_tab(&store::root()?, session_id, tab)?;
+            return read_forward_page_from_disk(&path, since, max_bytes, max_single_wire_bytes);
+        }
+        let needs_reconcile = since.is_none()
+            || !live_rt.as_ref().is_some_and(|rt_arc| rt_arc.lock().unwrap().history_reconciled);
+        let fallback_held = if needs_reconcile {
+            self.reconcile_history(session_id, tab_id)?
+        } else {
+            None
+        };
+        let rt_arc = if let Some(rt_arc) = live_rt {
+            rt_arc
+        } else {
+            self.runtime(session_id, tab_id)?
+        };
+        let path = rt_arc.lock().unwrap().log_path.clone();
+        let mut page = read_forward_page_from_disk(&path, since, max_bytes, max_single_wire_bytes)?;
+        if !page.has_more {
+            let unsaved_held = fallback_held.or_else(|| rt_arc.lock().unwrap().unsaved_held_event.clone());
+            if let Some(mut held_ev) = unsaved_held {
+                if since.is_none_or(|cursor| held_ev.seq > cursor)
+                    && !page.events.iter().any(|ev| ev.seq == held_ev.seq)
+                {
+                    recovery::sanitize(&mut held_ev.payload);
+                    page.events.push(held_ev);
+                }
+            }
+        }
+        Ok(page)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_unsaved_held_event_for_tests(&self, session_id: &str, tab_id: &str, event: AgentEvent) {
+        let rt_arc = self.runtime(session_id, tab_id).unwrap();
+        let mut rt = rt_arc.lock().unwrap();
+        rt.history_reconciled = true;
+        rt.seq = rt.seq.max(event.seq);
+        rt.unsaved_held_event = Some(event);
     }
 
     fn reconcile_lapsed_under_rt(&self, rt: &mut TabRuntime, events: &mut Vec<AgentEvent>) {
@@ -10681,7 +10980,21 @@ impl SessionManager {
         let mut plan = match given { Some(plan) => plan, None => acp::launch_plan(&tab.harness)? };
         if outside {
             self.say_outside_notice(rt);
-            plan.args.extend(crate::outside_work::gemini_args());
+            if tab.harness == "antigravity" {
+                let isolated = crate::outside_work::prepare_antigravity_outside_dir(
+                    &entry.id,
+                    &tab.id,
+                    Path::new(cwd),
+                    "local",
+                    None,
+                    None,
+                    None,
+                )?;
+                plan.args.extend(crate::outside_work::antigravity_args(&isolated));
+                plan.env.push(("GEMINI_HOME".into(), isolated.to_string_lossy().into_owned()));
+            } else {
+                plan.args.extend(crate::outside_work::gemini_args());
+            }
         }
         // The built-in TerminalX MCP server, as Claude Code and Codex get it
         // (Experimental › Agent tools over MCP).
@@ -10705,7 +11018,8 @@ impl SessionManager {
         // the provider for it. The next reply rechecks its privacy ticket.
         let _opening = self.prepare_acp_opening_settings(rt)?;
         let custom = matches!(crate::harness::HarnessId::parse(&tab.harness), crate::harness::HarnessId::Custom(_));
-        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, custom.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
+        let pass_env = custom || (outside && tab.harness == "antigravity");
+        self.spawn_child(rt, rt_arc, &plan.program, &plan.args, pass_env.then_some(plan.env.as_slice()), cwd).with_context(|| format!("start {}", plan.program.display()))?;
         Ok(())
     }
 

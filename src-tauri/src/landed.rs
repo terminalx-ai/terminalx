@@ -90,6 +90,10 @@ pub enum MergedBy {
 pub enum Fetch {
     /// Fetch the remote default branch first, so the answer is about now.
     Fresh,
+    /// Reuse a fetch of the remote default branch made within this window
+    /// (for example, the removal dialog just fetched seconds ago); otherwise
+    /// fetch fresh. Still respects data-privacy ticket validity.
+    Recent(Duration),
     /// The caller fetched the remote default branch a moment ago (one fetch
     /// for many workspaces of the same project).
     JustFetched,
@@ -140,6 +144,10 @@ pub struct Landed {
     /// the same size must not share a digest.
     #[serde(skip)]
     changes: u64,
+    /// True when `Fetch::Recent` reused a recent `FETCH_HEAD` instead of
+    /// fetching from the network again.
+    #[serde(skip)]
+    pub(crate) reused_recent_fetch: bool,
 }
 
 /// A merge left in progress in the checkout, by what its uncommitted files
@@ -432,10 +440,90 @@ fn verbatim_patch_ids(cwd: &Path, log_args: &[&str]) -> Option<std::collections:
     Some(out.lines().filter_map(|line| line.split_whitespace().next().map(String::from)).collect())
 }
 
-/// How the work at HEAD got into `base`, if it did, and how many commits
-/// did not.
-fn merged_into(cwd: &Path, base: &str) -> Option<(Option<MergedBy>, u32)> {
-    merged_rev(cwd, base, "HEAD")
+/// Pick one changed path from a diff that is least likely to appear in
+/// unrelated commits (preferring deeper paths over root files like CHANGELOG.md).
+fn pick_discriminating_path(nul_paths: &str) -> Option<String> {
+    nul_paths
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .max_by_key(|path| (path.bytes().filter(|&b| b == b'/').count(), path.len()))
+        .map(String::from)
+}
+
+fn discriminating_path_between(cwd: &Path, from: &str, to: &str) -> Option<String> {
+    let out = git::run(cwd, &["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", from, to]).ok()?;
+    pick_discriminating_path(&out)
+}
+
+fn discriminating_paths_in_range(cwd: &Path, base: &str, rev: &str, max_commits: usize) -> Option<Vec<String>> {
+    let list = git::run(cwd, &["rev-list", "--no-merges", &format!("{base}..{rev}")]).ok()?;
+    let commits: Vec<&str> = list.lines().filter(|line| !line.is_empty()).collect();
+    if commits.is_empty() || commits.len() > max_commits {
+        return None;
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for sha in commits {
+        let out = git::run(cwd, &["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", sha]).ok()?;
+        if let Some(path) = pick_discriminating_path(&out) {
+            paths.insert(path);
+        }
+    }
+    (!paths.is_empty()).then(|| paths.into_iter().collect())
+}
+
+/// Exact patch ids of upstream commits in `merge_base..base` that touch at
+/// least one of `filter_paths`. Because `git patch-id --verbatim` hashes file
+/// paths in diff headers, an upstream commit can only match a branch patch if
+/// it touches every path that patch touches; filtering candidates with
+/// `rev-list --full-history` and then hashing their full diffs with `--no-walk`
+/// avoids diffing thousands of unrelated commits on `base` with no loss of
+/// precision.
+fn upstream_verbatim_patch_ids(cwd: &Path, merge_base: &str, base: &str, filter_paths: Option<&[String]>) -> Option<std::collections::HashSet<String>> {
+    let range = format!("{merge_base}..{base}");
+    if let Some(paths) = filter_paths.filter(|paths| !paths.is_empty()) {
+        let specs: Vec<String> = paths.iter().map(|path| format!(":(literal){path}")).collect();
+        let mut args = vec!["rev-list", "--full-history", "--no-merges", range.as_str(), "--"];
+        args.extend(specs.iter().map(String::as_str));
+        if let Ok(candidates) = git::run(cwd, &args) {
+            let trimmed = candidates.trim();
+            if trimmed.is_empty() {
+                return Some(std::collections::HashSet::new());
+            }
+            let input = format!("{trimmed}\n");
+            let out = git::pipe_stdin(
+                cwd,
+                &["log", "-p", "--no-walk", "--no-color", "--no-ext-diff", "--no-textconv", "--stdin"],
+                input.as_bytes(),
+                &["patch-id", "--verbatim"],
+            ).ok()?;
+            return Some(out.lines().filter_map(|line| line.split_whitespace().next().map(String::from)).collect());
+        }
+    }
+    verbatim_patch_ids(cwd, &[&range])
+}
+
+/// Cached commit-to-base merge check: how a pinned commit SHA stands against a
+/// pinned base commit SHA never changes, so reuse the answer across list
+/// renders, dialog checks, and pre-/post-stop removal verification.
+fn merged_into_cached(cwd: &Path, base: &str, head: Option<&str>) -> Option<(Option<MergedBy>, u32)> {
+    let base_commit = git::run(cwd, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).ok().map(|sha| sha.trim().to_string()).filter(|sha| !sha.is_empty());
+    let Some((head_sha, base_sha)) = head.filter(|h| !h.is_empty()).zip(base_commit) else {
+        // Without both pinned commit SHAs, evaluate directly and never populate the cache.
+        return merged_rev(cwd, base, "HEAD");
+    };
+    let key = (head_sha.to_string(), base_sha.clone());
+    if let Some(&cached) = merged_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(cached);
+    }
+    // Always evaluate the pinned SHAs rather than mutable refs (`HEAD`/`base`)
+    // so a concurrent commit or fetch can never poison `(head_sha, base_sha)`.
+    let result = merged_rev(cwd, &base_sha, head_sha)?;
+    let mut cache = merged_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    cache.insert(key, result);
+    Some(result)
 }
 
 /// The same question for any commit or branch `rev`, not only a checkout's
@@ -454,15 +542,12 @@ pub(crate) fn merged_rev(cwd: &Path, base: &str, rev: &str) -> Option<(Option<Me
     let merges = count(cwd, &["rev-list", "--count", "--merges", &format!("{base}..{rev}")])?;
     let unmerged = cherry.lines().filter(|line| line.starts_with('+')).count() as u32;
     let merge_base = git::run(cwd, &["merge-base", base, rev]).ok()?.trim().to_string();
-    // What the base gained since the branch left it, as exact patches. Only
-    // worked out when `git cherry` found a candidate to confirm.
-    let upstream = std::cell::OnceCell::new();
-    let upstream = || upstream.get_or_init(|| if merge_base.is_empty() { None } else { verbatim_patch_ids(cwd, &[&format!("{merge_base}..{base}")]) }).clone();
     if unmerged == 0 && merges == 0 {
         // Every commit has a look-alike upstream; each must be the same
         // change exactly, not the same but for whitespace.
         let ours = verbatim_patch_ids(cwd, &[&format!("{base}..{rev}")])?;
-        let theirs = upstream()?;
+        let filter = discriminating_paths_in_range(cwd, base, rev, 16);
+        let theirs = if merge_base.is_empty() { None } else { upstream_verbatim_patch_ids(cwd, &merge_base, base, filter.as_deref()) }?;
         if ours.iter().all(|id| theirs.contains(id)) && base_already_holds(cwd, base, rev, &merge_base)? {
             return Some((Some(MergedBy::Rebase), 0));
         }
@@ -484,6 +569,12 @@ pub(crate) fn merged_rev(cwd: &Path, base: &str, rev: &str) -> Option<(Option<Me
     if tree(&merge_base)? == tree(rev)? {
         return Some((Some(MergedBy::NoChanges), 0));
     }
+    // A single non-merge commit on top of `merge_base` has the exact same diff
+    // as its squashed commit, so the commit-by-commit check above already
+    // answered whether it matches upstream.
+    if ahead == 1 && merges == 0 {
+        return Some((None, unmerged));
+    }
     // The whole branch as one commit on top of where it started; nothing
     // refers to it, so it is an unreachable object git collects later. The
     // dates are fixed so the same branch always gives the same object: the
@@ -501,7 +592,8 @@ pub(crate) fn merged_rev(cwd: &Path, base: &str, rev: &str) -> Option<(Option<Me
         // The same change exactly: a commit added after the squash that only
         // re-indents a line still matches when whitespace is ignored.
         let whole = verbatim_patch_ids(cwd, &["-1", squashed.trim()])?;
-        let theirs = upstream()?;
+        let filter = discriminating_path_between(cwd, &merge_base, rev).map(|path| vec![path]);
+        let theirs = upstream_verbatim_patch_ids(cwd, &merge_base, base, filter.as_deref())?;
         if !whole.is_empty() && whole.iter().all(|id| theirs.contains(id)) && base_already_holds(cwd, base, rev, &merge_base)? {
             return Some((Some(MergedBy::Squash), 0));
         }
@@ -555,8 +647,9 @@ fn merged_cache() -> &'static MergedCache {
     CACHE.get_or_init(Default::default)
 }
 
-/// `(HEAD, base commit)` to how HEAD's work got into the base, if it did.
-type MergedCache = std::sync::Mutex<std::collections::HashMap<(String, String), Option<MergedBy>>>;
+/// `(HEAD, base commit)` to how HEAD's work got into the base and how many
+/// commits did not.
+type MergedCache = std::sync::Mutex<std::collections::HashMap<(String, String), (Option<MergedBy>, u32)>>;
 
 /// A workspace's one-word state for a list: the same answer as
 /// [`check`]`(.., Fetch::Skip).state()`, from what the list already read
@@ -573,18 +666,19 @@ pub fn state_in_list(context: &ListContext, path: &Path, branch: Option<&str>, h
     if uncommitted > 0 || stashes_in(stash_subjects, branch) > 0 {
         return State::Uncommitted;
     }
-    let (Some(base), Some(base_commit), Some(head)) = (&context.base, &context.base_commit, head) else { return State::Unmerged };
+    let (Some(_base), Some(base_commit), Some(head)) = (&context.base, &context.base_commit, head) else { return State::Unmerged };
     let key = (head.to_string(), base_commit.clone());
-    let cached = merged_cache().lock().unwrap().get(&key).copied();
+    let cached = merged_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
     let merged = match cached {
-        Some(merged) => merged,
+        Some((merged, _)) => merged,
         None => {
-            let Some((merged, _)) = merged_into(path, base) else { return State::Unknown };
-            let mut cache = merged_cache().lock().unwrap();
+            // Evaluate the pinned commit SHAs, never the mutable refs `base`/`HEAD`.
+            let Some((merged, unmerged)) = merged_rev(path, base_commit, head) else { return State::Unknown };
+            let mut cache = merged_cache().lock().unwrap_or_else(|e| e.into_inner());
             if cache.len() > 4096 {
                 cache.clear();
             }
-            cache.insert(key, merged);
+            cache.insert(key, (merged, unmerged));
             merged
         }
     };
@@ -595,38 +689,160 @@ pub fn state_in_list(context: &ListContext, path: &Path, branch: Option<&str>, h
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RecentFetchKey {
+    /// Canonical git common directory shared by the project and all its worktrees.
+    common_dir: std::path::PathBuf,
+    /// Configured `origin` URL when `fetch_admitted` completed.
+    origin_url: String,
+    /// Remote default branch name (`origin/<default>`).
+    default_branch: String,
+}
+
+#[derive(Clone)]
+struct RecentFetchRecord {
+    fetched_at: std::time::Instant,
+    fetched_sha: String,
+    /// Data-privacy authority under which `fetch_admitted` completed.
+    ticket: crate::data_privacy::Ticket,
+}
+
+type RecentFetchCache = std::sync::Mutex<std::collections::HashMap<RecentFetchKey, RecentFetchRecord>>;
+
+/// In-process record of admitted `origin/<default>` fetches completed by this
+/// process. Never trusts mutable `.git/FETCH_HEAD` files written by other
+/// remotes or external processes.
+fn recent_fetch_cache() -> &'static RecentFetchCache {
+    static CACHE: std::sync::OnceLock<RecentFetchCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn canonical_common_dir(project: &Path) -> Option<std::path::PathBuf> {
+    let common = git::run(project, &["rev-parse", "--git-common-dir"]).ok()?;
+    let common = git::path_line(&common);
+    let common = if Path::new(common).is_absolute() { std::path::PathBuf::from(common) } else { project.join(common) };
+    Some(crate::paths::canonicalize(&common).unwrap_or(common))
+}
+
+fn origin_ref_sha(project: &Path, default: &str) -> Option<String> {
+    git::run(project, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{default}")])
+        .ok()
+        .map(|sha| sha.trim().to_string())
+        .filter(|sha| !sha.is_empty())
+}
+
+fn record_recent_fetch(project: &Path, origin_url: &str, default: &str, ticket: &crate::data_privacy::Ticket) {
+    if !ticket.valid() {
+        return;
+    }
+    let (Some(common_dir), Some(fetched_sha)) = (canonical_common_dir(project), origin_ref_sha(project, default)) else {
+        return;
+    };
+    let key = RecentFetchKey { common_dir, origin_url: origin_url.to_string(), default_branch: default.to_string() };
+    let record = RecentFetchRecord { fetched_at: std::time::Instant::now(), fetched_sha, ticket: ticket.clone() };
+    let mut cache = recent_fetch_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 512 {
+        cache.clear();
+    }
+    cache.insert(key, record);
+}
+
+/// Whether this process already completed an admitted `fetch_admitted` of
+/// `origin/<default>` for the same canonical repo, origin URL, commit SHA,
+/// and active data-privacy policy epoch within `max_age`.
+fn recent_fetch_matches(project: &Path, origin_url: &str, default: &str, max_age: Duration, ticket: &crate::data_privacy::Ticket) -> bool {
+    if !ticket.valid() {
+        return false;
+    }
+    let Some(common_dir) = canonical_common_dir(project) else { return false };
+    let key = RecentFetchKey { common_dir, origin_url: origin_url.to_string(), default_branch: default.to_string() };
+    let record = recent_fetch_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+    let Some(record) = record else { return false };
+    if record.fetched_at.elapsed() > max_age {
+        return false;
+    }
+    if record.ticket != *ticket || !record.ticket.valid() {
+        return false;
+    }
+    origin_ref_sha(project, default).as_deref() == Some(record.fetched_sha.as_str())
+}
+
+/// Whether `head` (pinned commit SHA, or `"HEAD"` when unborn) is reachable
+/// from any remote-tracking branch. Checks the common cases (`origin/<default>`
+/// when already an ancestor, then `origin/<branch>`) in ~25 ms before falling
+/// back to scanning every remote ref.
+fn head_is_pushed(path: &Path, branch: Option<&str>, head: Option<&str>, base: Option<&str>, merged: Option<MergedBy>) -> bool {
+    if merged == Some(MergedBy::Ancestor) && base.is_some_and(|b| b.starts_with("origin/")) {
+        return true;
+    }
+    let rev = head.filter(|h| !h.is_empty()).unwrap_or("HEAD");
+    if let Some(branch) = branch.filter(|b| !b.is_empty() && !b.starts_with('-') && !b.contains('\0')) {
+        if git::run(path, &["merge-base", "--is-ancestor", rev, &format!("refs/remotes/origin/{branch}")]).is_ok() {
+            return true;
+        }
+    }
+    git::run(path, &["branch", "-r", "--contains", rev]).is_ok_and(|out| !out.trim().is_empty())
+}
+
 /// What a project's branches are compared with: `(base, not_verified,
 /// fresh)`. `not_verified` says why the comparison is not certain, when it
 /// is not; `fresh` is whether this project's remote default branch was fetched
 /// for it. This does not fetch or verify submodules; `check` refuses to mark a
 /// checkout containing them safe even when this comparison branch is fresh.
 pub(crate) fn base_for(project: &Path, fetch: Fetch) -> (Option<String>, Option<String>, bool) {
+    let (base, not_verified, fresh, _) = base_for_detailed(project, fetch);
+    (base, not_verified, fresh)
+}
+
+fn base_for_detailed(project: &Path, fetch: Fetch) -> (Option<String>, Option<String>, bool, bool) {
     let _request = crate::github_process::scope();
     let Some(default) = known_default_branch(project) else {
-        return (None, Some("The project's default branch could not be determined (origin/HEAD is not set and there is no main or master), so there is nothing certain to compare the branch with.".to_string()), false);
+        return (None, Some("The project's default branch could not be determined (origin/HEAD is not set and there is no main or master), so there is nothing certain to compare the branch with.".to_string()), false, false);
     };
-    if git::remote_url(project).is_none() {
-        return (Some(default.clone()), Some(format!("This project has no remote, so the branch is compared with the local {default} only.")), false);
-    }
+    let Some(origin_url) = git::remote_url(project) else {
+        return (Some(default.clone()), Some(format!("This project has no remote, so the branch is compared with the local {default} only.")), false, false);
+    };
     let mut not_verified = None;
     let ticket = crate::github_process::ticket();
     let mut fresh = fetch == Fetch::JustFetched && ticket.valid();
+    let mut reused_recent_fetch = false;
     if fetch == Fetch::JustFetched && !fresh { not_verified = Some(crate::data_privacy::MESSAGE.into()); }
-    if fetch == Fetch::Fresh {
-        match git::fetch_admitted(project, &default, FETCH_TIMEOUT) {
-            Ok(()) => fresh = true,
-            Err(error) => not_verified = Some(format!("origin/{default} could not be fetched ({}), so this is compared with the last known copy.", first_line(&error.to_string()))),
+    match fetch {
+        Fetch::Fresh => {
+            match git::fetch_admitted(project, &default, FETCH_TIMEOUT) {
+                Ok(()) => {
+                    fresh = true;
+                    record_recent_fetch(project, &origin_url, &default, &ticket);
+                }
+                Err(error) => not_verified = Some(format!("origin/{default} could not be fetched ({}), so this is compared with the last known copy.", first_line(&error.to_string()))),
+            }
         }
+        Fetch::Recent(max_age) => {
+            if recent_fetch_matches(project, &origin_url, &default, max_age, &ticket) {
+                fresh = true;
+                reused_recent_fetch = true;
+            } else {
+                match git::fetch_admitted(project, &default, FETCH_TIMEOUT) {
+                    Ok(()) => {
+                        fresh = true;
+                        record_recent_fetch(project, &origin_url, &default, &ticket);
+                    }
+                    Err(error) => not_verified = Some(format!("origin/{default} could not be fetched ({}), so this is compared with the last known copy.", first_line(&error.to_string()))),
+                }
+            }
+        }
+        Fetch::JustFetched | Fetch::Skip => {}
     }
     if fetch != Fetch::Skip && !ticket.valid() {
         fresh = false;
+        reused_recent_fetch = false;
         not_verified = Some(crate::data_privacy::MESSAGE.into());
     }
     let remote = format!("origin/{default}");
     if git::run(project, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{remote}")]).is_ok() {
-        (Some(remote), not_verified, fresh)
+        (Some(remote), not_verified, fresh, reused_recent_fetch)
     } else {
-        (None, Some(format!("{remote} is not known here, so there is nothing to compare the branch with.")), false)
+        (None, Some(format!("{remote} is not known here, so there is nothing to compare the branch with.")), false, false)
     }
 }
 
@@ -640,14 +856,21 @@ pub fn check(project: &Path, path: &Path, fetch: Fetch) -> Landed {
         unchecked.digest = format!("{} on-disk={}", unchecked.describe_digest(), std::fs::symlink_metadata(path).is_ok());
         return unchecked;
     }
-    let branch = git::current_branch(path);
-    let mut landed = Landed { checked: true, branch: branch.clone(), head: git::head_commit(path), ..Default::default() };
 
-    // The fetch can take many seconds. The working tree is read after it,
-    // so what is reported is the tree as it is when the answer is given.
-    let (base, not_verified, fresh) = base_for(project, fetch);
-    landed.not_verified = not_verified;
-    landed.fresh = fresh;
+    // The fetch can take many seconds. Read branch, HEAD, and the working tree
+    // only after it returns so every field and cache lookup reflects the
+    // checkout as it stands now.
+    let (base, not_verified, fresh, reused_recent_fetch) = base_for_detailed(project, fetch);
+    let branch = git::current_branch(path);
+    let mut landed = Landed {
+        checked: true,
+        branch: branch.clone(),
+        head: git::head_commit(path),
+        not_verified,
+        fresh,
+        reused_recent_fetch,
+        ..Default::default()
+    };
 
     let listing = git::run(path, &["status", "--porcelain", "--untracked-files=normal", "--"]).ok();
     let status = listing.as_ref().map(|out| out.lines().count() as u32);
@@ -663,11 +886,8 @@ pub fn check(project: &Path, path: &Path, fetch: Fetch) -> Landed {
     landed.clean = status == Some(0) && stashes == Some(0);
     let merging = crate::unfinished_merge::read(path);
     landed.merging = merging.as_ref().ok().and_then(|merge| merge.as_ref().map(Merging::from));
-    // Only the warning before a removal says whether the branch is pushed;
-    // a check that does not go to the network is not that.
-    landed.pushed = fetch != Fetch::Skip && git::run(path, &["branch", "-r", "--contains", "HEAD"]).is_ok_and(|out| !out.trim().is_empty());
     if let Some(base) = &base {
-        match merged_into(path, base) {
+        match merged_into_cached(path, base, landed.head.as_deref()) {
             Some((merged, unmerged)) => {
                 landed.merged = merged;
                 landed.unmerged_commits = unmerged;
@@ -675,6 +895,9 @@ pub fn check(project: &Path, path: &Path, fetch: Fetch) -> Landed {
             None => landed.not_verified = Some(format!("Whether the branch's work is in {base} could not be established.")),
         }
     }
+    // Only the warning before a removal says whether the branch is pushed;
+    // a check that does not go to the network is not that.
+    landed.pushed = fetch != Fetch::Skip && head_is_pushed(path, branch.as_deref(), landed.head.as_deref(), base.as_deref(), landed.merged);
     // This exception concerns commit disposition only. All working-tree,
     // stash, submodule and fresh-authority checks below still apply.
     if fetch != Fetch::Skip && landed.merged.is_none() && landed.fresh
@@ -1499,5 +1722,88 @@ mod tests {
         sh(&f.project, &["sparse-checkout", "disable"]);
         sh(&f.project, &["update-index", "--skip-worktree", "keep/a.txt"]);
         assert_eq!(hidden_from_status(&f.project), Some(1));
+    }
+
+    #[test]
+    fn recent_fetch_uses_in_process_admitted_record_and_rejects_untrusted_fetch_head() {
+        let f = Fixture::new();
+        let wt = PathBuf::from(git::create_worktree(&f.project, "quiet-amber-fox", Some("main")).unwrap().path);
+
+        // An external `git fetch` writing `.git/FETCH_HEAD` (even matching origin/main's SHA)
+        // must NOT satisfy `Fetch::Recent`: only an in-process `fetch_admitted` record counts.
+        sh(&f.project, &["fetch", "-q", ".", "main"]);
+        let first = check(&f.project, &wt, Fetch::Recent(Duration::from_secs(30)));
+        assert!(first.safe && first.fresh && !first.reused_recent_fetch, "{first:?}");
+
+        // Now that this process recorded an admitted fetch, `Fetch::Recent` reuses it.
+        let recent = check(&f.project, &wt, Fetch::Recent(Duration::from_secs(30)));
+        assert!(recent.safe && recent.fresh && recent.reused_recent_fetch, "{recent:?}");
+
+        // With a denied privacy ticket, `Fetch::Recent` must not claim freshness.
+        let denied = crate::github_process::with_ticket(crate::data_privacy::Ticket::denied(), || {
+            check(&f.project, &wt, Fetch::Recent(Duration::from_secs(30)))
+        });
+        assert!(!denied.safe && !denied.fresh && !denied.reused_recent_fetch, "{denied:?}");
+
+        // Changing `origin`'s URL invalidates the cached record even if the ref SHA still matches.
+        let alt_remote = f._dir.path().join("alt-remote.git");
+        sh(f._dir.path(), &["clone", "-q", "--bare", f.remote.to_str().unwrap(), alt_remote.to_str().unwrap()]);
+        sh(&f.project, &["remote", "set-url", "origin", alt_remote.to_str().unwrap()]);
+        let after_url_change = check(&f.project, &wt, Fetch::Recent(Duration::from_secs(30)));
+        assert!(after_url_change.safe && after_url_change.fresh && !after_url_change.reused_recent_fetch, "{after_url_change:?}");
+    }
+
+    #[test]
+    fn pinned_sha_merge_cache_cannot_be_poisoned_when_head_or_base_moves() {
+        let f = Fixture::new();
+        let wt = PathBuf::from(git::create_worktree(&f.project, "quiet-amber-fox", Some("main")).unwrap().path);
+        commit(&wt, "unmerged.txt", "only here\n");
+        let unmerged_head = sh(&wt, &["rev-parse", "HEAD"]).trim().to_string();
+        let old_context = list_context(&f.project);
+
+        // Move HEAD to a merged commit (`origin/main`) before checking `unmerged_head`.
+        // Evaluating with the pinned SHA must still see `unmerged_head` as unmerged
+        // rather than reading the moved `HEAD` ref and poisoning `merged_cache()`.
+        sh(&wt, &["reset", "-q", "--hard", "origin/main"]);
+        assert_eq!(merged_into_cached(&wt, "origin/main", Some(&unmerged_head)), Some((None, 1)));
+        assert_eq!(state_in_list(&old_context, &wt, Some("raccoon/quiet-amber-fox"), Some(&unmerged_head), 0), State::Unmerged);
+
+        // Even after `origin/main` advances to include `unmerged_head`, querying against
+        // `old_context`'s pinned `base_commit` must still evaluate the pinned base SHA.
+        let unmerged_branch = Fixture::branch("quiet-amber-fox");
+        sh(&wt, &["reset", "-q", "--hard", &unmerged_head]);
+        sh(&wt, &["push", "-q", "origin", &unmerged_branch]);
+        f.elsewhere(|other| {
+            sh(other, &["merge", "-q", "--no-ff", "-m", "merge", &format!("origin/{unmerged_branch}")]);
+        });
+        sh(&f.project, &["fetch", "-q", "origin", "main"]);
+        assert_eq!(state_in_list(&old_context, &wt, Some(&unmerged_branch), Some(&unmerged_head), 0), State::Unmerged);
+        // Against the new `origin/main`, it is cleanly recognised as merged.
+        assert_eq!(merged_into_cached(&wt, "origin/main", Some(&unmerged_head)), Some((Some(MergedBy::Ancestor), 0)));
+    }
+
+    #[test]
+    fn path_filtered_squash_check_handles_pathspec_characters_and_single_commit_branches() {
+        let f = Fixture::new();
+        let wt = PathBuf::from(git::create_worktree(&f.project, "quiet-amber-fox", Some("main")).unwrap().path);
+        let branch = Fixture::branch("quiet-amber-fox");
+        std::fs::create_dir_all(wt.join("routes/[id]")).unwrap();
+        commit(&wt, "routes/[id]/page.tsx", "export const x = 1;\n");
+        // Single-commit unmerged branch takes the single-commit fast path.
+        let unmerged = check(&f.project, &wt, Fetch::Fresh);
+        assert_eq!((unmerged.merged, unmerged.unmerged_commits, unmerged.pushed), (None, 1, false));
+
+        // Second commit + squash merge exercises path-filtered upstream verbatim patch matching on a `[id]` filename.
+        commit(&wt, "routes/[id]/page.tsx", "export const x = 2;\n");
+        sh(&wt, &["push", "-q", "origin", &branch]);
+        f.elsewhere(|other| {
+            commit(other, "unrelated.txt", "before\n");
+            sh(other, &["merge", "-q", "--squash", &format!("origin/{branch}")]);
+            sh(other, &["commit", "-q", "-m", "squashed route"]);
+            commit(other, "after.txt", "after\n");
+        });
+        let squashed = check(&f.project, &wt, Fetch::Fresh);
+        assert_eq!(squashed.merged, Some(MergedBy::Squash), "{squashed:?}");
+        assert!(squashed.safe && squashed.pushed, "{squashed:?}");
     }
 }

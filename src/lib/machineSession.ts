@@ -351,21 +351,28 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     [client, removesWorktrees, worktreeName, worktreePath, machineId, name, runtimeSessionId, key, projectKey],
   );
 
-  const followUps = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [], [agents.tabs]);
-  const followUpsPaused = useCallback((tabId: string) => !!agents.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, [agents.tabs]);
+  // Keep fast-changing tab & outbox snapshots in a ref (matching useCloudSession)
+  // so cloudAgents updates (like historyError) never recreate cloudBackend and
+  // drop openTab retry handles while backend.key / backend.generation stay stable.
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const readOutbox = useCallback(() => agentsRef.current.outbox, []);
+  const followUps = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [], []);
+  const followUpsPaused = useCallback((tabId: string) => !!agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, []);
   const settingsNotice = useCallback(
     (tabId: string) => {
-      const tab = agents.tabs.find((candidate) => candidate.tabId === tabId);
+      const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
       return tab?.settingsIgnored ? ("ignored" as const) : tab?.pendingConfig ? ("pending" as const) : null;
     },
-    [agents.tabs],
+    [],
   );
   const agentPty = agentPtyServed(workspaceKey, connected && client ? client.hasCapability("agent-pty/1") : null);
   const agentProcess = useCallback((tabId: string) => {
-    const tab = agents.tabs.find((candidate) => candidate.tabId === tabId);
+    const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
     return tab ? terminalProcess(tab.info) : null;
-  }, [agents.tabs]);
-  const signIn = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, [agents.tabs]);
+  }, []);
+  const signIn = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, []);
+  const historyError = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.historyError ?? null, []);
   // Nothing wakes a machine: it is on, or it is away.
   const wake = useCallback(async () => undefined, []);
   const sendBlocked = machineSendBlocked(name, state);
@@ -380,7 +387,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         client,
         workspaceState: null,
         authority: state.state === "connected" ? state.authority : null,
-        outbox: agents.outbox,
+        outbox: readOutbox,
         followUps,
         followUpsPaused,
         wake,
@@ -392,8 +399,9 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         terminalBase,
         agentProcess,
         signIn,
+        historyError,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, agents.outbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, readOutbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn, historyError],
   );
   // While the machine is away the composer says so, and nothing is queued here (docs/MACHINES.md decision 3).
   const backend = useMemo(

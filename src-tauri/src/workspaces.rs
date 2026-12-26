@@ -264,12 +264,37 @@ pub fn disposition(project: &Path, path: &Path) -> WorkspaceDisposition {
         Err(_) => return WorkspaceDisposition { exists: true, checked: false, is_main: p == root, ..Default::default() },
     };
     let branch = status.branch.clone();
+    let has_head = status.head.is_some();
+    let check_pr = branch.is_some() && git::remote_url(&p).is_some() && crate::github::available();
+    // Overlap the branch-wide rev-list scan with the GitHub PR query when both run.
+    let (unpushed_count, pr_result) = if has_head && check_pr {
+        let ticket = crate::github_process::ticket();
+        let lane = crate::git_limiter::current_lane();
+        let branch_name = branch.as_deref().unwrap_or_default();
+        std::thread::scope(|scope| {
+            let pr_handle = scope.spawn(|| {
+                crate::github_process::with_ticket(ticket, || {
+                    crate::git_limiter::with_lane(lane, || crate::github::branch_prs(&p, &[branch_name.to_string()]))
+                })
+            });
+            let count = unpushed(&p, Some(branch_name));
+            (count, pr_handle.join().ok().and_then(Result::ok))
+        })
+    } else {
+        let count = if has_head { unpushed(&p, branch.as_deref()) } else { 0 };
+        let pr = if check_pr {
+            branch.as_deref().and_then(|b| crate::github::branch_prs(&p, &[b.to_string()]).ok())
+        } else {
+            None
+        };
+        (count, pr)
+    };
     let mut d = WorkspaceDisposition {
         exists: true,
         checked: true,
         is_main: p == root,
         uncommitted: extra.changed,
-        unpushed: if status.head.is_some() { unpushed(&p, branch.as_deref()) } else { 0 },
+        unpushed: unpushed_count,
         ahead_of_base: status.ahead_of_base,
         branch: branch.clone(),
         pr: None,
@@ -279,13 +304,9 @@ pub fn disposition(project: &Path, path: &Path) -> WorkspaceDisposition {
         session_ids: Vec::new(),
         landed: None,
     };
-    if let Some(b) = branch.as_deref() {
-        if git::remote_url(&p).is_some() && crate::github::available() {
-            if let Ok(mut prs) = crate::github::branch_prs(&p, &[b.to_string()]) {
-                d.pr_checked = true;
-                d.pr = prs.remove(b).map(|pr| WorkspacePr { number: pr.number, title: pr.title, url: pr.url, state: pr.state, is_draft: pr.draft });
-            }
-        }
+    if let (Some(b), Some(mut prs)) = (branch.as_deref(), pr_result) {
+        d.pr_checked = true;
+        d.pr = prs.remove(b).map(|pr| WorkspacePr { number: pr.number, title: pr.title, url: pr.url, state: pr.state, is_draft: pr.draft });
     }
     d
 }

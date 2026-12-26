@@ -90,7 +90,7 @@ fn one_that_is_on_does_not_change_to_an_agent_that_may_not_do_it() {
     let asked = |input: &AutomationInput| agent_stays_allowed(Some(&on.id), input, Need::is_refused_its_agent, &signed_out);
     assert!(matches!(why(asked(&input("opencode", true))), Refused::NotReady(_)));
     // On the way out of the window it is the same.
-    assert!(matches!(why(save(&host(), Some(&on.id), input("opencode", true), None)), Refused::NotReady(report) if report.missing().contains("Claude Code, Codex and Gemini")));
+    assert!(matches!(why(save(&host(), Some(&on.id), input("opencode", true), None)), Refused::NotReady(report) if report.missing().contains("Claude Code, Codex, Gemini and Antigravity")));
     assert_eq!(automation_store::get(&on.id).unwrap().harness, "claude", "and nothing was written");
     for allowed in [input("codex", true), input("opencode", false), AutomationInput { enabled: false, ..input("opencode", true) }] {
         asked(&allowed).unwrap();

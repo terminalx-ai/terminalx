@@ -208,7 +208,7 @@ it("starts only an agent that can be held to its own tools, since both work on w
   }
   mocks.harnesses = [openCode];
   open("upkeep");
-  expect(await screen.findByText("This needs Claude Code, Codex or Gemini, and none of them is installed there.")).toBeTruthy();
+  expect(await screen.findByText("This needs Claude Code, Codex, Gemini or Antigravity, and none of them is installed there.")).toBeTruthy();
   expect(turnOn().disabled).toBe(true);
 });
 

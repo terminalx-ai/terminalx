@@ -1460,9 +1460,15 @@ export interface SessionSubscribeOptions {
   onCursor?(cursor: string | undefined): void;
   onStatus?(change: AgentTabStatusChange): void;
   /**
-   * The runtime's replay was handed to `onEvent`: everything its history
-   * holds after the cursor is here now. Again after each resume (a
-   * reconnect, a new runtime generation).
+   * Optional batch handler for replay pages (`session.subscribe` responses).
+   * When set, each replay page is delivered in one array instead of calling
+   * `onEvent` once per event, avoiding per-event store copies and renders.
+   */
+  onEvents?(events: unknown[]): void;
+  /**
+   * The runtime's replay was handed to `onEvent` (or `onEvents`): everything
+   * its history holds after the cursor is here now. Again after each resume
+   * (a reconnect, a new runtime generation).
    */
   onReplayed?(): void;
   /**
@@ -1642,8 +1648,12 @@ class PtyInput {
 }
 
 const RESEND_WAIT_MS = 15_000;
-/** Page budget for `session.subscribe` replay (stays well under the 4 MB base64 wire frame limit). */
-const SESSION_REPLAY_MAX_BYTES = 1_500_000;
+/**
+ * Page budget for `session.subscribe` replay. The hosted relay enforces a 1 MiB
+ * WebSocket frame limit; E2EE sealing (+82 B) and base64 expansion (~4/3) turn
+ * 512 KiB of JSON into ~683 KiB on the wire, leaving comfortable headroom.
+ */
+export const SESSION_REPLAY_MAX_BYTES = 512 * 1024;
 /** Older runtimes that ignore `maxBytes` drop the socket on oversized replays; stop looping after 2 drops. */
 const SESSION_OVERSIZED_DROP_LIMIT = 2;
 
@@ -2079,17 +2089,21 @@ export class WorkspaceRpcClient {
       cursor = next;
       options.onCursor?.(next);
     };
+    const deliverReplay = (result: Record<string, unknown>) => {
+      const entries = (result.events as { cursor: string; event: unknown }[] | undefined) ?? [];
+      if (entries.length) {
+        if (options.onEvents) options.onEvents(entries.map((entry) => entry.event));
+        else for (const entry of entries) onEvent(entry.event);
+      }
+      if (typeof result.cursor === "string") moved(result.cursor);
+    };
     return this.subscribe({
       method: "session.subscribe",
       params: { sessionId, tabId, maxBytes: SESSION_REPLAY_MAX_BYTES },
       resumeParams: () => (cursor ? { sinceCursor: cursor } : {}),
-      onPage: (result) => {
-        for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
-        if (typeof result.cursor === "string") moved(result.cursor);
-      },
+      onPage: deliverReplay,
       onReplay: (result) => {
-        for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
-        if (typeof result.cursor === "string") moved(result.cursor);
+        deliverReplay(result);
         options.onReplayed?.();
       },
       listener: (notification) => {

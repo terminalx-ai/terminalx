@@ -78,8 +78,8 @@ export const ORG_SCHEDULE_LIMITS = {
   maxRunMinutes: 240,
   defaultRunMinutes: 60,
 } as const;
-/** Modes an org scheduled automation may run in — bypass permissions is never permitted unattended. */
-export const ORG_SCHEDULE_MODES = ["plan", "manual", "auto", "acceptEdits"] as const;
+/** Modes an org scheduled automation may run in. */
+export const ORG_SCHEDULE_MODES = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"] as const;
 export type CloudOrgScheduleMode = (typeof ORG_SCHEDULE_MODES)[number];
 /** An organization's name as the server takes it, after trimming (`inputValidation.ORGANIZATION_NAME`). */
 export const ORGANIZATION_NAME = { min: 2, max: 60 } as const;
@@ -1010,7 +1010,7 @@ export interface CloudOrgScheduleCreateInput {
   agent: string;
   model?: string | null;
   effort?: string | null;
-  /** Must be one of `ORG_SCHEDULE_MODES` — `"bypass"` is always rejected. */
+  /** Must be one of `ORG_SCHEDULE_MODES` — aliases like `"bypass"` are rejected. */
   mode: CloudOrgScheduleMode;
   prompt: string;
   schedule?: CloudOrgScheduleTiming | null;

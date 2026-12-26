@@ -365,7 +365,7 @@ describe("a new scheduled task", () => {
         workspaceMode: "existing",
         name: "Morning report",
         agent: "claude",
-        mode: "acceptEdits",
+        mode: "bypassPermissions",
         prompt: "Summarise what changed.",
         schedule: expect.objectContaining({ preset: "daily", hour: 9, minute: 0, weekdays: [] }),
         missedRunPolicy: "skip",
@@ -407,13 +407,13 @@ describe("a new scheduled task", () => {
     }
   });
 
-  it("offers every permission mode but bypass", async () => {
+  it("offers every permission mode including bypass", async () => {
     const { container } = open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
     expect(container.querySelector("select")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "Permission mode" }));
     const modes = screen.getAllByRole("option").map((option) => option.textContent);
-    expect(modes).toEqual(["Plan", "Ask every time", "Auto", "Accept edits"]);
+    expect(modes).toEqual(["Plan", "Ask every time", "Auto", "Accept edits", "Bypass permissions"]);
   });
 
   it("asks for the cost again when what it depends on changes, and takes the agreement back", async () => {
@@ -710,7 +710,7 @@ describe("accepted raw cloud automations", () => {
     const githubTrigger = { repositoryId: "repository-row-7", event: "merged", filters: Array.from({ length: 5 }, (_, index) => ({ field: index === 0 ? "baseBranch" : "label", operator: "is-not", value: `value-${index + 1}` })), allowForkPullRequests: true };
     expect(mocks.estimate).toHaveBeenLastCalledWith({ workspaceId: "ws-1", completionPolicy: "suspend", maxRunMinutes: 60, githubTrigger }, "org-1");
     agreeToCost(); fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({ workspaceId: "ws-1", workspaceMode: "existing", name: "PR review", prompt: "Review the changes.", agent: "claude", mode: "acceptEdits", completionPolicy: "suspend", maxRunMinutes: 60, missedRunPolicy: "skip", githubTrigger }, "org-1"));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({ workspaceId: "ws-1", workspaceMode: "existing", name: "PR review", prompt: "Review the changes.", agent: "claude", mode: "bypassPermissions", completionPolicy: "suspend", maxRunMinutes: 60, missedRunPolicy: "skip", githubTrigger }, "org-1"));
   });
 
   it("quotes fresh mode without prompt/cleanup, includes creation once, and saves 365-day plus PR cleanup", async () => {
@@ -733,7 +733,7 @@ describe("accepted raw cloud automations", () => {
     await rest();
     await waitFor(() => expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("Creation is already included"), { timeout: 3000 });
     agreeToCost(); fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({ workspaceId: "ws-1", workspaceMode: "fresh", archiveAfterDays: 365, archiveOnPrMerge: true, schedule, name: "Morning report", prompt: "Summarise what changed.", agent: "claude", mode: "acceptEdits", missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60 }, "org-1"));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({ workspaceId: "ws-1", workspaceMode: "fresh", archiveAfterDays: 365, archiveOnPrMerge: true, schedule, name: "Morning report", prompt: "Summarise what changed.", agent: "claude", mode: "bypassPermissions", missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60 }, "org-1"));
   });
 
   it.each(["ready", "held"])("labels fresh run workspaces and keeps pending and archival distinct when %s", async (readiness) => {

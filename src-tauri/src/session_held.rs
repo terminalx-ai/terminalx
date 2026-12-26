@@ -194,6 +194,7 @@ impl SessionManager {
         }
         rt.seq = event.seq;
         rt.held_queue = queue;
+        rt.unsaved_held_event = None;
         self.sink.emit("agent_event", &event);
         Ok(event)
     }
@@ -217,6 +218,7 @@ impl SessionManager {
         let event = Self::held_event(rt, queue.clone());
         rt.seq = event.seq;
         rt.held_queue = queue;
+        rt.unsaved_held_event = Some(event.clone());
         self.sink.emit("agent_event", &event);
         event
     }

@@ -2732,9 +2732,8 @@ pub struct CloudScheduleCreateInput {
     pub max_run_minutes: u32,
 }
 
-/// The modes a schedule may start its agent in: every launch mode but
-/// bypass permissions, since nobody watches a scheduled run.
-const SCHEDULE_MODES: [&str; 4] = ["plan", "manual", "auto", "acceptEdits"];
+/// The modes a schedule may start its agent in.
+const SCHEDULE_MODES: [&str; 5] = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"];
 const SCHEDULE_PRESETS: [&str; 4] = ["hourly", "daily", "weekdays", "weekly"];
 const SCHEDULE_WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const SCHEDULE_NAME_CHARS: usize = 80;
@@ -5663,8 +5662,8 @@ impl CloudWorkspaceService {
     }
 
     /// Make a scheduled task. It starts billed compute by itself, which the
-    /// person confirmed before this was called; the request says so. A mode
-    /// is always sent and is never bypass permissions.
+    /// person confirmed before this was called; the request says so. An explicit
+    /// mode from [`SCHEDULE_MODES`] is always sent.
     fn schedule_configuration(input: &CloudScheduleCreateInput) -> Result<Value, CloudWorkspaceClientError> {
         let invalid = |code: &str| Err(CloudWorkspaceClientError::local(code, false));
         let name = input.name.trim();
@@ -11808,7 +11807,10 @@ mod tests {
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = " ".into());
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = "x".repeat(256));
         invalid(|i| i.github_trigger.as_mut().unwrap().filters[0].value = "a\nb".into());
-        invalid(|i| i.mode = "bypassPermissions".into());
+        invalid(|i| i.mode = "yolo".into());
+        let mut bypass = automation_input(None);
+        bypass.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass).unwrap()["mode"], "bypassPermissions");
         // Serde rejects unknown nested keys and non-boolean fork opt-in.
         for extra in [json!({"allowForkPullRequests": "true"}), json!({"webhook": true})] {
             let mut g = automation_github();
@@ -12173,7 +12175,10 @@ mod tests {
         assert_eq!(refused(|input| input.ticket_limits = None), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.autopilot = Some(json!("verified"))), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.workspace_mode = Some("existing".into())), "cloud_workspace_request_invalid");
-        assert_eq!(refused(|input| input.mode = "bypassPermissions".into()), "cloud_workspace_request_invalid");
+        assert_eq!(refused(|input| input.mode = "yolo".into()), "cloud_workspace_request_invalid");
+        let mut bypass_ticket = ticket_input();
+        bypass_ticket.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass_ticket).unwrap()["mode"], "bypassPermissions");
         // A pull request event carries no ticket settings, and a new automation takes no event this build does not know.
         assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "opened".into()), "cloud_workspace_request_invalid");
         assert_eq!(refused(|input| input.github_trigger.as_mut().unwrap().event = "issueAssigned".into()), "cloud_workspace_request_invalid");
@@ -12471,8 +12476,11 @@ mod tests {
             edit(&mut input);
             service.schedule_create(None, &input).unwrap_err().code
         };
-        // Nobody watches a scheduled run: never bypass permissions, never no mode.
-        assert_eq!(change(|input| input.mode = "bypassPermissions".into()), "cloud_workspace_request_invalid");
+        // Every scheduled run requires a valid explicit mode.
+        assert_eq!(change(|input| input.mode = "yolo".into()), "cloud_workspace_request_invalid");
+        let mut bypass_schedule = schedule_input();
+        bypass_schedule.mode = "bypassPermissions".into();
+        assert_eq!(CloudWorkspaceService::schedule_configuration(&bypass_schedule).unwrap()["mode"], "bypassPermissions");
         // A model the server would refuse (it takes no space) is not sent.
         assert_eq!(change(|input| input.model = Some("opus 4".into())), "cloud_workspace_request_invalid");
         assert_eq!(change(|input| input.mode = String::new()), "cloud_workspace_request_invalid");

@@ -445,7 +445,7 @@ describe("setting one up", () => {
     save();
     await waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
     expect(mocks.create.mock.calls[0]![0]).toEqual({
-      workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "auto",
+      workspaceId: "ws-1", name: "Ready tickets", prompt: "Fix the ticket.", agent: "claude", mode: "bypassPermissions",
       githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [label], allowForkPullRequests: false },
       workspaceMode: "fresh", archiveOnPrMerge: true, archiveAfterDays: 3, missedRunPolicy: "skip", completionPolicy: "suspend", maxRunMinutes: 60,
       autopilot: { merge: "person", mergeMethod: "merge", maxReviewRounds: 3, acceptLocalChecks: false, protectedPaths: [] },
@@ -453,19 +453,19 @@ describe("setting one up", () => {
     });
   });
 
-  it("starts in Auto, warns about Accept edits, and offers no mode that cannot work", async () => {
+  it("starts in Bypass permissions, warns about Accept edits, and offers no mode that cannot work", async () => {
     await newTicketForm();
     const mode = () => screen.getByRole("combobox", { name: "Permission mode" });
-    expect(mode().textContent).toContain("Auto");
-    expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("A model without Auto stops at once and says so");
+    expect(mode().textContent).toContain("Bypass permissions");
+    expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("Bypass permissions runs edits and commands without asking inside the ticket's VM.");
     fireEvent.click(mode());
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Auto", "Accept edits"]);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Auto", "Accept edits", "Bypass permissions"]);
     fireEvent.click(screen.getByRole("option", { name: "Accept edits" }));
     expect(screen.getByRole("note").textContent).toBe("The agent asks before it runs commands, so most tickets will stop and wait for you.");
     // The timer's own choice comes back with it.
     fireEvent.click(screen.getByRole("radio", { name: "Schedule" }));
     fireEvent.click(mode());
-    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.getAllByRole("option")).toHaveLength(5);
   });
 
   it("shows the agents that cannot work on tickets with the reason, and holds an automation that has one", async () => {
