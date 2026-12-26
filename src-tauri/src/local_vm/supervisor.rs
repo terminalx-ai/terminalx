@@ -1235,14 +1235,19 @@ mod tests {
     #[test]
     fn after_a_bounded_wait_the_handover_names_what_it_would_cut_and_asks() {
         let _home = crate::store::temp_home();
+        // Reset any wait left by an earlier test and bracket `prepare_handover`
+        // so slow scheduling around the call cannot push the pre-deadline check
+        // past `HANDOVER_PATIENCE`.
+        *HANDOVER_WAITING.lock().unwrap() = None;
         let journal = host::journal().unwrap();
         let env = journal.enroll("slow guest", "local:test").unwrap();
         journal.transaction(|state| { state.environments.get_mut(&env.id).unwrap().provision = Some(host::progress("running", "Downloading")); Ok(()) }).unwrap();
         let now = std::time::SystemTime::now();
         assert!(handover_asks(now, std::time::Instant::now()).is_empty(), "nothing to ask before a handover has waited");
+        let before = std::time::Instant::now();
         assert!(prepare_handover(Duration::from_secs(1), &[]).is_err());
         let refused = std::time::Instant::now();
-        assert!(handover_asks(now, refused + HANDOVER_PATIENCE - Duration::from_secs(1)).is_empty(), "still within the wait: retried");
+        assert!(handover_asks(now, before + HANDOVER_PATIENCE - Duration::from_secs(1)).is_empty(), "still within the wait: retried");
         assert_eq!(handover_asks(now, refused + HANDOVER_PATIENCE), ["Local VM provisioning of \u{201c}slow guest\u{201d}"]);
         // Settled, the wait is over and nothing is asked.
         journal.transaction(|state| { state.environments.get_mut(&env.id).unwrap().provision = Some(host::progress("completed", "Ready")); Ok(()) }).unwrap();
