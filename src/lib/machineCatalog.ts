@@ -462,6 +462,33 @@ export function linkMachineSessionIssue(key: string, issue: RuntimeIssueRef | nu
   });
 }
 
+/**
+ * `session.update`, `session.linkIssue` and `session.unlinkIssue` return the
+ * stored session without the machine wire fields (`projectId`, `fileRoot`,
+ * `fileRepository`, `rowStatus`, per-tab `accountLabel`) that `session.list`
+ * and `session.sessions` attach. Keep them from what was known until the next
+ * list arrives so the row does not vanish or churn Files and Changes meanwhile.
+ */
+function keepMachineWireFields(updated: RuntimeSession, previous: RuntimeSession): RuntimeSession {
+  const merged = keepMessageTime(updated, previous);
+  const previousTabs = previous.tabs.length ? new Map(previous.tabs.map((tab) => [tab.id, tab])) : null;
+  const tabs = previousTabs
+    ? merged.tabs.map((tab) => {
+        if (tab.accountLabel !== undefined) return tab;
+        const old = previousTabs.get(tab.id);
+        return old?.accountLabel !== undefined ? { ...tab, accountLabel: old.accountLabel } : tab;
+      })
+    : merged.tabs;
+  return {
+    ...merged,
+    ...(merged.projectId === undefined && previous.projectId !== undefined ? { projectId: previous.projectId } : {}),
+    ...(merged.fileRoot === undefined && previous.fileRoot !== undefined ? { fileRoot: previous.fileRoot } : {}),
+    ...(merged.fileRepository === undefined && previous.fileRepository !== undefined ? { fileRepository: previous.fileRepository } : {}),
+    ...(merged.rowStatus === undefined && previous.rowStatus !== undefined ? { rowStatus: previous.rowStatus } : {}),
+    tabs,
+  };
+}
+
 async function changeMachineSession(key: string, change: (client: WorkspaceRpcClient, sessionId: string) => Promise<RuntimeSession>): Promise<void> {
   const parsed = parseMachineKey(key);
   if (!parsed?.sessionId) throw new Error("not a machine session");
@@ -470,7 +497,7 @@ async function changeMachineSession(key: string, change: (client: WorkspaceRpcCl
   const updated = await change(client, parsed.sessionId);
   const entry = state.machines[parsed.machineId];
   if (entry && isSession(updated)) {
-    setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMessageTime(updated, session) : session)) });
+    setEntry(parsed.machineId, { sessions: entry.sessions.map((session) => (session.id === updated.id ? keepMachineWireFields(updated, session) : session)) });
   }
 }
 
