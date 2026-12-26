@@ -4639,6 +4639,8 @@ done
     #[test]
     fn a_claude_told_to_bypass_as_root_still_asks_before_it_runs_a_command() {
         use std::os::unix::fs::PermissionsExt;
+        // The user's settings are read here, and another test may declare a sandbox in its own.
+        let _home = crate::store::temp_home();
         for root in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let (agent, got) = (dir.path().join("claude"), dir.path().join("got"));
