@@ -514,6 +514,14 @@ async function following<T>(machine: Machine, client: WorkspaceRpcClient, tab: C
     throw fromMachine(error);
   }
   try {
+    const after = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === tab.tabId);
+    if (after && !after.live && !after.historyRead && after.historyError) {
+      throw new MachineControlError(
+        "history_unavailable",
+        after.historyError,
+        `Update TerminalX on ${machine.name} and try again.`,
+      );
+    }
     return await work();
   } finally {
     stop();

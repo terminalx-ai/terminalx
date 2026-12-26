@@ -366,6 +366,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     return tab ? terminalProcess(tab.info) : null;
   }, [agents.tabs]);
   const signIn = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.info.signIn ?? null, [agents.tabs]);
+  const historyError = useCallback((tabId: string) => agents.tabs.find((tab) => tab.tabId === tabId)?.historyError ?? null, [agents.tabs]);
   // Nothing wakes a machine: it is on, or it is away.
   const wake = useCallback(async () => undefined, []);
   const sendBlocked = machineSendBlocked(name, state);
@@ -392,8 +393,9 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         terminalBase,
         agentProcess,
         signIn,
+        historyError,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, agents.outbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, agents.outbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn, historyError],
   );
   // While the machine is away the composer says so, and nothing is queued here (docs/MACHINES.md decision 3).
   const backend = useMemo(

@@ -16,6 +16,7 @@ const machineMocks = vi.hoisted(() => ({
   projectCall: vi.fn(),
   client: null as unknown as WorkspaceRpcClient,
   stateListeners: new Set<(state: WorkspaceConnectionState) => void>(),
+  tabs: [] as unknown[],
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({ createTerminal: vi.fn() }));
@@ -30,7 +31,7 @@ vi.mock("@/lib/cloudAgents", async (importOriginal) => {
     markCloudAgentsOffline: vi.fn(),
     reconcileCloudAgents: vi.fn(async () => undefined),
     syncLiveTabs: vi.fn(async () => undefined),
-    useCloudAgents: () => ({ tabs: [], outbox: [], liveListed: true }),
+    useCloudAgents: () => ({ tabs: machineMocks.tabs, outbox: [], liveListed: true }),
     watchLiveTabs: () => () => {},
   };
 });
@@ -348,5 +349,40 @@ describe("useMachineSession repository discovery retry (S13)", () => {
     expect(attempts).toBe(1);
 
     unmount();
+  });
+
+  it("exposes tab historyError through the session backend so failed machine history surfaces instead of spinning forever", async () => {
+    machineMocks.tabs = [
+      {
+        tabId: "t1",
+        info: {
+          sessionId: "s1",
+          tabId: "t1",
+          harness: "antigravity",
+          status: "idle",
+          created: "2026-12-26T00:00:00Z",
+          modified: "2026-12-26T00:00:00Z",
+          lastSeq: 1072,
+          pendingPermissions: [],
+        },
+        source: "live",
+        placeholder: false,
+        cursor: null,
+        checkpoint: null,
+        unread: false,
+        completed: false,
+        live: false,
+        historyRead: false,
+        historyError: "This conversation is too large for this machine to load live.",
+        pendingConfig: null,
+      },
+    ];
+    try {
+      const { result } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+      expect(result.current?.backend.historyError?.("t1")).toBe("This conversation is too large for this machine to load live.");
+      expect(result.current?.backend.historyError?.("other")).toBeNull();
+    } finally {
+      machineMocks.tabs = [];
+    }
   });
 });

@@ -2587,6 +2587,8 @@ JSON failures have this shape:
   did not pair; `recovery` says what to do (`details.reason` is the reason).
 - `worktree_not_safe`, `worktree_not_removed`, `sessions_changed`: a machine's worktree was not
   removed; the message says why.
+- `history_unavailable`: the machine could not replay the tab's conversation history (for example
+  it exceeded the frame limit on an older runtime); `recovery` says what to do.
 - `window_unavailable`: the app's window did not answer a machine command. Check the session
   with `read` before repeating a `send`.
 - `internal`: report the message and stop rather than guessing at app state.

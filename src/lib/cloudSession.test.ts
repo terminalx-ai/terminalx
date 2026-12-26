@@ -312,6 +312,41 @@ describe("useCloudSession & cloudSessionBackend (P0-7, P0-8, P1-3, P2)", () => {
     );
     stop?.();
   });
+
+  it("clears the oversized-history circuit breaker on retryLoad so retrying re-subscribes", async () => {
+    applyLiveTabs(scope, [tabInfo({ lastSeq: 5 })]);
+    const resetSessionOversized = vi.fn();
+    const subscribeSession = vi.fn(async () => () => undefined);
+    const client = {
+      connection: { state: "connected", runtimeGeneration: 1, runtimeEpoch: "ep", runtimeVersion: "0.2.83", capabilities: ["session/1"], authority: "manage" },
+      hasCapability: () => true,
+      onState: () => () => undefined,
+      subscribeSession,
+      resetSessionOversized,
+    } as unknown as WorkspaceRpcClient;
+
+    const backend = cloudSessionBackend({
+      key: "cloud:org-1:ws-1:s-1",
+      workspaceKey: "cloud:org-1:ws-1",
+      scope,
+      sessionId: "s-1",
+      state: client.connection,
+      client,
+      workspaceState: "running",
+      authority: "manage",
+      outbox: [],
+      followUps: () => [],
+      wake: vi.fn(async () => undefined),
+    });
+
+    const stop = backend.openTab("t-1", vi.fn());
+    await waitFor(() => expect(subscribeSession).toHaveBeenCalledTimes(1));
+
+    await backend.retryLoad?.("t-1");
+    expect(resetSessionOversized).toHaveBeenCalledWith("s-1", "t-1");
+    await waitFor(() => expect(subscribeSession).toHaveBeenCalledTimes(2));
+    stop?.();
+  });
 });
 
 describe("useCloudSession focus/wake recovery (S1) and repository discovery retry (S13)", () => {

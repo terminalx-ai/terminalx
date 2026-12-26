@@ -95,10 +95,118 @@ pub const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_BUFFERED_SESSION_EVENTS: usize = 1024;
 const MAX_BUFFERED_SESSION_BYTES: usize = MAX_QUEUED_OUTPUT;
 /// Maximum JSON replay bytes per `session.subscribe` page when the client requests pagination.
-/// Base64 expansion (~4/3) keeps the wire frame well below the 4 MB WebSocket cap.
-const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 1_500_000;
+/// The hosted relay enforces a 1 MiB WebSocket frame limit; after E2EE sealing (+82 B) and
+/// base64 expansion (~4/3), 512 KiB of JSON encodes to ~683 KiB on the wire.
+const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 512 * 1024;
+/// Maximum serialized JSON bytes for a single event sent over `session.subscribe` or
+/// `session.event`, leaving room for the RPC envelope, E2EE header, and base64 overhead
+/// inside the relay's 1 MiB frame cap.
+const MAX_SESSION_EVENT_WIRE_BYTES: usize = MAX_SESSION_REPLAY_PAGE_BYTES - 1024;
 /// Bounded window of delivered live seq numbers per subscription for out-of-order dedupe.
 const MAX_SENT_LIVE_SEQS: usize = 2048;
+
+fn shrink_opt_text(field: &mut Option<String>, max: usize) {
+    if let Some(text) = field.take() {
+        *field = Some(bounded_text(text, max).0);
+    }
+}
+
+fn strip_oversized_inline_images(images: &mut Vec<crate::events::ImageRef>) {
+    images.retain(|img| !(img.url.starts_with("data:") && img.url.len() > 64 * 1024));
+}
+
+fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
+    use crate::events::{Delta, Payload};
+    match payload {
+        Payload::AssistantText { text, .. }
+        | Payload::Reasoning { text, .. }
+        | Payload::PromptChanged { text, .. }
+        | Payload::CompactionSummary { text }
+        | Payload::Status { text, .. } => {
+            *text = bounded_text(std::mem::take(text), max).0;
+        }
+        Payload::UserMessage { text, images, .. } => {
+            strip_oversized_inline_images(images);
+            *text = bounded_text(std::mem::take(text), max).0;
+        }
+        Payload::ToolCallCompleted { result, .. } => {
+            strip_oversized_inline_images(&mut result.images);
+            if result.structured.as_ref().is_some_and(|v| serialized_bytes(v) > max / 4) {
+                result.structured = None;
+            }
+            result.text = bounded_text(std::mem::take(&mut result.text), max).0;
+        }
+        Payload::ToolCallStarted { input, .. } => {
+            if serialized_bytes(input) > max {
+                let preview = bounded_text(input.to_string(), max.min(64 * 1024)).0;
+                *input = json!({ "_truncated": true, "preview": preview });
+            }
+        }
+        Payload::FileEdits { edits, .. } => {
+            let max_edits = (max / 512).clamp(1, 256);
+            if edits.len() > max_edits {
+                edits.truncate(max_edits);
+            }
+            let per_edit = (max / edits.len().max(1)).max(256);
+            for edit in edits.iter_mut() {
+                shrink_opt_text(&mut edit.old_text, per_edit / 3);
+                shrink_opt_text(&mut edit.new_text, per_edit / 3);
+                shrink_opt_text(&mut edit.unified, per_edit / 3);
+            }
+        }
+        Payload::TurnCompleted { final_text, detail, .. } => {
+            shrink_opt_text(final_text, max / 2);
+            shrink_opt_text(detail, max / 4);
+        }
+        Payload::TurnStarted { initiating_prompt, .. } => {
+            shrink_opt_text(initiating_prompt, max);
+        }
+        Payload::BackgroundTaskCancelled { output, .. } => {
+            shrink_opt_text(output, max);
+        }
+        Payload::PermissionRequested { input, description, .. } => {
+            if serialized_bytes(input) > max / 2 {
+                let preview = bounded_text(input.to_string(), (max / 2).min(64 * 1024)).0;
+                *input = json!({ "_truncated": true, "preview": preview });
+            }
+            shrink_opt_text(description, max / 4);
+        }
+        Payload::Error { message, detail, .. } => {
+            *message = bounded_text(std::mem::take(message), max / 2).0;
+            shrink_opt_text(detail, max / 4);
+        }
+        Payload::Delta(delta) => match delta {
+            Delta::TextDelta { text, .. } | Delta::ThinkingDelta { text, .. } => {
+                *text = bounded_text(std::mem::take(text), max).0;
+            }
+            Delta::InputDelta { partial_json, .. } => {
+                *partial_json = bounded_text(std::mem::take(partial_json), max).0;
+            }
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+        },
+        _ => {}
+    }
+}
+
+/// Ensure a single `AgentEvent` fits inside `max_bytes` of serialized JSON so
+/// an unusually large tool output or prompt cannot trip the relay's 1 MiB frame
+/// limit. Normal events return untouched without allocating a new payload.
+fn bound_event_for_wire(mut event: AgentEvent, max_bytes: usize) -> AgentEvent {
+    if serialized_bytes(&event) <= max_bytes {
+        return event;
+    }
+    // Account for JSON escaping overhead (quotes/control chars can expand 2-6x)
+    // by halving the per-field byte cap until the serialized event fits.
+    let mut cap = max_bytes.saturating_sub(4096).max(1024);
+    for _ in 0..10 {
+        shrink_payload_for_wire(&mut event.payload, cap);
+        if serialized_bytes(&event) <= max_bytes || cap <= 1024 {
+            break;
+        }
+        cap = (cap / 2).max(1024);
+    }
+    event
+}
 
 struct CountingWriter(usize);
 
@@ -6861,18 +6969,29 @@ impl WorkspaceRpc {
             },
         );
         self.subscriptions.lock().unwrap().insert(subscription_id.clone(), Subscription::Session { peer: peer.id });
-        let events = match self.manager().and_then(|m| m.load_events(&session.id, &tab_id).map_err(RpcError::internal)) {
-            Ok(events) => events,
+        let page = match self.manager().and_then(|m| {
+            m.load_events_page_after(
+                &session.id,
+                &tab_id,
+                since,
+                max_bytes,
+                MAX_SESSION_EVENT_WIRE_BYTES,
+            )
+            .map_err(RpcError::internal)
+        }) {
+            Ok(page) => page,
             Err(error) => {
                 self.session_subs.lock().unwrap().remove(&subscription_id);
                 self.subscriptions.lock().unwrap().remove(&subscription_id);
                 return Err(error);
             }
         };
-        let mut replay: Vec<Value> = Vec::new();
-        let mut has_more = false;
-        let mut used_bytes: usize = 256;
-        for event in events.into_iter().filter(|event| since.is_none_or(|since| event.seq > since)) {
+        let mut replay: Vec<Value> = Vec::with_capacity(page.events.len());
+        let mut has_more = page.has_more;
+        // Reserve room for the JSON-RPC response envelope (`id`, `ok`, `result` metadata).
+        let mut used_bytes: usize = 512;
+        for event in page.events {
+            let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
             let entry = json!({ "cursor": self.cursor(event.seq), "event": event });
             if let Some(budget) = max_bytes {
                 let entry_bytes = serialized_bytes(&entry) + 1;
@@ -6914,15 +7033,16 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        if sub.record_live_seq(event.seq)
-                            && !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq) {
+                            let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
+                            if !sub.peer.try_notify(
                                 "session.event",
                                 json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            )
-                        {
-                            subs.remove(&subscription_id);
-                            lagged = true;
-                            break;
+                            ) {
+                                subs.remove(&subscription_id);
+                                lagged = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -7745,6 +7865,7 @@ impl WorkspaceRpc {
         {
             let mut subs = self.session_subs.lock().unwrap();
             let mut ev_bytes: Option<usize> = None;
+            let mut wire_event: Option<AgentEvent> = None;
             for (subscription_id, sub) in subs.iter_mut() {
                 if sub.session_id != event.session_id || sub.tab_id != event.tab_id {
                     continue;
@@ -7767,13 +7888,15 @@ impl WorkspaceRpc {
                         }
                     }
                     None => {
-                        if sub.record_live_seq(event.seq)
-                            && !sub.peer.try_notify(
+                        if sub.record_live_seq(event.seq) {
+                            let bounded = wire_event
+                                .get_or_insert_with(|| bound_event_for_wire(event.clone(), MAX_SESSION_EVENT_WIRE_BYTES));
+                            if !sub.peer.try_notify(
                                 "session.event",
-                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": event }),
-                            )
-                        {
-                            lagged_peers.push(sub.peer.clone());
+                                json!({ "subscriptionId": subscription_id, "cursor": self.cursor(sub.last_seq), "event": bounded }),
+                            ) {
+                                lagged_peers.push(sub.peer.clone());
+                            }
                         }
                     }
                 }

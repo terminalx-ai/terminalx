@@ -2323,13 +2323,16 @@ async fn session_subscribe_paginates_large_history_under_frame_limit() {
     let mut seqs: Vec<u64> = Vec::new();
     let final_sub_id: Option<String>;
     loop {
+        // Simulate an older 0.2.83 client asking for 1.5 MB: the server must still clamp to fit the 1 MiB relay limit.
         let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 1_500_000 });
         if let Some(c) = &cursor {
             params["sinceCursor"] = json!(c);
         }
         let resp = call(&f.rpc, &peer, "session.subscribe", params).await.unwrap();
-        let encoded_wire_len = (serde_json::to_string(&resp).unwrap().len() * 4) / 3;
-        assert!(encoded_wire_len < 4 * super::MAX_FRAME_BYTES, "page {pages} exceeded 4 MB wire limit: {encoded_wire_len}");
+        let envelope = json!({ "id": "req-1", "ok": true, "result": &resp });
+        let sealed_len = serde_json::to_string(&envelope).unwrap().len() + 82;
+        let encoded_wire_len = sealed_len.div_ceil(3) * 4;
+        assert!(encoded_wire_len < super::MAX_FRAME_BYTES, "page {pages} exceeded 1 MiB relay wire limit: {encoded_wire_len}");
         pages += 1;
         for entry in resp["events"].as_array().unwrap() {
             seqs.push(entry["event"]["seq"].as_u64().unwrap());
@@ -2342,10 +2345,133 @@ async fn session_subscribe_paginates_large_history_under_frame_limit() {
             break;
         }
     }
-    assert!(pages >= 2, "expected multiple pages for >3 MB transcript, got {pages}");
+    assert!(pages >= 6, "expected multiple relay-safe pages for >3 MB transcript, got {pages}");
     assert!(final_sub_id.is_some(), "final page must attach a live subscription");
     let expected: Vec<u64> = (1..=403).collect();
     assert_eq!(seqs, expected, "paginated replay must deliver every event in order without gaps or duplicates");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_subscribe_and_live_events_bound_single_oversized_event_under_relay_limit() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    let (session, tab_id) = seed_chat(&f.root);
+    let log_path = crate::store::log_path(&session.id, &tab_id).unwrap();
+
+    // Seed two single events that each blow past the 1 MiB relay frame limit on their own:
+    // a 1.2 MB tool result and a 450 KB quote-heavy assistant message (~900 KB once JSON-escaped).
+    let huge_tool = crate::events::AgentEvent {
+        id: "huge-tool-4".into(),
+        session_id: session.id.clone(),
+        tab_id: tab_id.clone(),
+        harness: "claude".into(),
+        seq: 4,
+        ts: "2026-01-01T00:00:00Z".into(),
+        message_ts: None,
+        prompt_request_id: None,
+        subagent: None,
+        payload: crate::events::Payload::ToolCallCompleted {
+            call_id: "call-1".into(),
+            result: crate::events::ToolResult {
+                text: "y".repeat(1_200_000),
+                is_error: false,
+                structured: Some(json!({ "blob": "z".repeat(400_000) })),
+                exit_code: Some(0),
+                images: vec![crate::events::ImageRef {
+                    url: format!("data:image/png;base64,{}", "A".repeat(200_000)),
+                    media_type: Some("image/png".into()),
+                    name: Some("huge.png".into()),
+                }],
+                safety_check: None,
+            },
+        },
+    };
+    let huge_escaped = crate::events::AgentEvent {
+        id: "huge-quotes-5".into(),
+        session_id: session.id.clone(),
+        tab_id: tab_id.clone(),
+        harness: "claude".into(),
+        seq: 5,
+        ts: "2026-01-01T00:00:00Z".into(),
+        message_ts: None,
+        prompt_request_id: None,
+        subagent: None,
+        payload: crate::events::Payload::AssistantText {
+            block: None,
+            text: "\"".repeat(450_000),
+        },
+    };
+    crate::store::append_line(&log_path, &serde_json::to_string(&huge_tool).unwrap()).unwrap();
+    crate::store::append_line(&log_path, &serde_json::to_string(&huge_escaped).unwrap()).unwrap();
+
+    let (peer, mut events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let mut cursor: Option<String> = None;
+    let mut seqs: Vec<u64> = Vec::new();
+    loop {
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 512 * 1024 });
+        if let Some(c) = &cursor {
+            params["sinceCursor"] = json!(c);
+        }
+        let resp = call(&f.rpc, &peer, "session.subscribe", params).await.unwrap();
+        let envelope = json!({ "id": "req-1", "ok": true, "result": &resp });
+        let wire_len = (serde_json::to_string(&envelope).unwrap().len() + 82).div_ceil(3) * 4;
+        assert!(wire_len < super::MAX_FRAME_BYTES, "replay page exceeded 1 MiB relay limit: {wire_len}");
+        for entry in resp["events"].as_array().unwrap() {
+            seqs.push(entry["event"]["seq"].as_u64().unwrap());
+        }
+        cursor = resp["cursor"].as_str().map(String::from);
+        if resp["hasMore"].as_bool() != Some(true) {
+            break;
+        }
+    }
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5], "oversized events must be bounded without dropping seqs");
+
+    // A live oversized event must also be bounded under the 1 MiB relay wire limit.
+    let live_huge = crate::events::AgentEvent {
+        id: "live-huge-6".into(),
+        session_id: session.id.clone(),
+        tab_id: tab_id.clone(),
+        harness: "claude".into(),
+        seq: 6,
+        ts: "2026-01-01T00:00:01Z".into(),
+        message_ts: None,
+        prompt_request_id: None,
+        subagent: None,
+        payload: crate::events::Payload::ToolCallCompleted {
+            call_id: "call-2".into(),
+            result: crate::events::ToolResult {
+                text: "w".repeat(1_200_000),
+                ..Default::default()
+            },
+        },
+    };
+    f.rpc.on_agent_event(live_huge);
+    let live_msg = loop {
+        let msg = events.recv().await.expect("live event notification");
+        if msg["event"] == "session.event" {
+            break msg;
+        }
+    };
+    assert_eq!(live_msg["params"]["event"]["seq"], 6);
+    let live_wire_len = (serde_json::to_string(&live_msg).unwrap().len() + 82).div_ceil(3) * 4;
+    assert!(live_wire_len < super::MAX_FRAME_BYTES, "live event exceeded 1 MiB relay limit: {live_wire_len}");
+
+    // Reconnecting with `sinceCursor` at the tail must succeed cleanly with zero events.
+    let resume = call(
+        &f.rpc,
+        &peer,
+        "session.subscribe",
+        json!({ "sessionId": session.id, "tabId": tab_id, "sinceCursor": cursor.unwrap(), "maxBytes": 512 * 1024 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resume["hasMore"], false);
+    assert_eq!(resume["events"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

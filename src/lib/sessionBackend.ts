@@ -1046,6 +1046,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
     modelClient: asleep ? null : client,
     historyError: (tabId) => ctx.historyError?.(tabId) ?? null,
     retryLoad: async (tabId) => {
+      client?.resetSessionOversized?.(ctx.sessionId, tabId);
       setCloudTabHistoryError(scope, tabId, null);
       const retry = openRetries.get(tabId);
       if (retry) {

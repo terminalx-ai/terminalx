@@ -188,4 +188,45 @@ describe("machine control", () => {
       result: { provider: "claude", revoked: true },
     });
   });
+
+  it("returns history_unavailable instead of empty events when reading a tab whose replay hit oversized fallback", async () => {
+    const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");
+    const { machineAgentScope } = await import("@/lib/machineCatalog");
+    resetCloudAgents();
+    const scope = machineAgentScope("m1");
+    applyLiveTabs(scope, [
+      {
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        title: "Test tab",
+        status: "idle",
+        model: "gemini-4-neon",
+        effort: null,
+        permissionMode: "bypassPermissions",
+        created: "2026-12-26T00:00:00Z",
+        modified: "2026-12-26T00:00:00Z",
+        lastSeq: 1072,
+        pendingPermissions: [],
+        followUps: [],
+        process: "not-started",
+      },
+    ]);
+    live.client = {
+      connection: { state: "connected" },
+      hasCapability: () => true,
+      onState: () => () => undefined,
+      listSessions: async () => [{ id: "s1", projectId: "p1", activeTab: "t1" }],
+      subscribeSession: async (_sid: string, _tid: string, _onEvent: unknown, options?: { onOversized?: (err: unknown) => void }) => {
+        options?.onOversized?.(new Error("frame_too_large"));
+        return () => undefined;
+      },
+    };
+    const answer = await answerMachineControl("read", { machine, target: "machine:m1:p1:s1" });
+    expect(answer).toMatchObject({
+      ok: false,
+      error: { code: "history_unavailable" },
+    });
+    resetCloudAgents();
+  });
 });
