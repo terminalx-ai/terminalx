@@ -242,6 +242,14 @@ async fn a_session_started_from_an_issue_is_carried_on_by_the_runtime_and_read_a
     let stopped = call(&f.rpc, &manager, "pipeline.act", json!({ "clientRequestId": "request-0004", "pipeline": id, "action": "stop" })).await.unwrap();
     assert_eq!((stopped["pipeline"]["state"].as_str(), stopped["pipeline"]["stopped"].as_bool()), (Some("stopped"), Some(true)));
     assert!(announced(&mut viewer_events).await.iter().any(|heard| heard["state"] == "stopped"));
+    // Resumed from here it is the person's switch, for whose code the folder is on by now.
+    for (key, value) in [("remote", "https://github.com/sam/app.git"), ("merge", "refs/heads/fix")] {
+        crate::git::run(Path::new(&session.cwd), &["config", &format!("branch.{}.{key}", session.branch.as_deref().unwrap()), value]).unwrap();
+    }
+    let waits = || crate::outside_code::a_run_waits(&crate::store::index::get(&session.id).unwrap()).unwrap().is_some();
+    assert!(waits());
+    let resumed = call(&f.rpc, &manager, "pipeline.act", json!({ "clientRequestId": "request-0011", "pipeline": id, "action": "resume" })).await.unwrap();
+    assert_eq!((resumed["pipeline"]["stopped"].as_bool(), waits()), (Some(false), false));
     // A merge is noted only for a commit, and only for this workspace's own pipelines.
     let bad = call(&f.rpc, &manager, "pipeline.noteMerge", json!({ "clientRequestId": "request-0005", "pipeline": id, "commit": "main; rm -rf /" })).await.unwrap_err();
     assert_eq!(bad.0, "invalid_params");

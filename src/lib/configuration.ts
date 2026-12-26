@@ -21,11 +21,17 @@ export const configuration = {
   codexLeftOut: (sessionId: string, tabId: string) => invoke<CodexProjectLeftOut | null>("codex_project_left_out", { sessionId, tabId }),
   /** Asks in a native window; true once those settings are used from the chat's next start on. */
   codexReview: (sessionId: string, tabId: string) => invoke<boolean>("codex_project_review", { sessionId, tabId }),
+  /** Another repository's branch the session's folder is on, until the person says yes to its commit; null for any other folder. */
+  outsideCodeInFolder: (sessionId: string) => invoke<OutsideCodeInFolder | null>("outside_code_in_folder", { sessionId }),
+  /** Asks in a native window; true once that commit's settings and hooks are used, from the agent's next start on. */
+  outsideCodeReview: (sessionId: string) => invoke<boolean>("outside_code_review", { sessionId }),
   /** PRO-140: every settings file the project resolves, highest first (user and defaults without a project). */
   files: (projectPath: string | null) => invoke<SettingsFileLayer[]>("settings_files_list", { projectPath }),
   /** Open a settings file in its default app, or in one of the editors native code allows. */
   openFile: (path: string, editor: SettingsEditor | null = null) => invoke<void>("open_settings_file", { path, editor }),
 };
+/** `InFolder` in outside_code.rs. */
+export interface OutsideCodeInFolder { from: string; branch: string; commit: string; /** The branch is the project's own, and took theirs in. */ takenIn: boolean }
 /** The editors native code may open a settings file in (open_settings_file's fixed list). */
 export type SettingsEditor = "cursor" | "vscode" | "zed";
 export const layerLabels: Record<ConfigurationLayer, string> = { defaults: "Default", user: "User", repositoryShared: "Repository shared", repositoryLocal: "Repository local", managed: "Managed" };

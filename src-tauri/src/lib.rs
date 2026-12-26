@@ -838,6 +838,8 @@ pub fn run() {
             configuration_commands::configuration_review,
             configuration_commands::codex_project_left_out,
             configuration_commands::codex_project_review,
+            configuration_commands::outside_code_in_folder,
+            configuration_commands::outside_code_review,
             agent_login_commands::agent_login_status,
             agent_login_commands::agent_login_save_key,
             agent_login_commands::agent_login_remove_key,

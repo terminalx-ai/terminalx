@@ -46,6 +46,14 @@ export function autoPrUnavailable(session: Asked, project: Project | undefined, 
 /** Said of a session on another repository's code, while the person has not turned it on there (`outside_code.rs` has the same rule). */
 const OUTSIDE_CODE_WAITS = "Off. This session works on code from another repository, so Autopilot starts only once you turn Auto PR on here.";
 
+/** How the note of a run begins that stopped because its folder is on another repository's code (`RUN_STOPPED` in outside_code.rs). */
+const STOPPED_FOR_OUTSIDE_CODE = "Autopilot stopped because this folder is on code from ";
+
+/** Why this run stopped and what to press, where it was not a person who stopped it; null otherwise. */
+export function autoPrStoppedBecause(run: { stopped?: boolean; note?: string | null }): string | null {
+  return run.stopped && run.note?.startsWith(STOPPED_FOR_OUTSIDE_CODE) ? run.note : null;
+}
+
 /** Why it is off where only a person turns it on and nobody has; null for any other session. */
 export function autoPrLeftToPerson(session: Pick<SessionEntry, "autoPr" | "automation" | "outsideCode">): string | null {
   return session.outsideCode && session.autoPr?.on === undefined ? OUTSIDE_CODE_WAITS : autoPrLeftToAutomation(session);

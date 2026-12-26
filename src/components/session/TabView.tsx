@@ -90,6 +90,7 @@ import { classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidReques
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
+import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
@@ -281,7 +282,7 @@ export function TabView({
   // generic `RECOVERY_MESSAGES.failed` ("The agent encountered an error...").
   const actionFailure = (e: unknown, fallback: string) => {
     const kind = classifyRecovery(String(e));
-    return kind === "failed" ? fallback : RECOVERY_MESSAGES[kind];
+    return otherCodeNotice(e) ?? (kind === "failed" ? fallback : RECOVERY_MESSAGES[kind]);
   };
   // A cloud command's refusal says what happened to it (queued, view only, no key yet).
   const commandError = (e: unknown) => {
@@ -653,8 +654,11 @@ export function TabView({
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
-  const notice = busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
-  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: busyNotice || !notice ? null : classifyRecovery(notice) });
+  // The folder holds other code by now: refused with what to do, whatever the turn is doing, and wherever it was sent
+  // from. The buttons under a message and in the warning say what they were refused with in `busyRefused`.
+  const otherCode = !local ? null : (sendState.error != null ? otherCodeNotice(sendState.error) : null) ?? (busyRefused ? otherCodeNotice(busyRefused) : null);
+  const notice = otherCode ?? busyNotice ?? (recovery && actionError === RECOVERY_MESSAGES[recovery] ? null : actionError);
+  const noticeShown = useExposure({ reporter, surface: "composer_notice", present: !!notice && !terminalMode, reason: otherCode || busyNotice || !notice ? null : classifyRecovery(notice) });
   // The warning the dialog was opened for, which Stop has taken down by the time it shows.
   const [continueFor, setContinueFor] = useState<RecoveryKind | null>(null);
   const dialogShown = useExposure({ reporter, surface: "dialog", present: continueOpen, reason: continueFor });
@@ -1051,6 +1055,7 @@ export function TabView({
         return;
       }
       setError(null);
+      setBusyRefused(null);
       const done = actions.start("send_again", "chat");
       backend.resendMessage(tab.id, seq).then((out) => {
         setStopped(false);
@@ -1133,6 +1138,7 @@ export function TabView({
       // A queued cloud stop ends the turn on the runtime; there is nothing local to resume.
       if (backend.caps.recovery) setStopped(true);
       setError(null);
+      setBusyRefused(null);
       clearComposerSendError(sendScope);
       clearTabViewError(tab.id);
       done("ok");
@@ -1152,6 +1158,7 @@ export function TabView({
     if (local && requestRefusalNotice(e)) setBusyRefused(requestRefusalNotice(e));
     else {
       const kind = classifyRecovery(String(e));
+      setBusyRefused(null);
       setError(RECOVERY_MESSAGES[kind], kind);
     }
   }
@@ -1177,6 +1184,7 @@ export function TabView({
       setStopped(false);
       for (const ev of out.events) applyEvent(ev);
       setError(null);
+      setBusyRefused(null);
       clearComposerSendError(sendScope);
       clearTabViewError(tab.id);
       done("ok");
@@ -1228,6 +1236,7 @@ export function TabView({
       for (const ev of out.events) applyEvent(ev);
       if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
       setError(null);
+      setBusyRefused(null);
       done("ok");
     } catch (e) {
       refused(e);

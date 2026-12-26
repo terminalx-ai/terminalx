@@ -282,3 +282,405 @@ fn a_choice_made_before_the_session_was_there_turns_nothing_on() {
     assert_eq!(chosen_before(&entry, on), Choice { on: None, ..on });
     assert_eq!(chosen_before(&entry, Choice { on: Some(false), ..on }).on, Some(false));
 }
+
+/// The project's own folder goes to the stranger's branch, as `gh pr checkout` leaves it.
+fn checked_out_by_hand(f: &Fixture) {
+    let project = f.project();
+    git::run(&project, &["config", "branch.theirs.remote", "https://github.com/sam/app.git"]).unwrap();
+    git::run(&project, &["config", "branch.theirs.merge", "refs/heads/fix"]).unwrap();
+    git::run(&project, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "theirs"]).unwrap();
+    f.reset();
+}
+
+fn head(cwd: &Path) -> String { git::run(cwd, &["rev-parse", "HEAD"]).unwrap().trim().to_owned() }
+
+#[test]
+fn a_folder_on_such_a_branch_waits_until_a_person_says_yes_to_that_commit() {
+    use crate::store::configuration::{approve_agent_trust, is_agent_trusted};
+    let f = Fixture::new();
+    let project = f.project();
+    approve_agent_trust(&project).unwrap();
+    assert_eq!((unseen(&project).unwrap(), is_agent_trusted(&project)), (None, true));
+    checked_out_by_hand(&f);
+    assert_eq!((unseen(&project).unwrap().as_deref(), is_agent_trusted(&project), is_agent_trusted(&project.join("hooks"))), (Some("sam/app"), false, false));
+
+    let shown = head(&project);
+    seen(&project, &shown).unwrap();
+    assert_eq!((unseen(&project).unwrap(), is_agent_trusted(&project)), (None, true));
+    // What is committed here goes on top of the yes, amended and renamed too.
+    git::run(&project, &["commit", "-q", "--allow-empty", "-m", "mended"]).unwrap();
+    git::run(&project, &["commit", "-q", "--amend", "--allow-empty", "-m", "mended: again"]).unwrap();
+    git::run(&project, &["branch", "-m", "theirs", "pr-12"]).unwrap();
+    assert_eq!((unseen(&project).unwrap(), is_agent_trusted(&project)), (None, true));
+    git::run(&project, &["branch", "-m", "pr-12", "theirs"]).unwrap();
+    // A pull brings another commit of theirs, and another question, also under
+    // work done here since. A yes to the one shown before is not taken for it.
+    git::run(&project, &["branch", "-q", "upstream", &shown]).unwrap();
+    git::run(&project, &["checkout", "-q", "upstream"]).unwrap();
+    git::run(&project, &["commit", "-q", "--allow-empty", "-m", "more of theirs"]).unwrap();
+    git::run(&project, &["checkout", "-q", "theirs"]).unwrap();
+    git::run(&project, &["merge", "-q", "--no-edit", "upstream"]).unwrap();
+    git::run(&project, &["branch", "-q", "-D", "upstream"]).unwrap();
+    assert!(unseen(&project).unwrap().is_some() && !is_agent_trusted(&project));
+    git::run(&project, &["commit", "-q", "--allow-empty", "-m", "mended once more"]).unwrap();
+    assert!(unseen(&project).unwrap().is_some());
+    assert!(seen(&project, &shown).is_err() && unseen(&project).unwrap().is_some());
+
+    git::run(&project, &["checkout", "-q", "main"]).unwrap();
+    assert_eq!((unseen(&project).unwrap(), is_agent_trusted(&project)), (None, true), "back on the person's own branch nothing is left of it");
+    // No branch at all, at a commit of theirs.
+    git::run(&project, &["checkout", "-q", "--detach", "theirs"]).unwrap();
+    assert_eq!(unseen(&project).unwrap().as_deref(), Some("sam/app"));
+    assert!(seen(&project, &head(&project)).is_err(), "there is no branch to keep the yes with");
+}
+
+fn base_branch(project: &Path, name: &str) {
+    let settings = crate::store::projects::RepositorySettings { default_base_branch: Some(name.into()).filter(|name: &String| !name.is_empty()), ..Default::default() };
+    crate::store::projects::update(project.to_str().unwrap(), crate::store::projects::ProjectPatch { repository_settings: Some(settings), ..Default::default() }).unwrap();
+}
+
+/// Claude Code adds its own settings behind this one, and refuses a form it
+/// cannot follow: name and value in one pair of quotes.
+#[test]
+fn hooks_are_turned_off_in_the_form_every_git_and_claude_code_read() {
+    let (name, value) = without_hooks();
+    assert_eq!(name, "GIT_CONFIG_PARAMETERS");
+    assert!(value == "'core.hookspath=/dev/null'" || value.ends_with(" 'core.hookspath=/dev/null'"), "{value}");
+}
+
+#[test]
+fn work_begun_from_such_a_branch_waits_too() {
+    let f = Fixture::new();
+    let project = f.project();
+    checked_out_by_hand(&f);
+    // As an agent does it: nothing is written on the new branch, and it goes on from there.
+    git::run(&project, &["checkout", "-q", "-b", "mine"]).unwrap();
+    f.commit(project.to_str().unwrap());
+    assert_eq!(f.ran(), "", "nor does a hook run for the app there");
+    let from = |name: &str| of_branch(&project, name).unwrap();
+    assert_eq!((unseen(&project).unwrap().as_deref(), from("mine").as_deref()), (Some("sam/app"), Some("sam/app")));
+    assert_eq!(from(&head(&project)).as_deref(), Some("sam/app"), "a commit is asked about like a branch");
+    // What was begun elsewhere is the project's own, also where they began from it.
+    git::run(&project, &["branch", "-q", "other", "main"]).unwrap();
+    assert_eq!((from("other"), from("main")), (None, None));
+    // Once asked about, it says so itself.
+    git::run(&project, &["branch", "-q", "-D", "theirs"]).unwrap();
+    assert_eq!(unseen(&project).unwrap().as_deref(), Some("sam/app"));
+}
+
+#[test]
+fn such_work_is_known_after_a_rebase_and_after_their_branch_moved_on() {
+    let f = Fixture::new();
+    let project = f.project();
+    checked_out_by_hand(&f);
+    let git = |args: &[&str]| git::run(&project, &[&["-c", "core.hooksPath=/dev/null"], args].concat()).unwrap();
+    git(&["branch", "-q", "mine"]);
+    git(&["branch", "-q", "again", "main"]);
+    git(&["commit", "-q", "--amend", "--allow-empty", "-m", "theirs, written anew"]);
+    assert_eq!(of_branch(&project, "mine").unwrap().as_deref(), Some("sam/app"));
+    git(&["checkout", "-q", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "ours goes on"]);
+    // Nobody asked about it before.
+    git(&["rebase", "-q", "main", "mine"]);
+    assert_ne!(git(&["merge-base", "mine", "theirs"]).trim(), git(&["rev-parse", "theirs@{1}"]).trim(), "it holds none of their commits by number");
+    assert_eq!(of_branch(&project, "mine").unwrap().as_deref(), Some("sam/app"));
+    assert_eq!(of_branch(&project, "again").unwrap(), None);
+}
+
+/// What `name` is on the remote `remote`, as after a fetch.
+fn on_remote(project: &Path, remote: &str, name: &str, commit: &str) {
+    git::run(project, &["update-ref", &format!("refs/remotes/{remote}/{name}"), commit]).unwrap();
+}
+
+#[test]
+fn what_the_project_has_taken_in_is_its_own() {
+    let f = Fixture::new();
+    let project = f.project();
+    crate::store::projects::add(project.to_str().unwrap()).unwrap();
+    checked_out_by_hand(&f);
+    let git = |args: &[&str]| git::run(&project, &[&["-c", "core.hooksPath=/dev/null"], args].concat()).unwrap();
+    let ours = git(&["rev-parse", "main"]).trim().to_owned();
+    git(&["checkout", "-q", "-b", "work", "main"]);
+    git(&["merge", "-q", "--no-ff", "--no-edit", "theirs"]);
+    let merged = head(&project);
+    let own = || (of_branch(&project, "work").unwrap(), unseen(&project).unwrap()) == (None, None);
+    assert!(!own());
+    assert!(in_folder(&started(&f, json!({ "useWorktree": false, "onMain": true }))).unwrap().unwrap().taken_in);
+
+    // Another repository, added to look at it, has their code as a matter of course.
+    git(&["remote", "add", "kim", "https://github.com/kim/app.git"]);
+    for name in ["main", "develop"] { on_remote(&project, "kim", name, &merged); }
+    assert!(!own());
+    // In the project's own remotes it is taken in: its default branch, one that takes work in by custom, but not any other.
+    for remote in ["origin", "upstream"] {
+        for name in ["main", "develop", "release/2", "mine"] {
+            on_remote(&project, remote, "main", &ours);
+            on_remote(&project, remote, name, &merged);
+            assert_eq!(own(), name != "mine", "{remote}/{name}");
+            git(&["update-ref", "-d", &format!("refs/remotes/{remote}/{name}")]);
+        }
+    }
+    // The local default branch does not count where a remote has it: an agent may have merged there.
+    on_remote(&project, "origin", "main", &ours);
+    git(&["branch", "-q", "-f", "main", &merged]);
+    assert!(!own());
+    // The remote which the default branch follows is the project, whatever its name.
+    on_remote(&project, "company", "main", &merged);
+    git(&["config", "branch.main.remote", "company"]);
+    assert!(!own(), "a name that is no remote is an address");
+    git(&["config", "remote.company.url", "https://github.com/acme/app.git"]);
+    assert!(own());
+    git(&["config", "--unset", "branch.main.remote"]);
+    assert!(!own());
+
+    // The base branch a person chose, here where no remote has it.
+    git(&["branch", "-q", "joint", &merged]);
+    assert!(!own());
+    base_branch(&project, "joint");
+    assert!(own());
+    // One that says itself whose it is does not become the project's by that.
+    base_branch(&project, "theirs");
+    assert!(!own());
+    assert_eq!(of_branch(&project, "theirs").unwrap().as_deref(), Some("sam/app"));
+}
+
+/// Whoever looks after a project keeps many branches of others.
+#[test]
+fn a_hundred_branches_of_others_are_asked_about_at_once() {
+    let f = Fixture::new();
+    let project = f.project();
+    checked_out_by_hand(&f);
+    for number in 0..100 {
+        git::run(&project, &["branch", "-q", &format!("pr-{number}"), "main"]).unwrap();
+        git::run(&project, &["config", &format!("branch.pr-{number}.merge"), &format!("refs/pull/{number}/head")]).unwrap();
+    }
+    git::run(&project, &["checkout", "-q", "-b", "mine"]).unwrap();
+    let config = git::run(&project, &["config", "--null", "--list"]).unwrap();
+    assert_eq!(sections(&config).values().filter_map(|section| said_by(&config, section)).count(), 101);
+    let stands = stands_on(&project, "mine").unwrap();
+    assert_eq!(stands.iter().map(|stand| (stand.on.as_deref(), stand.begun)).collect::<Vec<_>>(), [(Some("theirs"), true)]);
+}
+
+#[test]
+fn a_yes_goes_along_to_a_branch_begun_after_it() {
+    let f = Fixture::new();
+    let project = f.project();
+    checked_out_by_hand(&f);
+    git::run(&project, &["checkout", "-q", "-b", "before"]).unwrap();
+    git::run(&project, &["checkout", "-q", "theirs"]).unwrap();
+    seen(&project, &head(&project)).unwrap();
+    f.commit(project.to_str().unwrap());
+    git::run(&project, &["checkout", "-q", "-b", "after"]).unwrap();
+    f.commit(project.to_str().unwrap());
+    assert_eq!(unseen(&project).unwrap(), None, "though a branch from before the yes holds the same");
+    // A third one's code beside it is not covered by that yes.
+    git::run(&project, &["checkout", "-q", "-b", "kims", "main"]).unwrap();
+    f.commit(project.to_str().unwrap());
+    git::run(&project, &["config", "branch.kims.remote", "https://github.com/kim/app.git"]).unwrap();
+    git::run(&project, &["checkout", "-q", "-b", "both", "after"]).unwrap();
+    assert_eq!(unseen(&project).unwrap(), None);
+    git::run(&project, &["merge", "-q", "--no-edit", "-s", "ours", "kims"]).unwrap();
+    assert!(unseen(&project).unwrap().is_some());
+    git::run(&project, &["checkout", "-q", "after"]).unwrap();
+    // Made in the app, it says itself whose code it holds, and the yes with it.
+    git::checkout_branch(&project, "by-the-app", true).unwrap();
+    f.commit(project.to_str().unwrap());
+    git::run(&project, &["branch", "-q", "-D", "theirs"]).unwrap();
+    assert_eq!((unseen(&project).unwrap(), of_branch(&project, "by-the-app").unwrap().as_deref()), (None, Some("sam/app")));
+}
+
+#[test]
+fn a_branch_the_app_makes_there_says_whose_code_it_holds() {
+    let f = Fixture::new();
+    let project = f.project();
+    checked_out_by_hand(&f);
+    git::checkout_branch(&project, "mine", true).unwrap();
+    assert_eq!(f.ran(), "");
+    git::run(&project, &["branch", "-q", "-D", "theirs"]).unwrap();
+    assert_eq!(unseen(&project).unwrap().as_deref(), Some("sam/app"));
+}
+
+#[test]
+fn a_workspace_from_a_branch_begun_in_a_held_one_is_held() {
+    let f = Fixture::new();
+    crate::store::projects::add(f.project().to_str().unwrap()).unwrap();
+    let made = f.pull_request("pr-12", Some("sam/app"));
+    git::run(Path::new(&made.path), &["checkout", "-q", "-b", "mine"]).unwrap();
+    f.commit(&made.path);
+    let next = started(&f, json!({ "useWorktree": true, "baseRef": "mine" }));
+    assert_eq!((from(&next), held(&next), git::setup_waits(Path::new(&next.cwd))), (Some("sam/app"), true, true));
+    assert_eq!(f.ran(), "");
+}
+
+/// A project may keep its hooks among its files: there, showing the folder
+/// must not start what a branch brings.
+#[test]
+fn the_app_runs_no_hook_by_looking() {
+    let f = Fixture::new();
+    let project = f.project();
+    for name in ["post-index-change", "reference-transaction"] {
+        hook(&project, &format!("hooks/{name}"), &format!("#!/bin/sh\necho {name} >> '{}'\n", f.dir.path().join("ran").display()));
+    }
+    let touched = |when: u64| {
+        let file = std::fs::File::options().write(true).open(project.join(".gitignore")).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(when)).unwrap();
+    };
+    touched(1_000_000_000);
+    as_agent(&project, &[], &["status", "--short"]);
+    assert_eq!(f.ran(), "post-index-change\n", "Git itself runs it");
+    f.reset();
+    touched(1_100_000_000);
+    git::run(&project, &["status", "--short"]).unwrap();
+    // Those that only read are left as they are, since they run none by themselves.
+    touched(1_200_000_000);
+    for args in [&["cat-file", "blob", "HEAD:.gitignore"][..], &["ls-tree", "-r", "HEAD"], &["ls-remote", "."], &["rev-list", "HEAD"], &["merge-base", "HEAD", "theirs"], &["for-each-ref"], &["show-ref"]] {
+        as_agent(&project, &[], args);
+        assert_eq!(f.ran(), "", "{args:?}");
+    }
+    git::run(&project, &["add", "hooks"]).unwrap();
+    git::run(&project, &["branch", "-q", "another"]).unwrap();
+    git::run(&project, &["update-ref", "refs/heads/another", "theirs"]).unwrap();
+    assert_eq!(f.ran(), "");
+    // Removing a worktree looks at its state first.
+    let there = f.dir.path().join("there");
+    git::run(&project, &["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", there.to_str().unwrap(), "main"]).unwrap();
+    std::fs::File::options().write(true).open(there.join(".gitignore")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+    git::run(&project, &["worktree", "remove", there.to_str().unwrap()]).unwrap();
+    assert_eq!(f.ran(), "");
+    // Where they are is still answered as it is.
+    assert_eq!(git::run(&project, &["config", "--get", "core.hooksPath"]).unwrap().trim(), "hooks");
+}
+
+#[test]
+fn run_setup_is_the_yes_for_its_worktree_and_its_branch_alone() {
+    let f = Fixture::new();
+    let made = f.pull_request("pr-12", Some("sam/app"));
+    let there = Path::new(&made.path);
+    assert!(waits_in(there));
+    git::hooks_on(there).unwrap();
+    assert!(!waits_in(there));
+    f.commit(&made.path);
+    assert!(!waits_in(there), "the agent's own commits ask nothing again");
+    // The app names the branch after the first message.
+    git::run(there, &["branch", "-m", "--", &made.branch, "fix-the-parser"]).unwrap();
+    assert!(!waits_in(there), "the yes goes along with the name");
+    git::run(there, &["checkout", "-q", "-b", "mine"]).unwrap();
+    f.commit(&made.path);
+    assert!(!waits_in(there), "and to what is begun there");
+    git::run(there, &["checkout", "-q", "fix-the-parser"]).unwrap();
+    // The same worktree on another stranger's branch.
+    git::run(&f.project(), &["branch", "-q", "others", "theirs"]).unwrap();
+    git::run(&f.project(), &["config", "branch.others.remote", "https://github.com/kim/app.git"]).unwrap();
+    git::run(there, &["checkout", "-q", "others"]).unwrap();
+    assert_eq!(unseen(there).unwrap().as_deref(), Some("kim/app"));
+    git::run(there, &["checkout", "-q", "fix-the-parser"]).unwrap();
+    assert!(!waits_in(there));
+    // The yes was given in that worktree, not in the project's own folder.
+    git::run(there, &["checkout", "-q", "--detach"]).unwrap();
+    git::run(&f.project(), &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "fix-the-parser"]).unwrap();
+    assert!(waits_in(&f.project()));
+}
+
+fn environment(cwd: &Path) -> Option<(String, String)> { waits_in(cwd).then(without_hooks) }
+
+/// A Git command as an agent runs it: with the variables it was started with.
+fn as_agent(cwd: &Path, given: &[(String, String)], args: &[&str]) {
+    let done = std::process::Command::new("git").args(args).current_dir(cwd).envs(given.iter().cloned()).output().unwrap();
+    assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+}
+
+#[test]
+fn no_hook_runs_for_the_agent_on_such_a_branch_nor_on_what_it_begins_there() {
+    let f = Fixture::new();
+    let project = f.project();
+    let commit = |given: &[(String, String)]| { f.reset(); as_agent(&project, given, &["commit", "-q", "--allow-empty", "-m", "x"]); f.ran() };
+    assert!(environment(&project).is_none());
+    checked_out_by_hand(&f);
+    let given = vec![environment(&project).unwrap()];
+    assert_eq!(commit(&given), "");
+    // With the variables the app's own Git calls use, both at once.
+    let both = [given.clone(), vec![("GIT_CONFIG_COUNT".into(), "1".into()), ("GIT_CONFIG_KEY_0".into(), "user.name".into()), ("GIT_CONFIG_VALUE_0".into(), "Agent".into())]].concat();
+    assert_eq!(commit(&both), "");
+    assert_eq!(git::run(&project, &["log", "-1", "--format=%an"]).unwrap().trim(), "Agent");
+    // A hook in the repository's own folder calls on the branch's files just as well.
+    git::run(&project, &["config", "--unset", "core.hooksPath"]).unwrap();
+    std::fs::copy(project.join("hooks/pre-commit"), project.join(".git/hooks/pre-commit")).unwrap();
+    assert_eq!(commit(&given), "");
+    // What the app does there itself; and the person, in a terminal of their own.
+    f.reset();
+    git::run(&project, &["commit", "-q", "--allow-empty", "-m", "by the app"]).unwrap();
+    assert_eq!(f.ran(), "");
+    assert_eq!(commit(&[]), "theirs pre-commit\n");
+    git::run(&project, &["config", "core.hooksPath", "hooks"]).unwrap();
+    std::fs::remove_file(project.join(".git/hooks/pre-commit")).unwrap();
+    // What the agent does next with it.
+    as_agent(&project, &given, &["checkout", "-q", "-b", "mine"]);
+    assert_eq!(commit(&given), "");
+    as_agent(&project, &given, &["checkout", "-q", "--detach"]);
+    assert_eq!(commit(&given), "");
+    // Started anew on the person's branch, it has every hook again.
+    as_agent(&project, &given, &["checkout", "-q", "main"]);
+    assert!(environment(&project).is_none());
+    assert_eq!(commit(&[]), "ours pre-commit\n");
+    // The app does not run their hook on its way there either.
+    f.reset();
+    git::checkout_branch(&project, "theirs", false).unwrap();
+    assert_eq!(f.ran(), "");
+    seen(&project, &head(&project)).unwrap();
+    assert!(environment(&project).is_none());
+}
+
+#[test]
+fn a_branch_with_a_quote_in_its_name_is_asked_about_like_any_other() {
+    let f = Fixture::new();
+    let project = f.project();
+    git::run(&project, &["branch", "-m", "theirs", "it's=!odd.v2"]).unwrap();
+    git::run(&project, &["config", "branch.it's=!odd.v2.remote", "https://github.com/sam/app.git"]).unwrap();
+    git::run(&project, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "it's=!odd.v2"]).unwrap();
+    f.reset();
+    as_agent(&project, &[environment(&project).unwrap()], &["commit", "-q", "--allow-empty", "-m", "x"]);
+    assert_eq!(f.ran(), "");
+    seen(&project, &head(&project)).unwrap();
+    assert_eq!(unseen(&project).unwrap(), None);
+}
+
+#[test]
+fn a_new_workspace_from_a_folder_on_such_a_branch_is_held_and_a_session_in_it_asks_first() {
+    let f = Fixture::new();
+    crate::store::projects::add(f.project().to_str().unwrap()).unwrap();
+    checked_out_by_hand(&f);
+    // Nobody names a base, and there is no remote to take one from.
+    let made = git::create_worktree_from(&f.project(), "from-here", None, None).unwrap();
+    if made.base == "HEAD" { assert_eq!((made.outside.as_deref(), git::setup_waits(Path::new(&made.path))), (Some("sam/app"), true)); }
+    let named = git::create_worktree_from(&f.project(), "named", Some("HEAD"), None).unwrap();
+    assert_eq!((named.outside.as_deref(), git::setup_waits(Path::new(&named.path))), (Some("sam/app"), true));
+
+    let here = started(&f, json!({ "useWorktree": false, "onMain": true }));
+    assert_eq!((from(&here), held(&here), here.tabs[0].permission_mode.as_str()), (None, false, "manual"), "said of the folder, not kept with the session");
+    assert!(found_on_its_branch(&here) && from(&index::get(&here.id).unwrap()).is_none(), "nor once Autopilot asks");
+    let shown = in_folder(&here).unwrap().unwrap();
+    assert_eq!((shown.from.as_str(), shown.branch.as_str(), shown.commit, shown.taken_in), ("sam/app", "theirs", head(&f.project()), false));
+    git::run(&f.project(), &["checkout", "-q", "-b", "mine"]).unwrap();
+    let shown = in_folder(&here).unwrap().unwrap();
+    assert_eq!((shown.from.as_str(), shown.branch.as_str(), shown.taken_in), ("sam/app", "mine", false));
+    git::run(&f.project(), &["checkout", "-q", "main"]).unwrap();
+    assert!(in_folder(&here).unwrap().is_none());
+    assert_eq!(started(&f, json!({ "useWorktree": false, "onMain": true })).tabs[0].permission_mode, "bypassPermissions");
+}
+
+#[test]
+fn an_agent_started_before_the_folder_changed_is_known() {
+    let f = Fixture::new();
+    let project = f.project();
+    assert!(starting("s", "changed", &project).is_none() && !answers_otherwise("s", "changed", &project));
+    checked_out_by_hand(&f);
+    assert!(answers_otherwise("s", "changed", &project));
+    // One that another runtime started is taken as started without a care.
+    assert!(answers_otherwise("s", "never-seen", &project));
+    assert!(starting("s", "changed", &project).is_some() && !answers_otherwise("s", "changed", &project));
+    // A branch begun there holds the same code: the agent goes on as it was started.
+    git::run(&project, &["checkout", "-q", "-b", "mine"]).unwrap();
+    assert!(!answers_otherwise("s", "changed", &project));
+    git::run(&project, &["checkout", "-q", "main"]).unwrap();
+    assert!(answers_otherwise("s", "changed", &project) && !answers_otherwise("s", "never-seen", &project));
+}

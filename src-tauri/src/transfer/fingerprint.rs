@@ -73,7 +73,7 @@ impl AntiClobberConflict {
 
 fn git_cmd(cwd: &Path) -> Command {
     let mut cmd = crate::git::git();
-    cmd.current_dir(cwd)
+    cmd.args(crate::git::HOOKS_OFF).current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_NO_REPLACE_OBJECTS", "1");

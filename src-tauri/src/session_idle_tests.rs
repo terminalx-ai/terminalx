@@ -20,8 +20,19 @@ const LEAVES_ONE: &str = "(sleep 300 & { cat /proc/$!/winpid 2>/dev/null || echo
 /// Short enough to wait for here; what is under test is what happens at it.
 const LIMIT: Duration = Duration::from_millis(300);
 
+/// What automations are told of runs whose agent is gone.
+#[derive(Default)]
+struct Lost(Mutex<Vec<String>>);
+
+impl SessionObserver for Lost {
+    fn automation_execution_lost(&self, _session: &str, _tab: &str, message: &str) {
+        self.0.lock().unwrap().push(message.into());
+    }
+}
+
 struct Rig {
     manager: SessionManager,
+    lost: Arc<Lost>,
     ran: PathBuf,
     checkout: PathBuf,
     _dir: tempfile::TempDir,
@@ -53,9 +64,10 @@ impl Rig {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let claude = claude::pty::claude_program_for_tests(program.clone());
+        let lost = Arc::new(Lost::default());
         let manager = SessionManager::new(
             Arc::new(crate::sink::BroadcastSink::new(1024)),
-            Arc::new(crate::sink::NoObserver),
+            lost.clone(),
             Arc::new(Host::new()),
             Arc::new(pty::Terminals::new()),
             Arc::new(Default::default()),
@@ -72,7 +84,7 @@ impl Rig {
         });
         entry.as_object_mut().unwrap().extend(session.as_object().unwrap().clone());
         index::save(&[serde_json::from_value(entry).unwrap()]).unwrap();
-        Self { manager, ran: program.with_extension("ran"), checkout, _dir: dir, _claude: claude, _home: home }
+        Self { manager, lost, ran: program.with_extension("ran"), checkout, _dir: dir, _claude: claude, _home: home }
     }
 
     fn wait(&self, what: &str, done: impl Fn() -> bool) {
@@ -104,6 +116,17 @@ impl Rig {
         match &self.rt().lock().unwrap().engine {
             Engine::Cli(cli) => self.manager.terminals.last_output(&cli.pane_id).is_some(),
             _ => false,
+        }
+    }
+
+    fn repository(&self) {
+        crate::git::run(&self.checkout, &["init", "-q", "-b", "main"]).unwrap();
+        crate::git::run(&self.checkout, &["-c", "user.name=Sam", "-c", "user.email=sam@example.com", "commit", "-q", "--allow-empty", "-m", "Begin"]).unwrap();
+    }
+
+    fn goes_to_another_repositorys_branch(&self) {
+        for args in [&["checkout", "-q", "-b", "theirs"][..], &["config", "branch.theirs.remote", "https://github.com/sam/app.git"], &["config", "branch.theirs.merge", "refs/heads/fix"]] {
+            crate::git::run(&self.checkout, args).unwrap();
         }
     }
 
@@ -660,4 +683,78 @@ fn stopping_a_signed_out_process_keeps_the_sign_in_incident() {
     let events = rig.manager.load_events(SESSION, TAB).unwrap();
     let recovery: Vec<_> = events.iter().filter_map(|event| match event.payload { Payload::Recovery { kind } => Some(kind), _ => None }).collect();
     assert_eq!(recovery, [Some(RecoveryKind::SignedOut)]);
+}
+
+/// Its folder went to another repository's branch while it sat there: the next
+/// message starts it anew. The automation's run that message is for goes on.
+/// One whose turn had ended, and that waited for a command the stop ends, says
+/// so instead of ending as done.
+#[test]
+fn an_agent_on_another_repositorys_branch_starts_anew_and_only_a_run_that_waited_for_its_work_is_lost() {
+    use crate::automations::{new_run, AutomationRunStatus, AutomationTrigger, DeferredCompletion};
+    for (stand_in, turn_ended, lost) in [(SITS, false, false), (LEAVES_ONE, false, false), (SITS, true, false), (LEAVES_ONE, true, true)] {
+        let rig = Rig::with(json!({}), stand_in);
+        rig.repository();
+        let mut run = new_run("nightly", AutomationTrigger::Manual, None, AutomationRunStatus::Running);
+        run.deferred_completion = turn_ended.then(|| DeferredCompletion { message: Some("Started it.".into()), turn_generation: None, quiet_since: None });
+        let run = crate::store::automations::insert_run(run).unwrap();
+        index::update(|sessions| {
+            sessions[0].automation = Some(serde_json::from_value(json!({ "id": "nightly", "name": "Nightly", "runId": run.run_id, "runNumber": run.run_number })).unwrap());
+            Ok(())
+        }).unwrap();
+        rig.manager.ensure_started(SESSION, TAB).unwrap();
+        rig.idle_for_the_limit();
+        if stand_in == LEAVES_ONE {
+            rig.wait("the process to be left", || rig.manager.background_work(SESSION, TAB).is_some());
+        }
+
+        assert!(rig.manager.start_anew_on_another_answer(SESSION, TAB, false).unwrap());
+        assert!(rig.running(), "nothing changed");
+        rig.goes_to_another_repositorys_branch();
+        assert!(rig.manager.start_anew_on_another_answer(SESSION, TAB, false).unwrap());
+        assert!(!rig.running());
+        assert!(rig.statuses().iter().any(|text| text == crate::outside_code::STARTS_ANEW));
+        let said: Vec<String> = lost.then(|| crate::outside_code::RUN_LOST.into()).into_iter().collect();
+        assert_eq!(*rig.lost.0.lock().unwrap(), said);
+
+        // Started for the folder as it is now, it stays.
+        std::fs::remove_file(&rig.ran).unwrap();
+        rig.manager.ensure_started(SESSION, TAB).unwrap();
+        rig.idle_for_the_limit();
+        assert!(rig.manager.start_anew_on_another_answer(SESSION, TAB, false).unwrap());
+        assert!(rig.running());
+    }
+}
+
+/// It has something other than a turn open, as a question nobody answered: it
+/// is not stopped for a message, and gets none either.
+#[test]
+fn a_message_for_an_agent_that_cannot_start_anew_is_held_until_a_person_sends_it_now() {
+    let rig = Rig::new(json!({}));
+    rig.repository();
+    rig.manager.ensure_started(SESSION, TAB).unwrap();
+    rig.idle_for_the_limit();
+    rig.goes_to_another_repositorys_branch();
+    rig.rt().lock().unwrap().status = TabStatus::Waiting;
+
+    let refused = rig.manager.send(SESSION, TAB, "Go on".into(), Vec::new()).unwrap_err();
+    assert_eq!(refused.to_string(), crate::outside_code::STILL_AT_WORK);
+    let message = held::Change::Enqueue { text: "Go on".into(), images: Vec::new(), files: Vec::new(), send_now: false };
+    assert!(rig.manager.change_held(SESSION, TAB, message).unwrap().queued);
+    let queue = rig.rt().lock().unwrap().held_queue.clone();
+    assert_eq!((queue.items.len(), queue.paused, queue.error.as_deref()), (1, true, Some(crate::outside_code::HELD_MESSAGE)));
+    // Changing the message is no reason to stop anything.
+    let id = queue.items[0].id.clone();
+    rig.manager.change_held(SESSION, TAB, held::Change::Edit { id: id.clone(), text: "Go on, please".into() }).unwrap();
+    assert!(rig.running());
+    assert!(rig.lost.0.lock().unwrap().is_empty());
+    // Nor may an agent press for it.
+    assert!(rig.manager.change_held_by(SESSION, TAB, held::Change::SendNow { id: id.clone() }, false).is_err());
+    assert!(rig.running());
+
+    std::fs::remove_file(&rig.ran).unwrap();
+    rig.manager.change_held(SESSION, TAB, held::Change::SendNow { id }).unwrap();
+    rig.wait("the agent to start anew", || rig.running() && rig.ran.exists());
+    rig.wait("the message to leave the queue", || rig.rt().lock().unwrap().held_queue.items.is_empty());
+    assert!(!crate::outside_code::answers_otherwise(SESSION, TAB, &rig.checkout));
 }

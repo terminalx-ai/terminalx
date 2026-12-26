@@ -123,7 +123,7 @@ fn codex_project(session_id: &str, tab_id: &str) -> anyhow::Result<Option<CodexP
 pub async fn codex_project_left_out(session_id: String, tab_id: String) -> CmdResult<Option<CodexProjectLeftOut>> {
     tauri::async_runtime::spawn_blocking(move || codex_project(&session_id, &tab_id))
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
-        .map(|project| project.map(|project| CodexProjectLeftOut { approvable: project.found.hash.is_some() && !crate::git::setup_waits(&project.cwd), files: project.found.files }))
+        .map(|project| project.map(|project| CodexProjectLeftOut { approvable: project.found.hash.is_some() && !crate::outside_code::waits_in(&project.cwd), files: project.found.files }))
 }
 
 /// Ask the person at this computer, in a window of its own: an agent can ask
@@ -140,6 +140,36 @@ pub async fn codex_project_review(app: tauri::AppHandle, session_id: String, tab
     tauri::async_runtime::spawn_blocking(move || project::approve(&cwd, home::user_root().as_deref(), &hash))
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// Whether the folder of a session on this computer is on another
+/// repository's branch that nobody has said yes to.
+#[tauri::command]
+pub async fn outside_code_in_folder(session_id: String) -> CmdResult<Option<crate::outside_code::InFolder>> {
+    tauri::async_runtime::spawn_blocking(move || crate::outside_code::in_folder(&crate::store::index::get(&session_id)?))
+        .await.map_err(|e| e.to_string())?.map_err(|e: anyhow::Error| format!("{e:#}"))
+}
+
+/// Ask the person at this computer, in a window of its own: an agent can ask
+/// for this, and cannot answer it. The yes is to the commit they were shown.
+#[tauri::command]
+pub async fn outside_code_review(app: tauri::AppHandle, session_id: String) -> CmdResult<bool> {
+    let look = move || -> anyhow::Result<_> {
+        let entry = crate::store::index::get(&session_id)?;
+        Ok(crate::outside_code::in_folder(&entry)?.map(|found| (entry.cwd, found)))
+    };
+    let Some((cwd, found)) = tauri::async_runtime::spawn_blocking(look).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))? else { return Ok(true) };
+    let message = outside_code_message(&cwd, &found);
+    let answer = crate::commands::cloud_control_question_with_details(app, "Use this branch's settings and hooks?".into(), message, None, "Use them".into()).await;
+    if !matches!(answer, crate::cloud_control::Answer::Accepted) { return Ok(false); }
+    tauri::async_runtime::spawn_blocking(move || crate::outside_code::seen(std::path::Path::new(&cwd), &found.commit))
+        .await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+    Ok(true)
+}
+
+fn outside_code_message(cwd: &str, found: &crate::outside_code::InFolder) -> String {
+    format!("This folder is on {}, code from {}.\n\nWith your yes, the project's Claude and Codex settings you approved are used here, and Git hooks run for the agent. Both can start programs that come with this branch.\n\nin {}\n\nYour yes holds for commit {} alone. After another one you are asked again.",
+        clean(&found.branch, 200), clean(&found.from, 200), clean(cwd, 1024), found.commit.chars().take(12).collect::<String>())
 }
 
 /// `text` on one line, whatever a repository named it.

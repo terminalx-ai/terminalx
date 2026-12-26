@@ -556,7 +556,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
                 None => git::create_worktree_from(project_path, &name, req.base_ref.as_deref(), outside.as_deref()).map_err(err)?,
             }
         };
-        if let Some(from) = &outside { crate::outside_code::mark(&mut entry, from, true); }
+        if let Some(from) = &wt.outside { crate::outside_code::mark(&mut entry, from, true); }
         entry.bind_checkout_root(&wt.path);
         entry.cwd = wt.path;
         entry.worktree_name = Some(wt.name);
@@ -565,7 +565,8 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         entry.worktree_base = wt.worktree_base;
         workspace_created = true;
     }
-    if crate::outside_code::from(&entry).is_some() {
+    // Or in a folder that is on such a branch now: that is said of the folder, not kept with the session.
+    if crate::outside_code::from(&entry).is_some() || project_is_repo && crate::outside_code::waits_in(Path::new(&entry.cwd)) {
         entry.tabs.iter_mut().for_each(crate::outside_code::ask_first);
     }
 
@@ -1852,6 +1853,8 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
     } else {
         None
     };
+    // Read before the index is held: it asks Git.
+    let switched_on = patch.auto_pr.is_some_and(|choice| choice.on == Some(true)).then(|| crate::outside_code::switched_on_for(session_id));
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
             s.title = title.clone();
@@ -1864,6 +1867,7 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
         }
         if let Some(choice) = patch.auto_pr {
             s.auto_pr = s.auto_pr.with(choice);
+            if let Some(from) = switched_on.clone() { crate::outside_code::keep_switched_on(s, from); }
         }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {

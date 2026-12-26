@@ -5494,7 +5494,7 @@ fn git_in_dir(dir: &Path) -> Command {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git_in_dir(dir).args(args).output().ok()?;
+    let out = git_in_dir(dir).args(crate::git::hooks_for(dir, args)).args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -5816,6 +5816,7 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     }
     // No `--force`: git checks once more and refuses a worktree it finds changed.
     let removed = git_in_dir(&owner_repo)
+        .args(crate::git::HOOKS_OFF)
         .args(["worktree", "remove"])
         .arg(target)
         .output()
