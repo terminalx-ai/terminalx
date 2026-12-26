@@ -2226,8 +2226,8 @@ function CloudChatTabMenu({
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">{labelOf(tab)}</span>
-                {tab.status === "waiting" && <span className="shrink-0 text-2xs text-warning">Needs you</span>}
-                {tab.status === "in_progress" && <span className="shrink-0 text-2xs text-muted-foreground">Working</span>}
+                {tab.status === "waiting" && <span className="shrink-0 text-xs text-warning">Needs you</span>}
+                {tab.status === "in_progress" && <span className="shrink-0 text-xs text-muted-foreground">Working</span>}
                 {isActive && <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />}
               </span>
             </DropdownMenuItem>
