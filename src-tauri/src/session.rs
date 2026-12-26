@@ -4389,6 +4389,7 @@ impl SessionManager {
         let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>)> = None;
         let mut signed_out = false;
         let mut claim_queued = false;
+        let mut reopened_turn = false;
         let retire_signed_out = {
             let mut rt = rt_arc.lock().unwrap();
             // Re-validate active structured callback token and open request status
@@ -4417,6 +4418,7 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    reopened_turn = true;
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
                     self.set_status(&mut rt, TabStatus::InProgress);
@@ -4438,6 +4440,7 @@ impl SessionManager {
                 if !rt.turn_open {
                     rt.open_turn();
                     rt.turn_started_at = Some(ActiveInstant::now());
+                    reopened_turn = true;
                     // Not kept above, where the turn was still closed: without
                     // it the reply would be saved with its beginning missing.
                     if let StructuredEvent::TokenDelta { text, .. } = event {
@@ -4744,6 +4747,7 @@ impl SessionManager {
                 log::warn!("end the signed-out agent of tab {tab_id}: {error:#}");
             }
         }
+        let dispatched_queued = next_queued.is_some();
         let queued_send_error = next_queued.and_then(|(next, expected_turn_gen, expected_stop_rev, expected_lent_grant_id)| {
             self.dispatch_structured_queued(
                 rt_arc,
@@ -4781,6 +4785,8 @@ impl SessionManager {
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
             }
+        } else if reopened_turn || dispatched_queued {
+            self.observer.turn_started(session_id, tab_id);
         }
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
@@ -9327,7 +9333,11 @@ impl SessionManager {
                     log::warn!("clear rewind context after delivery: {error:#}");
                 }
             }
-            if by_person { self.observer.answered(session_id, tab_id); }
+            if by_person {
+                self.observer.answered(session_id, tab_id);
+            } else if !outcome.queued {
+                self.observer.turn_started(session_id, tab_id);
+            }
         }
         Ok(outcome)
     }
@@ -16938,6 +16948,8 @@ impl SessionManager {
                     let typed = source == claude::transcript::PromptSource::Reader;
                     if rt_arc.lock().unwrap().asker.submitted(frame.payload["prompt"].as_str().unwrap_or_default(), typed) {
                         self.observer.answered(&frame.session, &frame.tab);
+                    } else {
+                        self.observer.turn_started(&frame.session, &frame.tab);
                     }
                 }
                 if kind == CliKind::Codex && frame.event == "PreToolUse" {

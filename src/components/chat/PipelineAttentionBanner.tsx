@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { pipelineAttention, type PipelineAttention } from "@terminalx/portable/pipelineSummary";
-import { CircleAlert, ExternalLink, GitMerge } from "@/icons";
+import { CircleAlert, ExternalLink, GitMerge, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage } from "@/lib/api";
@@ -50,17 +50,74 @@ const TONE_ICON: Record<PipelineAttention["tone"], string> = {
   add: "text-add",
 };
 
+const dismissedAttentionKeys = new Set<string>();
+const dismissListeners = new Set<() => void>();
+
+function subscribeDismissed(listener: () => void) {
+  dismissListeners.add(listener);
+  return () => {
+    dismissListeners.delete(listener);
+  };
+}
+
+function notifyDismissed() {
+  for (const listener of dismissListeners) listener();
+}
+
+/**
+ * Stable dismissal key for a pipeline attention notice. Intentionally omits
+ * `modified` so closing a notice keeps it hidden across unrelated chat turns
+ * that restore the exact same stop, while any new state, stage, reason, or
+ * detail surfaces again.
+ */
+export function pipelineAttentionDismissKey(
+  pipeline: Pick<IssuePipeline, "id" | "state" | "stage" | "reason" | "note">,
+): string {
+  const reasonKind = typeof pipeline.reason === "object" && pipeline.reason ? pipeline.reason.kind : "";
+  return `${pipeline.id}:${pipeline.state}:${pipeline.stage}:${reasonKind}:${pipeline.note ?? ""}`;
+}
+
+export function dismissPipelineAttention(key: string) {
+  if (dismissedAttentionKeys.has(key)) return;
+  dismissedAttentionKeys.add(key);
+  notifyDismissed();
+}
+
+export function resetDismissedPipelineAttention() {
+  if (dismissedAttentionKeys.size === 0) return;
+  dismissedAttentionKeys.clear();
+  notifyDismissed();
+}
+
+function useIsAttentionDismissed(key: string | null): boolean {
+  return useSyncExternalStore(
+    subscribeDismissed,
+    () => (key ? dismissedAttentionKeys.has(key) : false),
+    () => false,
+  );
+}
+
 /**
  * Surfaces why a session's Auto PR pipeline needs attention directly inside
  * the chat view. Mutating pipeline actions are gated on `canAct` so read-only
  * viewers and non-manager cloud collaborators see an informational notice only.
  */
-export function PipelineAttentionBanner({ pipeline, canAct = false }: { pipeline: IssuePipeline; canAct?: boolean }) {
-  const attention = pipelineAttention(pipeline);
+export function PipelineAttentionBanner({
+  pipeline,
+  canAct = false,
+  authorWorking = false,
+}: {
+  pipeline: IssuePipeline;
+  canAct?: boolean;
+  authorWorking?: boolean;
+}) {
+  const attention = pipelineAttention(pipeline, { authorWorking });
+  const dismissKey = pipelineAttentionDismissKey(pipeline);
+  const dismissed = useIsAttentionDismissed(dismissKey);
   const stateKey = `${pipeline.id}:${pipeline.state}:${pipeline.stage}:${pipeline.modified}`;
   const [busy, setBusy] = useState<PipelineAction | null>(null);
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
-  if (!attention) return null;
+  if (!attention || dismissed) return null;
 
   const error = errorState?.key === stateKey ? errorState.message : null;
   const { primary, secondary } = canAct ? pipelineActions(pipeline) : { primary: null, secondary: [] };
@@ -135,6 +192,16 @@ export function PipelineAttentionBanner({ pipeline, canAct = false }: { pipeline
               </Button>
             </div>
           </div>
+          <button
+            type="button"
+            aria-label="Hide notification"
+            title="Hide notification"
+            data-testid="pipeline-attention-dismiss"
+            onClick={() => dismissPipelineAttention(dismissKey)}
+            className="-mr-1 -mt-1 flex size-6 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <X className="size-3.5" aria-hidden />
+          </button>
         </div>
       </div>
     </div>
@@ -147,29 +214,43 @@ export function SessionPipelineAttentionBanner({
   sessionKey,
   sessionCwd,
   tabId,
+  working = false,
   canAct = false,
 }: {
   sessionId: string;
   sessionKey?: string;
   sessionCwd?: string;
   tabId?: string;
+  working?: boolean;
   canAct?: boolean;
 }) {
   const pipelines = useIssuePipelines();
   const { sessions } = useSessionStore();
   const pipeline = pipelineForSession(pipelines, sessionId)?.pipeline;
   const catalog = useCloudCatalog();
-  if (pipeline && pipelineAttention(pipeline)) {
+  const authorTab = pipeline
+    ? sessions.find((session) => session.id === pipeline.author.sessionId)?.tabs?.find((tab) => tab.id === pipeline.author.tabId)
+    : undefined;
+  const authorWorking = Boolean(
+    pipeline
+    && pipeline.author.sessionId === sessionId
+    && (tabId === pipeline.author.tabId ? working : authorTab?.status === "in_progress"),
+  );
+  const reservation = checkoutReservation(pipelines, sessions, { id: sessionId, cwd: sessionCwd }, tabId);
+  const reservationDismissKey = reservation
+    ? `${reservation.pipeline.id}:reservation:${reservation.kind}:${reservation.pipeline.resolution?.baseCommit ?? ""}`
+    : null;
+  const reservationDismissed = useIsAttentionDismissed(reservationDismissKey);
+  if (pipeline && pipelineAttention(pipeline, { authorWorking })) {
     let effectiveCanAct = canAct;
     if (effectiveCanAct && pipeline.place) {
       const ws = findCloudWorkspace(catalog, pipeline.place.orgId, pipeline.place.workspaceId)?.workspace;
       const roleAllowed = !ws?.you || ws.you.role === "manager";
       effectiveCanAct = ws?.authority === "manage" && roleAllowed;
     }
-    return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} />;
+    return <PipelineAttentionBanner key={pipeline.id} pipeline={pipeline} canAct={effectiveCanAct} authorWorking={authorWorking} />;
   }
-  const reservation = checkoutReservation(pipelines, sessions, { id: sessionId, cwd: sessionCwd }, tabId);
-  if (!reservation) return null;
+  if (!reservation || reservationDismissed) return null;
   const base = reservation.pipeline.resolution?.base ?? reservation.pipeline.pr?.base ?? "main";
   const resolver = reservation.resolver && sameResolverNamespace(sessionId, reservation.resolver.sessionId)
     ? reservation.resolver
@@ -208,6 +289,18 @@ export function SessionPipelineAttentionBanner({
               </Button>
             </div>
           </div>
+          {reservationDismissKey && (
+            <button
+              type="button"
+              aria-label="Hide notification"
+              title="Hide notification"
+              data-testid="checkout-reservation-dismiss"
+              onClick={() => dismissPipelineAttention(reservationDismissKey)}
+              className="-mr-1 -mt-1 flex size-6 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          )}
         </div>
       </div>
     </div>

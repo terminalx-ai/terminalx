@@ -151,7 +151,7 @@ export interface PipelineAttentionInput {
   state: string;
   standby?: boolean;
   stage?: string | null;
-  reason?: { kind?: string; detail?: string } | string | null;
+  reason?: { kind?: string; detail?: string; role?: string } | string | null;
   note?: string | null;
   pr?: { number: number; url: string } | null;
 }
@@ -170,12 +170,46 @@ function attentionReasonKind(reason: PipelineAttentionInput["reason"]): string |
 }
 
 /**
+ * Whether a `needsYou` stop is on the author's own pre-merge work, so a live
+ * turn in the author tab supersedes the stop while it runs. Mirrors the Rust
+ * engine's `answerable` check before the merge stage (excluding `merge`,
+ * `review`, `resolve`, and GitHub-external stops).
+ */
+export function isAuthorWorkStop(pipeline: PipelineAttentionInput | null | undefined): boolean {
+  if (!pipeline || pipeline.standby || pipeline.state !== "needsYou") return false;
+  if (pipeline.stage === "review" || pipeline.stage === "resolve" || pipeline.stage === "merge") return false;
+  const kind = attentionReasonKind(pipeline.reason);
+  switch (kind) {
+    case "authorNotDone":
+    case "localChecksFailed":
+    case "noChangesMade":
+    case "uncommittedChanges":
+    case "nothingToReview":
+    case "workspaceMoved":
+      return true;
+    case "sessionStopped": {
+      const role = typeof pipeline.reason === "object" && pipeline.reason ? pipeline.reason.role : undefined;
+      return role === undefined || role === "author";
+    }
+    case "failed":
+      return pipeline.stage === "pullRequest";
+    default:
+      return false;
+  }
+}
+
+/**
  * Why a session's Auto PR pipeline needs a person, for the banner inside the
  * chat view on desktop and mobile. Returns null when the pipeline is working,
- * standing by, merged, stopped, or closed without merging.
+ * standing by, merged, stopped, closed without merging, or paused on a
+ * pre-merge author stop while the author tab is actively working.
  */
-export function pipelineAttention(pipeline: PipelineAttentionInput | null | undefined): PipelineAttention | null {
+export function pipelineAttention(
+  pipeline: PipelineAttentionInput | null | undefined,
+  options?: { authorWorking?: boolean },
+): PipelineAttention | null {
   if (!pipeline || pipeline.standby) return null;
+  if (options?.authorWorking && isAuthorWorkStop(pipeline)) return null;
   const kind = attentionReasonKind(pipeline.reason);
   if (!needsPerson({ state: pipeline.state, standby: pipeline.standby, stage: pipeline.stage, reason: kind ? { kind } : null, note: pipeline.note })) {
     return null;

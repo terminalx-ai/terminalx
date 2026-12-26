@@ -801,6 +801,8 @@ export function SessionDetailView({
     {!activeShellTab && !terminal ? (
       <PipelineAttentionBanner
         pipeline={selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline)}
+        scopeKey={issuePipeline.pipeline?.id ?? sessionId}
+        authorWorking={summary?.tabs.find((t) => t.id === (issuePipeline.pipeline?.author?.tabId ?? tabId))?.status === "in_progress"}
         onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
           issuePipeline.clearError();
           void issuePipeline.refresh();

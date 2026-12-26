@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import cases from "./pipelineNeedsPersonCases.json";
 import trialCases from "./pipelineInTrialCases.json";
-import { inTrial, needsPerson, pipelineAttention, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
+import { inTrial, isAuthorWorkStop, needsPerson, pipelineAttention, pipelineGroup, pipelineHeadline, pipelineListHeadline } from "./pipelineSummary";
 
 it.each(cases)("$name: needs a person is $needsPerson", ({ pipeline, needsPerson: expected }) => {
   expect(needsPerson(pipeline)).toBe(expected);
@@ -86,4 +86,57 @@ it("describes why a pipeline needs a person for the chat banner, and hides when 
     tone: "warning",
     detail: "Which table holds plans?",
   });
+});
+
+it("hides pre-merge author stops while the author tab is actively working, but keeps merge and review stops visible", () => {
+  const dirty = {
+    state: "needsYou",
+    stage: "pullRequest",
+    reason: { kind: "uncommittedChanges" },
+    note: "The workspace has uncommitted changes in 1 file: factory-test-prompt.md. Commit or discard them.",
+  };
+  expect(isAuthorWorkStop(dirty)).toBe(true);
+  expect(pipelineAttention(dirty, { authorWorking: true })).toBeNull();
+  expect(pipelineAttention(dirty, { authorWorking: false })?.label).toBe("Needs you");
+
+  const notDone = {
+    state: "needsYou",
+    stage: "work",
+    reason: { kind: "authorNotDone", detail: "Which table?" },
+  };
+  expect(pipelineAttention(notDone, { authorWorking: true })).toBeNull();
+
+  // Merge-stage and reviewer stops still require attention even while the author tab is working.
+  const checksFailed = {
+    state: "needsYou",
+    stage: "merge",
+    reason: { kind: "checksFailed" },
+    note: "Required checks failed: test.",
+  };
+  expect(isAuthorWorkStop(checksFailed)).toBe(false);
+  expect(pipelineAttention(checksFailed, { authorWorking: true })?.label).toBe("Required check failed");
+
+  const reviewRequired = {
+    state: "needsYou",
+    stage: "merge",
+    reason: { kind: "reviewRequired" },
+    note: "Waiting for an approving review.",
+  };
+  expect(pipelineAttention(reviewRequired, { authorWorking: true })?.label).toBe("Needs you");
+
+  const reviewerStopped = {
+    state: "needsYou",
+    stage: "review",
+    reason: { kind: "sessionStopped", role: "reviewer" },
+    note: "The reviewer session stopped.",
+  };
+  expect(isAuthorWorkStop(reviewerStopped)).toBe(false);
+  expect(pipelineAttention(reviewerStopped, { authorWorking: true })?.label).toBe("Needs you");
+
+  const ready = {
+    state: "readyToMerge",
+    stage: "merge",
+    note: "Reviewed and checks passed. Ready to merge.",
+  };
+  expect(pipelineAttention(ready, { authorWorking: true })?.label).toBe("Ready to merge");
 });
