@@ -4127,6 +4127,21 @@ impl SessionManager {
                     extra_args.extend(crate::outside_work::codex_args(program, Path::new(tab_cwd), home.as_deref(), &given)?);
                 }
                 ProviderKind::Gemini => extra_args.extend(crate::outside_work::gemini_args()),
+                ProviderKind::Antigravity => {
+                    let use_isolated_home = account_key != "local"
+                        || matches!(
+                            auth_method.as_deref().unwrap_or("oauth-personal"),
+                            "gemini-api-key" | "agent-platform" | "oauth-business"
+                        );
+                    let source_dir = if use_isolated_home {
+                        crate::structured_chat::acp::dialects::antigravity::default_antigravity_profile_dir(&account_key)
+                    } else {
+                        dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".gemini")
+                    };
+                    let isolated = crate::outside_work::antigravity_isolated_dir(&session_id, &tab_id, &source_dir)?;
+                    extra_args.extend(crate::outside_work::antigravity_args(&isolated));
+                    env.insert("GEMINI_HOME".into(), isolated.to_string_lossy().into_owned());
+                }
                 _ => {}
             }
         }

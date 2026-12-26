@@ -96,7 +96,7 @@ describe("a new ticket automation", () => {
   it("gives back what the ticket trigger replaced when it is left again", () => {
     const before = { ...blankAutomationForm(), workspaceMode: "existing" as const, completionPolicy: "keep" as const, mode: "manual", agent: "codex", model: "some-model", effort: "high" };
     const there = withTrigger(before, "ticket", before, ["claude"]);
-    expect([there.workspaceMode, there.completionPolicy, there.mode, there.agent, there.model, there.effort]).toEqual(["fresh", "suspend", "auto", "claude", "", ""]);
+    expect([there.workspaceMode, there.completionPolicy, there.mode, there.agent, there.model, there.effort]).toEqual(["fresh", "suspend", "bypassPermissions", "claude", "", ""]);
     const back = withTrigger(there, "timer", before);
     expect([back.workspaceMode, back.completionPolicy, back.mode, back.agent, back.model, back.githubTrigger.event]).toEqual(["existing", "keep", "manual", "codex", "some-model", "opened"]);
     expect([there.archiveOnPrMerge, there.archiveAfterDays, back.archiveOnPrMerge, back.archiveAfterDays]).toEqual([true, "3", false, ""]);
@@ -106,15 +106,15 @@ describe("a new ticket automation", () => {
 
   it("keeps an agent that can work on tickets, with its model", () => {
     const form = withTrigger({ ...blankAutomationForm(), agent: "claude", model: "opus", effort: "high" }, "ticket", null, ["claude"]);
-    expect([form.agent, form.model, form.effort, form.mode]).toEqual(["claude", "opus", "high", "auto"]);
+    expect([form.agent, form.model, form.effort, form.mode]).toEqual(["claude", "opus", "high", "bypassPermissions"]);
   });
 
   it("is not sent in a mode that cannot bring a ticket to a pull request", () => {
-    for (const mode of ["plan", "manual", "bypassPermissions"]) {
+    for (const mode of ["plan", "manual"]) {
       expect(automationFormErrors(ticketForm({ mode }), repositories).mode).toBeTruthy();
       expect(automationInput(ticketForm({ mode }), "ws-1", repositories)).toBeNull();
     }
-    for (const mode of ["auto", "acceptEdits"]) expect(automationInput(ticketForm({ mode }), "ws-1", repositories)?.mode).toBe(mode);
+    for (const mode of ["bypassPermissions", "auto", "acceptEdits"]) expect(automationInput(ticketForm({ mode }), "ws-1", repositories)?.mode).toBe(mode);
   });
 });
 

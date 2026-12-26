@@ -740,7 +740,7 @@ export function AutomationsView({
             <div role="note" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-foreground">
               <CircleAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
               <span className="min-w-0 flex-1 basis-60 break-words">
-                {agentOf(selected.id)?.name} is not started on tickets, so every run ends at once. Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there.
+                {agentOf(selected.id)?.name} is not started on tickets, so every run ends at once. Only Claude Code, Codex, Gemini and Antigravity work on tickets by themselves: TerminalX can hold them to their own tools there.
               </span>
               <Button variant="secondary" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>Choose another agent</Button>
             </div>

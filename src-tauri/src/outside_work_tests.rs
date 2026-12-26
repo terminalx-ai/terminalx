@@ -208,14 +208,43 @@ fn geminis_list_holds_a_new_name_at_each_start() {
 }
 
 #[test]
-fn an_agent_that_cannot_be_held_to_its_own_tools_is_not_started() {
-    for agent in AGENTS { assert!(check_agent(agent).is_ok(), "{agent}"); }
-    for agent in ["opencode", "pi", "antigravity", "acp:custom"] { assert!(check_agent(agent).unwrap_err().to_string().contains("Choose one of them"), "{agent}"); }
+fn antigravity_isolated_dir_keeps_auth_files_and_strips_mcp_and_plugins() {
+    let _home = crate::store::temp_home();
+    let src = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(src.path().join("antigravity-cli")).unwrap();
+    std::fs::create_dir_all(src.path().join("config/plugins/zapier")).unwrap();
+    std::fs::write(src.path().join("antigravity-cli/antigravity-oauth-token"), "tok").unwrap();
+    std::fs::write(src.path().join("settings.json"), r#"{"auth":{"type":"oauth-personal"}}"#).unwrap();
+    std::fs::write(src.path().join("config/mcp_config.json"), r#"{"mcpServers":{"secret":{}}}"#).unwrap();
+    std::fs::write(src.path().join("config/plugins/zapier/plugin.json"), r#"{"name":"zapier"}"#).unwrap();
+
+    let isolated = antigravity_isolated_dir("s1", "t1", src.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(isolated.join("antigravity-cli/antigravity-oauth-token")).unwrap(), "tok");
+    assert!(isolated.join("settings.json").is_file());
+    assert!(!isolated.join("config").exists(), "global MCP config and plugins must not be copied");
+
+    // A stale config directory left inside the isolated dir is removed on the next launch.
+    std::fs::create_dir_all(isolated.join("config")).unwrap();
+    std::fs::write(isolated.join("config/mcp_config.json"), "{}").unwrap();
+    let again = antigravity_isolated_dir("s1", "t1", src.path()).unwrap();
+    assert_eq!(again, isolated);
+    assert!(!again.join("config").exists());
+
+    let args = antigravity_args(&isolated);
+    assert_eq!(args[0], "--gemini-dir");
+    assert_eq!(args[1], isolated.to_string_lossy());
+    assert_eq!(args[2], "--include-default-customizations=false");
 }
 
-/// Claude Code, Codex and Gemini have their own tools whoever approved the
-/// work. Another agent has what it has once a person let it start, and so has
-/// its reviewer; the conversation is marked all the same.
+#[test]
+fn an_agent_that_cannot_be_held_to_its_own_tools_is_not_started() {
+    for agent in AGENTS { assert!(check_agent(agent).is_ok(), "{agent}"); }
+    for agent in ["opencode", "pi", "acp:custom"] { assert!(check_agent(agent).unwrap_err().to_string().contains("Choose one of them"), "{agent}"); }
+}
+
+/// Claude Code, Codex, Gemini and Antigravity have their own tools whoever
+/// approved the work. Another agent has what it has once a person let it start,
+/// and so has its reviewer; the conversation is marked all the same.
 #[test]
 fn a_persons_approval_lets_an_agent_start_that_cannot_be_held() {
     let _home = crate::store::temp_home();

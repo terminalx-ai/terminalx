@@ -147,12 +147,72 @@ pub(crate) fn claude_settings(settings: &mut serde_json::Value) {
 pub(crate) const CLAUDE_ENV: [(&str, &str); 3] = [("ENABLE_CLAUDEAI_MCP_SERVERS", "false"), ("CLAUDE_CODE_DISABLE_ARTIFACT", "1"), ("CLAUDE_CODE_ENABLE_CFC", "0")];
 
 /// The agents that can be started with their own tools and nothing else.
-pub(crate) const AGENTS: [&str; 3] = ["claude", "codex", "gemini"];
+pub(crate) const AGENTS: [&str; 4] = ["claude", "codex", "gemini", "antigravity"];
 
 /// Refuse to start `agent` on outside text where it cannot be held to its own tools.
 pub(crate) fn check_agent(agent: &str) -> Result<()> {
     if AGENTS.contains(&agent) { return Ok(()); }
-    bail!("This work starts from text written outside, such as a ticket. TerminalX starts Claude Code, Codex or Gemini on it, because it can hold them to their own tools. Choose one of them for this automation.")
+    bail!("This work starts from text written outside, such as a ticket. TerminalX starts Claude Code, Codex, Gemini or Antigravity on it, because it can hold them to their own tools. Choose one of them for this automation.")
+}
+
+/// Antigravity's arguments for such a conversation: point `--gemini-dir` at a
+/// clean directory that carries only auth files (no `config/mcp_config.json`,
+/// `config/plugins/`, or `config/hooks.json`) and turn off default customizations.
+pub(crate) fn antigravity_args(isolated_dir: &Path) -> [String; 3] {
+    [
+        "--gemini-dir".into(),
+        isolated_dir.to_string_lossy().into_owned(),
+        "--include-default-customizations=false".into(),
+    ]
+}
+
+/// Prepare a clean per-tab Antigravity directory under TerminalX's home that
+/// contains only auth/settings files copied from `source_dir` and never user
+/// MCP servers, plugins, hooks, or skills.
+pub(crate) fn antigravity_isolated_dir(session_id: &str, tab_id: &str, source_dir: &Path) -> Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(session_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(tab_id.as_bytes());
+    let key = format!("{:x}", hasher.finalize());
+    let dir = crate::store::root()?.join("outside-antigravity").join(&key[..24]);
+    std::fs::create_dir_all(&dir).with_context(|| format!("create isolated Antigravity directory {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let config_dir = dir.join("config");
+    if config_dir.exists() {
+        std::fs::remove_dir_all(&config_dir).with_context(|| format!("clear {}", config_dir.display()))?;
+    }
+
+    let mut allowlisted = vec!["settings.json", "terminalx-auth.json", "api-key.secret"];
+    allowlisted.extend_from_slice(crate::agent_accounts::antigravity_login::OAUTH_CREDENTIAL_FILES);
+    for rel in allowlisted {
+        let src = source_dir.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        std::fs::copy(&src, &dst).with_context(|| format!("copy Antigravity auth file {rel}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(dir)
 }
 
 /// Gemini's arguments for such a conversation. It takes a list of the servers

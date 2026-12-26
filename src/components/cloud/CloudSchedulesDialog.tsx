@@ -1108,7 +1108,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           />
         </div>
         <p className="col-span-full text-2xs leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
-          Nobody watches a scheduled run, so it cannot bypass permissions. {modeNote(form.mode, tickets)}
+          {modeNote(form.mode, tickets)}
         </p>
         {tickets && form.mode === "acceptEdits" && <p role="note" className={`${AUTOMATION_WARNING_NOTE} col-span-full`}>{ACCEPT_EDITS_WARNING}</p>}
         {tickets && errors.mode && <p role="alert" className="col-span-full text-2xs text-destructive">{errors.mode}</p>}

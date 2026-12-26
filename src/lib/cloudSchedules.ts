@@ -27,8 +27,9 @@ export const SCHEDULE_MODES: { id: string; label: string; hint: string }[] = [
   { id: "manual", label: modeLabel("manual"), hint: "Every edit and command waits for an approval. With nobody watching, the run stops at the first one." },
   { id: "auto", label: modeLabel("auto"), hint: "Routine actions are approved; risky ones ask." },
   { id: "acceptEdits", label: modeLabel("acceptEdits"), hint: "File edits go through; commands still ask." },
+  { id: "bypassPermissions", label: modeLabel("bypassPermissions"), hint: "Runs every command and edit without asking." },
 ];
-export const SCHEDULE_DEFAULT_MODE = "acceptEdits";
+export const SCHEDULE_DEFAULT_MODE = "bypassPermissions";
 
 /**
  * What the chosen mode means for a run nobody watches: an approval the
@@ -38,9 +39,12 @@ export function modeNote(mode: string, tickets = false): string {
   // A ticket's run does not end at a question: it goes to sleep with it until somebody answers.
   if (tickets) {
     const asks = "A ticket that has to ask goes to Needs you with the question, and its VM sleeps until you answer.";
+    if (mode === "bypassPermissions") return `Bypass permissions runs edits and commands without asking inside the ticket's VM. ${asks}`;
     return mode === "acceptEdits" ? asks : `Auto approves routine actions, commits and tests among them. ${asks} A model without Auto stops at once and says so.`;
   }
   switch (mode) {
+    case "bypassPermissions":
+      return "Bypass permissions runs edits and commands without asking inside the workspace's VM.";
     case "manual":
       return "Ask every time stops at the agent's first edit or command: nobody is there to approve it, and the run ends as failed. Pick it only for a task that needs neither.";
     case "plan":
@@ -389,7 +393,7 @@ export function scheduleFormErrors(form: ScheduleForm): Partial<Record<"name" | 
   if (form.preset === "weekly" && form.weekdays.length === 0) errors.weekdays = "Pick at least one day.";
   else if (!timingOf(form)) errors.time = "Enter a time such as 09:00.";
   if (!validRunMinutes(form.maxRunMinutes)) errors.maxRunMinutes = `Between ${SCHEDULE_LIMITS.minRunMinutes} and ${SCHEDULE_LIMITS.maxRunMinutes} minutes.`;
-  if (!SCHEDULE_MODES.some((mode) => mode.id === form.mode)) errors.mode = "Pick a permission mode. A scheduled task cannot bypass permissions.";
+  if (!SCHEDULE_MODES.some((mode) => mode.id === form.mode)) errors.mode = "Pick a permission mode.";
   return errors;
 }
 

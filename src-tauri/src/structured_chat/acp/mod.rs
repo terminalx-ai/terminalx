@@ -119,16 +119,26 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
     // Dialect env scrubbing runs first so explicit config.env / routes can layer on top.
     dialect.configure_env(&mut cmd, config);
 
-    for arg in &config.extra_args {
-        cmd.arg(arg);
-    }
-
     if config.provider == ProviderKind::Pi {
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
         cmd.args(["--mode", "rpc"]);
         if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
             cmd.args(["--model", model]);
         }
+    } else if config.provider == ProviderKind::Antigravity {
+        // `agy` uses Go flag parsing where subcommand flags must follow `acp`.
+        for arg in dialect.build_args(config) {
+            cmd.arg(arg);
+        }
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
     } else {
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
         for arg in dialect.build_args(config) {
             cmd.arg(arg);
         }
@@ -767,6 +777,30 @@ mod tests {
         assert!(envs.get("GEMINI_HOME").and_then(|v| v.as_deref()).is_some());
         // Ambient GEMINI_API_KEY was scrubbed (removed -> Some(None)).
         assert_eq!(envs.get("GEMINI_API_KEY"), Some(&None));
+    }
+
+    #[test]
+    fn antigravity_command_places_extra_args_after_acp_subcommand() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.extra_args = vec![
+            "--gemini-dir".into(),
+            "/tmp/isolated-agy".into(),
+            "--include-default-customizations=false".into(),
+        ];
+        let cmd = build_acp_command(&cfg);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "acp",
+                "--gemini-dir",
+                "/tmp/isolated-agy",
+                "--include-default-customizations=false",
+            ]
+        );
     }
 
     #[test]
