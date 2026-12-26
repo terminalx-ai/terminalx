@@ -350,10 +350,12 @@ fn the_tab_gets_the_schedules_agent_model_effort_and_mode() {
     assert_eq!((tab.harness.as_str(), tab.model.as_str(), tab.effort.as_deref(), tab.permission_mode.as_deref()), ("claude", "claude-opus", Some("high"), Some("acceptEdits")));
 }
 
-fn a_run_without_a_mode_or_in_bypass_permissions_never_starts_an_agent() {
-    // A tab made with no mode runs in bypass permissions.
+fn a_run_without_an_explicit_known_mode_never_starts_an_agent() {
+    // A tab made with no mode runs in bypass permissions, so absent, empty, or
+    // unknown modes are refused while every explicit mode in `MODES` starts.
     assert_eq!(crate::store::index::permission_mode_or_default(None), "bypassPermissions");
-    for mode in [None, Some(""), Some("bypassPermissions"), Some("yolo")] {
+    assert!(MODES.contains(&"bypassPermissions"));
+    for mode in [None, Some(""), Some("yolo")] {
         let rig = rig(vec![Run { mode: mode.map(String::from), ..run("run_1") }], FakeAgent::new(&[Turn::Ended(TurnStatus::Ok)]));
         rig.runner.pass().unwrap();
         assert!(rig.agent.started.lock().unwrap().is_empty(), "{mode:?}");
@@ -408,7 +410,7 @@ fn a_missing_project_folder_fails_the_run() {
 fn scheduled_run_start_and_validation() {
     a_run_is_started_reported_and_completed();
     the_tab_gets_the_schedules_agent_model_effort_and_mode();
-    a_run_without_a_mode_or_in_bypass_permissions_never_starts_an_agent();
+    a_run_without_an_explicit_known_mode_never_starts_an_agent();
     a_prompt_the_cli_would_run_as_a_command_is_not_sent();
     a_run_that_cannot_start_says_why_and_holds_nothing();
     a_missing_project_folder_fails_the_run();
@@ -803,13 +805,17 @@ fn a_message_for_a_tab_that_is_gone_or_busy_is_refused_and_nothing_is_typed() {
 }
 
 fn a_message_is_held_to_the_rules_of_an_unattended_run_before_it_is_typed() {
-    for mode in [None, Some("bypassPermissions")] {
+    for mode in [None, Some(""), Some("yolo")] {
         let rig = rig(vec![Run { mode: mode.map(String::from), ..message("turn_1") }], FakeAgent::new(&[Turn::Ended(TurnStatus::Ok)]));
         rig.runner.pass().unwrap();
         assert!(rig.agent.sent_into.lock().unwrap().is_empty(), "{mode:?}");
         assert_eq!(rig.api.reports(), [end("failed", Some("runtime-error"))], "{mode:?}");
     }
-    let rig = rig(vec![Run { prompt: "!rm -rf .".into(), ..message("turn_1") }], FakeAgent::new(&[Turn::Ended(TurnStatus::Ok)]));
+    let rig = rig(vec![Run { mode: Some("bypassPermissions".into()), ..message("turn_1") }], FakeAgent::new(&[Turn::Ended(TurnStatus::Ok)]));
+    rig.runner.pass().unwrap();
+    assert_eq!(*rig.agent.sent_into.lock().unwrap(), [("session-7".to_string(), "tab-7".to_string(), PROMPT.to_string())]);
+    assert_eq!(rig.api.reports(), [end("started", None), end("completed", None)]);
+    let rig = self::rig(vec![Run { prompt: "!rm -rf .".into(), ..message("turn_1") }], FakeAgent::new(&[Turn::Ended(TurnStatus::Ok)]));
     rig.runner.pass().unwrap();
     assert!(rig.agent.sent_into.lock().unwrap().is_empty());
     assert_eq!(rig.api.reports(), [end("failed", Some("shell-command-forbidden"))]);
@@ -900,7 +906,7 @@ fn a_ticket_that_does_not_add_up_is_refused_before_anything_is_started() {
         ("an unknown merge", RUNTIME_ERROR, |run| run.autopilot.as_mut().unwrap().merge = "always".into()),
         ("a mode that asks about everything", RUNTIME_ERROR, |run| run.mode = Some("manual".into())),
         ("a mode that changes nothing", RUNTIME_ERROR, |run| run.mode = Some("plan".into())),
-        ("bypass permissions", RUNTIME_ERROR, |run| run.mode = Some("bypassPermissions".into())),
+        ("an unknown mode", RUNTIME_ERROR, |run| run.mode = Some("yolo".into())),
         ("a command as its instruction", "shell-command-forbidden", |run| run.prompt = "!rm -rf .".into()),
     ];
     for (what, category, change) in cases {
@@ -911,6 +917,11 @@ fn a_ticket_that_does_not_add_up_is_refused_before_anything_is_started() {
         assert_eq!(rig.api.reports(), [end("failed", Some(category))], "{what}");
         assert!(rig.agent.started.lock().unwrap().is_empty() && rig.runner.tickets.get().is_none(), "{what}");
     }
+    // An explicit bypassPermissions ticket run is accepted and handed over to its pipeline.
+    let bypass = rig(vec![Run { mode: Some("bypassPermissions".into()), ..ticket("run_1") }], finished());
+    bypass.runner.pass().unwrap();
+    assert_eq!(bypass.api.reports(), [end("started", None), end("handed-over", None)]);
+    assert_eq!(bypass.agent.started.lock().unwrap()[0].permission_mode.as_deref(), Some("bypassPermissions"));
     // A branch or a repository without a ticket says nothing: an ordinary run.
     let plain = rig(vec![Run { work_branch: Some("x".into()), ..run("run_1") }], finished());
     plain.runner.pass().unwrap();

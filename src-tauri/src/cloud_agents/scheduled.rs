@@ -10,10 +10,9 @@
 //! reports it as failed instead of leaving the server to wait. The record
 //! holds ids only; the prompt lives in memory and in the agent's transcript.
 //!
-//! A scheduled run has nobody watching it. It starts in the mode the
-//! schedule stores and never in bypass permissions, and its prompt is held
-//! to the rules of a person who may drive but not configure
-//! (`slash::check`).
+//! A scheduled run has nobody watching it. It starts in the explicit mode the
+//! schedule stores, and its prompt is held to the rules of a person who may
+//! drive but not configure (`slash::check`).
 //!
 //! A turn of a public API session (PRO-40) comes the same way. Its first
 //! turn starts a tab like a schedule's run; a later one names that tab
@@ -48,8 +47,9 @@ const SEEN_KEPT: usize = 64;
 const RUN_NOT_FOUND: &str = "cloud_workspace_scheduled_run_not_found";
 const CLAIM_PATH: &str = "/v1/cloud-workspace-bootstrap/scheduled-run/claim";
 const REPORT_PATH: &str = "/v1/cloud-workspace-bootstrap/scheduled-run/report";
-/// The modes a schedule may store: every launch mode but bypass permissions.
-const MODES: [&str; 4] = ["plan", "manual", "auto", "acceptEdits"];
+/// The explicit launch modes a schedule or ticket run may store, including
+/// bypass permissions; an absent, empty, or unknown mode is still refused.
+const MODES: [&str; 5] = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"];
 /// How often a report is tried again before it is left for the next pass.
 const REPORT_ATTEMPTS: u32 = 5;
 
@@ -134,7 +134,7 @@ pub enum TargetError {
     /// Its agent is in a turn or stopped at a permission request.
     Busy,
     /// The tab cannot run unattended: another agent, a CLI started by hand
-    /// in its terminal, or bypass permissions.
+    /// in its terminal, or an absent, empty, or unknown permission mode.
     Unfit,
     /// Its agent would start with no way to sign in (PRO-78).
     SignInRequired,
