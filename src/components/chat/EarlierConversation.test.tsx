@@ -229,6 +229,75 @@ describe("the conversation before a switch", () => {
     remount.unmount();
   });
 
+  it("reveals cached turns before showing older-load errors and retries loadOlderTabEvents on Retry", async () => {
+    dropTabLog(SESSION, "retry-predecessor");
+    const olderPage = turn("retry-predecessor", "claude", "Page 1 prompt", "Page 1 answer");
+    const newestPage = Array.from({ length: 10 }, (_, i) =>
+      turn("retry-predecessor", "claude", `Recent prompt ${i}`, `Recent answer ${i}`),
+    ).flat();
+    let failNextOlder = true;
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { tabId?: string; before?: number }) => {
+      if (cmd === "load_tab_events_tail" && args?.tabId === "retry-predecessor") {
+        if (args.before == null) {
+          return { events: newestPage, hasMoreOlder: true, oldestSeq: newestPage[0].seq };
+        }
+        if (failNextOlder) {
+          failNextOlder = false;
+          throw new Error("disk busy");
+        }
+        return { events: olderPage, hasMoreOlder: false, oldestSeq: olderPage[0].seq };
+      }
+      return null;
+    });
+    const retryTabs = [tab("retry-predecessor", "claude"), current];
+    const view = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={retryTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("retry-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    });
+    // Reveal the rest of the cached newest page, then trigger the older-page fetch which fails.
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => {
+      expect(view.container.querySelectorAll("[data-turn]").length).toBe(10);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByTestId("earlier-load-more-error");
+
+    // Remount while olderLoadError is still set and hiddenCount > 0: shows Load earlier (not a broken Retry).
+    view.unmount();
+    const remount = render(
+      <EarlierConversation
+        sessionId={SESSION}
+        logSessionId={SESSION}
+        tabs={retryTabs}
+        currentTabId="current-tab"
+        firstPrompt={handoffFrom("retry-predecessor", "claude")}
+        cwd="/work"
+      />,
+    );
+    expect(remount.container.querySelectorAll("[data-turn]").length).toBe(EARLIER_INITIAL_TURNS);
+    expect(screen.queryByTestId("earlier-load-more-error")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByTestId("earlier-load-more-error");
+
+    // Clicking Retry at hiddenCount === 0 calls loadOlderTabEvents and loads the older page.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(remount.container.textContent).toContain("Page 1 answer");
+    });
+    expect(screen.queryByTestId("earlier-load-more-error")).toBeNull();
+    remount.unmount();
+  });
+
   it("draws nothing when the conversation did not come from a switch in this session", () => {
     const { container } = render(<EarlierConversation sessionId={SESSION} logSessionId={SESSION} tabs={tabs} currentTabId="current-tab" firstPrompt="List three primes" cwd="/work" />);
     expect(container.textContent).toBe("");

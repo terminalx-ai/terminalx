@@ -427,6 +427,8 @@ export const Chat = memo(function Chat({
   const { start, end } = seeking != null
     ? soughtTurn >= 0 ? { start: soughtTurn, end: soughtTurn + 1 } : { start: 0, end: turns.length }
     : tail || !known ? visibleTurns(turnTops, 0, band.height, true) : band;
+  const startRef = useRef(start);
+  startRef.current = start;
 
   /** Which turns the view needs drawn, from where it is over the list now. */
   const readView = useCallback(() => {
@@ -455,7 +457,7 @@ export const Chat = memo(function Chat({
     const c = content.current;
     if (!el || !c) return false;
     const box = el.getBoundingClientRect();
-    let shift = 0;
+    let beforeShift = 0;
     let changed = false;
     const beforeNode = beforeTurnsRef.current;
     if (beforeNode) {
@@ -463,11 +465,19 @@ export const Chat = memo(function Chat({
       const prevHeight = beforeTurnsHeight.current;
       if (beforeRect.height !== prevHeight) {
         beforeTurnsHeight.current = beforeRect.height;
-        if (beforeRect.bottom <= box.top) shift += beforeRect.height - prevHeight;
+        // Compare the pre-growth bottom against the scroller's top so mounting
+        // or growing above the viewport anchors scrollTop even when the new
+        // height exceeds the remaining scrollTop.
+        if (beforeRect.top + prevHeight <= box.top) beforeShift = beforeRect.height - prevHeight;
       }
     } else if (beforeTurnsHeight.current !== 0) {
+      const prevHeight = beforeTurnsHeight.current;
       beforeTurnsHeight.current = 0;
+      // When start moved past 0, beforeTurns unmounted strictly above the
+      // viewport; subtract its removed height so scrollTop stays anchored.
+      if (startRef.current > 0) beforeShift = -prevHeight;
     }
+    let shift = beforeShift;
     let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
@@ -477,11 +487,12 @@ export const Chat = memo(function Chat({
       heights.current.set(key, rect.height);
       changed = true;
       firstChanged = Math.min(firstChanged, turnIndices.current.get(key) ?? turnList.current.length);
-      if (rect.bottom <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
+      // Account for pending beforeShift so newly mounted turns are classified against their anchored viewport position.
+      if (rect.bottom - beforeShift <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
     }
     if (changed) topsOf(turnList.current, heights.current, tops.current, firstChanged);
     if (shift && !pinned.current) {
-      el.scrollTop += shift;
+      el.scrollTop = Math.max(0, el.scrollTop + shift);
       lastTop.current = el.scrollTop;
     }
     return changed;
@@ -1006,7 +1017,7 @@ export const Chat = memo(function Chat({
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
-          {start === 0 && beforeTurns ? <div ref={beforeTurnsRef}>{beforeTurns}</div> : null}
+          {start === 0 && beforeTurns ? <div ref={beforeTurnsRef} data-before-turns>{beforeTurns}</div> : null}
           {!loading && loadError == null && (loadingOlder ? (
             <div role="status" data-testid="chat-load-earlier-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />

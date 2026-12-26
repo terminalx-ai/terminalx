@@ -1146,7 +1146,7 @@ mod events_tail_tests {
         let big_output = "output-line\n".repeat(400);
         let mut lines = Vec::new();
         let mut seq = 0u64;
-        // 30 older turns with large tool outputs + a stale permission request + an open timeout recovery cleared by progress.
+        // 30 older turns with large tool outputs + a stale permission request on the newest turn.
         for turn in 0..30 {
             seq += 1;
             lines.push(serde_json::to_string(&AgentEvent {
@@ -1252,8 +1252,118 @@ mod events_tail_tests {
             page.events.iter().any(|ev| matches!(&ev.payload, Payload::PermissionDecided { request_id, label, .. } if request_id == "req-stale" && label == "Lapsed")),
             "cold streaming reconciliation must retire stale permission requests",
         );
-        // Subsequent reconcile_history call is a fast no-op once reconciled.
+
+        // Warm reconcile_history (used by mobile reads) must still retire a newly
+        // written unanswered permission ask without reading the full log.
+        let next_seq = page.events.last().map(|e| e.seq).unwrap_or(seq) + 1;
+        store::append_line(
+            &path,
+            &serde_json::json!({
+                "id": format!("perm-warm-{next_seq}"),
+                "sessionId": session.id,
+                "tabId": tab_id,
+                "harness": "antigravity",
+                "seq": next_seq,
+                "ts": "2026-12-25T00:02:00Z",
+                "payload": {
+                    "type": "permission_requested",
+                    "requestId": "req-warm-lapsed",
+                    "toolUseId": "tool-warm",
+                    "toolName": "Bash",
+                    "input": { "command": "echo warm" },
+                    "options": []
+                }
+            }).to_string(),
+        ).unwrap();
         assert!(manager.reconcile_history(&session.id, &tab_id).unwrap().is_none());
+        let after_warm = read_tail_page_from_disk(&path, None, 5, DEFAULT_TAIL_MAX_BYTES, None, false, false).unwrap();
+        assert!(
+            after_warm.events.iter().any(|ev| matches!(&ev.payload, Payload::PermissionDecided { request_id, label, .. } if request_id == "req-warm-lapsed" && label == "Lapsed")),
+            "warm reconcile_history must retire newly lapsed asks on disk",
+        );
+    }
+
+    #[test]
+    fn cold_streaming_reconciliation_clears_timeout_recovery_only_on_main_agent_progress() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("timeout-recon-checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let session: index::SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s-timeout-recon",
+            "projectPath": cwd,
+            "cwd": cwd,
+            "title": "Timeout Recon",
+            "created": "now",
+            "modified": "now",
+            "tabs": [
+                { "id": "t-cleared", "harness": "antigravity", "model": "", "created": "now" },
+                { "id": "t-preserved", "harness": "antigravity", "model": "", "created": "now" }
+            ]
+        }))
+        .unwrap();
+        index::save(std::slice::from_ref(&session)).unwrap();
+
+        // Tab 1: Timeout recovery followed by a bulk main-agent tool completion -> timeout clears.
+        let cleared_path = store::log_path(&session.id, "t-cleared").unwrap();
+        let cleared_lines = [
+            serde_json::json!({
+                "id": "c-1", "seq": 1, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:00Z",
+                "payload": { "type": "user_message", "text": "Run check", "queued": false }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-2", "seq": 2, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:01Z",
+                "payload": { "type": "recovery", "kind": "timeout" }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-3", "seq": 3, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:02Z",
+                "payload": { "type": "tool_call_completed", "callId": "call-1", "result": { "text": "ok".repeat(500), "isError": false } }
+            }).to_string(),
+            serde_json::json!({
+                "id": "c-4", "seq": 4, "sessionId": session.id, "tabId": "t-cleared", "harness": "antigravity", "ts": "2026-12-25T00:00:03Z",
+                "payload": { "type": "turn_completed", "status": "error" }
+            }).to_string(),
+        ];
+        std::fs::write(&cleared_path, format!("{}\n", cleared_lines.join("\n"))).unwrap();
+
+        // Tab 2: Timeout recovery followed only by a subagent progress event -> timeout stays active.
+        let preserved_path = store::log_path(&session.id, "t-preserved").unwrap();
+        let preserved_lines = [
+            serde_json::json!({
+                "id": "p-1", "seq": 1, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:00Z",
+                "payload": { "type": "user_message", "text": "Run check", "queued": false }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-2", "seq": 2, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:01Z",
+                "payload": { "type": "recovery", "kind": "timeout" }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-3", "seq": 3, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:02Z",
+                "subagent": { "id": "sub-1" },
+                "payload": { "type": "tool_call_completed", "callId": "call-sub", "result": { "text": "subagent progress", "isError": false } }
+            }).to_string(),
+            serde_json::json!({
+                "id": "p-4", "seq": 4, "sessionId": session.id, "tabId": "t-preserved", "harness": "antigravity", "ts": "2026-12-25T00:00:03Z",
+                "payload": { "type": "turn_completed", "status": "error" }
+            }).to_string(),
+        ];
+        std::fs::write(&preserved_path, format!("{}\n", preserved_lines.join("\n"))).unwrap();
+
+        let manager = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()),
+            Arc::new(pty::Terminals::new()),
+            Arc::default(),
+            Arc::default(),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        manager.reconcile_history(&session.id, "t-cleared").unwrap();
+        let cleared_recovery = manager.runtime(&session.id, "t-cleared").unwrap().lock().unwrap().recovery;
+        assert_eq!(cleared_recovery, None, "main-agent bulk progress must clear prior timeout recovery");
+
+        manager.reconcile_history(&session.id, "t-preserved").unwrap();
+        let preserved_recovery = manager.runtime(&session.id, "t-preserved").unwrap().lock().unwrap().recovery;
+        assert_eq!(preserved_recovery, Some(RecoveryKind::Timeout), "subagent progress must not clear main-agent timeout recovery");
     }
 }
 #[path = "session_agent_failover.rs"]
@@ -8096,13 +8206,25 @@ impl SessionManager {
 
     /// Run canonical cold-open reconciliation (lapsed asks, held queue, input
     /// waits, compaction continuity, history recovery) using byte-filtered
-    /// streaming instead of deserializing the full JSONL log. No-op once
-    /// `history_reconciled` is already true unless `recheck_lapsed` is needed.
+    /// streaming instead of deserializing the full JSONL log. When
+    /// `history_reconciled` is already true (warm reads, including mobile
+    /// reconcile), reads only the newest tail window from disk to retire any
+    /// newly lapsed or superseded asks without scanning the full log.
     /// Returns any in-memory-only fallback held-queue event if disk save failed.
     pub fn reconcile_history(&self, session_id: &str, tab_id: &str) -> Result<Option<AgentEvent>> {
         let LoadedRuntime { runtime: rt_arc, preloaded } = self.runtime_loading_with(session_id, tab_id, false)?;
         let mut rt = rt_arc.lock().unwrap();
         if rt.history_reconciled {
+            let mut page = read_tail_page_from_disk(
+                &rt.log_path,
+                None,
+                DEFAULT_TAIL_TURNS,
+                DEFAULT_TAIL_MAX_BYTES,
+                None,
+                false,
+                false,
+            )?;
+            self.reconcile_lapsed_under_rt(&mut rt, &mut page.events);
             return Ok(None);
         }
         let path = rt.log_path.clone();

@@ -126,21 +126,27 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
     }
   };
 
+  const handleRetryOlder = () => {
+    if (!canLoadMoreFromDisk) return;
+    setVisibleCount((count) => Math.max(count, turns.length) + EARLIER_REVEAL_STEP);
+    void loadOlderTabEvents(logSessionId, tab.id);
+  };
+
   return (
     <>
       {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
-      {!remote && log.loadingOlder ? (
+      {!remote && hiddenCount === 0 && log.loadingOlder ? (
         <div role="status" data-testid="earlier-load-more-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
           <ProcessingMark tone="current" decorative className="size-3" />
           Loading earlier messages…
         </div>
-      ) : !remote && log.olderLoadError ? (
+      ) : !remote && hiddenCount === 0 && log.olderLoadError ? (
         <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground">
           <span className="flex min-w-0 items-center gap-1.5">
             <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span className="truncate">Couldn't load earlier messages. Try again.</span>
           </span>
-          <Button variant="secondary" size="xs" className="shrink-0" onClick={handleLoadEarlier}>Retry</Button>
+          <Button variant="secondary" size="xs" className="shrink-0" onClick={handleRetryOlder}>Retry</Button>
         </div>
       ) : hasEarlier ? (
         <div className="mb-4 flex justify-center" data-testid="earlier-load-more">
