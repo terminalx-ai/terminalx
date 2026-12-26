@@ -110,9 +110,9 @@ export function WorkspaceRemoveDialog() {
       setDeleteBranch(currentJob.deleteBranch);
       if (currentJob.archiveFailure) {
         setFailure(currentJob.archiveFailure);
-        setError(null);
+        setError(currentJob.error);
         setDisp(currentJob.disposition);
-        setCheckFailed(false);
+        setCheckFailed(!currentJob.disposition);
         setPendingPr(null);
         return;
       }

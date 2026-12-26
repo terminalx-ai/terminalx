@@ -129,16 +129,34 @@ export function startWorkspaceRemoval(input: StartWorkspaceRemovalInput): Worksp
         if (key.startsWith("local:")) forgetWorkspaceSize(input.request.path);
         if (!updateIfCurrent({ status: "done", error: null, archiveFailure: null, needsRecheck: false })) return;
         const openDialog = getDialogs().workspaceRemove;
-        if (openDialog?.removalJobId === id) closeWorkspaceRemove();
+        if (openDialog && (openDialog.removalJobId === id || workspaceRemoveKey(openDialog) === key)) {
+          closeWorkspaceRemove();
+        }
         void reportBranchOutcome(report);
       },
-      (err) => {
+      async (err) => {
         const message = errorMessage(err);
         const failed = archiveFailure(message);
-        if (!updateIfCurrent({ status: "failed", error: failed ? null : message, archiveFailure: failed, needsRecheck: !failed })) return;
-        // Reopen the dialog to surface the failure or archive-script consent if no other removal dialog is open.
+        if (failed) {
+          // An archive script can run for minutes and modify the checkout before
+          // failing; re-read disposition so "Remove anyway" and retries confirm
+          // against the current checkout instead of a stale pre-removal snapshot.
+          let freshDisposition: WorkspaceDisposition | null = null;
+          let recheckError: string | null = null;
+          try {
+            freshDisposition = await input.host.disposition({ fetch: true });
+          } catch (recheckErr) {
+            recheckError = errorMessage(recheckErr);
+          }
+          if (!updateIfCurrent({ status: "failed", disposition: freshDisposition, error: recheckError, archiveFailure: failed, needsRecheck: false })) return;
+        } else {
+          if (!updateIfCurrent({ status: "failed", error: message, archiveFailure: null, needsRecheck: true })) return;
+        }
+        // Reopen or update the dialog to surface the failure or archive-script
+        // consent when no other workspace's dialog is open, including when the
+        // user reopened this workspace from the menu while removal was running.
         const openDialog = getDialogs().workspaceRemove;
-        if (!openDialog || openDialog.removalJobId === id) {
+        if (!openDialog || openDialog.removalJobId === id || workspaceRemoveKey(openDialog) === key) {
           openWorkspaceRemove({ ...baseRequest, host: input.host, removalJobId: id });
         }
       },
