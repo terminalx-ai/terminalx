@@ -241,8 +241,12 @@ export function AgentDashboard() {
     const id = cloudOwners.get(row.id)?.userId ?? row.ownerId;
     return id && owners.has(id) ? [[id, owners.get(id)!] as const] : [];
   })) : owners;
+  const tickets = useTickets();
+  const [only, setOnly] = useState<"everything" | "tickets">("everything");
+  const ticketsOnly = tickets.inUse && only === "tickets";
   const team = useTeamOverview(baseFiltered, teamOrg, teamOwners, !teamPresenceReady, mixedReadiness, {
     ownerFilter: teamPresenceReady ? "internal" : "external",
+    counts: !ticketsOnly,
   });
   const hiddenWorkingAutomations = (filters.automations ?? "hide") === "hide" && bucketSessions(everywhere).working.some((session) => !!session.automation && !automationStaysInSight(session));
   const scoped = !!query.trim() || hasFilters(filters) || (showLegacyPeople && preferences.owners.length > 0) || place !== "all" || team.scoped || filters.automations === "only" || filters.archived === "only" || hiddenWorkingAutomations;
@@ -254,11 +258,8 @@ export function AgentDashboard() {
     team.clearScope();
   };
   // Tickets of every place, each in place of the sessions that work on it.
-  const tickets = useTickets();
   const lookedAt = useLastLooked();
-  const [only, setOnly] = useState<"everything" | "tickets">("everything");
   const [earlierDays, setEarlierDays] = useState(false);
-  const ticketsOnly = tickets.inUse && only === "tickets";
   const today = new Date().toDateString();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day files them anew
   const now = useMemo(() => new Date(), [today, tickets]);

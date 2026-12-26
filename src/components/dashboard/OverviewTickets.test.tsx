@@ -150,13 +150,20 @@ describe("on the board", () => {
 });
 
 describe("what it cannot know", () => {
+  it("says that a ticket which goes on may have moved since its machine was last read", () => {
+    tickets([{ ...computerTickets(HERE, [run(TOTAL)], [pipeline(TOTAL, { state: "readyToMerge" })])[0]!, asOf: time(15, 30).getTime() }]);
+    show();
+    expect(column("Needs you").getByRole("article").textContent).toContain("It may have moved on since.");
+  });
+
   it("says since when a ticket is as it stands, which place is away, and that a hidden organization is in", () => {
     tickets([{ ...MERGED_CLOUD, asOf: time(15, 30).getTime() }], [
       { place: { kind: "machine", id: "gone" }, why: "away", asOf: time(15, 10).getTime(), blank: false }, { place: { kind: "cloud", id: "org" }, why: "asking", asOf: null, blank: true }, { place: { kind: "machine", id: "new" }, why: "away", asOf: null, blank: true },
     ]);
     show();
     const clock = (hour: number, minute: number) => time(hour, minute).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    expect(column("Done").getByRole("article").textContent).toContain(`Last read ${clock(15, 30)}. It may have moved on since.`);
+    expect(column("Done").getByRole("article").textContent).toMatch(`Last read ${clock(15, 30)}.`);
+    expect(column("Done").getByRole("article").textContent).not.toContain("moved on");
     const day = screen.getByRole("group", { name: "Tickets today" }).textContent;
     expect(day).toContain(`A paired machine is not connected, last read ${clock(15, 10)}`);
     expect(day).toContain("A paired machine is not connected: its tickets appear again when it is");
@@ -198,7 +205,11 @@ describe("tickets alone", () => {
     show();
     // Among the sessions they are rows as well.
     expect(within(screen.getByRole("table", { name: "Sessions" })).getAllByRole("row")).toHaveLength(4);
+    const views = () => screen.getByRole("navigation", { name: "Views" }).textContent;
+    expect(views()).toMatch(/Everyone\d/);
     choose("Tickets");
+    // The number of sessions says nothing of the tickets.
+    expect(views()).not.toMatch(/\d/);
     const rows = within(screen.getByRole("table", { name: "Tickets" })).getAllByRole("row").slice(1);
     const clock = (hour: number, minute: number) => time(hour, minute).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const cells = rows.map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));

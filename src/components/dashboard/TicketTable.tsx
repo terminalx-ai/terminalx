@@ -27,7 +27,7 @@ export function TicketTable({ rows, navigationRef, selectedId, onFocus, onOpen, 
   const none = <span className="text-faint">—</span>;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto scrollbar-thin px-4 pb-4">
-      <table aria-label="Tickets" className="w-full min-w-[950px] table-fixed border-collapse text-left text-xs">
+      <table aria-label="Tickets" className="w-full min-w-[930px] table-fixed border-collapse text-left text-xs">
         <colgroup>{HEADS.map((head, index) => <col key={head} style={{ width: WIDTHS[index] }} />)}</colgroup>
         <thead className="sticky top-0 z-10 bg-background">
           <tr className="h-9">{HEADS.map((head) => <th key={head} scope="col" className="border-b border-hairline px-3 text-2xs font-medium uppercase tracking-[.07em] text-faint">{head}</th>)}</tr>
