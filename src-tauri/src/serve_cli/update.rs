@@ -210,6 +210,11 @@ fn apply_requested(root: &Path, data: &Path, version: &semver::Version, status: 
         reporter.ended(Progress::Idle);
         return 0;
     }
+    // Installed while this runtime was busy: there is nothing to fetch.
+    #[cfg(unix)]
+    if lies_beside(root, running_version(data).as_ref(), version) {
+        return i32::from(take_beside(root, data, version, stop, unasked, &STEPS, &mut reporter) != Ended::Updated);
+    }
     let source = Source::from_env();
     let found = (|| -> Result<(Release, &'static str)> {
         ensure_monotonic_upgrade(root, Some(data), version)?;
@@ -230,6 +235,51 @@ fn apply_requested(root: &Path, data: &Path, version: &semver::Version, status: 
     let fetch = |url: &str| download(&agent, url);
     let ended = Update { root, data, source: &source, asset, fetch: &fetch, release: &release, stop, unasked, steps: &STEPS }.run(&mut reporter);
     i32::from(ended != Ended::Updated)
+}
+
+/// Whether `version` is installed already and an older one runs.
+#[cfg(unix)]
+fn lies_beside(root: &Path, running: Option<&semver::Version>, version: &semver::Version) -> bool {
+    installed_version(root).is_ok_and(|installed| installed == *version) && running.is_some_and(|running| running < version)
+}
+
+/// Hand the running runtime over to the installed `version`. `current` names
+/// it before and after, so it stays installed however this ends.
+#[cfg(unix)]
+fn take_beside(root: &Path, data: &Path, version: &semver::Version, stop: &[String], unasked: bool, steps: &Steps, reporter: &mut Reporter) -> Ended {
+    use super::handover::Handed;
+    let from = reporter.from();
+    let to = version.to_string();
+    reporter.phase(Progress::HandingOver { version: to.clone(), since: record::now_ms() }, &format!("terminalx-serve {to} is installed already. Handing the running runtime over to it..."));
+    match (steps.begin)(data, &root.join("current").join("terminalx-serve"), stop, unasked) {
+        Err(error) => {
+            reporter.failed(&to, format!("{error:#}. Nothing was changed; {from} keeps running."), false);
+            return Ended::Failed { rolled_back: false };
+        }
+        Ok(Handed::Refused(said)) => {
+            reporter.failed(&to, format!("{said}. Nothing was changed; {from} keeps running."), false);
+            return Ended::Failed { rolled_back: false };
+        }
+        Ok(Handed::Waits) => {
+            println!("Work began meanwhile; {from} keeps running, and {to} is tried again later.");
+            reporter.ended(Progress::Idle);
+            return Ended::Failed { rolled_back: false };
+        }
+        Ok(Handed::NotRunning) => println!("The runtime is not running; it starts as terminalx-serve {to}."),
+        Ok(Handed::Exec { epoch }) => {
+            if let Err(error) = (steps.ready)(data, &epoch, version) {
+                let again = match (steps.restart)(root, data) {
+                    Ok(()) => "it was started again".to_string(),
+                    Err(error) => format!("it could not be started again ({error:#}); start it with `terminalx-serve service install`"),
+                };
+                reporter.failed(&to, format!("TerminalX {to} did not come up after the handover ({error:#}); {again}."), false);
+                return Ended::Failed { rolled_back: false };
+            }
+            println!("The running runtime now is terminalx-serve {to}; its agents and terminals kept running.");
+        }
+    }
+    reporter.ended(Progress::Updated { from, to, at: record::now_ms() });
+    Ended::Updated
 }
 
 /// The version of the runtime answering for `data` now.
@@ -1667,6 +1717,54 @@ mod tests {
         assert_eq!(way_back(&fixture._dir.path().join("data")), None, "nobody goes back from an update that is done");
         assert!(matches!(record.progress, Progress::Updated { ref from, ref to, .. } if from == "1.0.0" && to == "9.9.9"), "{record:?}");
         assert_eq!(versions_on_disk(&fixture.root).iter().map(ToString::to_string).collect::<Vec<_>>(), ["9.9.9", "1.0.0"]);
+    }
+
+    /// 9.9.9 was installed while 1.0.0 was busy: it is handed the running one
+    /// and nothing is fetched; and it stays installed however that ends.
+    #[test]
+    fn a_version_installed_beside_the_running_one_only_takes_over() {
+        use crate::serve_cli::handover::Handed;
+        let beside = || {
+            let fixture = Fixture::new();
+            version_folders(&fixture.root, &["9.9.9"]);
+            swap_link(&fixture.root.join("current"), Path::new("versions/9.9.9")).unwrap();
+            fixture
+        };
+        let parsed = |version: &str| semver::Version::parse(version).unwrap();
+        let fixture = beside();
+        for (running, asked, expected) in [(Some("1.0.0"), "9.9.9", true), (Some("9.9.9"), "9.9.9", false), (Some("1.0.0"), "9.9.10", false), (None, "9.9.9", false)] {
+            assert_eq!(lies_beside(&fixture.root, running.map(parsed).as_ref(), &parsed(asked)), expected, "{running:?} to {asked}");
+        }
+        let take = |steps: &Steps| {
+            let fixture = beside();
+            let data = fixture._dir.path().join("data");
+            std::fs::create_dir_all(data.join("run")).unwrap();
+            let path = record::status_path(&data);
+            let mut reporter = Reporter::open(&path, &data, &fixture.root);
+            reporter.record.from = Some("1.0.0".into());
+            let ended = take_beside(&fixture.root, &data, &parsed("9.9.9"), &["tab:s/t".into()], false, steps, &mut reporter);
+            assert_eq!(fixture.current(), Path::new("versions/9.9.9"));
+            assert!(fixture.root.join("versions/9.9.9/terminalx-serve").exists(), "it stays installed");
+            assert_eq!(way_back(&data), None, "nobody goes below what is installed");
+            (ended, record::read_record(&path).progress, data.join("restarted").exists())
+        };
+        let begin = |_: &Path, binary: &Path, stop: &[String], _: bool| {
+            assert!(binary.ends_with("current/terminalx-serve") && binary.exists() && stop == ["tab:s/t"]);
+            Ok(Handed::Exec { epoch: "before".into() })
+        };
+        let (ended, progress, restarted) = take(&Steps { begin, ..handed_over(|_, _, _| Ok(())) });
+        assert_eq!((ended, restarted), (Ended::Updated, false));
+        assert!(matches!(progress, Progress::Updated { ref from, ref to, .. } if from == "1.0.0" && to == "9.9.9"), "{progress:?}");
+
+        let (ended, progress, restarted) = take(&handed_over(|_, _, _| bail!("no answer")));
+        assert_eq!((ended, restarted), (Ended::Failed { rolled_back: false }, true));
+        assert!(matches!(progress, Progress::Failed { ref message, rolled_back: false, .. } if message.contains("did not come up") && message.contains("started again")), "{progress:?}");
+
+        let never = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("nothing was handed over") };
+        let (_, progress, _) = take(&Steps { begin: |_, _, _, _| Ok(Handed::Waits), ..handed_over(never) });
+        assert_eq!(progress, Progress::Idle, "the next look tries it again");
+        let (_, progress, _) = take(&Steps { begin: |_, _, _, _| Ok(Handed::Refused("busy".into())), ..handed_over(never) });
+        assert!(matches!(progress, Progress::Failed { ref message, .. } if message.contains("busy. Nothing was changed; 1.0.0 keeps running")), "{progress:?}");
     }
 
     fn way_back(data: &Path) -> Option<serde_json::Value> {

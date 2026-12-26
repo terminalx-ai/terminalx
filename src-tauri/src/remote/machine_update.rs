@@ -491,6 +491,13 @@ impl Environment {
     fn installed(&self) -> Option<semver::Version> {
         self.install_root.as_deref().and_then(|root| crate::serve_cli::update::installed_version(root).ok())
     }
+
+    /// The installed version when it is newer than the one that runs: put
+    /// beside it while work went on that a handover could not carry.
+    fn beside(&self) -> Option<semver::Version> {
+        let running = semver::Version::parse(own_version()).ok()?;
+        self.installed().filter(|installed| *installed > running)
+    }
 }
 
 /// What `runtime.handover.plan` would name now.
@@ -581,8 +588,7 @@ impl MachineUpdates {
         let method = self.method();
         let (available, checked_at) = match method {
             Method::Installer => {
-                let check = self.check.lock().unwrap();
-                (check.available.as_ref().map(|version| Available { version: version.to_string() }), check.checked_at)
+                (self.offered().map(|version| Available { version: version.to_string() }), self.check.lock().unwrap().checked_at)
             }
             Method::App => (record.app_available.clone().map(|version| Available { version }), record.app_checked_at),
             Method::Unmanaged => (None, None),
@@ -609,6 +615,13 @@ impl MachineUpdates {
             kept: self.kept(method),
             progress: record.progress,
         }
+    }
+
+    /// The version this server can update to: the newest signed one the last
+    /// look found, or the one that is installed already and does not run yet.
+    fn offered(&self) -> Option<semver::Version> {
+        let found = self.check.lock().unwrap().available.clone();
+        found.max(self.env.beside())
     }
 
     /// Check for a newer signed release now (blocking: the network).
@@ -652,10 +665,13 @@ impl MachineUpdates {
         }
         if let Err(error) = self.check_now() {
             log::info!("machine update: {}", error.message);
-            self.changed.notify_one();
-            return Kept::Waits(Waits::Unreachable);
+            // One that is installed already needs nobody's answer.
+            if self.env.beside().is_none() {
+                self.changed.notify_one();
+                return Kept::Waits(Waits::Unreachable);
+            }
         }
-        let Some(version) = self.check.lock().unwrap().available.clone().map(|version| version.to_string()) else { return Kept::Nothing };
+        let Some(version) = self.offered().map(|version| version.to_string()) else { return Kept::Nothing };
         let _starting = self.starting.lock().unwrap();
         let record = self.record();
         self.changed.notify_one();
@@ -798,10 +814,11 @@ impl MachineUpdates {
             Method::App => {}
             Method::Installer => {
                 let wanted = semver::Version::parse(&version).map_err(|_| RpcError::invalid(format!("{version} is not a version")))?;
-                if self.check.lock().unwrap().checked_at.is_none() {
+                let looked = self.check.lock().unwrap().checked_at.is_some();
+                if !looked && self.offered().as_ref() != Some(&wanted) {
                     self.check_now()?;
                 }
-                let offered = self.check.lock().unwrap().available.clone();
+                let offered = self.offered();
                 if offered.as_ref() != Some(&wanted) {
                     let said = offered.map_or_else(|| "none is newer than the installed one".to_string(), |offered| format!("the newest is {offered}"));
                     return Err(refused("update_unavailable", format!("TerminalX {wanted} is not a signed runtime release this machine can update to ({said})."), &self.status_of(record.clone(), Some(caller), access)));
@@ -1088,6 +1105,53 @@ mod tests {
         // Another version that failed says nothing of this one.
         write_record(&updates.env.status_path(), &Record { progress: failed(now_ms(), "9.9.8", true), ..Record::default() }).unwrap();
         assert_eq!(updates.status(None, None).waits, None);
+    }
+
+    /// [`server`] with `installed` put beside the version that runs.
+    #[cfg(unix)]
+    fn server_beside(installed: &str, auto: fn() -> Option<bool>, blockers: fn() -> Vec<Blocker>, check: fn(&semver::Version) -> Result<Option<semver::Version>>) -> (tempfile::TempDir, MachineUpdates) {
+        let (dir, updates) = server(auto, blockers, Vec::new, check);
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("versions").join(installed)).unwrap();
+        std::fs::remove_file(root.join("current")).unwrap();
+        std::os::unix::fs::symlink(Path::new("versions").join(installed), root.join("current")).unwrap();
+        (dir, updates)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_installed_beside_a_busy_server_is_taken_once_the_work_is_done() {
+        let none_newer = |_: &semver::Version| Ok(None);
+        // Busy: it is named, and what it waits for.
+        let (dir, updates) = server_beside("9.9.8", || Some(true), a_turn, none_newer);
+        assert_eq!(updates.keep_up(), Kept::Waits(Waits::Work));
+        let status = updates.status(None, None);
+        assert_eq!((status.current.as_str(), status.available, status.waits), (own_version(), Some(Available { version: "9.9.8".into() }), Some(Waits::Work)));
+        assert!(!dir.path().join("asked").exists());
+        // Quiet: taken, also when nobody can be asked for a newer one.
+        for check in [none_newer as fn(&semver::Version) -> Result<Option<semver::Version>>, |_| anyhow::bail!("offline")] {
+            let (_dir, updates) = server_beside("9.9.8", || Some(true), Vec::new, check);
+            assert_eq!(updates.keep_up(), Kept::Started("9.9.8".into()));
+        }
+        // A newer one still is taken instead.
+        let (_dir, updates) = server_beside("9.9.8", || Some(true), Vec::new, newer);
+        assert_eq!(updates.keep_up(), Kept::Started("9.9.9".into()));
+        // Nobody said it may: the page offers it.
+        let (_dir, updates) = server_beside("9.9.8", || None, Vec::new, none_newer);
+        assert_eq!(updates.keep_up(), Kept::Nothing);
+        let status = updates.status(None, None);
+        assert_eq!((status.available, status.waits), (Some(Available { version: "9.9.8".into() }), Some(Waits::Off)));
+        // An older one beside it is nothing to go to.
+        let (_dir, updates) = server_beside("0.0.1", || Some(true), Vec::new, none_newer);
+        assert_eq!((updates.keep_up(), updates.status(None, None).available), (Kept::Nothing, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_person_can_take_the_version_installed_beside_the_running_one() {
+        let (_dir, updates) = server_beside("9.9.8", || None, Vec::new, |_| anyhow::bail!("offline"));
+        updates.update(&json!({ "version": "9.9.8" }), "device", None).unwrap();
+        assert!(matches!(updates.status(None, None).progress, Progress::Downloading { ref version, .. } if version == "9.9.8"));
     }
 
     #[cfg(unix)]
