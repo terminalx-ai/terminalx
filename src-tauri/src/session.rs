@@ -13011,11 +13011,13 @@ impl SessionManager {
         if let Some(refusal) = Self::by_hand_refusal(&rt, "the permission mode") {
             bail!(refusal);
         }
-        // A chat that is running would be switched by the app alone: Claude Code
-        // refuses it as root, and the app would then allow whatever it asks.
-        let instead = (rt.harness == "claude" && matches!(rt.engine, Engine::StructuredStdio(_)))
-            .then(|| entry.tab(tab_id).and_then(|tab| claude::root::instead_of(mode, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Pipes)))
-            .flatten();
+        // A chat over pipes would be switched by the app alone: Claude Code refuses
+        // it as root, and the app would then allow whatever it asks. By the tab, not
+        // by the engine: one that is still starting has none yet, and is given the
+        // mode stored here once it is up.
+        let instead = entry.tab(tab_id)
+            .filter(|tab| rt.harness == "claude" && (tab.transport == index::AgentTransport::StructuredStdio || matches!(rt.engine, Engine::StructuredStdio(_))))
+            .and_then(|tab| claude::root::instead_of(mode, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Pipes));
         if instead.is_some() {
             self.publish(&mut rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
         }

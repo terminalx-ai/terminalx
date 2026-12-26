@@ -8133,6 +8133,21 @@ fn a_running_structured_claude_is_not_switched_to_bypass_as_root() {
     }
 }
 
+/// While its agent is starting such a chat has no engine yet, and the mode
+/// stored by then is the one the agent is given once it is up.
+#[test]
+fn a_structured_claude_that_is_still_starting_is_not_set_to_bypass_as_root() {
+    for (root, mode, said) in [(false, "bypassPermissions", 0), (true, "auto", 1)] {
+        let rig = Rig::in_mode(CliKind::Claude, "manual");
+        if root { claude::root::stand_in::as_root(rig._dir.path(), false); }
+        index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
+        rig.rt.lock().unwrap().engine = Engine::None;
+        rig.manager.set_permission_mode(SESSION, TAB, "bypassPermissions").unwrap();
+        assert_eq!(rig.mode(), now_in(mode), "root: {root}");
+        assert_eq!(rig.notices().iter().filter(|text| *text == claude::root::NOTICE).count(), said, "root: {root}");
+    }
+}
+
 /// The same in a terminal, unless the profile its shell reads says that the
 /// computer is a sandbox.
 #[cfg(unix)]
