@@ -2073,6 +2073,7 @@ impl MachineHost {
         let text = |name: &str| params[name].as_str().filter(|value| !value.is_empty() && value.len() <= 256).ok_or_else(|| RpcError::invalid(format!("{name} is required")));
         match method {
             "machine.phones" => {
+                let paired: std::collections::HashSet<String> = self.registry.list().map_err(RpcError::internal)?.into_iter().map(|computer| computer.id).collect();
                 let listed = crate::phone::registry::DeviceRegistry.list().map_err(RpcError::internal)?;
                 let rows: Vec<Value> = listed
                     .into_iter()
@@ -2083,6 +2084,8 @@ impl MachineHost {
                             None => ("unknown", None),
                             Some(by) if by.computer_id.is_none() => ("here", None),
                             Some(by) if by.computer_id.as_deref() == Some(computer.id.as_str()) => ("you", None),
+                            // Nobody else is left who could end it from afar.
+                            Some(by) if by.computer_id.as_ref().is_some_and(|id| !paired.contains(id)) => ("gone", by.computer.clone()),
                             Some(by) => ("computer", by.computer.clone()),
                         };
                         json!({ "id": phone.id, "label": phone.label, "platform": phone.platform, "lastSeenAt": phone.last_seen_at, "from": from, "computer": name })
@@ -2097,8 +2100,15 @@ impl MachineHost {
                 }
                 let phone = crate::phone::registry::DeviceRegistry.list().map_err(RpcError::internal)?.into_iter().find(|phone| phone.id == id);
                 let Some(phone) = phone else { return Ok(json!({ "removed": false })) };
-                // Another's phone, one let in on this machine and one of which nobody knows are not this computer's to end.
-                if phone.let_in_by.as_ref().and_then(|by| by.computer_id.as_deref()) != Some(computer.id.as_str()) {
+                // Its own, or one whose computer is no longer paired here (a lost Mac's). Another paired computer's,
+                // one let in on this machine and one of which nobody knows are not this computer's to end.
+                let from = phone.let_in_by.as_ref().and_then(|by| by.computer_id.as_deref());
+                let its_own = from == Some(computer.id.as_str());
+                let orphaned = match from {
+                    Some(from) if !its_own => !self.registry.list().map_err(RpcError::internal)?.iter().any(|computer| computer.id == from),
+                    _ => false,
+                };
+                if !its_own && !orphaned {
                     return Err(RpcError::forbidden("This computer did not let that phone in."));
                 }
                 let removed = phones.revoke(&phone.id).map_err(RpcError::internal)?;

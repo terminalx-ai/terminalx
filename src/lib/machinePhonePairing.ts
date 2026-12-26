@@ -98,7 +98,7 @@ export function sshPhoneRoad(machineId: string, ssh: SshMachineTransport): Phone
 const LOOK_EVERY_MS = 1_000;
 
 /** Over the connection this computer paired (`machine/11`). */
-export function pairedPhoneRoad(connection: CloudWorkspaceConnection, name: string): PhonePairRoad {
+export function pairedPhoneRoad(connection: CloudWorkspaceConnection): PhonePairRoad {
   const over = () => {
     const connectionId = connection.connectionId?.() ?? null;
     if (!connectionId) throw new Error("The connection to the server was lost. Try again.");
@@ -143,7 +143,7 @@ export function pairedPhoneRoad(connection: CloudWorkspaceConnection, name: stri
     },
     async decide(offer) {
       answering.add(offer.sessionId);
-      return { allowed: await invoke<boolean>("machine_phone_decide", { connectionId: over(), codeId: offer.sessionId, name }), message: null };
+      return { allowed: await invoke<boolean>("machine_phone_decide", { connectionId: over(), codeId: offer.sessionId }), message: null };
     },
     giveUp(offer) {
       const connectionId = connection.connectionId?.();
@@ -156,8 +156,8 @@ export function pairedPhoneRoad(connection: CloudWorkspaceConnection, name: stri
 export interface MachinePhone {
   id: string;
   label: string;
-  /** `you`: this computer; `here`: the server itself; `computer`: another one, named; `unknown`: let in before that was kept. */
-  from: "you" | "here" | "computer" | "unknown";
+  /** `you`: this computer; `here`: the server itself; `computer`: another one, named; `gone`: one no longer paired there; `unknown`: let in before that was kept. */
+  from: "you" | "here" | "computer" | "gone" | "unknown";
   computer: string | null;
 }
 
@@ -166,12 +166,15 @@ export async function machinePhones(connectionId: string): Promise<MachinePhone[
   if (!Array.isArray(listed?.phones)) throw new Error("The server answered with something else.");
   return (listed.phones as Partial<MachinePhone>[]).flatMap((phone) =>
     typeof phone?.id === "string"
-      ? [{ id: phone.id, label: phone.label?.trim() || "Phone", from: phone.from === "you" || phone.from === "here" || phone.from === "computer" ? phone.from : ("unknown" as const), computer: phone.computer ?? null }]
+      ? [{ id: phone.id, label: phone.label?.trim() || "Phone", from: phone.from === "you" || phone.from === "here" || phone.from === "computer" || phone.from === "gone" ? phone.from : ("unknown" as const), computer: phone.computer ?? null }]
       : [],
   );
 }
 
-/** Put out the phones this computer let in, after the native question. `left` names those still in. */
-export function removeMachinePhones(connectionId: string, name: string): Promise<{ asked: boolean; agreed: boolean; removed: number; left: string[] }> {
-  return invoke("machine_phones_remove", { connectionId, name });
+/** Whether this computer may put `phone` out: its own, or one nobody else is left to. */
+export const mayRemovePhone = (phone: MachinePhone) => phone.from === "you" || phone.from === "gone";
+
+/** Put out `phoneId`, or without it every phone this computer let in, after the native question. `left` names those still in. */
+export function removeMachinePhones(connectionId: string, phoneId: string | null = null): Promise<{ asked: boolean; agreed: boolean; removed: number; left: string[] }> {
+  return invoke("machine_phones_remove", { connectionId, phoneId });
 }

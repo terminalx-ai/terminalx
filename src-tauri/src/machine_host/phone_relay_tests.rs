@@ -1773,6 +1773,7 @@ async fn a_computer_sees_where_each_phone_came_from_and_puts_out_only_its_own() 
     assert_eq!(allowed["ok"], true, "{allowed}");
     phone.authenticated().await;
     // One from before origins were kept, one let in here, one from another computer.
+    let _other = Desk::paired(&rig, "other").await;
     rig.pair("older", "older-token", false, true);
     for (id, by) in [("here", LetInBy::default()), ("theirs", LetInBy { computer_id: Some("other".into()), computer: Some("Studio".into()) })] {
         rig.pair(id, &format!("{id}-token"), false, true);
@@ -1791,9 +1792,17 @@ async fn a_computer_sees_where_each_phone_came_from_and_puts_out_only_its_own() 
     for id in ["theirs", "here", "older"] {
         assert_eq!(refused_with(&desk.call("machine.phoneRemove", json!({ "id": id })).await), "forbidden", "{id}");
     }
+    // The computer they came from is gone: any paired computer may end its phones now.
+    let listed_from = async |desk: &Desk, id: &str| {
+        let listed = desk.call("machine.phones", json!({})).await;
+        listed["result"]["phones"].as_array().unwrap().iter().find(|phone| phone["id"] == id).map(|phone| (phone["from"].clone(), phone["computer"].clone()))
+    };
+    assert!(rig.host.revoke("other").unwrap());
+    assert_eq!(listed_from(&desk, "theirs").await, Some((json!("gone"), json!("Studio"))));
+    assert_eq!(desk.call("machine.phoneRemove", json!({ "id": "theirs" })).await["result"]["removed"], true);
     let other = Desk::paired(&rig, "stranger").await;
     assert_eq!(refused_with(&other.call("machine.phoneRemove", json!({ "id": code_id })).await), "forbidden");
-    assert_eq!(DeviceRegistry.list().unwrap().len(), 4, "nothing went");
+    assert_eq!(DeviceRegistry.list().unwrap().len(), 3, "nothing else went");
 
     // Removing the computer alone leaves its phone; the phone goes when asked for.
     assert_eq!(desk.call("machine.phoneRemove", json!({ "id": code_id })).await["result"]["removed"], true);

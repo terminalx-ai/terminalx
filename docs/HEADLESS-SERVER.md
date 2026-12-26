@@ -303,6 +303,10 @@ computer. The server has to run a TerminalX that can do this; its page says so
 when it does not. A code ends after five minutes, when you close its window, and when
 the computer's connection to the server ends.
 
+The page lists the phones that can reach the server and where each was let in
+from. You can remove those you let in from this computer, and those let in from
+a computer that is no longer paired with the server.
+
 Or on the server itself, in a terminal of your own, such as over SSH. It is
 refused in a terminal that TerminalX runs:
 

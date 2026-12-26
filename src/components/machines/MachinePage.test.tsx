@@ -748,7 +748,7 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 
   function serve(answers: Record<string, () => unknown>) {
-    mocks.invoke.mockImplementation(async (command: string) => (answers[command] ? answers[command]() : null));
+    mocks.invoke.mockImplementation(async (command: string) => (answers[command] ? answers[command]() : command === "machine_phones" ? { phones: [] } : null));
   }
 
   function attachServer(capabilities: string[], machine = DEV) {
@@ -778,7 +778,7 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
     // The question is the app's own: the page has no Allow of its own.
     expect(screen.getByTestId("machine-phone-asked")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
-    await waitFor(() => expect(calls("machine_phone_decide")).toEqual([{ connectionId: "machine-1", codeId: "code-9", name: "dev-server" }]));
+    await waitFor(() => expect(calls("machine_phone_decide")).toEqual([{ connectionId: "machine-1", codeId: "code-9" }]));
     await act(async () => answer(true));
     await screen.findByTestId("ssh-phone-pair-approved");
     expect(calls("machine_phone_decide")).toHaveLength(1);
@@ -843,6 +843,28 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
     expect(screen.queryByTestId("machine-phone-access")).toBeNull();
   });
 
+  it("lists the server's phones with where they came from, and removes its own and a lost computer's", async () => {
+    let phones = [
+      { id: "a", label: "Sam's iPhone", from: "you" },
+      { id: "b", label: "Thief", from: "gone", computer: "Lost Mac" },
+      { id: "c", label: "Desk phone", from: "computer", computer: "Studio" },
+      { id: "d", label: "Old phone", from: "unknown" },
+    ];
+    serve({ machine_phones: () => ({ phones }), machine_phones_remove: () => { phones = phones.filter((phone) => phone.id !== "b"); return { asked: true, agreed: true, removed: 1, left: [] }; } });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    const rows = await screen.findAllByTestId("machine-phone");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Sam's iPhoneLet in from this computerRemove",
+      "ThiefLet in from Lost Mac, which is no longer paired with dev-serverRemove",
+      "Desk phoneLet in from Studio",
+      "Old phoneNot known where it was let in from",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Thief from dev-server" }));
+    await waitFor(() => expect(screen.queryByText("Thief")).toBeNull());
+    expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: "b" }]);
+  });
+
   describe("removing the server", () => {
     const LISTED = { phones: [{ id: "a", label: "Sam's iPhone", from: "you" }, { id: "b", label: "Old phone", from: "unknown" }, { id: "c", label: "Desk phone", from: "computer", computer: "Studio" }] };
     async function open() {
@@ -871,7 +893,7 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
       const dialog = await open();
       fireEvent.click(await within(dialog).findByRole("checkbox", { name: "Remove its phones too" }));
       fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
-      await waitFor(() => expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", name: "dev-server" }]));
+      await waitFor(() => expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: null }]));
       await waitFor(() => expect((within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false));
       expect(calls("machines_remove")).toEqual([]);
       agreed = true;

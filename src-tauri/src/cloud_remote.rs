@@ -203,6 +203,14 @@ impl CloudRemote {
         Err((answer["error"]["code"].as_str().map(str::to_string), answer["error"]["message"].as_str().unwrap_or("The server refused.").to_string()))
     }
 
+    /// The machine a connection goes to; `None` for a cloud workspace's.
+    pub(crate) fn machine_of(&self, connection_id: &str) -> Option<String> {
+        match self.supervisor(connection_id).ok()? {
+            Handle::Machine(supervisor) => Some(supervisor.machine_id().to_string()),
+            Handle::Cloud(_) => None,
+        }
+    }
+
     /// Whether `message` answers [`Self::ask_for_person`]; then it is taken.
     fn answers_person(&self, connection_id: &str, message: &Value) -> bool {
         let Some(id) = message.get("id").and_then(Value::as_str) else { return false };

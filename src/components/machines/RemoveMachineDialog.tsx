@@ -63,7 +63,7 @@ export function RemoveMachineDialog({ machine, onClose, onRemoved }: { machine: 
     try {
       // Before this computer forgets how to reach it.
       if (phonesToo && mine.length > 0 && connectionId) {
-        const ended = await removeMachinePhones(connectionId, machine.name);
+        const ended = await removeMachinePhones(connectionId);
         if (!ended.agreed) {
           setBusy(false);
           return;

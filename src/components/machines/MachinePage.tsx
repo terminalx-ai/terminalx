@@ -38,6 +38,7 @@ import { RemoveMachineDialog } from "./RemoveMachineDialog";
 import { MachineVersionBanner } from "./MachineUpdate";
 import { MachineKeepUpToDate } from "./MachineKeepUpToDate";
 import { PairPhoneModal, type RemoteLoginUiState } from "./MachinePairPhone";
+import { MachinePhoneList } from "./MachinePhoneList";
 import { keyLabel, osLabel, shortDate } from "./machineText";
 
 /**
@@ -214,7 +215,7 @@ function MachineAnywhereAccessSection({ machine, ssh, view, connected }: { machi
   const copyTimer = useRef<number | null>(null);
   const { target, sshPort, identityFile, configPath, remotePort } = ssh;
   // Over the paired connection where the server can: then it knows which computer let the phone in.
-  const paired = usePairedPhoneRoad(machine, view, connected).road;
+  const { road: paired, connection } = usePairedPhoneRoad(machine, view, connected);
   const overSsh = useMemo(
     () => sshPhoneRoad(machine.machineId, { target, sshPort, identityFile, configPath, remotePort }),
     [machine.machineId, target, sshPort, identityFile, configPath, remotePort],
@@ -388,6 +389,7 @@ function MachineAnywhereAccessSection({ machine, ssh, view, connected }: { machi
         </div>
 
         <PairPhoneRow name={machine.name} onPair={() => setPhoneModalOpen(true)} />
+        {paired && <MachinePhoneList name={machine.name} connection={connection} readAgain={phoneModalOpen} />}
       </div>
 
       {phoneModalOpen && (
@@ -424,16 +426,16 @@ function PairPhoneRow({ name, onPair, instead }: { name: string; onPair: () => v
 }
 
 /** The paired connection as the road for a phone (`machine/11`), or why it is none. */
-function usePairedPhoneRoad(machine: PairedMachine, view: MachineVersionView, connected: boolean): { road: PhonePairRoad | null; instead: string | null } {
+function usePairedPhoneRoad(machine: PairedMachine, view: MachineVersionView, connected: boolean): { road: PhonePairRoad | null; instead: string | null; connection: CloudWorkspaceConnection | null } {
   const connection: CloudWorkspaceConnection | null = machineConnection(useMachineConnections(), machine.machineId).connection;
-  const road = useMemo(() => (connection ? pairedPhoneRoad(connection, machine.name) : null), [connection, machine.name]);
+  const road = useMemo(() => (connection ? pairedPhoneRoad(connection) : null), [connection]);
   const live = view.client?.connection;
-  if (!connected || !road || live?.state !== "connected") return { road: null, instead: `Shown once ${machine.name} is connected.` };
+  if (!connected || !road || live?.state !== "connected") return { connection, road: null, instead: `Shown once ${machine.name} is connected.` };
   if (!view.granted?.includes("machine/11")) {
-    return { road: null, instead: `${machine.name} runs ${view.version ? `TerminalX ${view.version}` : "an older TerminalX"}, which cannot pair a phone from here. Update it first.` };
+    return { connection, road: null, instead: `${machine.name} runs ${view.version ? `TerminalX ${view.version}` : "an older TerminalX"}, which cannot pair a phone from here. Update it first.` };
   }
-  if (live.authority !== "manage") return { road: null, instead: `Only a computer that manages ${machine.name} can pair a phone with it.` };
-  return { road, instead: null };
+  if (live.authority !== "manage") return { connection, road: null, instead: `Only a computer that manages ${machine.name} can pair a phone with it.` };
+  return { connection, road, instead: null };
 }
 
 /**
@@ -443,12 +445,13 @@ function usePairedPhoneRoad(machine: PairedMachine, view: MachineVersionView, co
  */
 function MachinePhoneSection({ machine, view, connected }: { machine: PairedMachine; view: MachineVersionView; connected: boolean }) {
   const [open, setOpen] = useState(false);
-  const { road, instead } = usePairedPhoneRoad(machine, view, connected);
+  const { road, instead, connection } = usePairedPhoneRoad(machine, view, connected);
   return (
     <section className="grid gap-2.5" data-testid="machine-phone-access" aria-label="Mobile Access">
       <h3 className={pageHeading}>Mobile Access</h3>
-      <div className={pageCard}>
+      <div className={cn(pageCard, "divide-y divide-hairline")}>
         <PairPhoneRow name={machine.name} onPair={() => setOpen(true)} instead={instead} />
+        {road && <MachinePhoneList name={machine.name} connection={connection} readAgain={open} />}
       </div>
       {open && road && <PairPhoneModal name={machine.name} road={road} relay={null} onClose={() => setOpen(false)} />}
     </section>

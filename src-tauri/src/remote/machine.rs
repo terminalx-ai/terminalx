@@ -78,7 +78,8 @@ pub const MACHINE_10: &str = "machine/10";
 /// fingerprint and allows; only a paired computer is answered, and only over
 /// the connection it made the code on. `machine.phones` says which phones may
 /// reach this machine and where each was let in from, and
-/// `machine.phoneRemove` ends one the asking computer let in.
+/// `machine.phoneRemove` ends one the asking computer let in, or one let in
+/// from a computer that is no longer paired.
 pub const MACHINE_11: &str = "machine/11";
 
 /// Whether a connection has ended.
