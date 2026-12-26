@@ -131,7 +131,7 @@ describe("whether a session's folder is a repository", () => {
     expect(gitSurface).not.toHaveBeenCalled();
     await waitFor(() => expect(asked()).toEqual([cwd ?? chatsPath]));
     await waitFor(() => expect(shown()).toBe(String(cwd === "/repos/api")));
-    if (cwd === "/repos/api") expect(gitSurface).toHaveBeenCalledWith(cwd);
+    if (cwd === "/repos/api") await waitFor(() => expect(gitSurface).toHaveBeenCalledWith(cwd));
     else expect(gitSurface).not.toHaveBeenCalled();
   });
 
@@ -140,6 +140,8 @@ describe("whether a session's folder is a repository", () => {
     const folder = await sessions.createChat({ cwd: "/Users/me/notes" });
     const view = render(<Probe session={repo} />);
     await waitFor(() => expect(shown()).toBe("true"));
+    // Drawn is not read yet: the first chat's own read comes a moment later, and must not be counted for the second.
+    await waitFor(() => expect(gitSurface).toHaveBeenCalledWith(repo.cwd));
     gitSurface.mockClear();
     view.rerender(<Probe session={folder} />);
     expect(shown()).toBe("false");

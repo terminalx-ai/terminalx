@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }), getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), subscribeAutomationStore: () => () => undefined, loadAutomationRuns: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api")>();
   return {
@@ -258,6 +258,33 @@ describe("cloud organizations in the sidebar", () => {
     prefs.setPrefs({ sidebarLayout: "list" });
     mount();
     expect(screen.getAllByTestId("cloud-org-list").map((section) => section.getAttribute("data-org"))).toEqual([ORG, OTHER]);
+  });
+
+  it("keeps a cloud ticket that ended today after its workspace is gone, under its own organization, and wakes nothing for it", async () => {
+    const { api } = await import("@/lib/api");
+    const { TICKET_EVENT } = await import("@terminalx/portable/ticketRuns");
+    // Another day at noon: what the tests before this one were told is old by then, and midnight is far.
+    const noon = new Date();
+    noon.setDate(noon.getDate() + 1);
+    noon.setHours(12, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ["Date"], now: noon });
+    const issue = { number: 42, title: "Add a search box to the catalog", url: "https://github.com/acme/api/issues/42" };
+    const run = { id: "run-1", state: "completed", phase: "merged", issue, pr: { number: 43, url: "https://github.com/acme/api/pull/43" }, workspaceId: "ws-gone", sessionId: "s1", scheduledFor: Date.now() - 2, startedAt: Date.now() - 2, finishedAt: Date.now() - 1 };
+    const row = { id: "tickets", state: "active", githubTrigger: { event: TICKET_EVENT } };
+    const list = vi.spyOn(api, "cloudAutomations").mockImplementation(async (_workspace, org) => ({ schedules: org === OTHER ? [] : [row] }) as never);
+    const one = vi.spyOn(api, "cloudAutomation").mockResolvedValue({ runs: [run] } as never);
+    try {
+      mount();
+      const group = await within(orgSection(ORG)).findByRole("group", { name: "Finished today (1)" });
+      expect(within(group).getByRole("button", { name: /^#42 Add a search box to the catalog, Merged, .*opens pull request #43$/ })).toBeTruthy();
+      expect(within(orgSection(OTHER)).queryByTestId("cloud-finished-tickets")).toBeNull();
+      expect(mocks.resume).not.toHaveBeenCalled();
+      expect(mocks.workspaceConnection).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      one.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("opens a session on click, starts one from a project's + for an admin only, and folds a project", async () => {

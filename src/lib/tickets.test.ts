@@ -139,6 +139,52 @@ describe("when the cloud is asked", () => {
     expect(m.detail).toHaveBeenCalledTimes(3);
   });
 
+  it("asks for a mere glance every half minute only while a ticket is at work, and again as before once somebody looks", async () => {
+    m.detail.mockResolvedValue({ runs: [merged(1)] });
+    const glance = renderHook(() => store.useTicketsAtAGlance());
+    await settle();
+    expect(cards()).toEqual(["cloud #1 done"]);
+    // The automation is on, and nothing is at work.
+    await wait(4 * 60_000);
+    expect(m.list).toHaveBeenCalledTimes(1);
+    // Somebody opens the Overview: asked at once, and from then on as often as before.
+    const overview = show();
+    await settle();
+    expect(m.list).toHaveBeenCalledTimes(2);
+    await wait(60_000);
+    expect(m.list).toHaveBeenCalledTimes(4);
+    overview.unmount();
+    await wait(4 * 60_000);
+    expect(m.list).toHaveBeenCalledTimes(4);
+    // A ticket has begun: seen with the next question, and followed closely until it ends.
+    m.list.mockResolvedValue({ schedules: [automation("a", { tickets: { working: 1, asleep: 0, needsYou: 0, queued: 0 } })] });
+    m.detail.mockResolvedValue({ runs: [cloudRun(2), merged(1)] });
+    await wait(60_000);
+    expect(m.list).toHaveBeenCalledTimes(5);
+    expect(cards()).toEqual(["cloud #2 working", "cloud #1 done"]);
+    await wait(60_000);
+    expect(m.list).toHaveBeenCalledTimes(7);
+    glance.unmount();
+  });
+
+  it.each([["waits for a person", { needsYou: 1 }, 1], ["sleeps", { asleep: 1 }, 1], ["waits its turn", { queued: 1 }, 9]])("asks for a mere glance at a ticket that %s: %j", async (_name, counts, asked) => {
+    m.list.mockResolvedValue({ schedules: [automation("a", { tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0, ...counts } })] });
+    renderHook(() => store.useTicketsAtAGlance());
+    await settle();
+    await wait(4 * 60_000);
+    expect(m.list).toHaveBeenCalledTimes(asked);
+  });
+
+  it("does not ask a server that fails every half minute for a mere glance", async () => {
+    m.list.mockRejectedValue(new Error("down"));
+    renderHook(() => store.useTicketsAtAGlance());
+    await settle();
+    await wait(4 * 60_000);
+    expect(m.list).toHaveBeenCalledTimes(1);
+    await wait(60_000);
+    expect(m.list).toHaveBeenCalledTimes(2);
+  });
+
   it("asks an organization where nothing can change only every few minutes", async () => {
     m.list.mockResolvedValue({ schedules: [] });
     show();

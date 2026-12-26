@@ -106,7 +106,7 @@ export function TicketCard({ view, placeName, machine, now, otherPlaces, focused
           {ticket.note && headline.tone !== "merged" && <p className="line-clamp-2 text-xs leading-snug text-muted-foreground" title={ticket.note}>{ticket.note}</p>}
         </>
       )}
-      {ticket.asOf !== null && <p className="text-2xs text-warning">Last read {whenText(ticket.asOf, now)}. It may have moved on since.</p>}
+      {ticket.asOf !== null && <p className="text-2xs text-warning">Last read {whenText(ticket.asOf, now)}.{over ? "" : " It may have moved on since."}</p>}
       {ticket.unfinished && (
         <button type="button" aria-label={`Dismiss ${ticketTitle(ticket)}`} title="It leaves Needs you. Nothing changes on GitHub or on the machine." onClick={(event) => { event.stopPropagation(); onDismiss(); }}
           className="relative z-10 self-start rounded-md border border-hairline px-2 py-0.5 text-xs text-muted-foreground outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">Dismiss</button>
