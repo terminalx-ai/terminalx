@@ -406,9 +406,9 @@ impl Update<'_> {
         }
         #[cfg(unix)]
         match handed {
-            // It took over, and only its answer was lost.
+            // It took over, and only its answer was lost. Its folder stays: it
+            // runs from there, and starts its hooks and helpers from there.
             Err(error) if begun => {
-                remove_version(self.root, &dest);
                 let message = format!("TerminalX {version} took over, but its answer did not arrive ({error}); the next restart starts {from} again.");
                 reporter.ended(Progress::Failed { version: version.clone(), at: record::now_ms(), message, running: version, rolled_back: false });
                 return Ended::Failed { rolled_back: false };
@@ -1705,6 +1705,8 @@ mod tests {
         });
         assert_eq!(ended, Ended::Failed { rolled_back: false });
         assert!(way_back(&fixture._dir.path().join("data")).is_some());
+        assert_eq!(fixture.current(), Path::new("versions/1.0.0"));
+        assert!(fixture.root.join("versions/9.9.9/terminalx-serve").exists(), "it runs from there");
         match record.progress {
             Progress::Failed { running, message, rolled_back: false, .. } => {
                 assert_eq!(running, "9.9.9");
