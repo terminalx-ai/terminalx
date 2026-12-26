@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { pipelineGroup } from "@terminalx/portable/pipelineSummary";
 import type { RuntimeIssuePipeline, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import { getMachineConnections, subscribeMachineConnections } from "@/lib/machineConnections";
@@ -32,6 +33,8 @@ export interface MachineAutomationsEntry {
   source: "live" | "cache";
   /** When it last answered, ms since the epoch. */
   syncedAt: number | null;
+  /** Its runs and pipelines have been read since this window opened: before that, their absence means nothing. */
+  runsRead: boolean;
   /** Why it could not be read, while connected. */
   error: string | null;
 }
@@ -48,7 +51,7 @@ const RECENT_RUNS = 20;
 /** The most notices one connect raises: a week away is not a hundred banners. */
 const NEWS_AT_ONCE = 5;
 
-const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], autopilot: {}, source: "cache", syncedAt: null, error: null };
+const EMPTY: MachineAutomationsEntry = { automations: [], issueStates: {}, runs: {}, pipelines: [], autopilot: {}, source: "cache", syncedAt: null, runsRead: false, error: null };
 
 const PREFIX = "machine-automation:";
 
@@ -106,6 +109,30 @@ export function getMachineAutomations(): MachineAutomationsState {
 
 export function useMachineAutomations(): MachineAutomationsState {
   return useSyncExternalStore(subscribeMachineAutomations, getMachineAutomations, getMachineAutomations);
+}
+
+let listed: { from: MachineAutomationsState; pipelines: IssuePipeline[] } | null = null;
+
+/**
+ * The Autopilot runs of every paired machine, for the sessions they belong to.
+ * The same array until something changes. A machine that is away may have
+ * finished what it was last seen working on, so of its runs only those stand
+ * that wait for a person or are over. After a launch there is only a run's
+ * state until the machine answers, which names no session.
+ */
+export function getMachinePipelines(): readonly IssuePipeline[] {
+  if (listed?.from !== state) {
+    const pipelines = Object.values(state.machines).flatMap((entry) =>
+      entry.pipelines.filter((pipeline) => !!pipeline.author?.sessionId && (entry.source === "live" || pipelineGroup(pipeline) !== "working")));
+    listed = { from: state, pipelines };
+  }
+  return listed.pipelines;
+}
+
+/** Hear of changes to them. Only the window's start follows the machines (`bootMachineAutomations`): a list that is shown starts nothing. */
+export function subscribeMachinePipelines(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
 }
 
 function setEntry(machineId: string, change: (before: MachineAutomationsEntry) => Partial<MachineAutomationsEntry>) {
@@ -263,6 +290,7 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
       tellFailures(away);
       await readPipelines(mine, away);
       await readRuns(mine);
+      if (current(mine)) setEntry(machineId, () => ({ runsRead: true }));
     } catch (cause) {
       if (current(mine)) setEntry(machineId, () => ({ error: cause instanceof Error ? cause.message : String(cause) }));
     }

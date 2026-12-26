@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTabInfo, MachineProject, RuntimeSession, WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import type { MachineConnectionState } from "@/types/machines";
+import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { pairedMachine } from "./machineFixtures.test-utils";
 
 // PRO-346: each paired machine's sidebar section lists its projects and,
@@ -21,7 +22,9 @@ const mocks = vi.hoisted(() => ({
     error: null as string | null,
   },
   listeners: new Set<() => void>(),
+  runs: [] as unknown[],
 }));
+vi.mock("@/lib/machineAutomations", async (original) => ({ ...(await original<object>()), getMachinePipelines: () => mocks.runs }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@/lib/machineConnections", async () => {
@@ -177,6 +180,7 @@ beforeEach(() => {
   localStorage.clear();
   mocks.connections = { ready: true, machines: [], states: {}, connections: {}, attachErrors: {}, error: null };
   mocks.listeners.clear();
+  mocks.runs = [];
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "experimental_settings") return { nativeCodex: false };
     return null;
@@ -214,6 +218,28 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(seat.querySelector("[data-row-meta='pr']")?.textContent).toBe("PR #212");
     // The archived session waits for Show archived.
     expect(screen.queryByText("Old archived work")).toBeNull();
+  });
+
+  it("marks a session by where its Autopilot run stands, as the Overview does, unless an agent waits", async () => {
+    const run = (sessionId: string, projectId: string, state: string, change: object = {}) =>
+      wirePipeline(sessionId, state, "2026-11-15T12:00:00Z", { author: { sessionId: `machine:m-mini:${projectId}:${sessionId}`, tabId: "t" }, pr: { number: 9, url: "https://github.com/acme/api/pull/9", base: "main" }, ...change });
+    mocks.runs = [
+      run("s-read", "p-tx", "readyToMerge", { note: "Automatic merge is off for this issue." }),
+      run("s-flaky", "p-tx", "working", { stage: "review" }),
+      run("s-seat", "p-server", "merged"),
+    ];
+    await mountTwo();
+    const [read, flaky, seat] = rows("Mac mini");
+    // Its agents rest, and the machine tells nothing of a pull request: without the run this row said "No changes".
+    expect(read.getAttribute("data-status")).toBe("ready_to_merge");
+    expect(read.querySelector("[data-row-meta='pr']")?.textContent).toBe("PR #9");
+    expect(within(read).getByRole("button", { description: "Ready to merge · PR #9" })).toBeTruthy();
+    expect(read.querySelector("[data-session-status]")?.getAttribute("title")).toBe("Ready to merge: Automatic merge is off for this issue. PR #9.");
+    expect(flaky.getAttribute("data-status")).toBe("needs_attention");
+    expect(seat.getAttribute("data-status")).toBe("merged");
+    expect(seat.querySelector("[data-row-meta='time']")).not.toBeNull();
+    // A machine without runs keeps its sessions' own marks.
+    expect(rows("dev-server")[0].getAttribute("data-status")).toBe("no_changes");
   });
 
   it("has a header with the machine's icon, name, state, + and fold", async () => {
