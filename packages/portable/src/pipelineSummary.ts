@@ -151,7 +151,7 @@ export interface PipelineAttentionInput {
   state: string;
   standby?: boolean;
   stage?: string | null;
-  reason?: { kind?: string; detail?: string } | string | null;
+  reason?: { kind?: string; detail?: string; role?: string } | string | null;
   note?: string | null;
   pr?: { number: number; url: string } | null;
 }
@@ -170,21 +170,71 @@ function attentionReasonKind(reason: PipelineAttentionInput["reason"]): string |
 }
 
 /**
+ * Whether a `needsYou` stop is on the author's own pre-merge work, so a live
+ * turn in the author tab supersedes the stop while it runs. Mirrors the Rust
+ * engine's `answerable` check before the merge stage (excluding `merge`,
+ * `review`, `resolve`, and GitHub-external stops).
+ */
+export function isAuthorWorkStop(pipeline: PipelineAttentionInput | null | undefined): boolean {
+  if (!pipeline || pipeline.standby || pipeline.state !== "needsYou") return false;
+  if (pipeline.stage === "review" || pipeline.stage === "resolve" || pipeline.stage === "merge") return false;
+  const kind = attentionReasonKind(pipeline.reason);
+  switch (kind) {
+    case "authorNotDone":
+    case "localChecksFailed":
+    case "noChangesMade":
+    case "uncommittedChanges":
+    case "nothingToReview":
+    case "workspaceMoved":
+      return true;
+    case "sessionStopped": {
+      const role = typeof pipeline.reason === "object" && pipeline.reason ? pipeline.reason.role : undefined;
+      return role === undefined || role === "author";
+    }
+    case "failed":
+      return pipeline.stage === "pullRequest";
+    default:
+      return false;
+  }
+}
+
+function attentionDetailText(pipeline: PipelineAttentionInput): string {
+  const note = pipeline.note?.trim() || "";
+  if (note) return note;
+  return typeof pipeline.reason === "object" && pipeline.reason && typeof pipeline.reason.detail === "string"
+    ? pipeline.reason.detail.trim()
+    : "";
+}
+
+/**
+ * Stable dismissal key for a pipeline attention banner. Intentionally omits
+ * `modified` so closing a notice keeps it hidden across unrelated turns that
+ * restore the same stop, while including `reason.detail` when `note` is empty
+ * so a new detail with the same reason kind surfaces again.
+ */
+export function pipelineAttentionDismissKey(scopeKey: string, pipeline: PipelineAttentionInput): string {
+  const kind = attentionReasonKind(pipeline.reason) ?? "";
+  return `${scopeKey}:${pipeline.state}:${pipeline.stage ?? ""}:${kind}:${attentionDetailText(pipeline)}`;
+}
+
+/**
  * Why a session's Auto PR pipeline needs a person, for the banner inside the
  * chat view on desktop and mobile. Returns null when the pipeline is working,
- * standing by, merged, stopped, or closed without merging.
+ * standing by, merged, stopped, closed without merging, or paused on a
+ * pre-merge author stop while the author tab is actively working.
  */
-export function pipelineAttention(pipeline: PipelineAttentionInput | null | undefined): PipelineAttention | null {
+export function pipelineAttention(
+  pipeline: PipelineAttentionInput | null | undefined,
+  options?: { authorWorking?: boolean },
+): PipelineAttention | null {
   if (!pipeline || pipeline.standby) return null;
+  if (options?.authorWorking && isAuthorWorkStop(pipeline)) return null;
   const kind = attentionReasonKind(pipeline.reason);
   if (!needsPerson({ state: pipeline.state, standby: pipeline.standby, stage: pipeline.stage, reason: kind ? { kind } : null, note: pipeline.note })) {
     return null;
   }
-  const note = pipeline.note?.trim() || "";
-  const reasonDetail = typeof pipeline.reason === "object" && pipeline.reason && typeof pipeline.reason.detail === "string"
-    ? pipeline.reason.detail.trim()
-    : "";
-  const detail = note || reasonDetail || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
+  const detail = attentionDetailText(pipeline)
+    || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
   const failed = pipeline.state === "needsYou" && kind === "checksFailed";
   const label = pipeline.state === "readyToMerge" ? "Ready to merge" : failed ? "Required check failed" : "Needs you";
   const tone: PipelineAttention["tone"] = pipeline.state === "readyToMerge" ? "add" : failed ? "failed" : "warning";

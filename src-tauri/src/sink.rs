@@ -96,6 +96,11 @@ pub trait SessionObserver: Send + Sync {
     /// an agent, an automation, a bot or the app itself, nor a turn
     /// the agent started by itself.
     fn answered(&self, _session_id: &str, _tab_id: &str) {}
+    /// A turn started in a tab from something not known to be a person (for
+    /// instance another session's agent, a queued follow-up, or a reactive
+    /// wakeup). An Autopilot pipeline stopped on the author's own work before
+    /// the merge stage moves back to Working while that turn runs.
+    fn turn_started(&self, _session_id: &str, _tab_id: &str) {}
     /// A person is sending a tab a message: said before it is delivered, and
     /// also of one the agent only gets after its turn, or never. Said as well
     /// before an agent is stopped, whoever stops it, but not when it sat idle
@@ -230,6 +235,10 @@ mod desktop {
 
         fn answered(&self, session_id: &str, tab_id: &str) {
             crate::issue_pipeline::desktop::answered(self, session_id, tab_id);
+        }
+
+        fn turn_started(&self, session_id: &str, tab_id: &str) {
+            crate::issue_pipeline::desktop::turn_started(self, session_id, tab_id);
         }
 
         fn person_sent(&self, session_id: &str, tab_id: &str) {

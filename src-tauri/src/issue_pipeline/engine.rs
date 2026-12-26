@@ -636,6 +636,8 @@ fn after(ending: Ending) -> &'static str {
 
 /// The note of a pipeline whose author a person answered.
 const ANSWERED: &str = "Answered; waiting for the author session to report.";
+/// The note of a pipeline whose author started another turn without a person's message.
+const AUTHOR_WORKING: &str = "Working; waiting for the author session to report.";
 
 /// Whether a person answering the author can be what a stop waits for:
 /// something the author's own work settles, at a stage whose next author turn
@@ -1157,21 +1159,35 @@ impl Step<'_> {
 
     // ---- a person answered the author ---------------------------------------
 
-    /// A person answered an author the pipeline is stopped on, and the
-    /// author is at work on the answer: the pipeline is working again now,
-    /// not when that turn ends (#725). Nothing else changes: the turn's end
-    /// is still what decides, as it would have for the stop.
-    fn take_answer(&mut self) {
+    /// A person answered an author the pipeline is stopped on, or another turn
+    /// started in the author session before the merge stage: the pipeline is
+    /// working again now, not when that turn ends (#725). At the merge stage
+    /// (notably a failed check, whose answer authorizes pushing a CI fix), only
+    /// a person's own message counts as an answer (`allow_person` is true and
+    /// `asked_by_person` confirms it). Non-person turn starts (`allow_person`
+    /// false) unconditionally refuse Stage::Merge and never record a person
+    /// answer. Nothing else changes: the turn's end is still what decides, and
+    /// if it settles nothing the stop is put back as it was.
+    fn take_answer(&mut self, allow_person: bool) {
         // What CI fixing stopped on, a message to the author does not settle.
-        if self.p.state != State::NeedsYou || self.fixing_stopped() || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) || !self.host.asked_by_person(&self.p.author) {
+        if self.p.state != State::NeedsYou || self.fixing_stopped() || !answerable(&self.p) || !self.host.agent_busy(&self.p.author) {
+            return;
+        }
+        let by_person = allow_person && self.host.asked_by_person(&self.p.author);
+        if !by_person && self.p.stage == Stage::Merge {
             return;
         }
         let Some(reason) = self.p.reason.clone() else { return };
         self.author_works();
-        self.settle(State::Working, None, ANSWERED);
+        let (note, kind, event) = if by_person {
+            (ANSWERED, "answered", "A person answered the author session; its next report settles the pipeline.")
+        } else {
+            (AUTHOR_WORKING, "working", "The author session started another turn; its next report settles the pipeline.")
+        };
+        self.settle(State::Working, None, note);
         self.p.answered = Some(reason);
         let author = self.p.author.session_id.clone();
-        self.record("answered", "A person answered the author session; its next report settles the pipeline.").session_id = Some(author);
+        self.record(kind, event).session_id = Some(author);
     }
 
     /// A message for `role` waits in its held queue, which nothing but a person
@@ -3798,7 +3814,7 @@ pub fn turn_completed(host: &dyn Host, session_id: &str, tab_id: &str, final_mes
         // A message sent while the turn ran was waiting for its end, and the
         // next turn has already started on it: that turn is the answer, and
         // nothing after this would say so.
-        Ok(after) if role == Role::Author => answer_if_stopped(host, &after),
+        Ok(after) if role == Role::Author => answer_if_stopped(host, &after, true),
         Ok(_) => {}
         Err(error) => log::warn!("issue pipeline {}: {error:#}", pipeline.id),
     }
@@ -3864,10 +3880,22 @@ pub fn answered(host: &dyn Host, session_id: &str, tab_id: &str) {
     match taking_part_now(host, session_id, tab_id) {
         Some((pipeline, Role::Author)) => {
             mend_steps::heard_a_person(host, &pipeline);
-            answer_if_stopped(host, &pipeline);
+            answer_if_stopped(host, &pipeline, true);
         }
         Some((pipeline, role @ (Role::Reviewer | Role::Resolver))) if held_message(&pipeline) == Some(role) => message_sent(host, &pipeline.id, role),
         _ => {}
+    }
+}
+
+/// A turn started in a session from something not known to be a person (such as
+/// another session's agent, a queued follow-up, or a reactive wakeup). Before
+/// the merge stage, a pipeline stopped on the author's own work moves back to
+/// Working while that turn runs, and puts the stop back if the turn ends
+/// without settling it. Unconditionally refuses Stage::Merge and never records
+/// a person answer.
+pub fn author_started(host: &dyn Host, session_id: &str, tab_id: &str) {
+    if let Some((pipeline, Role::Author)) = taking_part_now(host, session_id, tab_id) {
+        answer_if_stopped(host, &pipeline, false);
     }
 }
 
@@ -3944,13 +3972,13 @@ pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) 
     }
 }
 
-fn answer_if_stopped(host: &dyn Host, pipeline: &Pipeline) {
+fn answer_if_stopped(host: &dyn Host, pipeline: &Pipeline, allow_person: bool) {
     // Most messages reach an author nothing is stopped on.
-    if pipeline.state != State::NeedsYou || !answerable(pipeline) {
+    if pipeline.state != State::NeedsYou || !answerable(pipeline) || (!allow_person && pipeline.stage == Stage::Merge) {
         return;
     }
     if let Err(error) = run(host, &pipeline.id, false, OnError::Report, |step| {
-        step.take_answer();
+        step.take_answer(allow_person);
         Ok(())
     }) {
         log::warn!("issue pipeline {}: {error:#}", pipeline.id);

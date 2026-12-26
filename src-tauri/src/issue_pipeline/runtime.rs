@@ -138,6 +138,11 @@ impl SessionObserver for RuntimeObserver {
         });
     }
 
+    fn turn_started(&self, session_id: &str, tab_id: &str) {
+        let (session, tab) = (session_id.to_string(), tab_id.to_string());
+        self.off_thread(session_id, tab_id, move |host| engine::author_started(host, &session, &tab));
+    }
+
     fn person_sent(&self, session_id: &str, tab_id: &str) {
         let (session, tab) = (session_id.to_string(), tab_id.to_string());
         self.off_thread(session_id, tab_id, move |host| engine::person_sent(host, &session, &tab));

@@ -27,6 +27,7 @@ vi.mock("lucide-react-native", () => ({
   CircleAlert: () => <span data-icon="alert" />,
   ExternalLink: () => <span data-icon="external" />,
   GitMerge: () => <span data-icon="merge" />,
+  X: () => <span data-icon="close" />,
 }));
 
 vi.mock("react-native", () => {
@@ -46,13 +47,18 @@ vi.mock("react-native", () => {
   };
 });
 
-import { PipelineAttentionBanner, selectMobileAttentionPipeline } from "./PipelineAttentionBanner";
+import {
+  PipelineAttentionBanner,
+  resetDismissedMobilePipelineAttention,
+  selectMobileAttentionPipeline,
+} from "./PipelineAttentionBanner";
 
 describe("mobile PipelineAttentionBanner", () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
+    resetDismissedMobilePipelineAttention();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     openExternal.mockReset();
     container = document.createElement("div");
@@ -127,5 +133,72 @@ describe("mobile PipelineAttentionBanner", () => {
     // Older host without summary.pipeline falls back to the fetched snapshot.
     expect(selectMobileAttentionPipeline(undefined, staleNeedsYou)).toBe(staleNeedsYou);
     expect(selectMobileAttentionPipeline(undefined, null)).toBeNull();
+  });
+
+  it("hides pre-merge author stops while authorWorking is true and keeps merge stops visible", async () => {
+    await act(async () => {
+      root.render(
+        <PipelineAttentionBanner
+          pipeline={{
+            state: "needsYou",
+            stage: "pullRequest",
+            reason: { kind: "uncommittedChanges" },
+            note: "The workspace has uncommitted changes in 1 file: factory-test-prompt.md. Commit or discard them.",
+          }}
+          authorWorking
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <PipelineAttentionBanner
+          pipeline={{
+            state: "needsYou",
+            stage: "merge",
+            reason: { kind: "checksStalled" },
+            note: "Checks have not finished after 60 minutes: ci.",
+          }}
+          authorWorking
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')?.textContent).toContain(
+      "Checks have not finished",
+    );
+  });
+
+  it("hides the notification when the close button is pressed and re-shows on a new state", async () => {
+    const dirty = {
+      state: "needsYou",
+      stage: "pullRequest",
+      reason: { kind: "uncommittedChanges" },
+      note: "The workspace has uncommitted changes in 1 file: factory-test-prompt.md. Commit or discard them.",
+    };
+    await act(async () => {
+      root.render(<PipelineAttentionBanner pipeline={dirty} scopeKey="pipe-1" />);
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).not.toBeNull();
+
+    const closeBtn = container.querySelector('[data-testid="pipeline-attention-dismiss"]') as HTMLButtonElement;
+    await act(async () => closeBtn.click());
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).toBeNull();
+
+    // Same notice stays hidden on re-render, while a new state re-appears.
+    await act(async () => {
+      root.render(<PipelineAttentionBanner pipeline={{ ...dirty }} scopeKey="pipe-1" />);
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <PipelineAttentionBanner
+          pipeline={{ state: "readyToMerge", stage: "merge", note: "Reviewed and checks passed. Ready to merge." }}
+          scopeKey="pipe-1"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="pipeline-attention-banner"]')?.textContent).toContain("Ready to merge");
   });
 });

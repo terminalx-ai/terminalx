@@ -485,13 +485,16 @@ export function AutomationEditor({
   const defaults = pipelineSettings(pipelineProject);
   const ticketSource = input.issueTrigger ? "githubIssue" : input.eventTrigger?.source.kind;
   // Autopilot carries a GitHub or a Linear issue; a Jira one has no run to start.
+  // A GitHub pull request trigger acts on an existing PR (often reviewing or merging it
+  // in detached HEAD) rather than authoring a new PR, so Autopilot defaults off there.
   const ticket = ticketSource === "githubIssue" || ticketSource === "linearIssue";
+  const pullRequestTrigger = ticketSource === "githubPullRequest";
   const pipelineChoice = usePipelineLaunch(
     input.projectPath,
     defaults,
     !isGit ? "Automation needs a Git branch." : ticketSource === "jiraIssue" ? "Autopilot does not carry Jira issues." : undefined,
     undefined,
-    ticket ? "issue" : "unattended",
+    ticket ? "issue" : pullRequestTrigger ? "pullRequest" : "unattended",
   );
   // Saved while its project was in Trial: its runs still start in it, until a person says here that they merge.
   const savedInTrial = !!input.pipeline?.trial && !pipelineChoice.trial && !autopilotUnread;

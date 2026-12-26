@@ -500,6 +500,7 @@ impl SessionManager {
         }
         self.accepting_work()?;
         let pending = rt.queued.remove(0);
+        rt.asker.begin_queued(pending.seq);
         let seq = pending.seq;
         let q = pending.message;
         // The physical writer uses the queued sender's original authority.
@@ -530,6 +531,7 @@ impl SessionManager {
         // Claimed once the connection is starting: a failure before this
         // leaves it queued, for the caller to withdraw with the rest.
         let pending = rt.queued.remove(0);
+        rt.asker.begin_queued(pending.seq);
         rt.stdio_followups.active = Some((pending.seq, false));
         rt.stdio_authority = rt.stdio_followups.authorities.remove(&pending.seq);
         #[cfg(test)]

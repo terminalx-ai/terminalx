@@ -57,6 +57,15 @@ pub fn answered(app: &AppHandle, session_id: &str, tab_id: &str) {
     off_thread(app, move |host| engine::answered(host, &session_id, &tab_id));
 }
 
+/// A turn started in a tab from something not known to be a person.
+pub fn turn_started(app: &AppHandle, session_id: &str, tab_id: &str) {
+    if !store::takes_part(session_id, tab_id) {
+        return;
+    }
+    let (session_id, tab_id) = (session_id.to_string(), tab_id.to_string());
+    off_thread(app, move |host| engine::author_started(host, &session_id, &tab_id));
+}
+
 /// A person is writing to a tab, or its agent is being stopped: its pipeline takes the agent's silence for nothing then.
 pub fn person_sent(app: &AppHandle, session_id: &str, tab_id: &str) {
     if !store::takes_part(session_id, tab_id) {
