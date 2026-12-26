@@ -34,6 +34,9 @@ import type { UiReport } from "@/lib/recoveryReports";
 /** What native Codex says when a message arrives while its turn runs (`session_codex_stdio.rs`). */
 const BUSY = "Codex is still working on this turn, so this message was not sent. Send it when the turn ends, or interrupt the turn first.";
 
+/** What the runtime says when the folder holds other code by now, in its own words: they are known here by how they begin. */
+const stillAtWork = () => /STILL_AT_WORK: &str = "([^"]+)"/.exec(readFileSync("src-tauri/src/outside_code.rs", "utf8"))![1];
+
 let session: SessionEntry;
 let seq: number;
 let refuse: string | null;
@@ -164,8 +167,7 @@ describe("a send native Codex refuses while it works (#815)", () => {
   it("says why a message waits for the agent to be stopped, and not that the agent failed", async () => {
     render(<Tab />);
     showStatus("completed");
-    // The runtime's own words: they are known here by how they begin.
-    refuse = /STILL_AT_WORK: &str = "([^"]+)"/.exec(readFileSync("src-tauri/src/outside_code.rs", "utf8"))![1];
+    refuse = stillAtWork();
     expect(refuse).toContain("Stop the agent, then send the message again.");
     send("Go on");
     await waitFor(() => expect(field().value).toBe("Go on"));
@@ -174,6 +176,56 @@ describe("a send native Codex refuses while it works (#815)", () => {
     expect(screen.queryByText("The agent encountered an error. Review the conversation before continuing.")).toBeNull();
     expect(status()).toBe("completed");
     expect(of("banner")).toEqual([]);
+  });
+
+  it.each(["Continue here", "Retry safely"])("says so too where %s is refused with no turn running, until the agent is stopped", async (name) => {
+    render(<Tab />);
+    emit({ type: "recovery", kind: "failed" });
+    showStatus("completed");
+    refuse = stillAtWork();
+    fireEvent.click(await screen.findByRole("button", { name }));
+    if (name === "Retry safely") {
+      // It stops the agent first, and is refused after that.
+      await waitFor(() => expect(stopping).not.toBeNull());
+      await act(async () => stopping!.resolve());
+      stopping = null;
+    }
+    await screen.findByText(refuse);
+    // Still there once everything has settled, with no turn running.
+    await act(async () => {});
+    expect(screen.getByText(refuse)).toBeTruthy();
+    expect(["completed", "idle"]).toContain(status());
+
+    const sentence = refuse;
+    refuse = null;
+    emit({ type: "recovery", kind: "failed" });
+    fireEvent.click(within(banner()!).getByRole("button", { name: "Stop session" }));
+    await waitFor(() => expect(stopping).not.toBeNull());
+    await act(async () => stopping!.resolve());
+    await waitFor(() => expect(screen.queryByText(sentence)).toBeNull());
+  });
+
+  it("puts another reason in the place of that sentence when the next press fails for one", async () => {
+    render(<Tab />);
+    emit({ type: "recovery", kind: "failed" });
+    showStatus("completed");
+    const sentence = stillAtWork();
+    refuse = sentence;
+    fireEvent.click(await screen.findByRole("button", { name: "Continue here" }));
+    await screen.findByText(sentence);
+    refuse = "Codex connection timed out";
+    fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
+    await waitFor(() => expect(screen.queryByText(sentence)).toBeNull());
+  });
+
+  it("says it where the goal's Pause is refused, and not only that the goal could not be updated", async () => {
+    render(<Tab />);
+    showStatus("completed");
+    emit({ type: "goal_updated", goal: { objective: "Finish the review", status: "active", tokenBudget: null, tokensUsed: 250 } });
+    refuse = stillAtWork();
+    fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    await screen.findByText(refuse);
+    expect(screen.queryByText("Couldn’t update the goal. Try again.")).toBeNull();
   });
 
   it("keeps the message and leaves the running turn as it was", async () => {
