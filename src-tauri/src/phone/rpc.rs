@@ -7793,10 +7793,14 @@ mod tests {
         assert_eq!(row("s-author")["pipeline"]["ciFix"], json!({ "round": 2, "maxRounds": 3, "phase": "fixing" }));
 
         // On by default and waiting for work: no row says so, as a phone from before it would show the session as at work.
-        let standing = |standby: bool| crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "standby": standby }))] })).unwrap();
-        standing(true);
+        // No reviewer: one that has a reviewer is no longer waiting, whatever its stage.
+        let standing = |stage: &str, standby: bool| crate::store::write_json(&store::root().unwrap().join("issue-pipelines.json"), &json!({ "pipelines": [pipeline("new", "2026-10-12T00:00:00.000Z", json!({ "state": "working", "stage": stage, "standby": standby, "reviewer": null }))] })).unwrap();
+        standing("work", true);
         assert!(row("s-author").get("pipeline").is_none());
-        standing(false);
+        standing("work", false);
+        assert_eq!(row("s-author")["pipeline"]["state"], "working");
+        // One an older build stored as waiting although it had gone on is at work.
+        standing("merge", true);
         assert_eq!(row("s-author")["pipeline"]["state"], "working");
     }
 
