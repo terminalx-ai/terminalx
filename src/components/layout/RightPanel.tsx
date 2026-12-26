@@ -89,6 +89,7 @@ import { isFailingCheck } from "@/lib/checks";
 import { tabPanelId } from "@/lib/sessionTabIds";
 import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
+import { buildTranscript } from "@/lib/transcript";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
@@ -1581,31 +1582,46 @@ export const RightPanel = memo(function RightPanel({
     activeAuxTab === "hub" && hasLocalArtifacts,
   );
 
+  const needsHubOverview = activeAuxTab === "hub";
+  const needsBackgroundTasks = needsHubOverview || Boolean(activeAuxTab?.startsWith("task:"));
+  const overviewTranscript = useMemo(
+    () => (needsHubOverview || needsBackgroundTasks) && events.length > 0
+      ? buildTranscript(events as AgentEvent[], false)
+      : undefined,
+    [needsHubOverview, needsBackgroundTasks, events, version],
+  );
   const overviewPullRequests = useOverviewPullRequests(
     cwd,
-    activeAuxTab === "hub" && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
-    events,
-    version,
+    needsHubOverview && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
+    needsHubOverview ? events : [],
+    needsHubOverview ? version : 0,
     `${focusPr}:${refreshTick}:${statusKey}`,
   );
   const overviewSubagents = useMemo(
-    () => extractOverviewSubagents(events, hubSubagents),
-    [events, hubSubagents, version],
+    () => (needsHubOverview ? extractOverviewSubagents(events, hubSubagents, overviewTranscript) : []),
+    [needsHubOverview, events, hubSubagents, overviewTranscript, version],
   );
   const overviewBackgroundTasks = useMemo(() => {
-    const extracted = extractOverviewBackgroundTasks(events, backgroundTasks);
+    if (!needsBackgroundTasks) return [];
+    const extracted = extractOverviewBackgroundTasks(events, backgroundTasks, overviewTranscript);
     return extracted.map((task) =>
       task.status === "running" && isBackgroundTaskKilled(task.id)
         ? { ...task, status: "done" as const }
         : task,
     );
-  }, [events, backgroundTasks, version, isBackgroundTaskKilled]);
-  const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
-  const overviewArtifacts = useMemo(
-    () => extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : []),
-    [events, localArtifacts, version],
+  }, [needsBackgroundTasks, events, backgroundTasks, overviewTranscript, version, isBackgroundTaskKilled]);
+  const overviewGoals = useMemo(
+    () => (needsHubOverview ? extractOverviewGoals(events, overviewTranscript) : []),
+    [needsHubOverview, events, overviewTranscript, version],
   );
-  const overviewUploads = useMemo(() => extractOverviewUploads(events), [events, version]);
+  const overviewArtifacts = useMemo(
+    () => (needsHubOverview ? extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : [], overviewTranscript) : []),
+    [needsHubOverview, events, localArtifacts, overviewTranscript, version],
+  );
+  const overviewUploads = useMemo(
+    () => (needsHubOverview ? extractOverviewUploads(events) : []),
+    [needsHubOverview, events, version],
+  );
 
   const activePanelFile = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("file:")) return null;
@@ -1648,7 +1664,8 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab(`terminal:${taskId}`);
         return;
       }
-      const matched = liveBackgroundTaskById.get(taskId);
+      const matched = liveBackgroundTaskById.get(taskId)
+        ?? (needsBackgroundTasks ? undefined : extractOverviewBackgroundTasks(events, backgroundTasks).find((task) => task.id === taskId));
       if (matched) {
         if (externalBackgroundTasks?.some((t) => t.id === taskId) && onFocusExternalTerminal) {
           onFocusExternalTerminal(taskId);
@@ -1674,6 +1691,9 @@ export const RightPanel = memo(function RightPanel({
       openTerminalIds,
       sessionId,
       liveBackgroundTaskById,
+      needsBackgroundTasks,
+      events,
+      backgroundTasks,
       externalBackgroundTasks,
       onFocusExternalTerminal,
       openBackgroundTaskTab,

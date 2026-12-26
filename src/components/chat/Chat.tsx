@@ -356,6 +356,8 @@ export const Chat = memo(function Chat({
   const heights = useRef(new Map<string, number>());
   /** The turns drawn while the reader is off the bottom, and the scroller's height. */
   const [band, setBand] = useState({ start: 0, end: 0, height: 0 });
+  const beforeTurnsRef = useRef<HTMLDivElement>(null);
+  const beforeTurnsHeight = useRef(0);
   const topSpacer = useRef<HTMLDivElement>(null);
   /** Each turn's top and the list's end, on the heights in `heights`: worked out again whenever one changes. */
   const tops = useRef<number[]>([0]);
@@ -455,6 +457,17 @@ export const Chat = memo(function Chat({
     const box = el.getBoundingClientRect();
     let shift = 0;
     let changed = false;
+    const beforeNode = beforeTurnsRef.current;
+    if (beforeNode) {
+      const beforeRect = beforeNode.getBoundingClientRect();
+      const prevHeight = beforeTurnsHeight.current;
+      if (beforeRect.height !== prevHeight) {
+        beforeTurnsHeight.current = beforeRect.height;
+        if (beforeRect.bottom <= box.top) shift += beforeRect.height - prevHeight;
+      }
+    } else if (beforeTurnsHeight.current !== 0) {
+      beforeTurnsHeight.current = 0;
+    }
     let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
@@ -993,7 +1006,7 @@ export const Chat = memo(function Chat({
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
-          {beforeTurns}
+          {start === 0 && beforeTurns ? <div ref={beforeTurnsRef}>{beforeTurns}</div> : null}
           {!loading && loadError == null && (loadingOlder ? (
             <div role="status" data-testid="chat-load-earlier-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />

@@ -1635,4 +1635,40 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(backdrop.className).toContain("var(--color-chat)_1.5rem");
     expect(backdrop.className).not.toContain("var(--color-chat)_70%");
   });
+
+  it("defers beforeTurns when the chat is pinned below the first turn and mounts it when turn 0 is in view", () => {
+    const many = buildTranscript(syntheticLog(40, false), false);
+    const view = render(
+      <Chat
+        sessionId="s"
+        transcript={many}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    // With 40 turns pinned at the tail, turn 0 is outside the virtualized band so beforeTurns stays unmounted.
+    expect(screen.queryByTestId("deferred-earlier")).toBeNull();
+
+    // With a short conversation (turn 0 in view), beforeTurns mounts immediately.
+    const few = buildTranscript(syntheticLog(2, false), false);
+    view.rerender(
+      <Chat
+        sessionId="s"
+        transcript={few}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    expect(screen.getByTestId("deferred-earlier")).toBeTruthy();
+  });
 });

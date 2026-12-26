@@ -754,7 +754,9 @@ export function SessionOverviewMenu({
   }, [open, prefs.panelOpen, calmHeader]);
   const optimistic = isOptimisticSessionId(session.id);
   const effectiveTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id ?? "";
-  const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
+  // Skip subscribing to the active tab's event log while the overview popover is closed
+  // so session switches and committed events do not trigger hidden overview scans.
+  const log = useTabLogEvents(open ? (logSessionId ?? session.id) : "", open ? effectiveTabId : "");
   const terminals = useTerminals();
   const { swarmId: activeSwarmId } = useActiveSwarmSelection();
   const swarmEligible = local && !cloud && !optimistic;
@@ -934,36 +936,42 @@ export function SessionOverviewMenu({
   const subagents = useMemo(
     () =>
       subagentsProp ??
-      extractOverviewSubagents(
-        Array.isArray(swarmSnapshot?.workers) ? swarmSnapshot.workers : [],
-        run,
-        log.events,
-      ),
-    [subagentsProp, swarmSnapshot?.workers, run, log.events],
+      (open
+        ? extractOverviewSubagents(
+            Array.isArray(swarmSnapshot?.workers) ? swarmSnapshot.workers : [],
+            run,
+            log.events,
+          )
+        : []),
+    [open, subagentsProp, swarmSnapshot?.workers, run, log.events],
   );
 
   const backgroundTasks = useMemo(
     () =>
       backgroundTasksProp ??
-      extractOverviewBackgroundTasks(session, terminals.panes, cloudTerminals, log.events),
-    [backgroundTasksProp, session, terminals.panes, cloudTerminals, log.events],
+      (open
+        ? extractOverviewBackgroundTasks(session, terminals.panes, cloudTerminals, log.events)
+        : []),
+    [open, backgroundTasksProp, session, terminals.panes, cloudTerminals, log.events],
   );
 
   const goals = useMemo(
-    () => goalsProp ?? extractOverviewGoals(log.events, swarmSnapshot, run),
-    [goalsProp, log.events, swarmSnapshot, run],
+    () => goalsProp ?? (open ? extractOverviewGoals(log.events, swarmSnapshot, run) : []),
+    [open, goalsProp, log.events, swarmSnapshot, run],
   );
 
   const artifacts = useMemo<readonly OverviewArtifact[]>(
     () =>
       artifactsProp ??
-      (Array.isArray(localArtifacts) ? localArtifacts : []).map((item) => ({
-        slug: item.slug,
-        title: item.title,
-        kind: item.kind,
-        version: item.latestVersion,
-      })),
-    [artifactsProp, localArtifacts],
+      (open
+        ? (Array.isArray(localArtifacts) ? localArtifacts : []).map((item) => ({
+            slug: item.slug,
+            title: item.title,
+            kind: item.kind,
+            version: item.latestVersion,
+          }))
+        : []),
+    [open, artifactsProp, localArtifacts],
   );
 
   const modifiedFiles = modifiedFilesProp ?? liveModifiedFiles;
@@ -978,8 +986,8 @@ export function SessionOverviewMenu({
   }, [modifiedFiles]);
 
   const uploads = useMemo(
-    () => uploadsProp ?? extractOverviewUploads(log.events),
-    [uploadsProp, log.events],
+    () => uploadsProp ?? (open ? extractOverviewUploads(log.events) : []),
+    [open, uploadsProp, log.events],
   );
 
   const closeMenu = useCallback(() => setOpen(false), [setOpen]);
