@@ -147,7 +147,8 @@ pub(crate) fn announce_waiting(data: &Path, own: &Version) -> Result<Announced> 
     let path = data.join(WAITS);
     crate::store::write_atomic(&path, &serde_json::to_vec(&Waiting { version: own.clone() })?).with_context(|| format!("write {}", path.display()))?;
     let held = std::fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
-    held.try_lock().with_context(|| format!("lock {}", path.display()))?;
+    // Somebody who reads may hold it for a moment.
+    held.lock().with_context(|| format!("lock {}", path.display()))?;
     Ok(Announced { path, _held: held })
 }
 

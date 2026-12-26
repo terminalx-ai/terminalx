@@ -399,11 +399,20 @@ impl Update<'_> {
         // Not begun: there is nothing to go back from. After an error it is
         // the data that says whether the new version has begun after all.
         #[cfg(unix)]
-        if !matches!(handed, Ok(super::handover::Handed::Exec { .. })) && crate::data_version::written_by(self.data).as_ref() != Some(&self.release.version) {
+        let begun = crate::data_version::written_by(self.data).as_ref() == Some(&self.release.version);
+        #[cfg(unix)]
+        if !begun && !matches!(handed, Ok(super::handover::Handed::Exec { .. })) {
             self.close_the_way_back();
         }
         #[cfg(unix)]
         match handed {
+            // It took over, and only its answer was lost.
+            Err(error) if begun => {
+                remove_version(self.root, &dest);
+                let message = format!("TerminalX {version} took over, but its answer did not arrive ({error}); the next restart starts {from} again.");
+                reporter.ended(Progress::Failed { version: version.clone(), at: record::now_ms(), message, running: version, rolled_back: false });
+                return Ended::Failed { rolled_back: false };
+            }
             Err(error) | Ok(super::handover::Handed::Refused(error)) => {
                 remove_version(self.root, &dest);
                 reporter.failed(&version, format!("{error}. Nothing was changed; {from} keeps running."), false);
@@ -1678,6 +1687,30 @@ mod tests {
             assert_eq!(ended, Ended::Failed { rolled_back: false });
             assert_eq!(way_back(&fixture._dir.path().join("data")), None);
             fixture.assert_unchanged();
+        }
+    }
+
+    /// The new version has begun, and only the answer was lost: the way back
+    /// stays open, and nobody is told that nothing was changed.
+    #[test]
+    fn an_update_whose_answer_was_lost_does_not_say_that_nothing_changed() {
+        let fixture = Fixture::new();
+        let ready = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("no answer came") };
+        let (ended, record) = fixture.update_with(&Steps {
+            begin: |data, _, _, _| {
+                std::fs::write(data.join(crate::data_version::FILE), r#"{"version":"9.9.9"}"#)?;
+                bail!("the answer was lost")
+            },
+            ..handed_over(ready)
+        });
+        assert_eq!(ended, Ended::Failed { rolled_back: false });
+        assert!(way_back(&fixture._dir.path().join("data")).is_some());
+        match record.progress {
+            Progress::Failed { running, message, rolled_back: false, .. } => {
+                assert_eq!(running, "9.9.9");
+                assert!(message.contains("took over") && message.contains("the answer was lost") && !message.contains("Nothing was changed"), "{message}");
+            }
+            other => panic!("expected failed, got {other:?}"),
         }
     }
 
