@@ -357,3 +357,99 @@ fn adopting_a_dirty_worktree_does_not_initialize_it_or_run_after_setup_actions()
     }
     assert_eq!(std::fs::read_to_string(&dirty).unwrap(), "uncommitted work");
 }
+
+/// A workspace on another repository's code: its hooks off, its setup waiting.
+#[cfg(unix)]
+fn held_entry(rig: &mut Rig, id: &str) -> SessionEntry {
+    let git = |cwd: &Path, args: &[&str]| crate::git::run(cwd, args).unwrap();
+    let root = rig.root.clone();
+    git(&root, &["config", "user.email", "t@example.com"]);
+    git(&root, &["config", "user.name", "T"]);
+    std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(root.join(".worktreeinclude"), ".env\n").unwrap();
+    git(&root, &["add", ".gitignore", ".worktreeinclude"]);
+    git(&root, &["commit", "-qm", "first"]);
+    std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+    let wt = crate::git::create_worktree_from(&root, id, Some("main"), Some("sam/app")).unwrap();
+    let mut entry: SessionEntry = serde_json::from_value(json!({
+        "id": id, "projectPath": root, "cwd": wt.path, "title": id, "worktreeName": wt.name, "branch": wt.branch, "created": "", "modified": "", "tabs": [],
+    })).unwrap();
+    entry.bind_checkout_root(&wt.path);
+    entry.worktree_base = wt.worktree_base;
+    crate::outside_code::mark(&mut entry, "sam/app", true);
+    store::index::update(|entries| { entries.push(entry.clone()); Ok(()) }).unwrap();
+    rig.ids.push(id.into());
+    let action = projects::RepositoryActionEntry { id: "dev".into(), name: "Dev server".into(), command: "printf ran >> action-ran".into(), run_after_setup: true, ..Default::default() };
+    projects::update(root.to_str().unwrap(), ProjectPatch { actions: Some(vec![action]), ..Default::default() }).unwrap();
+    entry
+}
+
+#[cfg(unix)]
+fn until(what: &str, met: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !met() { assert!(Instant::now() < deadline, "{what}"); std::thread::sleep(Duration::from_millis(10)); }
+}
+
+#[cfg(unix)]
+#[test]
+fn on_another_repositorys_code_setup_files_and_actions_wait_for_a_person() {
+    let mut rig = Rig::new();
+    let entry = held_entry(&mut rig, "held");
+    let cwd = Path::new(&entry.cwd).to_path_buf();
+    // Files first, then the script, then the actions.
+    rig.script("test -f .env && test ! -f action-ran && printf done > setup-done");
+    prepare(&entry).unwrap();
+    let waiting = read(&entry.id).unwrap().unwrap();
+    assert_eq!(waiting.status, Status::Stopped, "an older window shows it as stopped, with a Rerun");
+    assert!(waiting.error.as_deref().unwrap().contains("sam/app"), "{waiting:?}");
+    let waits = waiting.waits.clone().unwrap();
+    assert_eq!((waits.from.as_str(), waits.files, waits.actions), ("sam/app", vec![".env".to_string()], vec!["Dev server".to_string()]));
+
+    // What follows a creation and a restart starts nothing.
+    start_pending(&rig.manager, &entry.id);
+    crate::action_runner::after_setup(&rig.manager, &entry.id);
+    recover(&rig.manager);
+    assert_eq!(read(&entry.id).unwrap().unwrap().status, Status::Stopped);
+    for name in [".env", "setup-done", "action-ran"] { assert!(!cwd.join(name).exists(), "{name}"); }
+    assert!(crate::git::setup_waits(&cwd));
+
+    start(&rig.manager, &entry.id, true).unwrap();
+    let done = rig.wait(&entry.id, Status::Succeeded);
+    assert_eq!((done.waits, done.error), (None, None));
+    assert!(cwd.join("setup-done").exists() && !crate::git::setup_waits(&cwd));
+    until("the action starts after the setup", || cwd.join("action-ran").exists());
+    let now = store::index::get(&entry.id).unwrap();
+    assert!(!crate::outside_code::held(&now));
+    assert_eq!(crate::outside_code::from(&now), Some("sam/app"), "whose code it is stays said");
+    assert_eq!(now.worktree_base.unwrap().file_copy.unwrap().copied_count, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn without_a_setup_script_the_rest_waits_all_the_same() {
+    let mut rig = Rig::new();
+    let entry = held_entry(&mut rig, "bare");
+    let cwd = Path::new(&entry.cwd).to_path_buf();
+    prepare(&entry).unwrap();
+    assert_eq!(read(&entry.id).unwrap().unwrap().status, Status::Stopped);
+    start(&rig.manager, &entry.id, true).unwrap();
+    rig.wait(&entry.id, Status::Succeeded);
+    until("the action starts", || cwd.join("action-ran").exists());
+    assert!(cwd.join(".env").exists() && !crate::git::setup_waits(&cwd));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_setup_asked_for_as_the_app_went_waits_again() {
+    let mut rig = Rig::new();
+    let entry = held_entry(&mut rig, "gone");
+    rig.script("touch setup-done");
+    prepare(&entry).unwrap();
+    let mut asked = read(&entry.id).unwrap().unwrap();
+    asked.status = Status::Pending;
+    save(&asked).unwrap();
+    recover(&rig.manager);
+    let again = read(&entry.id).unwrap().unwrap();
+    assert_eq!((again.status, again.waits.is_some()), (Status::Stopped, true));
+    assert!(!Path::new(&entry.cwd).join("setup-done").exists() && crate::git::setup_waits(Path::new(&entry.cwd)));
+}

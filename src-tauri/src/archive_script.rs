@@ -131,7 +131,11 @@ pub fn before_removal(project: &Path, path: &Path, sessions: &[SessionEntry], co
     anyhow::ensure!(confirmed.is_none() || retry.is_none(), "Choose either retrying the archive script or removing anyway.");
     let archive = configuration::archive_script(project)?;
     let script = archive.script;
-    if script.trim().is_empty() || !path.exists() {
+    // Where nobody has started the setup of another repository's code, there is
+    // nothing to undo, and the script would run that code.
+    let waits = path.exists() && (sessions.iter().any(crate::outside_code::held) || crate::git::setup_waits(path));
+    if waits && !script.trim().is_empty() { log::info!("The archive script of a workspace whose setup never ran was left out."); }
+    if script.trim().is_empty() || !path.exists() || waits {
         // A cleared hook no longer needs consent. Release its matching old log
         // immediately rather than retaining it until expiry.
         if let Some(token) = confirmed.or(retry) {

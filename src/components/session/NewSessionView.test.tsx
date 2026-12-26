@@ -727,6 +727,44 @@ it.each([null, "release"])("starts a selected PR in its own worktree and keeps t
   expect(onCreated.mock.calls[0][2]).toBe("Check the edge cases\n\nContinue work on pull request #12: Fix parser\nhttps://github.com/acme/app/pull/12");
 });
 
+it.each([false, true])("starts a fork's pull request asking first and with Auto PR off, unless the person picks another mode there (%s)", async (picksBypass) => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const forked = { ...created, outsideCode: "sam/app", outsideCodeHeld: true, tabs: created.tabs.map((tab) => ({ ...tab, permissionMode: "manual" })) };
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
+    if (command === "preview_workspace_name") return "pr-12-parser";
+    if (command === "work_status") return { isRepo: true, branch: "main", defaultBranch: "main" };
+    if (command === "list_branches") return [];
+    if (command === "pr_search") return [{ number: 12, title: "Fix parser", author: "sam", state: "OPEN", url: "https://github.com/acme/app/pull/12", headRepository: "sam/app" }];
+    if (command === "create_session") return forked;
+    if (command === "set_tab_permission_mode") return undefined;
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const onCreated = vi.fn();
+  render(<NewSessionView onCreated={onCreated} />);
+  expect(screen.queryByTestId("outside-code-start")).toBeNull();
+  await openStartFromMenu();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Pull requests" }), { button: 0 });
+  fireEvent.click(await screen.findByRole("option", { name: /#12 Fix parser/ }));
+  expect((await screen.findByTestId("outside-code-start")).textContent).toContain("This is code from sam/app.");
+  if (picksBypass) {
+    const { mouseClick } = await import("@/test/press");
+    mouseClick(screen.getByTestId("new-session-permission-mode"));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
+    const { chooseMode } = await import("@/lib/dialogs");
+    // The dialog that warns of it calls back once the person agrees.
+    act(() => vi.mocked(chooseMode).mock.lastCall![2]("bypassPermissions"));
+  }
+  await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalled());
+  const request = invoke.mock.calls.find(([command]) => command === "create_session")?.[1].req;
+  expect(request).toMatchObject({ checkoutPr: 12, tab: { permissionMode: picksBypass ? "bypassPermissions" : "manual" } });
+  // The runtime starts it asking either way; only the person's own pick is set after it.
+  expect(invoke.mock.calls.filter(([command]) => command === "set_tab_permission_mode").map(([, args]) => args.mode)).toEqual(picksBypass ? ["bypassPermissions"] : []);
+  expect(invoke.mock.calls.some(([command]) => /pipeline/.test(command))).toBe(false);
+});
+
 it("allows Tab and starts with the literal issue number on Enter when PR search has no match", async () => {
   Element.prototype.scrollIntoView = vi.fn();
   const original = invoke.getMockImplementation()!;

@@ -837,6 +837,21 @@ fn an_undo_brings_a_sparse_workspace_back_with_the_folders_it_had() {
 }
 
 #[test]
+fn an_undo_brings_a_workspace_whose_setup_waits_back_with_its_hooks_off() {
+    let f = Fixture::new();
+    let wt = f.worktree("theirs");
+    f.session(&wt, TabStatus::Idle);
+    index::update(|sessions| { for session in sessions.iter_mut() { crate::outside_code::mark(session, "sam/app", true); } Ok(()) }).unwrap();
+    f.squash("theirs", 97);
+    f.sweep(1);
+    let swept = f.sweep(12);
+    let status = of(&swept, &wt);
+    let record = status.record.clone().unwrap_or_else(|| panic!("not removed: {status:?}"));
+    f.with_host(|host| restore(host, &*f.events, &record.id, f.at(21)).unwrap());
+    assert!(git::setup_waits(&wt));
+}
+
+#[test]
 fn an_undo_is_refused_when_what_it_would_put_back_is_in_the_way() {
     let f = Fixture::new();
     let wt = f.worktree("in-the-way");

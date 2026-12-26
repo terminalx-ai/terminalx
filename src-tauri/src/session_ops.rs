@@ -463,7 +463,10 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     if req.checkout_pr.is_some() && !project_is_repo {
         return Err(WorkspaceError::InvalidArguments("Pull requests require a Git project.".into()));
     }
-    let starting_pr = req.checkout_pr.map(|number| crate::github::pr_details(project_path, number).map_err(err)).transpose()?;
+    let (starting_pr, mut outside) = match req.checkout_pr {
+        Some(number) => crate::github::starting_pr(project_path, number).map(|(pr, outside)| (Some(pr), outside)).map_err(err)?,
+        None => (None, None),
+    };
     let id = uuid::Uuid::now_v7().to_string();
     let now = index::now();
     let requested_title = req.title.clone().filter(|t| !t.trim().is_empty())
@@ -542,13 +545,18 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
             None => available_worktree_name(project_path, generated_name, None)?,
         };
         let wt = if let Some(number) = req.checkout_pr {
-            git::checkout_pr_worktree(project_path, &name, number).map_err(err)?
+            git::checkout_pr_worktree(project_path, &name, number, outside.as_deref()).map_err(err)?
         } else {
-            match req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
-                Some(branch) => git::checkout_worktree(project_path, &name, branch).map_err(err)?,
-                None => git::create_worktree(project_path, &name, req.base_ref.as_deref()).map_err(err)?,
+            let branch = req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty());
+            if let Some(from) = branch.or(req.base_ref.as_deref()) {
+                outside = crate::outside_code::of_branch(project_path, from).map_err(err)?;
+            }
+            match branch {
+                Some(branch) => git::checkout_worktree_from(project_path, &name, branch, outside.as_deref()).map_err(err)?,
+                None => git::create_worktree_from(project_path, &name, req.base_ref.as_deref(), outside.as_deref()).map_err(err)?,
             }
         };
+        if let Some(from) = &outside { crate::outside_code::mark(&mut entry, from, true); }
         entry.bind_checkout_root(&wt.path);
         entry.cwd = wt.path;
         entry.worktree_name = Some(wt.name);
@@ -556,6 +564,9 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         entry.base_ref = Some(wt.base_tree);
         entry.worktree_base = wt.worktree_base;
         workspace_created = true;
+    }
+    if crate::outside_code::from(&entry).is_some() {
+        entry.tabs.iter_mut().for_each(crate::outside_code::ask_first);
     }
 
     entry.title = requested_title.unwrap_or_else(|| {
@@ -610,6 +621,18 @@ fn adopt_existing_workspace(entry: &mut SessionEntry, project: &Path, cwd: &str)
         {
             entry.base_ref = source.base_ref;
             entry.worktree_base = source.worktree_base;
+        }
+        // Whose code it is goes with the checkout, whichever session opens it.
+        let there = sessions_within(index::load().map_err(err)?, &top);
+        let said = there.iter().find_map(|session| crate::outside_code::from(session).map(str::to_owned));
+        let from = match (said, entry.branch.as_deref()) {
+            (Some(from), _) => Some(from),
+            (None, Some(branch)) => crate::outside_code::of_branch(project, branch).map_err(err)?,
+            (None, None) => None,
+        };
+        if let Some(from) = from {
+            let held = there.iter().any(crate::outside_code::held) || git::setup_waits(&top);
+            crate::outside_code::mark(entry, &from, held);
         }
     }
     Ok(true)
@@ -1225,7 +1248,7 @@ fn checkout_root_path_in(project: &Path, path: &Path, registered: &mut Registere
     resolved.unwrap_or(normalized)
 }
 
-fn session_checkout_root(session: &SessionEntry) -> PathBuf {
+pub(crate) fn session_checkout_root(session: &SessionEntry) -> PathBuf {
     session_checkout_root_in(session, &mut Registered::default())
 }
 

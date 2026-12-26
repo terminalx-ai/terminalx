@@ -4163,17 +4163,18 @@ impl SessionManager {
                 log::warn!("note in the run that the project's Codex settings are left out: {error:#}");
             }
         }
-        self.say_codex_project(&mut rt_arc.lock().unwrap(), word);
+        self.say_codex_project(&mut rt_arc.lock().unwrap(), word, Path::new(cwd));
         project::arguments(Path::new(cwd), home, word)
     }
 
     /// Tell the reader where `word` leaves the project's own Codex settings
     /// out: once for as long as it stays so, not at every start.
-    fn say_codex_project(&self, rt: &mut TabRuntime, word: codex::project::Word) {
+    fn say_codex_project(&self, rt: &mut TabRuntime, word: codex::project::Word, cwd: &Path) {
         use codex::project;
         if word != project::Word::Untrusted { rt.codex_project_left_out = false; }
         else if !std::mem::replace(&mut rt.codex_project_left_out, true) {
-            self.publish(rt, Payload::Status { text: project::NOT_USED.into(), handoff: None }, None);
+            let text = if crate::git::setup_waits(cwd) { project::WITH_THE_SETUP } else { project::NOT_USED };
+            self.publish(rt, Payload::Status { text: text.into(), handoff: None }, None);
         }
     }
 
@@ -6423,7 +6424,10 @@ impl SessionManager {
         };
         use crate::issue_pipeline::auto_pr::Choice;
         Ok(match method {
-            "attach" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?),
+            "attach" => {
+                crate::issue_pipeline::auto_pr::asked_by_a_person(self, string("sessionId")?)?;
+                started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), true, crate::issue_pipeline::SwitchActor::Person)?)
+            }
             "startAgent" => started(engine::start_existing(&host, string("sessionId")?, string("tabId")?, params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false), crate::issue_pipeline::SwitchActor::SelfUi { session_id: params["caller"]["session"].as_str().map(str::to_owned), tab_id: params["caller"]["tab"].as_str().map(str::to_owned) })?),
             // A name of its own: a runtime from before it refuses, where it would start a run that asks for a report at every turn.
             "standBy" => {
@@ -14278,7 +14282,7 @@ impl SessionManager {
                 _ => project::word(Path::new(tab_cwd), Some(&home)),
             };
             let now = word();
-            self.say_codex_project(rt, now);
+            self.say_codex_project(rt, now, Path::new(tab_cwd));
             let said = project::arguments(Path::new(tab_cwd), Some(&home), now);
             let given = [crate::outside_work::codex_configuration(&codex_stdio::shell_words(route_args)), said.clone()].concat();
             let held = crate::outside_work::codex_args(launcher.program(), Path::new(tab_cwd), Some(&home), &given)?;

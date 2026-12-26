@@ -340,3 +340,18 @@ fn local_branches_detects_exact_parent_and_child_ref_collisions_in_memory() {
     assert!(!set.is_available("feat/topic-restored-2"));
     assert!(set.is_available("feat/topic-restored-3"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_whose_setup_waits_for_a_person_comes_back_with_its_hooks_off() {
+    for held in [true, false] {
+        let _home = crate::store::temp_home();
+        let (_repo, _session, _) = fixture();
+        if held {
+            index::update(|sessions| { for entry in sessions.iter_mut() { crate::outside_code::mark(entry, "sam/app", true); } Ok(()) }).unwrap();
+        }
+        let plan = preview("retained").unwrap();
+        restore_preview(&plan, None).unwrap();
+        assert_eq!(git::setup_waits(Path::new(&plan.path)), held);
+    }
+}
