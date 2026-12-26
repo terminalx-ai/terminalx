@@ -197,7 +197,9 @@ pub fn choose(manager: &SessionManager, session_id: &str, patch: Choice) -> anyh
 /// A person asked for a run by name, in this session: where only their own
 /// switch lets one start, this is it.
 pub(crate) fn asked_by_a_person(manager: &SessionManager, session_id: &str) -> anyhow::Result<()> {
-    if !crate::outside_code::autopilot_waits(&index::get(session_id)?) { return Ok(()); }
+    // Of a session that is gone there is nothing to keep it with.
+    let Ok(session) = index::get(session_id) else { return Ok(()) };
+    if !crate::outside_code::autopilot_waits(&session) && !crate::outside_code::found_on_its_branch(&session) { return Ok(()); }
     let patch = crate::session_ops::SessionPatch { auto_pr: Some(Choice { on: Some(true), ..Default::default() }), ..Default::default() };
     let updated = crate::session_ops::update_session_meta(session_id, &patch).map_err(anyhow::Error::msg)?;
     manager.sink().emit("session_updated", &updated);

@@ -1,3 +1,4 @@
+import { FolderCodeNotice } from "@/components/session/FolderCodeNotice";
 import { OutsideCodeNotice } from "@/components/session/OutsideCodeNotice";
 import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfer";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
@@ -1916,6 +1917,7 @@ export const SessionView = memo(function SessionView({
         )}
         <StarReminderSlot />
         {local && !cloud && <OutsideCodeNotice session={session} />}
+        {local && !cloud && !quick && !session.outsideCodeHeld && <FolderCodeNotice sessionId={session.id} moved={`${session.cwd} ${session.branch ?? ""} ${session.tabs.map((tab) => tab.status).join()}`} />}
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (

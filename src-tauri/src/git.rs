@@ -312,6 +312,7 @@ fn bound_at(cwd: &Path) -> Option<(std::os::unix::io::RawFd, PathBuf)> {
 /// started in a bound checkout when `cwd` names one (see `bind`).
 pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
     let mut command = git();
+    command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
         command.args(NO_LFS_SMUDGE_ARGS);
     }
@@ -343,6 +344,29 @@ pub(crate) fn run_command(mut command: Command, args: &[&str]) -> Result<String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Git runs no hook, whatever the project says.
+pub(crate) const HOOKS_OFF: &[&str] = &["-c", "core.hooksPath=/dev/null"];
+
+/// Hooks off for a command of the app's own, unless they are what a person
+/// expects of it. A project may keep its hooks among its files, and then
+/// `git status` alone runs one (`post-index-change`), and so does whatever
+/// moves a ref: on another repository's branch, just showing the folder would
+/// start a program of theirs. What does run hooks runs them, except on such a
+/// branch that nobody said yes to; what cannot be read counts as one.
+pub(crate) fn hooks_for(cwd: &Path, args: &[&str]) -> &'static [&'static str] {
+    const OFF: &[&str] = HOOKS_OFF;
+    match subcommand(args) {
+        // They say where the hooks are, or work in a folder that is not there yet.
+        None | Some("config" | "rev-parse" | "init" | "clone" | "submodule" | "lfs") => &[],
+        // To remove one, Git looks at its state first.
+        Some("worktree") => if args.contains(&"add") { &[] } else { OFF },
+        Some("commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "pull" | "push" | "fetch" | "checkout" | "switch") => {
+            if matches!(crate::outside_code::unseen(cwd), Ok(None)) { &[] } else { OFF }
+        }
+        Some(_) => OFF,
+    }
+}
+
 fn transfer_args(args: &[&str]) -> bool {
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
@@ -372,7 +396,7 @@ pub(crate) fn fetch_admitted(cwd: &Path, branch: &str, timeout: std::time::Durat
     let _request = crate::github_process::scope();
     let mut command = git();
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
-    command.current_dir(cwd).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
+    command.current_dir(cwd).args(hooks_for(cwd, &["fetch"])).args(["fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", "origin", branch]);
     let output = crate::github_process::git_verification_output(command, timeout)?;
     if !output.status.success() {
         bail!("git fetch: {}", crate::github_pat::redact(String::from_utf8_lossy(&output.stderr).trim()));
@@ -427,7 +451,7 @@ pub(crate) fn ignored_untracked_paths(mut command: Command, paths: &[String]) ->
 /// and stdout, or `None` when git could not be started or was killed.
 pub fn raw(cwd: &Path, args: &[&str]) -> Option<(i32, String)> {
     let transfer = transfer_args(args);
-    let mut command = if transfer { let mut command = git(); command.current_dir(cwd); command } else { git_in(cwd, args) };
+    let mut command = if transfer { let mut command = git(); command.current_dir(cwd).args(hooks_for(cwd, args)); command } else { git_in(cwd, args) };
     command.args(args);
     let out = if transfer { crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket()).ok()? }
         else { let _permit = crate::git_limiter::acquire_current(); command.output().ok()? };
@@ -497,6 +521,7 @@ pub(crate) fn run_within_reporting_stalled(
 ) -> std::result::Result<(), ReportingError> {
     let _request = crate::github_process::scope();
     let mut command = git();
+    command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
         command.args(NO_LFS_SMUDGE_ARGS);
     }
@@ -531,7 +556,7 @@ fn transfer_result(out: std::process::Output) -> std::result::Result<String, Run
 pub(crate) fn transfer_output(cwd: &Path, args: &[&str], timeout: std::time::Duration) -> std::result::Result<String, RunError> {
     let _request = crate::github_process::scope();
     let mut command = git();
-    command.current_dir(cwd).args(args);
+    command.current_dir(cwd).args(hooks_for(cwd, args)).args(args);
     transfer_result(crate::github_process::git_output_admitted(command, timeout, crate::github_process::ticket()).map_err(transfer_error)?)
 }
 
@@ -1107,7 +1132,7 @@ pub fn pipe(cwd: &Path, first: &[&str], second: &[&str]) -> Result<String> {
 /// Run git with extra environment variables.
 pub fn run_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let transfer = transfer_args(args);
-    let mut command = if transfer { let mut command = git(); command.current_dir(cwd); command } else { git_in(cwd, args) };
+    let mut command = if transfer { let mut command = git(); command.current_dir(cwd).args(hooks_for(cwd, args)); command } else { git_in(cwd, args) };
     command.args(args).envs(env.iter().copied());
     let out = if transfer { crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())? }
         else { command.output().with_context(|| format!("git {}", args.join(" ")))? };
@@ -2413,6 +2438,9 @@ pub struct CreatedWorktree {
     /// Tree id of the base commit, the first turn's changes baseline.
     pub base_tree: String,
     pub worktree_base: Option<WorktreeBase>,
+    /// Whose code it holds when that is not the project's own ([`crate::outside_code`]).
+    #[serde(skip)]
+    pub(crate) outside: Option<String>,
 }
 
 /// A path as an argument for `git`, which takes strings. A checkout under a
@@ -2488,6 +2516,13 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
         use_remote_main,
     )?;
     reject_dash_arg("base ref", &base)?;
+    // Nobody named a base, and it came out as what the project's folder is on.
+    let found = match outside {
+        Some(from) => Some(from.to_owned()),
+        None if base == "HEAD" => current_branch(project).map(|branch| crate::outside_code::of_branch(project, &branch)).transpose()?.flatten(),
+        None => crate::outside_code::of_branch(project, &base)?,
+    };
+    let outside = found.as_deref();
     let base_commit = run(project, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?.trim().to_string();
     let path = worktree_path(project, name);
     let sparse = crate::store::configuration::sparse_checkout(project)?;
@@ -2533,6 +2568,7 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
     Ok((CreatedWorktree {
         name: name.to_string(), path: path.to_string_lossy().into_owned(), branch, base, base_tree,
         worktree_base: Some(WorktreeBase { commit, fetched, warning, from, file_copy: copied_files(project, &path, outside) }),
+        outside: outside.map(Into::into),
     }, base_commit))
 }
 
@@ -2604,9 +2640,23 @@ pub(crate) fn setup_waits(cwd: &Path) -> bool {
     }
 }
 
+/// Left in a worktree in place of [`SETUP_WAITS`] once its setup was started.
+const SETUP_RAN: &str = "terminalx.setupRan";
+
+/// Git's own name for the worktree at `cwd`, which a move does not change, if
+/// a person started the setup in it.
+pub(crate) fn setup_ran(cwd: &Path) -> Option<String> {
+    let ran = run(cwd, &["config", "--type=bool", "--default", "false", "--get", SETUP_RAN]).ok()?;
+    if ran.trim() != "true" { return None; }
+    let own = run(cwd, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    Path::new(path_line(&own)).file_name()?.to_str().map(Into::into)
+}
+
 /// The hooks of a worktree run again as in the repository's others.
 pub(crate) fn hooks_on(worktree: &Path) -> Result<()> {
     if !setup_waits(worktree) { return Ok(()); }
+    run(worktree, &["config", "--worktree", SETUP_RAN, "true"])?;
+    crate::outside_code::setup_started(worktree)?;
     for key in ["core.hooksPath", SETUP_WAITS] {
         // Gone already, as when somebody turned them on by hand.
         if run(worktree, &["config", "--worktree", "--get", key]).is_err() { continue; }
@@ -2742,6 +2792,7 @@ pub(crate) fn checkout_worktree_from(project: &Path, name: &str, branch: &str, o
         base: commit.clone(),
         base_tree,
         worktree_base: Some(WorktreeBase { commit, fetched: false, warning: None, from: None, file_copy: copied_files(project, &path, outside) }),
+        outside: outside.map(Into::into),
     })
 }
 
@@ -2780,6 +2831,7 @@ pub(crate) fn checkout_pr_worktree_from(project: &Path, name: &str, number: u64,
             name: name.into(), path: path.to_string_lossy().into_owned(), branch: branch.clone(),
             base: commit.clone(), base_tree,
             worktree_base: Some(WorktreeBase { commit, fetched: true, warning: None, from: None, file_copy: copied_files(project, &path, outside) }),
+        outside: outside.map(Into::into),
         })
     })();
     if result.is_err() {
@@ -2854,7 +2906,7 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
     }
     if old_name == name {
         let base_tree = run(&path, &["rev-parse", "HEAD^{tree}"])?.trim().to_string();
-        return Ok(CreatedWorktree { name: name.to_string(), path: path.to_string_lossy().into_owned(), branch, base: "HEAD".into(), base_tree, worktree_base: None });
+        return Ok(CreatedWorktree { name: name.to_string(), path: path.to_string_lossy().into_owned(), branch, base: "HEAD".into(), base_tree, worktree_base: None, outside: None });
     }
     let destination = worktree_path(&project, name);
     if destination.exists() {
@@ -2877,7 +2929,7 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
         branch: new_branch,
         base: "HEAD".into(),
         base_tree,
-        worktree_base: None,
+        worktree_base: None, outside: None,
     })
 }
 
@@ -2952,6 +3004,19 @@ pub fn is_own_worktree(path: &Path) -> bool {
         (Ok(top), Ok(path)) => top == path,
         _ => false,
     }
+}
+
+/// Whether `cwd` is in a worktree made beside a project's own folder.
+pub(crate) fn is_linked_worktree(cwd: &Path) -> bool {
+    run(cwd, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+        .is_ok_and(|dirs| dirs.lines().next() != dirs.lines().nth(1))
+}
+
+/// The choices kept with the project whose repository `cwd` is a checkout of.
+pub(crate) fn settings_of(cwd: &Path) -> crate::store::projects::RepositorySettings {
+    let Some(here) = common_dir(cwd) else { return Default::default() };
+    let projects = crate::store::projects::list().map(|(projects, _)| projects).unwrap_or_default();
+    projects.into_iter().find(|project| common_dir(Path::new(&project.path)).as_ref() == Some(&here)).map(|project| project.repository_settings).unwrap_or_default()
 }
 
 /// A repository's shared git directory, resolved.
@@ -3685,6 +3750,7 @@ pub fn pull_rebase_configured(cwd: &Path) -> bool {
 
 fn transfer(cwd: &Path, args: &[&str]) -> Result<String> {
     let mut command = git();
+    command.args(hooks_for(cwd, args));
     crate::github_pat::apply_git_https_helper(&mut command, cwd);
     if let Some(sub) = subcommand(args).filter(|sub| is_lfs_smudge_subcommand(sub)) {
         let skip_hooks = sub == "pull" && is_only_git_lfs_hook(cwd, "post-merge");
@@ -3702,14 +3768,21 @@ pub fn checkout_branch(cwd: &Path, name: &str, create: bool) -> Result<()> {
     if reject_dash_arg("branch", name).is_err() {
         bail!("bad branch name");
     }
-    let skip_hooks = is_only_git_lfs_hook(cwd, "post-checkout");
+    // On the way to another repository's branch, that branch's own hook would
+    // run as Git arrives there.
+    let skip_hooks = is_only_git_lfs_hook(cwd, "post-checkout") || !create && !matches!(crate::outside_code::of_branch(cwd, name), Ok(None));
     let mut args = if skip_hooks { vec!["-c", "core.hooksPath=/dev/null"] } else { Vec::new() };
     if create {
         args.extend(["checkout", "-b", name]);
     } else {
         args.extend(["checkout", "--end-of-options", name]);
     }
+    let begun = if create { crate::outside_code::before_beginning(cwd)? } else { None };
     run(cwd, &args)?;
+    if let Some(begun) = begun {
+        // The branch is there, and what it was begun from still says it.
+        if let Err(error) = crate::outside_code::begin_from(cwd, name, &begun) { log::warn!("say on {name} whose code it holds: {error:#}"); }
+    }
     Ok(())
 }
 

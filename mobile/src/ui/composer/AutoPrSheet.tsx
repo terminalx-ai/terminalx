@@ -45,6 +45,9 @@ function Step({ icon: Icon, label, about, on, always, locked, disabled, onChange
   );
 }
 
+/** How the computer begins the note of a run that stopped because its folder is on another repository's code (`RUN_STOPPED` in outside_code.rs). */
+const STOPPED_FOR_OUTSIDE_CODE = "Autopilot stopped because this folder is on code from ";
+
 /** The chat box's Auto PR sheet: the mode, and the four things it does, as the Mac's menu has them. */
 export function AutoPrSheet({ visible, view, busy = false, error = null, canChange, from = "nextMessage", onChange, onClose }: {
   visible: boolean; view: AutoPrView | null; busy?: boolean; error?: string | null; canChange: boolean; from?: "nextMessage" | "firstCommit"; onChange(set: AutoPrChoice): void; onClose(): void;
@@ -63,7 +66,7 @@ export function AutoPrSheet({ visible, view, busy = false, error = null, canChan
           <View style={styles.words}>
             <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>Auto PR</Text>
             <Text style={[styles.about, { color: palette.muted }]}>
-              {unavailable ?? (view.on ? view.note ?? autoPrPromise(view.autoMerge && !view.mergeLocked, from) : (!view.running && view.note) || "Off. The agent works, and the pull request is yours to open.")}
+              {unavailable ?? (view.on ? view.note ?? autoPrPromise(view.autoMerge && !view.mergeLocked, from) : ((!view.running || view.note?.startsWith(STOPPED_FOR_OUTSIDE_CODE)) && view.note) || "Off. The agent works, and the pull request is yours to open.")}
             </Text>
           </View>
           <Switch accessibilityLabel="Auto PR" value={on} disabled={fixed || !!unavailable} onValueChange={(next) => onChange({ on: next })} trackColor={{ true: palette.accent }} />

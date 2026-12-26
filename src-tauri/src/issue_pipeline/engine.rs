@@ -766,7 +766,12 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
     if follow {
         step.follow_session();
     }
-    if let Err(error) = action(&mut step) {
+    // One begun before the session was known to work on another repository's
+    // code, or before its folder went to such a branch: it waits like a new one.
+    // What Git cannot say now, the next step asks again, or a push does.
+    let waits = step.on_code_nobody_said_yes_to().unwrap_or_else(|error| { log::warn!("issue pipeline {id}: {error:#}"); false });
+    let done = if waits && !even_if_stopped { Ok(()) } else { action(&mut step) };
+    if let Err(error) = done {
         match on_error {
             OnError::Report | OnError::Background => return Err(error),
             OnError::NeedsYou if step.p.standby => log::warn!("issue pipeline {id}, on standby: {error:#}"),
@@ -884,6 +889,27 @@ impl Step<'_> {
             self.settle(State::Stopped, None, "Stopped. Nothing further happens until it is resumed.");
         }
         stopped
+    }
+
+    /// Whether the run waits for a person because its folder is on another
+    /// repository's code now ([`crate::outside_code::a_run_waits`]). It is
+    /// stopped then as a person stops it, so that resuming it takes up the
+    /// stage it was in.
+    fn on_code_nobody_said_yes_to(&mut self) -> Result<bool> {
+        if self.p.stopped || self.p.ticket_run.is_some() || ending_of(&self.p).is_some() { return Ok(false); }
+        let Some(author) = &self.author else { return Ok(false) };
+        let Some(from) = crate::outside_code::a_run_waits(author)? else { return Ok(false) };
+        self.p.stopped = store::set_switches(&self.p.id, |pipeline| pipeline.stopped = true)?.stopped;
+        self.settle(State::Stopped, None, crate::outside_code::why_a_run_stopped(&from));
+        Ok(true)
+    }
+
+    /// Whether a push has to be left out: a person stopped the run, or its
+    /// folder went to another repository's code while this step was at work.
+    /// Nothing is pushed where that cannot be read.
+    fn may_not_push(&mut self) -> Result<bool> {
+        if self.halted() { return Ok(true); }
+        self.on_code_nobody_said_yes_to().context("Whose code this folder holds could not be read, so nothing was pushed")
     }
 
     /// The pipeline follows its session, not one tab (#1014): when the
@@ -1954,7 +1980,7 @@ impl Step<'_> {
         }
         let Some(workspace) = self.clean_workspace()? else { return Ok(false) };
         self.host.verify_resolution(&self.cwd, resolution, &workspace.head, &self.p.branch)?;
-        if self.halted() { return Ok(false); }
+        if self.may_not_push()? { return Ok(false); }
         self.doing = "Pushing conflict resolution";
         self.host.push_resolution(&self.cwd, resolution, &self.p.branch, &workspace.head)?;
         self.record("resolved", format!("Resolved conflicts with {}; requesting review of the new head.", resolution.base)).commit = Some(workspace.head);
@@ -2051,6 +2077,7 @@ impl Step<'_> {
         if let Some(pr) = found.as_ref().filter(|pr| self.p.pr.as_ref().is_none_or(|own| pull_request_key(&own.url) != pull_request_key(&pr.url))) {
             refuse_taken(self.host, &pr.url, Some(&self.p.id)).context("Nothing was pushed")?;
         }
+        if self.may_not_push()? { return Ok(()); }
         self.doing = PUSHING_BRANCH;
         self.host.push(&self.cwd)?;
         self.doing = "Opening the pull request";
@@ -2457,7 +2484,7 @@ impl Step<'_> {
             self.needs_you(StopReason::NoChangesMade);
             return Ok(());
         }
-        if self.halted() {
+        if self.may_not_push()? {
             return Ok(());
         }
         self.doing = PUSHING_BRANCH;
@@ -3452,7 +3479,7 @@ fn carried_by_another(host: &dyn Host, own: Option<&str>, session: &SessionEntry
 /// Construct privately: callers must finish initialization before publishing.
 fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches: Switches, issue_body: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     refuse_jira(session)?;
-    if crate::outside_code::autopilot_waits(session) || crate::outside_code::found_on_its_branch(session) { bail!(crate::outside_code::AUTOPILOT_WAITS); }
+    if crate::outside_code::autopilot_waits(session) || crate::outside_code::found_on_its_branch(session) { bail!(crate::outside_code::why_none_starts(session)); }
     let session_id = &session.id;
     let issue = session.issue.clone();
     let settings = host.settings(&session.project_path).context("The project's Autopilot settings could not be read.")?;

@@ -63,6 +63,9 @@ it("says why it is off where the Mac gives a reason, and nothing of a run that w
   expect(box("Auto PR").disabled).toBe(false);
   expect(said(view({ on: false }))).toContain("the pull request is yours to open");
   expect(said(view({ on: false, running: true, note: "Reviewing." }))).toContain("the pull request is yours to open");
+  // Nobody here stopped this one: why, and what to press.
+  const stopped = "Autopilot stopped because this folder is on code from sam/app; press Resume, or turn on Auto PR, to let it work on that code.";
+  expect(said(view({ on: false, running: true, note: stopped }))).toContain(stopped);
 });
 
 it("is named for assistive technology by how it stands", () => {

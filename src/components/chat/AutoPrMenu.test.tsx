@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { IssuePipeline } from "@/types/issuePipeline";
@@ -298,4 +299,30 @@ it("keeps the agent's instructions out of the reader's own message", () => {
   // A handed over chat quotes the one it had, and gets one of its own.
   expect(withoutAuthorBrief(`The history:\n\nOld words\n\n${brief}\n\nGo on\n\n${brief}`)).toBe("The history:\n\nOld words\n\nGo on");
   expect(withoutAuthorBrief("A line\n\n---\n\nmine")).toBe("A line\n\n---\n\nmine");
+});
+
+it("says why a run stopped that nobody here stopped, and what to press", () => {
+  const chat = session();
+  upsertSession(chat);
+  const note = "Autopilot stopped because this folder is on code from sam/app; press Resume, or turn on Auto PR, to let it work on that code.";
+  upsertPipeline(run(chat, { stopped: true, state: "stopped", note }));
+  render(<Menu of={chat} />);
+  expect(open().getByTestId("auto-pr-mode").textContent).toContain(note);
+  fireEvent.click(screen.getByTestId("auto-pr-mode"));
+  expect(calls("issue_pipeline_act")).toEqual([expect.objectContaining({ id: `p-${chat.id}`, action: "resume" })]);
+  cleanup();
+  // One a person stopped reads as before.
+  const other = session();
+  upsertSession(other);
+  upsertPipeline(run(other, { stopped: true, state: "stopped", note: "Stopped. Nothing further happens until it is resumed." }));
+  render(<Menu of={other} />);
+  expect(open().getByTestId("auto-pr-mode").textContent).toContain("the pull request is yours to open");
+});
+
+/** The computer writes it, and the window and the phone know it by its beginning. */
+it("begins the note of such a run with the same words in all three places", () => {
+  const written = (path: string, name: string) => new RegExp(`${name}[^=]*= "([^"]+)";`).exec(readFileSync(path, "utf8"))?.[1];
+  const words = written("src-tauri/src/outside_code.rs", "RUN_STOPPED");
+  expect(words).toMatch(/^Autopilot stopped because /);
+  expect([written("src/lib/autoPr.ts", "STOPPED_FOR_OUTSIDE_CODE"), written("mobile/src/ui/composer/AutoPrSheet.tsx", "STOPPED_FOR_OUTSIDE_CODE")]).toEqual([words, words]);
 });

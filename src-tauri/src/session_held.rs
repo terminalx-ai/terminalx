@@ -228,6 +228,15 @@ impl SessionManager {
 
     pub(crate) fn change_held_by(&self, session: &str, tab: &str, change: Change, by_person: bool) -> Result<SendOutcome> {
         self.accepting_work()?;
+        // Only what sends something needs an agent; a person's own Send now or
+        // Resume stops one that has something else open.
+        let (sends, pressed) = match &change {
+            Change::Enqueue { send_now, .. } => (true, *send_now),
+            Change::SendNow { .. } | Change::Pause { paused: false } => (true, true),
+            _ => (false, false),
+        };
+        let ready = !sends || self.start_anew_on_another_answer(session, tab, pressed && by_person)?;
+        if !ready && !matches!(change, Change::Enqueue { .. }) { bail!(crate::outside_code::STILL_AT_WORK); }
         let admission = crate::issue_pipeline::admission::lock_for(session, tab);
         let rt_arc = self.runtime(session, tab)?;
         let mut rt = rt_arc.lock().unwrap();
@@ -235,6 +244,16 @@ impl SessionManager {
         if let Change::Enqueue { text, images, files, send_now } = change {
             if text.trim().is_empty() && images.is_empty() && files.is_empty() { bail!("Write a message or attach a file first."); }
             let files = crate::attachments::admit_refs(session, &files, images.len())?;
+            if !ready {
+                let (images, _) = Self::archive_images(session, &images)?;
+                let mut queue = rt.held_queue.clone();
+                queue.items.push(Item { id: uuid::Uuid::now_v7().to_string(), text, images, files, replaces: None, by_person });
+                queue.paused = true;
+                queue.next = None;
+                queue.error = Some(crate::outside_code::HELD_MESSAGE.into());
+                let held = self.save_held(&mut rt, queue)?;
+                return Ok(SendOutcome { queued: true, events: vec![held], in_input: false });
+            }
             if !rt.turn_open_for_prompts() {
                 // A fresh idle prompt is a normal send, even when an older
                 // queue is paused or the previous turn needs recovery.
@@ -405,12 +424,35 @@ impl SessionManager {
         }
     }
 
+    /// The held message a person said to send now.
+    fn chosen_by_a_person(&self, session: &str, tab: &str) -> Result<Option<String>> {
+        let rt = self.runtime(session, tab)?;
+        let rt = rt.lock().unwrap();
+        Ok(rt.held_queue.items.iter().find(|item| item.by_person && Some(&item.id) == rt.held_queue.next.as_ref()).map(|item| item.id.clone()))
+    }
+
     pub(super) fn deliver_held(&self, session: &str, tab: &str) -> Result<()> {
         self.accepting_work()?;
+        // Asked before the locks: it reads the repository.
+        let mut anew = self.folder_answers_otherwise(session, tab);
+        // A person chose this one while a turn was open, and it has ended.
+        let chosen = if anew { self.chosen_by_a_person(session, tab)? } else { None };
+        if chosen.is_some() { anew = !self.start_anew_on_another_answer(session, tab, true)?; }
         let admission = crate::issue_pipeline::admission::lock_for(session, tab);
         let rt_arc = self.runtime(session, tab)?;
         let mut rt = rt_arc.lock().unwrap();
+        // The stop paused the queue.
+        if !anew && chosen.as_ref().is_some_and(|id| rt.held_queue.position(id).is_ok()) { rt.held_queue.next = chosen; }
         if !rt.held_queue.enabled() { return Ok(()); }
+        // Written for the folder as it was. Send now starts the agent anew.
+        if anew {
+            let mut queue = rt.held_queue.clone();
+            queue.paused = true;
+            queue.next = None;
+            queue.error = Some(crate::outside_code::HELD_MESSAGE.into());
+            self.record_held_outcome(&mut rt, queue);
+            return Ok(());
+        }
         // A limit hit pauses nothing while a switch to another account is owed (#981).
         if self.account_switch_holds_queue(&rt) { return Ok(()); }
         match rt.held_queue.blocked(&rt) {

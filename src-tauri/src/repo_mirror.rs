@@ -101,6 +101,7 @@ fn command(cwd: &Path) -> Command {
         command.env_remove(name);
     }
     command
+        .args(crate::git::HOOKS_OFF)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .env("PATH", crate::binpath::login_path())

@@ -207,7 +207,7 @@ fn key(cwd: &Path, hash: &str) -> String {
 /// question, which vouches for the settings in the working folder.
 fn approved(cwd: &Path, found: &Found) -> bool {
     let Some(hash) = &found.hash else { return false };
-    if crate::git::setup_waits(cwd) { return false; }
+    if crate::outside_code::waits_in(cwd) { return false; }
     if crate::store::configuration::is_approved(&key(cwd, hash), hash) { return true; }
     let vouched = [".codex/config.toml", ".codex/hooks.json", ".codex/config.json"];
     let here = |name: &String| vouched.contains(&name.as_str()) && std::fs::symlink_metadata(cwd.join(name)).is_ok_and(|meta| meta.is_file());
@@ -257,7 +257,7 @@ pub fn still_says(cwd: &Path, home: Option<&Path>, before: &str) -> bool {
 /// Keep a person's yes to what they were shown, and to nothing else.
 pub fn approve(cwd: &Path, home: Option<&Path>, shown: &str) -> Result<()> {
     let (given, cwd) = (cwd, real(cwd));
-    anyhow::ensure!(!crate::git::setup_waits(&cwd), "{WITH_THE_SETUP}");
+    if let Some(why) = waits(&cwd) { anyhow::bail!(why); }
     let hash = look(given, home).hash.context("These settings cannot be read whole, so they cannot be approved.")?;
     anyhow::ensure!(hash == shown, "The project's Codex settings changed while you were looking. Look at them again.");
     crate::store::configuration::record_approval(&key(&cwd, &hash), &hash)?;
@@ -271,6 +271,15 @@ pub fn approve(cwd: &Path, home: Option<&Path>, shown: &str) -> Result<()> {
 
 /// On another repository's code there is one thing to say yes to, and not two.
 pub const WITH_THE_SETUP: &str = "This project's own Codex settings and AGENTS.md wait with the setup of this workspace. Run the setup to use them.";
+
+/// The same in a folder that is on another repository's branch.
+pub const ON_THIS_BRANCH: &str = "This folder is on another repository's branch. The project's own Codex settings and AGENTS.md wait until you say yes to that branch, above the chat.";
+
+/// Why `cwd` cannot be approved by itself, where another yes comes first.
+pub fn waits(cwd: &Path) -> Option<&'static str> {
+    if crate::git::setup_waits(cwd) { return Some(WITH_THE_SETUP); }
+    crate::outside_code::waits_in(cwd).then_some(ON_THIS_BRANCH)
+}
 
 /// Said in the record of an Autopilot run whose agents start without them.
 pub const NOT_USED_IN_A_RUN: &str = "The project's own Codex settings and AGENTS.md were not used: nobody has approved them.";

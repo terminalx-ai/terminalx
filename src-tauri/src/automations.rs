@@ -1688,6 +1688,14 @@ fn session_automation(
     Some((entry.clone(), entry.automation?))
 }
 
+/// Whether the tab's run has had its last turn and waits only for what that
+/// turn left running.
+pub(crate) fn waits_for_work_left_running(session_id: &str, tab_id: &str) -> bool {
+    let Some((_, stamp)) = session_automation(session_id, tab_id) else { return false };
+    automation_store::list_runs(&stamp.id).unwrap_or_default().iter()
+        .any(|run| run.run_id == stamp.run_id && !run.status.is_terminal() && run.deferred_completion.is_some())
+}
+
 pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str) {
     let Some((_, stamp)) = session_automation(session_id, tab_id) else {
         return;

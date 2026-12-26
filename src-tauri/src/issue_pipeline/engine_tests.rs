@@ -6741,3 +6741,168 @@ fn a_message_in_an_issues_session_starts_a_run_on_standby_as_in_any_other() {
     let _home = crate::store::temp_home();
     assert!(engine::start_with_switches(&host, "author", "t1", Switches { standby: true, ..Default::default() }, None, &SwitchActor::Person).unwrap().standby);
 }
+
+/// The author's folder on disk, on the run's branch, with a branch of somebody
+/// else's beside it, as with everybody who looks after a project.
+fn on_disk(host: &FakeHost, switched_on: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git_in(dir.path(), &["init", "-q", "-b", "main"]);
+    git_in(dir.path(), &["commit", "-q", "--allow-empty", "-m", "First"]);
+    git_in(dir.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(dir.path(), &["checkout", "-q", "-b", "theirs"]);
+    git_in(dir.path(), &["commit", "-q", "--allow-empty", "-m", "Theirs"]);
+    git_in(dir.path(), &["config", "branch.theirs.remote", "https://github.com/sam/app.git"]);
+    git_in(dir.path(), &["config", "branch.theirs.merge", "refs/heads/fix"]);
+    git_in(dir.path(), &["checkout", "-q", "-b", "raccoon/433-open-a-pull-request", "main"]);
+    let mut world = host.world();
+    let author = world.sessions.get_mut("author").unwrap();
+    author.cwd = dir.path().to_string_lossy().into_owned();
+    author.project_path = author.cwd.clone();
+    author.auto_pr.on = switched_on.then_some(true);
+    drop(world);
+    dir
+}
+
+fn git_in(cwd: &Path, args: &[&str]) -> String {
+    crate::git::run(cwd, &[&["-c", "user.name=T", "-c", "user.email=t@example.com"], args].concat()).unwrap()
+}
+
+/// The end of a turn is when a run goes on to the push, and that step runs
+/// even for a stopped one.
+#[test]
+fn a_run_whose_folder_went_to_another_repositorys_branch_pushes_and_merges_nothing_until_a_person_resumes_it() {
+    for switched_on in [false, true] {
+        let host = FakeHost::new(&github_issue());
+        let dir = on_disk(&host, switched_on);
+        let run = Run::start_in(host, true);
+        git_in(dir.path(), &["checkout", "-q", "theirs"]);
+        let nothing = |what: &str| {
+            let held = run.pipeline();
+            assert!(held.stopped && held.state == State::Stopped && held.stage == Stage::Work && held.pr.is_none(), "{what}: {:?}", held.events);
+            assert_eq!(held.events.iter().filter(|event| event.message == crate::outside_code::why_a_run_stopped("sam/app")).count(), 1, "{what}");
+            let world = run.host.world();
+            assert!(world.pushes.is_empty() && world.created.is_empty() && world.merges.is_empty() && world.reviewers == 0, "{what}");
+        };
+        run.author(&done("Mended."));
+        nothing("as the author reports");
+        run.poll();
+        nothing("at a look by the timer");
+        // Resumed without the person's word for this code, as from anywhere but their own switch.
+        act(&run.host, &run.id, Action::Resume).unwrap();
+        run.author(&done("Mended."));
+        assert!(run.pipeline().stopped && run.host.world().pushes.is_empty());
+
+        // `auto_pr_tests` has how a person's resume keeps this.
+        { let mut world = run.host.world(); let author = world.sessions.get_mut("author").unwrap(); author.auto_pr.on = Some(true); crate::outside_code::keep_switched_on(author, Some("sam/app".into())); }
+        act(&run.host, &run.id, Action::Resume).unwrap();
+        run.to_gate();
+        assert_eq!(run.merges().len(), 1, "it goes on to its end: {:?}", run.pipeline().events);
+    }
+}
+
+/// Its verdict is not taken while the run waits, so it has to be asked for again.
+#[test]
+fn a_run_held_as_its_reviewer_answers_asks_for_the_review_again_once_resumed() {
+    let host = FakeHost::new(&github_issue());
+    let dir = on_disk(&host, false);
+    let run = Run::start_in(host, true);
+    run.to_review();
+    let asked = run.host.world().sent.len();
+    git_in(dir.path(), &["checkout", "-q", "theirs"]);
+    let held = run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!((held.stopped, held.state, held.stage, run.merges().len()), (true, State::Stopped, Stage::Review, 0), "{:?}", held.events);
+
+    git_in(dir.path(), &["checkout", "-q", "raccoon/433-open-a-pull-request"]);
+    act(&run.host, &run.id, Action::Resume).unwrap();
+    let again = run.pipeline();
+    assert_eq!((again.stopped, again.state, again.stage), (false, State::Working, Stage::Review), "{:?}", again.events);
+    assert!(run.host.world().sent.len() > asked, "the reviewer is asked again");
+    run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!(run.merges().len(), 1, "{:?}", run.pipeline().events);
+}
+
+/// As when a person stops it: a reviewer has no more work there, in a folder
+/// that holds another repository's code now.
+#[test]
+fn a_run_held_at_a_look_by_the_timer_lets_its_reviewer_go() {
+    let host = FakeHost::new(&github_issue());
+    let dir = on_disk(&host, false);
+    let run = Run::start_in(host, true);
+    let reviewer = run.to_review().reviewer.unwrap();
+    run.host.agent(&reviewer, true);
+    git_in(dir.path(), &["checkout", "-q", "theirs"]);
+    let held = run.poll();
+    assert_eq!((held.stopped, held.state), (true, State::Stopped), "{:?}", held.events);
+    assert_eq!(held.releasing, std::slice::from_ref(&reviewer));
+    assert!(run.host.prompts_to(&reviewer.session_id).last().unwrap().starts_with("This pipeline was stopped."), "told to wind down");
+    run.host.agent(&reviewer, false);
+    run.reviewer(&reviewed(C1, "merge", "[]"));
+    assert_eq!((run.host.stopped_agents(), run.merges().len()), (vec![key(&reviewer)], 0), "and stopped once its turn ended");
+}
+
+/// The folder may go there while a step is at work, and Git may not say.
+#[test]
+fn a_push_asks_whose_code_it_is_and_is_left_out_where_nobody_can_say() {
+    // Between the look at the start of the step and the push.
+    let host = FakeHost::new(&github_issue());
+    let dir = on_disk(&host, false);
+    let run = Run::start_in(host, true);
+    let folder = dir.path().to_path_buf();
+    run.host.world().during_changed = Some(Box::new(move || { git_in(&folder, &["checkout", "-q", "theirs"]); }));
+    let held = run.author(&done("Mended."));
+    assert_eq!((held.stopped, held.state), (true, State::Stopped), "{:?}", held.events);
+    assert!(run.host.world().pushes.is_empty());
+    drop(run);
+
+    let host = FakeHost::new(&github_issue());
+    let dir = on_disk(&host, false);
+    let run = Run::start_in(host, true);
+    let config = std::fs::read_to_string(dir.path().join(".git/config")).unwrap();
+    std::fs::write(dir.path().join(".git/config"), "[unfinished").unwrap();
+    let failed = run.author(&done("Mended."));
+    assert_eq!((failed.stopped, failed.state), (false, State::NeedsYou), "{:?}", failed.events);
+    assert!(matches!(&failed.reason, Some(StopReason::Failed { message, .. }) if message.contains("nothing was pushed")), "{:?}", failed.reason);
+    assert!(run.host.world().pushes.is_empty());
+    // Once Git answers again, a person lets it go on.
+    std::fs::write(dir.path().join(".git/config"), config).unwrap();
+    act(&run.host, &run.id, Action::Advance).unwrap();
+    assert_eq!(run.host.world().pushes.len(), 1, "{:?}", run.pipeline().events);
+}
+
+/// What agents do all day with the project's own code.
+#[test]
+fn a_run_on_the_projects_own_code_never_waits_for_what_its_agent_does_with_branches() {
+    for switched_on in [false, true] {
+        let host = FakeHost::new(&github_issue());
+        let dir = on_disk(&host, switched_on);
+        let git = |args: &[&str]| git_in(dir.path(), args);
+        let run = Run::start_in(host, true);
+        let goes_on = |what: &str| {
+            let session = run.host.session("author").unwrap();
+            assert!(crate::outside_code::a_run_waits(&session).unwrap().is_none() && !crate::outside_code::found_on_its_branch(&session), "{what}");
+            assert!(!run.poll().stopped, "{what}");
+        };
+        goes_on("as it began");
+        git(&["commit", "-q", "--allow-empty", "-m", "Work"]);
+        git(&["checkout", "-q", "-b", "another-try"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "More work"]);
+        goes_on("on a branch of its own");
+        git(&["branch", "-m", "another-try", "better-name"]);
+        goes_on("renamed");
+        // Meanwhile the project took in what the other branch holds.
+        let merged = git(&["commit-tree", "main^{tree}", "-p", "main", "-p", "theirs", "-m", "Merge 12"]).trim().to_owned();
+        git(&["update-ref", "refs/remotes/origin/main", &merged]);
+        git(&["merge", "-q", "--no-edit", "origin/main"]);
+        goes_on("brought up to date by a merge");
+        git(&["commit", "-q", "--allow-empty", "-m", "Yet more"]);
+        let next = git(&["commit-tree", "main^{tree}", "-p", "origin/main", "-m", "Main goes on"]).trim().to_owned();
+        git(&["update-ref", "refs/remotes/origin/main", &next]);
+        git(&["rebase", "-q", "origin/main"]);
+        goes_on("brought up to date by a rebase");
+        git(&["checkout", "-q", "--detach"]);
+        goes_on("between two branches");
+        run.to_gate();
+        assert_eq!(run.merges().len(), 1, "{:?}", run.pipeline().events);
+        assert!(run.pipeline().events.iter().all(|event| !event.message.starts_with(crate::outside_code::RUN_STOPPED)));
+    }
+}

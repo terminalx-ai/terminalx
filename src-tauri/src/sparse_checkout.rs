@@ -299,6 +299,7 @@ pub(crate) fn populate(worktree: &Path, folders: &[String], hooks: bool) -> Resu
     // folder keeps any name (no backslash or control character: `valid()`) as it is.
     let input: String = folders.iter().map(|folder| format!("\"{}\"\n", folder.replace('"', "\\\""))).collect();
     let mut sparse_args: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
+    sparse_args.extend(crate::git::HOOKS_OFF);
     sparse_args.extend(["sparse-checkout", "set", "--cone", "--stdin"]);
     output(worktree, &sparse_args, Some(input.into_bytes()))?;
     let mut checkout: Vec<&str> = crate::git::NO_LFS_SMUDGE_ARGS.to_vec();
