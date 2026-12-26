@@ -67,7 +67,11 @@ export const OFFLINE_REASON = "Open TerminalX on that machine first";
 /** The account has not heard from it lately: not known to be offline, but not pairable through the account now. */
 export const UNREACHABLE_REASON = "Not reachable right now. Open TerminalX on that machine";
 export const INCOMPATIBLE_REASON = "Update TerminalX on that machine to pair it";
-export const TERMINAL_PAIRING = "Run terminalx-serve pair --phone on the server";
+/** A server has no window to pair in: the phone scans a QR code made for it. Short, for the line under its name. */
+export const TERMINAL_PAIRING = "Pair with a QR code";
+/** Where that QR code comes from, in full. A terminal TerminalX runs is refused: only a person's own may pair. */
+export const SERVER_QR_HELP = "On your computer, open this server’s page in TerminalX and choose Pair Phone (QR). If it is not there, connect to the server with SSH in your own terminal app, not in TerminalX, and run:";
+export const SERVER_QR_COMMAND = "~/.terminalx/current/terminalx-serve pair --phone";
 
 /**
  * Names a machine gives itself when nobody named it: they say nothing on a
