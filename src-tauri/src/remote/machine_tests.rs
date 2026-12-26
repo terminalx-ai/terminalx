@@ -663,7 +663,7 @@ fn installer(m: &Machine) -> PathBuf {
 fn environment(m: &Machine, install_root: Option<PathBuf>, has_window: bool, blockers: fn() -> Vec<Blocker>) -> Environment {
     let data_dir = m.path("data");
     std::fs::create_dir_all(data_dir.join("run")).unwrap();
-    Environment { data_dir, install_root, has_window, helper: None, blockers, check: no_network }
+    Environment { data_dir, install_root, has_window, helper: None, blockers, at_work: Vec::new, auto: || None, set_auto: |_| Ok(()), check: no_network }
 }
 
 /// `m` serving `machine/3` from `env`, with `host` as its machine host.
@@ -696,7 +696,9 @@ async fn update_status_has_the_contract_s_shape() {
     assert!(hello["capabilities"].as_array().unwrap().contains(&json!("machine/3")), "{hello}");
     let status = call(&m.rpc, &peer, "machine.updateStatus", json!({})).await.unwrap();
     let fields: std::collections::BTreeSet<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(fields, ["available", "blockers", "checkedAt", "current", "kept", "method", "otherComputers", "progress"].into_iter().collect());
+    assert_eq!(fields, ["auto", "available", "blockers", "checkedAt", "current", "kept", "method", "otherComputers", "progress", "waits"].into_iter().collect());
+    // Nobody was asked yet whether it may see to its own version.
+    assert_eq!((status["auto"].as_str(), status["waits"].as_str()), (Some("neverAsked"), Some("off")));
     assert_eq!(status["method"], "installer");
     assert_eq!(status["current"], env!("CARGO_PKG_VERSION"));
     assert_eq!(status["available"], json!({ "version": "9.9.9" }));
@@ -718,6 +720,30 @@ async fn update_status_has_the_contract_s_shape() {
     let error = failure(&m2.rpc, &peer2, "machine.update", json!({ "version": "9.9.9" })).await;
     assert_eq!(error["code"], "update_unavailable", "{error}");
     assert_eq!(error["data"]["method"], "unmanaged", "the refusal carries the status");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn whether_a_server_updates_itself_is_set_from_its_page() {
+    static ON: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+    let m = machine_rpc();
+    let root = installer(&m);
+    let env = Environment { auto: || *ON.lock().unwrap(), set_auto: |on| { *ON.lock().unwrap() = Some(on); Ok(()) }, ..environment(&m, Some(root), false, no_blockers) };
+    serving(&m, env, Host { others: Vec::new(), window: false });
+    let (peer, _events, _) = computer(&m.rpc).await;
+    for (on, says) in [(true, "on"), (false, "off")] {
+        let status = call(&m.rpc, &peer, "machine.setKeepUpToDate", json!({ "on": on })).await.unwrap();
+        assert_eq!((status["auto"].as_str(), *ON.lock().unwrap()), (Some(says), Some(on)));
+    }
+    assert_eq!(code(call(&m.rpc, &peer, "machine.setKeepUpToDate", json!({ "on": "yes" })).await), "invalid_params");
+    assert_eq!(*ON.lock().unwrap(), Some(false), "a call that says nothing changes nothing");
+
+    // Not the installer's: there is nothing to switch.
+    drop((peer, m));
+    let m2 = machine_rpc();
+    serving(&m2, environment(&m2, Some(m2.path("no-install")), false, no_blockers), Host { others: Vec::new(), window: false });
+    let (peer2, _events2, _) = computer(&m2.rpc).await;
+    assert_eq!(code(call(&m2.rpc, &peer2, "machine.setKeepUpToDate", json!({ "on": true })).await), "update_unavailable");
 }
 
 #[tokio::test(flavor = "multi_thread")]

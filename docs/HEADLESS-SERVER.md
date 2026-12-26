@@ -339,6 +339,11 @@ If the runtime runs something an update cannot carry over, it says what and
 keeps the old version running; run `terminalx-serve update` again once that is
 done. Running the install command again does the same.
 
+The installed service has its own environment. If you started an earlier copy
+of the runtime by hand with a variable set only in that shell, such as
+`IS_SANDBOX=1`, the service that takes its place does not have it: set it in
+`~/.claude/settings.json` or in the service instead.
+
 A computer that operates this server can update it too: its machine page
 offers "Update" when a newer runtime is out (once both sides run a TerminalX
 that can). It names the work an update would stop and the other computers

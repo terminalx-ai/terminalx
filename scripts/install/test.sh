@@ -311,6 +311,27 @@ refused() {
   fi
 }
 
+# What has run on the data, and where it may listen, decide too. The tag
+# is a good release each time.
+mkdir -p "$TX/data"
+printf '{"version":"0.10.0"}' >"$TX/data/written-by.json"
+snapshot >"$before"
+refused "a version older than the one that wrote the data is refused" older-than-data.log 'TerminalX 0.10.0 has run on this server' \
+  TERMINALX_INSTALL_TAG="$B"
+printf '{"version":"0.2.0"}' >"$TX/data/written-by.json"
+printf '{"machines":{"allowOperating":true,"listen":"loopback"}}\n' >"$TX/data/settings.json"
+snapshot >"$before"
+refused "a version older than a setting in use is refused" listen.log 'is older than that setting' \
+  TERMINALX_INSTALL_TAG="$B"
+printf '{"machines":{"allowOperating":true}}\n' >"$TX/data/settings.json"
+if run_install same-as-data.log only-a.json TERMINALX_INSTALL_TAG="$B"; then
+  pass "the version that wrote the data installs again"
+else
+  bad "the version that wrote the data installs again" "$WORK/same-as-data.log"
+fi
+rm -rf "$TX/data"
+snapshot >"$before"
+
 refused "a tampered binary is refused" tampered-bin.log 'does not match its signed SHA-256' \
   TERMINALX_INSTALL_TAG="$TAMPERED_BIN"
 refused "a tampered SHA256SUMS is refused" tampered-sums.log 'does not verify' \

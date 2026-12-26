@@ -25,6 +25,7 @@ use super::host_key::{
     trust_ssh_host_key as run_trust_ssh_host_key, InspectSshHostKeyRequest, SshHostKeyInspection,
     TrustSshHostKeyRequest, TrustSshHostKeyResult,
 };
+use super::server_look::{bring_up, look_at, BroughtUp, Looked, ServerRequest};
 use super::ssh_config::{
     discover_ssh_hosts as scan_ssh_hosts, DiscoverSshHostsOptions, DiscoveredSshHost,
 };
@@ -50,6 +51,19 @@ pub async fn deploy_remote_serve(
     tokio::task::spawn_blocking(move || run_deploy_remote_serve(&request))
         .await
         .map_err(|e| format!("SSH deploy task failed: {e}"))?
+}
+
+/// What a server is and what may be done there; changes nothing on it.
+#[tauri::command]
+pub async fn server_look(server: ServerRequest) -> Result<Looked, String> {
+    tokio::task::spawn_blocking(move || look_at(&server)).await.map_err(|e| format!("Looking at the server failed: {e}"))?
+}
+
+/// Bring the copy this app put on a server to the signed version. `stop` is
+/// the process a person agreed to stop.
+#[tauri::command]
+pub async fn server_bring_up(server: ServerRequest, stop: Option<u32>) -> Result<BroughtUp, String> {
+    tokio::task::spawn_blocking(move || bring_up(&server, stop)).await.map_err(|e| format!("Bringing the server up to date failed: {e}"))?
 }
 
 #[tauri::command]

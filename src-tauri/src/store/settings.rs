@@ -408,6 +408,11 @@ pub struct MachinesSettings {
     /// person answers; until then they are refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_public: Option<bool>,
+    /// "Keep it up to date": a server installs a newer signed version by
+    /// itself when nothing there would be cut short. A new server is set up
+    /// with it on; absent, its person has not been asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_up_to_date: Option<bool>,
 }
 
 /// Paired phones and this Mac (docs/PAIRING-APPROVAL.md, PRO-303).

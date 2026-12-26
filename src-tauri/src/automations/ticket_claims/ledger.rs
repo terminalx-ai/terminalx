@@ -125,6 +125,11 @@ fn change<T>(edit: impl FnOnce(&mut File) -> T) -> Result<T> {
     })
 }
 
+/// Whether this version can read `bytes` as the claims.
+pub(super) fn readable(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<File>(bytes).is_ok()
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     path().and_then(|path| crate::store::read_json::<File>(&path)).ok().flatten().unwrap_or_default().claims
 }

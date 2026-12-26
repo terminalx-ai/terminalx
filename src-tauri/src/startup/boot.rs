@@ -3,12 +3,12 @@
 
 /// The kernel's own name for this boot, where it has one.
 #[cfg(target_os = "linux")]
-pub(super) fn id() -> Option<String> {
+pub(crate) fn id() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().and_then(|text| named(&text))
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn id() -> Option<String> {
+pub(crate) fn id() -> Option<String> {
     let mut bytes = [0u8; 128];
     let mut len = bytes.len();
     // SAFETY: fixed valid output buffer; no new value is supplied.
@@ -17,7 +17,7 @@ pub(super) fn id() -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(super) fn id() -> Option<String> { None }
+pub(crate) fn id() -> Option<String> { None }
 
 /// A UUID and nothing else.
 #[cfg(any(target_os = "linux", target_os = "macos"))]

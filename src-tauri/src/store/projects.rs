@@ -890,6 +890,11 @@ fn migrated_version(path: &Path) -> u32 {
     }
 }
 
+/// Whether this version can read `bytes` as the projects' file.
+pub(crate) fn readable(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<ProjectsFile>(bytes).is_ok()
+}
+
 fn load() -> Result<ProjectsFile> {
     let f: ProjectsFile = super::read_json(&file_path()?)?.unwrap_or_default();
     let marker = migrations_path()?;

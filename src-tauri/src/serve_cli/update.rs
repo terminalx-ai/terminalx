@@ -73,6 +73,14 @@ const TRIAL_WITHIN: Duration = Duration::from_secs(60);
 /// The runtime that took over must say the new version within this.
 #[cfg(unix)]
 const READY_WITHIN: Duration = Duration::from_secs(90);
+/// Up is not enough: after this it must still be the same runtime. The SSH
+/// set-up waits as long (`ssh_fleet::server_install`).
+#[cfg(unix)]
+const STAYS_UP: Duration = Duration::from_secs(8);
+/// A busy computer may take this long to answer once more: silence for less
+/// is no crash, and going back would end the agents of a healthy runtime.
+#[cfg(unix)]
+const ANSWERS_AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// Versions kept below `current` (so at most three in all).
 const KEEP_BELOW_CURRENT: usize = 2;
 
@@ -94,7 +102,8 @@ enum Mode {
     Check,
     /// The runtime's helper: this version, reported to `status`, stopping
     /// the blockers named.
-    Apply { version: semver::Version, status: PathBuf, stop: Vec<String> },
+    /// `unasked`: the runtime updates itself (`machine_update::keep_up`).
+    Apply { version: semver::Version, status: PathBuf, stop: Vec<String>, unasked: bool },
     Help,
 }
 
@@ -105,9 +114,13 @@ fn parse(rest: &[String]) -> Option<Mode> {
         ["-h" | "--help" | "help"] => return Some(Mode::Help),
         _ => {}
     }
-    let (mut version, mut status, mut stop) = (None, None, Vec::new());
+    let (mut version, mut status, mut stop, mut unasked) = (None, None, Vec::new(), false);
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
+        if arg == "--unasked" {
+            unasked = true;
+            continue;
+        }
         let value = args.next().filter(|value| !value.is_empty())?;
         match arg.as_str() {
             "--apply" => version = Some(semver::Version::parse(value).ok()?),
@@ -116,7 +129,7 @@ fn parse(rest: &[String]) -> Option<Mode> {
             _ => return None,
         }
     }
-    Some(Mode::Apply { version: version?, status: status?, stop })
+    Some(Mode::Apply { version: version?, status: status?, stop, unasked })
 }
 
 fn update(args: &[String]) -> Result<i32> {
@@ -131,8 +144,8 @@ fn update(args: &[String]) -> Result<i32> {
     }
     let data = super::resolve_data_dir(flag.as_deref())?;
     let root = super::install_root()?;
-    if let Mode::Apply { version, status, stop } = mode {
-        return Ok(apply_requested(&root, &data, &version, &status, &stop));
+    if let Mode::Apply { version, status, stop, unasked } = mode {
+        return Ok(apply_requested(&root, &data, &version, &status, &stop, unasked));
     }
     let installed = installed_version(&root)?;
     let source = Source::from_env();
@@ -168,7 +181,7 @@ fn update(args: &[String]) -> Result<i32> {
     }
     println!("Updating terminalx-serve {installed} to {} ({})...", newest.version, newest.tag);
     let mut reporter = Reporter::open(&path, &data, &root);
-    let ended = Update { root: &root, data: &data, source: &source, asset, fetch: &fetch, release: &newest, stop: &[], steps: &STEPS }.run(&mut reporter);
+    let ended = Update { root: &root, data: &data, source: &source, asset, fetch: &fetch, release: &newest, stop: &[], unasked: false, steps: &STEPS }.run(&mut reporter);
     Ok(if ended == Ended::Updated { 0 } else { 1 })
 }
 
@@ -183,11 +196,19 @@ fn under_way(path: &Path, data: &Path) -> Option<String> {
 /// `update --apply`: the update `machine.update` asked for, reported to
 /// `status`. The runtime decided it may run; this only refuses one already
 /// run by another live helper.
-fn apply_requested(root: &Path, data: &Path, version: &semver::Version, status: &Path, stop: &[String]) -> i32 {
+fn apply_requested(root: &Path, data: &Path, version: &semver::Version, status: &Path, stop: &[String], unasked: bool) -> i32 {
     let mut reporter = Reporter::open(status, data, root);
     if let Some(pid) = record::read_record(status).helper_pid.filter(|pid| *pid != std::process::id() && record::helper_alive(*pid)) {
         eprintln!("terminalx-serve update: helper pid {pid} is updating this machine already");
         return 1;
+    }
+    // Looked at before anything is fetched too: work that began since is
+    // found again every hour, and a download each time helps nobody.
+    #[cfg(unix)]
+    if unasked && super::handover::goes_on(data) {
+        println!("Work began meanwhile; {version} is tried again later.");
+        reporter.ended(Progress::Idle);
+        return 0;
     }
     let source = Source::from_env();
     let found = (|| -> Result<(Release, &'static str)> {
@@ -207,7 +228,7 @@ fn apply_requested(root: &Path, data: &Path, version: &semver::Version, status: 
     };
     let agent = crate::data_privacy::http_agent().timeout(std::time::Duration::from_secs(300)).build();
     let fetch = |url: &str| download(&agent, url);
-    let ended = Update { root, data, source: &source, asset, fetch: &fetch, release: &release, stop, steps: &STEPS }.run(&mut reporter);
+    let ended = Update { root, data, source: &source, asset, fetch: &fetch, release: &release, stop, unasked, steps: &STEPS }.run(&mut reporter);
     i32::from(ended != Ended::Updated)
 }
 
@@ -235,7 +256,7 @@ impl Reporter {
     fn open(path: &Path, data: &Path, root: &Path) -> Self {
         let kept = record::read_record(path);
         let from = running_version(data).or_else(|| installed_version(root).ok()).map(|version| version.to_string()).or(kept.from.clone());
-        let record = Record { progress: kept.progress, from, helper_pid: Some(std::process::id()), app_available: kept.app_available, app_checked_at: kept.app_checked_at };
+        let record = Record { progress: kept.progress, from, helper_pid: Some(std::process::id()), boot: crate::startup::boot::id(), app_available: kept.app_available, app_checked_at: kept.app_checked_at };
         Self { path: path.to_path_buf(), record }
     }
 
@@ -286,7 +307,7 @@ struct Steps {
     trial: fn(&Path, &semver::Version, &Path) -> Result<()>,
     /// Hand the running runtime over: `super::handover::begin`.
     #[cfg(unix)]
-    begin: fn(&Path, &Path, &[String]) -> Result<super::handover::Handed>,
+    begin: fn(&Path, &Path, &[String], bool) -> Result<super::handover::Handed>,
     /// The runtime that took over says the new version: [`ready`].
     #[cfg(unix)]
     ready: fn(&Path, &str, &semver::Version) -> Result<()>,
@@ -315,10 +336,27 @@ struct Update<'a> {
     /// Blocker ids (`machine_update::Blocker::of`) agreed to stop.
     #[cfg_attr(not(unix), allow(dead_code))]
     stop: &'a [String],
+    /// Nobody asked for it now: it waits for whatever goes on.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    unasked: bool,
     steps: &'a Steps,
 }
 
 impl Update<'_> {
+    /// The version `current` names may start again on data the new one has
+    /// written, until [`Self::close_the_way_back`].
+    #[cfg(unix)]
+    fn open_the_way_back(&self, from: &str) -> Result<()> {
+        let old = installed_version(self.root).or_else(|_| semver::Version::parse(from).with_context(|| format!("{from} is not a version")))?;
+        crate::data_version::ask_to_go_back(self.data, &self.release.version, &old)
+    }
+
+    fn close_the_way_back(&self) {
+        if let Err(error) = crate::data_version::no_going_back(self.data) {
+            eprintln!("terminalx-serve update: {error:#}");
+        }
+    }
+
     fn run(&self, reporter: &mut Reporter) -> Ended {
         let version = self.release.version.to_string();
         if let Err(error) = ensure_monotonic_upgrade(self.root, Some(self.data), &self.release.version) {
@@ -348,11 +386,43 @@ impl Update<'_> {
             return Ended::Failed { rolled_back: false };
         }
         reporter.phase(phase(|version, since| Progress::HandingOver { version, since }), "Handing the running runtime over to it...");
+        // The way back is open before anything is handed over: this process
+        // may end with the service, and then `current` starts by itself.
         #[cfg(unix)]
-        match (self.steps.begin)(self.data, &binary, self.stop).map_err(|error| format!("{error:#}")) {
+        if let Err(error) = self.open_the_way_back(&from) {
+            remove_version(self.root, &dest);
+            reporter.failed(&version, format!("{error:#}. Nothing was changed; {from} keeps running."), false);
+            return Ended::Failed { rolled_back: false };
+        }
+        #[cfg(unix)]
+        let handed = (self.steps.begin)(self.data, &binary, self.stop, self.unasked).map_err(|error| format!("{error:#}"));
+        // Not begun: there is nothing to go back from. After an error it is
+        // the data that says whether the new version has begun after all.
+        #[cfg(unix)]
+        let begun = crate::data_version::written_by(self.data).as_ref() == Some(&self.release.version);
+        #[cfg(unix)]
+        if !begun && !matches!(handed, Ok(super::handover::Handed::Exec { .. })) {
+            self.close_the_way_back();
+        }
+        #[cfg(unix)]
+        match handed {
+            // It took over, and only its answer was lost. Its folder stays: it
+            // runs from there, and starts its hooks and helpers from there.
+            Err(error) if begun => {
+                let message = format!("TerminalX {version} took over, but its answer did not arrive ({error}); the next restart starts {from} again.");
+                reporter.ended(Progress::Failed { version: version.clone(), at: record::now_ms(), message, running: version, rolled_back: false });
+                return Ended::Failed { rolled_back: false };
+            }
             Err(error) | Ok(super::handover::Handed::Refused(error)) => {
                 remove_version(self.root, &dest);
                 reporter.failed(&version, format!("{error}. Nothing was changed; {from} keeps running."), false);
+                return Ended::Failed { rolled_back: false };
+            }
+            Ok(super::handover::Handed::Waits) => {
+                remove_version(self.root, &dest);
+                println!("Work began meanwhile; {from} keeps running, and {version} is tried again later.");
+                // No failure: the next look tries it again.
+                reporter.ended(Progress::Idle);
                 return Ended::Failed { rolled_back: false };
             }
             Ok(super::handover::Handed::NotRunning) => println!("The runtime is not running; it starts as terminalx-serve {version}."),
@@ -360,8 +430,9 @@ impl Update<'_> {
                 if let Err(error) = (self.steps.ready)(self.data, &epoch, &self.release.version) {
                     remove_version(self.root, &dest);
                     // Said first: restarting the service may end this process too.
-                    let message = format!("TerminalX {version} did not come up after the handover ({error:#}). {from} was started again; its agents and terminals restarted.");
+                    let message = format!("TerminalX {version} did not come up after the handover ({error:#}). {from} was started again; its agents and terminals restarted. Its stores as they were before are in {}.", crate::data_version::copies(self.data).display());
                     reporter.failed(&version, message, true);
+                    // The way back is open since before: its next start takes it.
                     if let Err(error) = (self.steps.restart)(self.root, self.data) {
                         reporter.failed(&version, format!("TerminalX {version} did not come up after the handover, and {from} could not be started again ({error:#}); start it with `terminalx-serve service install`."), true);
                     }
@@ -381,6 +452,8 @@ impl Update<'_> {
             });
             return Ended::Failed { rolled_back: false };
         }
+        // From here on the service starts the new one: nobody goes back.
+        self.close_the_way_back();
         reporter.phase(phase(|version, since| Progress::CleaningUp { version, since }), "Removing old versions...");
         match prune(self.root, self.data, running_version(self.data).as_ref()) {
             Ok(kept) => println!("Kept {}.", kept.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
@@ -478,14 +551,35 @@ fn stop_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// The runtime that took over from `epoch` answers, and says it is `version`.
+/// The runtime that took over from `epoch` answers, says it is `version`,
+/// and is still there a little later. Until then the way back stays open: the
+/// version before keeps what was written meanwhile (`crate::data_version`),
+/// but the agents and terminals end with the runtime they run in.
 #[cfg(unix)]
 fn ready(data: &Path, epoch: &str, version: &semver::Version) -> Result<()> {
     crate::local_runtime::launch::taken_over(data, epoch, READY_WITHIN)?;
     let client = crate::local_runtime::client::Client::connect(data)?;
     match client.build().version.as_ref() {
-        Some(said) if said == version => Ok(()),
+        Some(said) if said == version => {}
         said => bail!("the runtime that took over says it is {}, not {version}", said.map_or_else(|| "unknown".to_string(), ToString::to_string)),
+    }
+    stays_up(client.epoch(), STAYS_UP, ANSWERS_AGAIN_WITHIN, || Ok(crate::local_runtime::client::Client::connect(data)?.epoch().to_string()))
+}
+
+/// After `wait` the runtime that answers is still the one of `epoch`. No
+/// answer is asked again for `patience`; another runtime says at once that
+/// this one has ended.
+#[cfg(unix)]
+fn stays_up(epoch: &str, wait: Duration, patience: Duration, mut who_answers: impl FnMut() -> Result<String>) -> Result<()> {
+    std::thread::sleep(wait);
+    let deadline = Instant::now() + patience;
+    loop {
+        match who_answers() {
+            Ok(now) if now == epoch => return Ok(()),
+            Ok(_) => bail!("it came up and ended again within seconds"),
+            Err(error) if Instant::now() >= deadline => return Err(error.context("it came up and then stopped answering")),
+            Err(_) => std::thread::sleep(Duration::from_millis(200).min(patience)),
+        }
     }
 }
 
@@ -1014,6 +1108,105 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether `bytes` are what the signed `sums` of `tag` list as `name`.
+fn matches_listed(sums: &str, tag: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let expected = listed_hash(sums, name).ok_or_else(|| anyhow!("{SUMS} of {tag} does not list {name}; nothing was changed"))?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        bail!("{name} of {tag} does not match its signed SHA-256 (expected {expected}, got {actual}); it was refused and nothing was changed");
+    }
+    Ok(())
+}
+
+/// Check what comes with `release`: the signature over its sums, and that the
+/// signed manifest names the version of its tag, so that no older release can
+/// be shown under a newer name. Returns the sums.
+fn check_papers(release: &Release, sums: &[u8], signature: &[u8], manifest: &[u8], signers: &str, scratch: &Path) -> Result<String> {
+    let tag = &release.tag;
+    verify_signature(sums, signature, signers, scratch)?;
+    let sums = String::from_utf8(sums.to_vec()).context("SHA256SUMS is not text")?;
+    matches_listed(&sums, tag, MANIFEST, manifest)?;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest).context("terminalx-serve.json is not JSON")?;
+    if manifest["version"].as_str() != Some(release.version.to_string().as_str()) {
+        bail!("{tag} carries version {} in {MANIFEST}, which does not match its tag; nothing was changed", manifest["version"]);
+    }
+    Ok(sums)
+}
+
+/// A release for servers whose signature was checked here, with the key built
+/// into this program: what the app needs to have a server install it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SignedRelease {
+    pub version: semver::Version,
+    /// Where its files are, without the file's name.
+    pub folder_url: String,
+    /// The signed list and its signature, kept beside the installed program.
+    pub sums: String,
+    pub signature: String,
+    /// The checksum of each program in the signed list, by asset name.
+    pub programs: std::collections::BTreeMap<String, String>,
+}
+
+/// Which release for servers is wanted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// This one and no other.
+    Exactly(semver::Version),
+    /// The highest that is not above this one: what an app asks for that is
+    /// itself of this version and may be out before the one for servers.
+    UpTo(semver::Version),
+    Highest,
+}
+
+impl Wanted {
+    fn takes(&self, version: &semver::Version) -> bool {
+        match self {
+            Self::Exactly(wanted) => version == wanted,
+            Self::UpTo(highest) => version <= highest,
+            Self::Highest => true,
+        }
+    }
+}
+
+/// The signed release for servers that is `wanted`, none below `at_least`.
+pub(crate) fn signed_release(wanted: &Wanted, at_least: &semver::Version) -> Result<SignedRelease> {
+    let agent = crate::data_privacy::http_agent().timeout(Duration::from_secs(30)).build();
+    signed_release_from(&Source::from_env(), &|url| download(&agent, url), wanted, at_least)
+}
+
+const PROGRAMS: [&str; 3] = ["terminalx-serve-linux-x64", "terminalx-serve-linux-arm64", "terminalx-serve-macos-arm64"];
+
+fn signed_release_from(source: &Source, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, wanted: &Wanted, at_least: &semver::Version) -> Result<SignedRelease> {
+    let list = fetch(&source.api_url).with_context(|| format!("list releases from {}", source.api_url))?;
+    let mut releases = Vec::new();
+    for program in PROGRAMS {
+        releases.extend(signed_releases(&list, program)?);
+    }
+    // By version and not by date: an older line may be built again later.
+    let release = releases
+        .into_iter()
+        .filter(|release| release.version >= *at_least && wanted.takes(&release.version))
+        .max_by_key(|release| (release.version.clone(), release.built))
+        .ok_or_else(|| match wanted {
+            Wanted::Exactly(wanted) => anyhow!("there is no signed TerminalX {wanted} for servers"),
+            Wanted::UpTo(highest) => anyhow!("there is no signed TerminalX for servers from {at_least} to {highest}"),
+            Wanted::Highest => anyhow!("there is no signed TerminalX for servers from {at_least} on"),
+        })?;
+    let tag = &release.tag;
+    let sums = fetch(&source.url(tag, SUMS)).with_context(|| format!("download {SUMS} of {tag}"))?;
+    let signature = fetch(&source.url(tag, SIGNATURE)).with_context(|| format!("download {SIGNATURE} of {tag}"))?;
+    let manifest = fetch(&source.url(tag, MANIFEST)).with_context(|| format!("download {MANIFEST} of {tag}"))?;
+    let sums = check_papers(&release, &sums, &signature, &manifest, &source.signers, Path::new(""))?;
+    let programs = PROGRAMS.iter().filter_map(|name| Some((name.to_string(), listed_hash(&sums, name)?))).collect();
+    Ok(SignedRelease {
+        folder_url: format!("{}/{tag}", source.base_url),
+        version: release.version,
+        sums,
+        signature: String::from_utf8(signature).context("the signature is not text")?,
+        programs,
+    })
+}
+
 /// Download, check and install `release` under `root` as
 /// `versions/<version>`; `current` is not moved (that waits for the new
 /// runtime to be ready, [`Update::run`]). Returns the version folder.
@@ -1033,21 +1226,8 @@ fn install(root: &Path, source: &Source, release: &Release, asset: &str, fetch: 
     let binary = fetch(&source.url(tag, asset)).with_context(|| format!("download {asset} of {tag}"))?;
 
     verifying();
-    verify_signature(&sums_bytes, &signature, &source.signers, scratch.path())?;
-    let sums = String::from_utf8(sums_bytes.clone()).context("SHA256SUMS is not text")?;
-    let checked = |name: &str, bytes: &[u8]| -> Result<()> {
-        let expected = listed_hash(&sums, name).ok_or_else(|| anyhow!("{SUMS} of {tag} does not list {name}; nothing was changed"))?;
-        let actual = sha256_hex(bytes);
-        if actual != expected {
-            bail!("{name} of {tag} does not match its signed SHA-256 (expected {expected}, got {actual}); it was refused and nothing was changed");
-        }
-        Ok(())
-    };
-    checked(MANIFEST, &manifest)?;
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest).context("terminalx-serve.json is not JSON")?;
-    if manifest["version"].as_str() != Some(release.version.to_string().as_str()) {
-        bail!("{tag} carries version {} in {MANIFEST}, which does not match its tag; nothing was changed", manifest["version"]);
-    }
+    let sums = check_papers(release, &sums_bytes, &signature, &manifest, &source.signers, scratch.path())?;
+    let checked = |name: &str, bytes: &[u8]| matches_listed(&sums, tag, name, bytes);
     checked(asset, &binary)?;
 
     let staged = scratch.path().join("terminalx-serve");
@@ -1257,7 +1437,7 @@ mod tests {
             let path = record::status_path(&data);
             let mut reporter = Reporter::open(&path, &data, &self.root);
             let release = parse_tag(TAG).unwrap();
-            let ended = Update { root: &self.root, data: &data, source: &self.source, asset: ASSET, fetch: &fetch, release: &release, stop: &[], steps }.run(&mut reporter);
+            let ended = Update { root: &self.root, data: &data, source: &self.source, asset: ASSET, fetch: &fetch, release: &release, stop: &[], unasked: false, steps }.run(&mut reporter);
             (ended, record::read_record(&path))
         }
 
@@ -1286,6 +1466,51 @@ mod tests {
         assert!(fixture.root.join("versions/1.0.0/terminalx-serve").exists(), "the old version stays for a rollback");
         let names: Vec<_> = std::fs::read_dir(fixture.root.join("versions")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         assert!(names.iter().all(|name| !name.starts_with('.')), "the staging folder is removed: {names:?}");
+    }
+
+    /// What the app finds in a list with `TAG` and `others` in it, all said to be signed.
+    fn found(fixture: &Fixture, others: &[&str], wanted: &Wanted) -> Result<SignedRelease> {
+        let tags: Vec<_> = others.iter().copied().chain([TAG]).collect();
+        let assets: Vec<_> = [ASSET, SUMS, SIGNATURE, MANIFEST].iter().map(|name| serde_json::json!({ "name": name })).collect();
+        let list = serde_json::Value::from(tags.iter().map(|tag| serde_json::json!({ "tag_name": tag, "assets": assets })).collect::<Vec<_>>());
+        let mut files = fixture.files.clone();
+        files.insert(fixture.source.api_url.clone(), list.to_string().into_bytes());
+        signed_release_from(&fixture.source, &|url| files.get(url).cloned().ok_or_else(|| anyhow!("{url} answered 404")), wanted, &semver::Version::new(1, 0, 0))
+    }
+
+    #[test]
+    fn the_app_takes_the_wanted_version_and_not_the_last_one_built() {
+        let fixture = Fixture::new();
+        let version = |text: &str| semver::Version::parse(text).unwrap();
+        // An older line that was built again a year later.
+        let older = ["runtime-v9.9.8-20271116120000-abcdef2"];
+        for wanted in [Wanted::Highest, Wanted::Exactly(version("9.9.9")), Wanted::UpTo(version("9.9.12"))] {
+            let release = found(&fixture, &older, &wanted).unwrap();
+            assert_eq!((release.version.to_string(), release.folder_url), ("9.9.9".to_owned(), format!("test:/{TAG}")), "{wanted:?}");
+            assert_eq!(release.programs[ASSET], sha256_hex(&fixture.files[&fixture.source.url(TAG, ASSET)]));
+        }
+        assert!(format!("{:#}", found(&fixture, &[], &Wanted::Exactly(version("9.9.8"))).unwrap_err()).contains("no signed TerminalX 9.9.8"));
+        assert!(found(&fixture, &[], &Wanted::UpTo(version("9.9.8"))).is_err());
+        assert!(found(&fixture, &["runtime-v0.9.0-20271116120000-abcdef2"], &Wanted::Exactly(version("0.9.0"))).is_err(), "below what is allowed");
+    }
+
+    #[test]
+    fn the_app_refuses_papers_that_do_not_hold() {
+        // Another key.
+        let mut fixture = Fixture::new();
+        let other = fixture._dir.path().join("other");
+        assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&other).status().unwrap().success());
+        let sums = fixture.files[&fixture.source.url(TAG, SUMS)].clone();
+        fixture.sign(&sums, &other);
+        assert!(format!("{:#}", found(&fixture, &[], &Wanted::Highest).unwrap_err()).contains("does not verify"));
+        // The rightly signed files of an older version under a newer name.
+        let mut fixture = Fixture::new();
+        fixture.publish(b"#!/bin/sh\necho 'terminalx-serve 9.9.1'\n", "9.9.1");
+        assert!(format!("{:#}", found(&fixture, &[], &Wanted::Highest).unwrap_err()).contains("does not match its tag"));
+        // A list that says there is a signature, and none.
+        let mut fixture = Fixture::new();
+        fixture.files.remove(&fixture.source.url(TAG, SIGNATURE));
+        assert!(found(&fixture, &[], &Wanted::Highest).is_err());
     }
 
     #[test]
@@ -1362,7 +1587,7 @@ mod tests {
     fn handed_over(ready: fn(&Path, &str, &semver::Version) -> Result<()>) -> Steps {
         Steps {
             trial: |_, _, _| Ok(()),
-            begin: |_, _, _| Ok(crate::serve_cli::handover::Handed::Exec { epoch: "before".into() }),
+            begin: |_, _, _, _| Ok(crate::serve_cli::handover::Handed::Exec { epoch: "before".into() }),
             ready,
             // What a service restart does here: says it ran the old version.
             restart: |root, data| {
@@ -1380,6 +1605,7 @@ mod tests {
         let fixture = Fixture::new();
         let steps = handed_over(|data, epoch, _| {
             assert_eq!(epoch, "before");
+            assert_eq!(way_back(data), Some(serde_json::json!({ "from": "9.9.9", "to": "1.0.0" })), "it is open before the new runtime is asked anything");
             assert_eq!(std::fs::read_link(root_of(data).join("current")).unwrap(), Path::new("versions/1.0.0"), "current has not moved before ready");
             bail!("the updated TerminalX runtime did not answer after the handover")
         });
@@ -1388,6 +1614,7 @@ mod tests {
         fixture.assert_unchanged();
         let data = fixture._dir.path().join("data");
         assert_eq!(std::fs::read_to_string(data.join("restarted")).unwrap(), "versions/1.0.0", "the old version was started again");
+        assert!(way_back(&data).is_some(), "it is the old version's start that ends it");
         match record.progress {
             Progress::Failed { version, running, rolled_back, message, .. } => {
                 assert_eq!((version.as_str(), running.as_str(), rolled_back), ("9.9.9", "1.0.0", true));
@@ -1396,6 +1623,30 @@ mod tests {
             other => panic!("expected failed, got {other:?}"),
         }
         assert_eq!(record.helper_pid, None);
+    }
+
+    /// Answering once is not staying up: another runtime in its place, or
+    /// lasting silence, is a version that did not come up. One slow answer is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_that_answers_once_and_ends_did_not_come_up() {
+        let (now, soon) = (Duration::ZERO, Duration::from_millis(50));
+        stays_up("new", now, soon, || Ok("new".into())).unwrap();
+
+        let ended = stays_up("new", now, Duration::from_secs(60), || Ok("the old one again".into())).unwrap_err();
+        assert!(format!("{ended:#}").contains("ended again"), "{ended:#}");
+
+        let silent = stays_up("new", now, soon, || bail!("connection refused")).unwrap_err();
+        assert!(format!("{silent:#}").contains("stopped answering") && format!("{silent:#}").contains("connection refused"), "{silent:#}");
+
+        let mut asked = 0;
+        stays_up("new", now, Duration::from_secs(60), || {
+            asked += 1;
+            if asked < 3 { bail!("busy") }
+            Ok("new".into())
+        })
+        .unwrap();
+        assert_eq!(asked, 3, "it was asked again until it answered");
     }
 
     /// The runtime that took over says the new version: only then does
@@ -1413,8 +1664,56 @@ mod tests {
         assert_eq!(ended, Ended::Updated);
         assert_eq!(fixture.current(), Path::new("versions/9.9.9"));
         assert!(!fixture._dir.path().join("data/restarted").exists(), "nothing was restarted");
+        assert_eq!(way_back(&fixture._dir.path().join("data")), None, "nobody goes back from an update that is done");
         assert!(matches!(record.progress, Progress::Updated { ref from, ref to, .. } if from == "1.0.0" && to == "9.9.9"), "{record:?}");
         assert_eq!(versions_on_disk(&fixture.root).iter().map(ToString::to_string).collect::<Vec<_>>(), ["9.9.9", "1.0.0"]);
+    }
+
+    fn way_back(data: &Path) -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(data.join("run/go-back.json")).ok()?).ok()
+    }
+
+    /// Refused, or waiting for work: nothing began, so nothing is left behind
+    /// that would let an older version in one day.
+    #[test]
+    fn an_update_that_never_began_leaves_no_way_back() {
+        use crate::serve_cli::handover::Handed;
+        let ready = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("nothing was handed over") };
+        type Begin = fn(&Path, &Path, &[String], bool) -> Result<Handed>;
+        let begins: [Begin; 3] = [|_, _, _, _| Ok(Handed::Refused("busy".into())), |_, _, _, _| Ok(Handed::Waits), |_, _, _, _| bail!("no answer")];
+        for begin in begins {
+            let fixture = Fixture::new();
+            let (ended, _) = fixture.update_with(&Steps { begin, ..handed_over(ready) });
+            assert_eq!(ended, Ended::Failed { rolled_back: false });
+            assert_eq!(way_back(&fixture._dir.path().join("data")), None);
+            fixture.assert_unchanged();
+        }
+    }
+
+    /// The new version has begun, and only the answer was lost: the way back
+    /// stays open, and nobody is told that nothing was changed.
+    #[test]
+    fn an_update_whose_answer_was_lost_does_not_say_that_nothing_changed() {
+        let fixture = Fixture::new();
+        let ready = |_: &Path, _: &str, _: &semver::Version| -> Result<()> { panic!("no answer came") };
+        let (ended, record) = fixture.update_with(&Steps {
+            begin: |data, _, _, _| {
+                std::fs::write(data.join(crate::data_version::FILE), r#"{"version":"9.9.9"}"#)?;
+                bail!("the answer was lost")
+            },
+            ..handed_over(ready)
+        });
+        assert_eq!(ended, Ended::Failed { rolled_back: false });
+        assert!(way_back(&fixture._dir.path().join("data")).is_some());
+        assert_eq!(fixture.current(), Path::new("versions/1.0.0"));
+        assert!(fixture.root.join("versions/9.9.9/terminalx-serve").exists(), "it runs from there");
+        match record.progress {
+            Progress::Failed { running, message, rolled_back: false, .. } => {
+                assert_eq!(running, "9.9.9");
+                assert!(message.contains("took over") && message.contains("the answer was lost") && !message.contains("Nothing was changed"), "{message}");
+            }
+            other => panic!("expected failed, got {other:?}"),
+        }
     }
 
     /// A release whose signature does not verify fails before anything is
@@ -1493,8 +1792,9 @@ mod tests {
         assert_eq!(parse(&args(&["--check"])), Some(Mode::Check));
         assert_eq!(
             parse(&args(&["--apply", "0.2.40", "--status", "/d/run/machine-update.json", "--stop", "tab:s/t", "--stop", "pane:s:1"])),
-            Some(Mode::Apply { version: semver::Version::parse("0.2.40").unwrap(), status: PathBuf::from("/d/run/machine-update.json"), stop: vec!["tab:s/t".into(), "pane:s:1".into()] })
+            Some(Mode::Apply { version: semver::Version::parse("0.2.40").unwrap(), status: PathBuf::from("/d/run/machine-update.json"), stop: vec!["tab:s/t".into(), "pane:s:1".into()], unasked: false })
         );
+        assert!(matches!(parse(&args(&["--apply", "0.2.40", "--status", "f", "--unasked"])), Some(Mode::Apply { unasked: true, .. })));
         assert_eq!(parse(&args(&["--apply", "0.2.40"])), None, "the status file is required");
         assert_eq!(parse(&args(&["--apply", "latest", "--status", "f"])), None);
         assert_eq!(parse(&args(&["--frobnicate"])), None);
@@ -1541,7 +1841,7 @@ mod tests {
         std::fs::create_dir_all(data.join("run")).unwrap();
         let path = record::status_path(&data);
         let mut reporter = Reporter::open(&path, &data, &fixture.root);
-        let ended = Update { root: &fixture.root, data: &data, source: &fixture.source, asset: ASSET, fetch: &never_fetch, release: &downgrade, stop: &[], steps: &STEPS }.run(&mut reporter);
+        let ended = Update { root: &fixture.root, data: &data, source: &fixture.source, asset: ASSET, fetch: &never_fetch, release: &downgrade, stop: &[], unasked: false, steps: &STEPS }.run(&mut reporter);
         assert_eq!(ended, Ended::Failed { rolled_back: false });
         let _ = &mut fixture;
     }

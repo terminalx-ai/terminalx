@@ -363,28 +363,28 @@ mod tests {
 
     #[test]
     fn status_says_the_choice_the_addresses_and_who_it_runs_as() {
-        let relay = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Relay), allow_public: Some(false) }, &["203.0.113.7", "10.0.0.4"], sam(false));
+        let relay = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Relay), allow_public: Some(false), keep_up_to_date: None }, &["203.0.113.7", "10.0.0.4"], sam(false));
         let said = lines(&relay).join("\n");
         assert!(said.starts_with("Listening  Relay only: no port is open; computers and phones come through the TerminalX relay"), "{said}");
         assert!(!said.contains("Public"), "nothing listens, so no caller to speak of: {said}");
         assert!(said.contains("Runs as    sam\nSudo       sam cannot use sudo without a password"), "{said}");
 
-        let lan = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Lan), allow_public: Some(false) }, &["203.0.113.7", "10.0.0.4", "100.93.49.78"], sam(true));
+        let lan = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Lan), allow_public: Some(false), keep_up_to_date: None }, &["203.0.113.7", "10.0.0.4", "100.93.49.78"], sam(true));
         let said = lines(&lan).join("\n");
         assert!(said.contains("Listening  Local network: 10.0.0.4:6768, 100.93.49.78:6768"), "{said}");
         assert!(said.contains("Public     callers from public addresses are refused"), "{said}");
         assert!(said.contains("Sudo       sam has passwordless sudo: paired computers and agents can become root"), "{said}");
 
-        let root = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true) }, &["203.0.113.7"], RunsAs { user: "root".into(), root: true, passwordless_sudo: None });
+        let root = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true), keep_up_to_date: None }, &["203.0.113.7"], RunsAs { user: "root".into(), root: true, passwordless_sudo: None });
         let said = lines(&root).join("\n");
         assert!(said.contains("Listening  All interfaces: every interface, TCP 6768"), "{said}");
         assert!(said.contains("Public     callers from public addresses are answered (--allow-public)"), "{said}");
         assert!(said.contains("Runs as    root (root): every paired computer and every agent on this server acts as root") && !said.contains("Sudo"), "{said}");
 
-        let off = view(MachinesSettings { allow_operating: false, listen: Some(Listen::Lan), allow_public: Some(false) }, &["10.0.0.4"], sam(false));
+        let off = view(MachinesSettings { allow_operating: false, listen: Some(Listen::Lan), allow_public: Some(false), keep_up_to_date: None }, &["10.0.0.4"], sam(false));
         assert!(lines(&off)[0].contains("Local network: nothing listens while hosting is off"));
 
-        let loopback = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Loopback), allow_public: Some(false) }, &["203.0.113.7", "10.0.0.4"], sam(false));
+        let loopback = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Loopback), allow_public: Some(false), keep_up_to_date: None }, &["203.0.113.7", "10.0.0.4"], sam(false));
         let said = lines(&loopback).join("\n");
         assert!(said.starts_with("Listening  Loopback (SSH tunnel): 127.0.0.1:6768"), "{said}");
         assert!(!said.contains("Public"), "loopback accepts no public callers: {said}");
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_server_from_before_the_setting_is_asked_once_about_its_public_address() {
-        let before = MachinesSettings { allow_operating: true, listen: None, allow_public: None };
+        let before = MachinesSettings { allow_operating: true, listen: None, allow_public: None, keep_up_to_date: None };
         let asked = view(before.clone(), &["203.0.113.7", "10.0.0.4"], sam(false));
         let said = lines(&asked).join("\n");
         assert!(said.contains("Listening  All interfaces (kept from before this setting existed): every interface, TCP 6768"), "{said}");
@@ -410,7 +410,7 @@ mod tests {
         assert!(lines(&refused).join("\n").contains("Public     DECIDE"));
 
         // Answered either way: never asked again.
-        let kept = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true) }, &["203.0.113.7"], sam(false));
+        let kept = view(MachinesSettings { allow_operating: true, listen: Some(Listen::All), allow_public: Some(true), keep_up_to_date: None }, &["203.0.113.7"], sam(false));
         assert!(!lines(&kept).join("\n").contains("DECIDE"));
     }
 

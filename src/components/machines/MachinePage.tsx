@@ -46,6 +46,7 @@ import { MachinePageResources } from "./MachinePageResources";
 import { MachinePageHosting } from "./MachinePageHosting";
 import { RemoveMachineDialog } from "./RemoveMachineDialog";
 import { MachineVersionBanner } from "./MachineUpdate";
+import { MachineKeepUpToDate } from "./MachineKeepUpToDate";
 import { keyLabel, osLabel, shortDate } from "./machineText";
 
 /**
@@ -186,6 +187,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageAgents machine={machine} client={view.client} connected={connected} setupGranted={setupGranted} />
       <MachinePageProjects machine={machine} client={view.client} connected={connected} manage={projectsGranted} projects={catalog.projects} ready={catalog.entry?.source === "live"} />
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
+      {connected && <MachineKeepUpToDate machineId={machineId} view={view} />}
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
       {machine.ssh && <MachineAnywhereAccessSection machine={machine} ssh={machine.ssh} />}
       <section className="flex flex-wrap items-center gap-4 border-t border-hairline pt-4 sm:gap-6" data-testid="machine-remove" aria-label="Remove this machine">

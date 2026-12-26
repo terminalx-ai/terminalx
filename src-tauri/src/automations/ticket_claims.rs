@@ -25,6 +25,11 @@
 mod client;
 mod key;
 mod ledger;
+
+/// Whether this version can read `bytes` as `ticket-claims.json`.
+pub(crate) fn readable(bytes: &[u8]) -> bool {
+    ledger::readable(bytes)
+}
 #[cfg(test)]
 mod tests;
 
