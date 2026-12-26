@@ -2095,7 +2095,7 @@ impl MachineHost {
             }
             "machine.phoneRemove" => {
                 let id = text("id")?;
-                if self.phone_route().is_some() {
+                if self.window_available() || self.phone_route().is_some() {
                     return Err(refused(window_takes_phones("Remove the phone in TerminalX: Settings → Devices.")));
                 }
                 let phone = crate::phone::registry::DeviceRegistry.list().map_err(RpcError::internal)?.into_iter().find(|phone| phone.id == id);
@@ -2260,7 +2260,7 @@ impl MachineHost {
                 self.attachment(&target.epoch, &target.lease)?;
                 // A window serving phones holds their connections and grants:
                 // it removes them itself, so they close at once.
-                if self.phone_route().is_some() {
+                if self.window_available() || self.phone_route().is_some() {
                     return Err(window_takes_phones("Remove the phone in TerminalX: Settings → Devices."));
                 }
                 let revoked = self.served_phones()?.revoke(&target.id).map_err(ControlError::internal)?;

@@ -173,6 +173,14 @@ pub(crate) struct Maker {
 }
 
 impl Code {
+    /// Whether this code or its waiting approval is still within its time.
+    fn is_live(&self, now: i64) -> bool {
+        match &self.pending {
+            Some(pending) => pending.view.expires_at > now,
+            None => self.expires_at > now,
+        }
+    }
+
     /// Whether `maker` made it, over the same connection; `None` is the
     /// person at this machine's own terminal.
     fn made_by(&self, maker: Option<&Maker>) -> bool {
@@ -227,11 +235,15 @@ struct State {
 }
 
 impl State {
+    /// Whether another code is still live that `maker` may not replace.
+    fn busy_for(&self, maker: &Maker, now: i64) -> bool {
+        self.code.as_ref().is_some_and(|code| code.is_live(now) && !code.gives_way_to(maker))
+    }
+
     /// Whether `maker` may make a code now. One a person here or another
     /// computer made is never ended from a computer: a phone may be using it.
     fn may_make(&mut self, maker: &Maker, now: i64) -> Result<(), ControlError> {
-        let live = self.code.as_ref().filter(|code| code.pending.is_some() || code.expires_at > now);
-        if live.is_some_and(|code| !code.gives_way_to(maker)) {
+        if self.busy_for(maker, now) {
             return Err(ControlError::new("busy", "Someone else is pairing a phone with this machine now. Try again when they are done.", None::<String>));
         }
         self.computer_codes.retain(|made| now - made < COMPUTER_CODES_WITHIN_MS);
@@ -772,6 +784,19 @@ impl Phones {
         self.create_code_for(keypair, port, epoch, None).map(|(_, created)| created)
     }
 
+    #[cfg(test)]
+    pub(super) fn expire_code_for_test(&self, include_pending: bool) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(code) = state.code.as_mut() {
+            code.expires_at = now_ms() - 1;
+            if include_pending {
+                if let Some(pending) = code.pending.as_mut() {
+                    pending.view.expires_at = now_ms() - 1;
+                }
+            }
+        }
+    }
+
     /// Make a phone pairing code for the person at this machine (`None`) or
     /// at a paired computer, ending any made before, with its id: what that
     /// computer names it by. `port` is the direct listener's. Blocking: it
@@ -856,7 +881,7 @@ impl Phones {
                 return Err(ControlError::new("not_enabled", "Phone hosting changed. Try pairing again.", None::<String>));
             }
             // Read again: the person here may have made one meanwhile.
-            if maker.as_ref().is_some_and(|maker| state.code.as_ref().is_some_and(|code| !code.gives_way_to(maker))) {
+            if maker.as_ref().is_some_and(|maker| state.busy_for(maker, now_ms())) {
                 return Err(ControlError::new("busy", "Someone else is pairing a phone with this machine now. Try again when they are done.", None::<String>));
             }
             self.registry.add(entry).map_err(ControlError::internal)?;
@@ -1229,7 +1254,7 @@ impl Phones {
             return Ok(None);
         }
         if device.provenance == DeviceProvenance::Automatic {
-            let known = self.registry.lets_in(phone_key, device.bound_user_id.as_deref())?;
+            let known = self.registry.admit_known(&device.id, phone_key, fingerprint, device.bound_user_id.as_deref())?;
             return Ok((!known).then_some(REFUSED_NOT_APPROVED));
         }
         let mut outcome = {

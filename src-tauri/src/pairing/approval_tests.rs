@@ -493,9 +493,11 @@ async fn a_new_phone_of_the_account_is_asked_about_and_comes_back_without_a_ques
     assert!(saved(&manager, "new").unwrap().approved_at.is_some());
 
     // It lost its credential and signs in again: the same key, a new pairing.
+    let approved_at = saved(&manager, "new").unwrap().approved_at.clone();
     let mut again = from_account(&manager, &host, PHONE, "again").await;
     assert!(authenticated(&mut again).await);
     assert!(manager.status().pending_approval.is_none());
+    assert_eq!(saved(&manager, "again").unwrap().approved_at, approved_at, "a returning approved phone keeps its approval");
     // The key of somebody else's phone is not that one's.
     let mut stranger = from_account(&manager, &host, OTHER_PHONE, "stranger").await;
     let request = pending_request(&manager).await;
@@ -509,6 +511,35 @@ async fn a_new_phone_of_the_account_is_asked_about_and_comes_back_without_a_ques
     let mut revoked = from_account(&manager, &host, PHONE, "revoked").await;
     assert_eq!(pending_request(&manager).await.device_id, "revoked");
     still_waiting(&mut revoked).await;
+}
+
+#[tokio::test]
+async fn returning_legacy_explicit_phone_gets_approval_while_unapproved_account_phone_stays_unapproved() {
+    let (manager, _store, _home) = manager(APPROVAL_TTL_MS);
+    let host = manager.host_key(true).unwrap();
+    let seen = "2026-10-01T00:00:00Z".to_string();
+    let legacy_auto_key = general_purpose::STANDARD.encode(HostKeypair::from_secret(PHONE).public());
+    let legacy_qr_key = general_purpose::STANDARD.encode(HostKeypair::from_secret(OTHER_PHONE).public());
+    manager.registry.add(DeviceEntry {
+        public_key: legacy_auto_key,
+        last_seen_at: Some(seen.clone()),
+        ..account_entry("legacy-auto", "legacy-auto")
+    }).unwrap();
+    manager.registry.add(DeviceEntry {
+        public_key: legacy_qr_key,
+        last_seen_at: Some(seen.clone()),
+        ..entry("legacy-qr", "legacy-qr")
+    }).unwrap();
+
+    // A legacy unapproved account phone still recovers without blocking, but stays unapproved for one-time review.
+    let mut auto_recovered = from_account(&manager, &host, PHONE, "auto-recovered").await;
+    assert!(authenticated(&mut auto_recovered).await);
+    assert!(saved(&manager, "auto-recovered").unwrap().approved_at.is_none());
+
+    // A legacy QR-paired phone was let in by a person on this computer, so recovering via account carries approval.
+    let mut qr_recovered = from_account(&manager, &host, OTHER_PHONE, "qr-recovered").await;
+    assert!(authenticated(&mut qr_recovered).await);
+    assert_eq!(saved(&manager, "qr-recovered").unwrap().approved_at.as_deref(), Some(seen.as_str()));
 }
 
 #[tokio::test]

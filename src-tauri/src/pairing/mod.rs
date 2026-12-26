@@ -2161,7 +2161,7 @@ impl PairingManager {
                 return Ok(None);
             }
             if from_account {
-                if self.registry.lets_in(phone_key, device.bound_user_id.as_deref())? {
+                if self.registry.admit_known(&device.id, phone_key, fingerprint, device.bound_user_id.as_deref())? {
                     return Ok(None);
                 }
             } else if inner.pending_pairing_device.as_deref() != Some(device.id.as_str()) {

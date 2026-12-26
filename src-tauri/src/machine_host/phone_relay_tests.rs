@@ -1847,3 +1847,101 @@ async fn a_code_made_while_its_connection_ends_does_not_stay() {
     assert!(rig.phones.status().code.is_none(), "nobody is there to answer for it");
     assert!(DeviceRegistry.list().unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unswept_expired_code_or_pending_approval_does_not_block_a_computer_from_making_a_code() {
+    let rig = Rig::new().await;
+    let (desk, other) = (Desk::paired(&rig, "desk").await, Desk::paired(&rig, "other").await);
+
+    // Local terminal code expires before tick() runs: a paired computer can proceed without busy.
+    rig.host.phone_code().unwrap();
+    let expired_local_id = DeviceRegistry.list().unwrap()[0].id.clone();
+    rig.phones.expire_code_for_test(false);
+    let (code_id, offer) = desk.code().await;
+    assert_ne!(code_id, expired_local_id);
+    assert!(DeviceRegistry.list().unwrap().iter().all(|device| device.id != expired_local_id));
+
+    // A pending approval on desk's code expires before tick() runs: another computer can proceed.
+    let mut phone = rig.connect(&offer.paired_device_id, &offer.device_token, "invite", [7; 32]).await;
+    desk.asking(&code_id).await;
+    rig.phones.expire_code_for_test(true);
+    let (other_code_id, _) = other.code().await;
+    assert_ne!(other_code_id, code_id);
+    let refused = phone.read().await.expect("the expired pending phone is told");
+    assert_eq!(refused["type"], "pairing_refused", "{refused}");
+    assert!(DeviceRegistry.list().unwrap().iter().all(|device| device.id != code_id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runtime_returning_approved_account_phone_carries_approval() {
+    let rig = Rig::new().await;
+    save_account_mirror(&AccountMirror {
+        user_id: "owner".into(),
+        email: "owner@example.com".into(),
+        display_name: "Owner".into(),
+        host_display_name: None,
+        binding_generation: 5,
+    })
+    .unwrap();
+    rig.phones.tick(now_ms());
+
+    // First pairing was explicitly approved for this phone key.
+    let phone_secret = [0x33; 32];
+    let phone_key = base64::engine::general_purpose::STANDARD.encode(HostKeypair::from_secret(phone_secret).public());
+    rig.pair("approved-phone", "approved-token", true, true);
+    DeviceRegistry.approve("approved-phone", "0000·0000", &phone_key).unwrap();
+    let original_approved_at = DeviceRegistry.list().unwrap().into_iter().find(|d| d.id == "approved-phone").unwrap().approved_at;
+    assert!(original_approved_at.is_some());
+
+    // The same phone recovers its credential through the account (unclaimed automatic entry).
+    rig.pair("recovered-phone", "recovered-token", true, false);
+    let mut phone = rig.connect("recovered-phone", "recovered-token", "invite", phone_secret).await;
+    phone.authenticated().await;
+    let recovered = DeviceRegistry.list().unwrap().into_iter().find(|d| d.id == "recovered-phone").unwrap();
+    assert_eq!(recovered.approved_at, original_approved_at);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_phone_remove_defers_to_open_window_even_without_phone_route() {
+    use crate::local_runtime::mobile::model::LetInBy;
+
+    let tmp_keys = tempfile::tempdir().unwrap();
+    let keys = key::KeyStore::for_runtime(tmp_keys.path());
+    let rig = Rig::with_keys(Some((keys, 0))).await;
+    {
+        let mut state = rig.host.state.lock().unwrap();
+        state.enabled = true;
+        state.keypair = Some(rig.key.clone());
+    }
+    let rpc = match &*rig.host.rpc.lock().unwrap() {
+        Rpc::Ready(rpc) => rpc.clone(),
+        _ => unreachable!(),
+    };
+    rpc.set_machine_access(Arc::new(HostAccess::new(&rig.host)));
+
+    // Register an attached desktop window with no direct phone_route (Relay-only listening mode).
+    let endpoint = crate::hooks::prepare_control().unwrap();
+    let _window_socket = std::os::unix::net::UnixListener::bind(&endpoint.socket).unwrap();
+    std::fs::set_permissions(&endpoint.socket, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let lease = rig.lifetime.hold().unwrap();
+    let epoch = rig.lifetime.epoch().to_string();
+    let params = json!({
+        "epoch": epoch,
+        "lease": lease,
+        "socket": endpoint.socket,
+        "token": endpoint.token,
+    });
+    rig.lifetime.window.register(&rig.lifetime, params).unwrap();
+    assert!(rig.host.window_available());
+    assert!(rig.host.phone_route().is_none());
+
+    let desk = Desk::paired(&rig, "desk").await;
+    rig.pair("mine", "mine-token", false, true);
+    DeviceRegistry.approve_from("mine", "0000", "key", LetInBy { computer_id: Some("desk".into()), computer: Some("Desk".into()) }).unwrap();
+
+    let answer = desk.call("machine.phoneRemove", json!({ "id": "mine" })).await;
+    assert_eq!(refused_with(&answer), "window_takes_phones", "{answer}");
+    let revoke_err = rig.host.execute(wire::PHONE_REVOKE, json!({ "epoch": epoch, "lease": lease, "id": "mine" })).unwrap_err();
+    assert_eq!(revoke_err.code, "window_takes_phones");
+    assert!(DeviceRegistry.list().unwrap().iter().any(|device| device.id == "mine"), "the phone stays for the window to revoke");
+}

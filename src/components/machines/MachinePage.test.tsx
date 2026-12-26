@@ -865,6 +865,26 @@ describe("Pairing a phone with a server paired by code (machine/11)", () => {
     expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: "b" }]);
   });
 
+  it("shows no alert when phone removal is cancelled, and reports an actual removal failure", async () => {
+    let agreed = false;
+    serve({
+      machine_phones: () => ({ phones: [{ id: "a", label: "Sam's iPhone", from: "you" }] }),
+      machine_phones_remove: () => ({ asked: true, agreed, removed: 0, left: ["Sam's iPhone"] }),
+    });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    const button = await screen.findByRole("button", { name: "Remove Sam's iPhone from dev-server" });
+    fireEvent.click(button);
+    await waitFor(() => expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: "a" }]));
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Sam's iPhone")).toBeTruthy();
+
+    agreed = true;
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe("Sam's iPhone could not be removed and can still reach dev-server.");
+  });
+
   describe("removing the server", () => {
     const LISTED = { phones: [{ id: "a", label: "Sam's iPhone", from: "you" }, { id: "b", label: "Old phone", from: "unknown" }, { id: "c", label: "Desk phone", from: "computer", computer: "Studio" }] };
     async function open() {

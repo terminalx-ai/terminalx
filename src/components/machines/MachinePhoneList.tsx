@@ -52,6 +52,7 @@ export function MachinePhoneList({ name, connection, readAgain }: { name: string
     setError(null);
     try {
       const ended = await removeMachinePhones(connectionId, phone.id);
+      if (!ended.agreed) return;
       setPhones(await read());
       if (ended.left.length > 0) setError(`${ended.left.join(", ")} could not be removed and can still reach ${name}.`);
     } catch (reason) {
