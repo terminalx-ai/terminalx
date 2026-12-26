@@ -25,7 +25,7 @@ import { runningText } from "@/components/machines/useRunningSessions";
 export type MachineAgentSignIn = "signedIn" | "signedOut" | "unknown";
 
 /** `runtime.agents` as this form reads it: an older runtime sends no `signIn`. */
-export type MachineAgentReport = Pick<RuntimeAgent, "id" | "name"> & { signIn?: MachineAgentSignIn };
+export type MachineAgentReport = Pick<RuntimeAgent, "id" | "name" | "withheldModes"> & { signIn?: MachineAgentSignIn };
 
 /** What one machine's row in the "Where it runs" menu says, and whether it can be chosen. */
 export interface MachineWhereRow {

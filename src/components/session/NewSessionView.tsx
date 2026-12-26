@@ -57,7 +57,7 @@ import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
-import { useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
+import { useCloudModelClient, useRuntimeModels, withheldModeReason } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
 import { useSessionAgent } from "@/lib/useSessionAgent";
@@ -833,6 +833,9 @@ export function NewSessionView({
   });
   // The chosen agent's login on the machine, when it says (PRO-350); a definite "signed out" holds Create back.
   const machineSignIn = machine ? agentSignIn(machine.agents, harness?.id) : null;
+  // A mode the agent refuses where it would run: shown with why, and Create waits for another. It is never exchanged unasked.
+  const withheldMode = (id: string) => withheldModeReason(machine ? machine.agents : cloud ? cloudRuntime?.agents : null, harness?.id, id);
+  const modeRefused = withheldMode(mode);
   const workspace = preset?.cwd ? (store.workspaces[preset.projectPath] ?? []).find((w) => w.path === preset.cwd) ?? null : null;
   // Setup belongs to the agent the person picks (#1064): one notice, for one agent, only when this Mac
   // knows it is missing or signed out. The first check under way (no answer yet) or an unverified login
@@ -1166,13 +1169,13 @@ export function NewSessionView({
   const canSend = useMemo(
     () =>
       machine
-        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || !!issue) && !hasImages && !busy && machineSignIn !== "signedOut"
+        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || !!issue) && !hasImages && !busy && machineSignIn !== "signedOut" && !modeRefused
         : cloud
-        ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
+        ? !modeRefused && !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
         : projectless
           ? !!harness && available && (text.trim().length > 0 || hasImages) && !busy
           : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && !busy && !prMention.attaching,
-    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
+    [machine, machineSignIn, modeRefused, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
   const cloudRequest = (promptOverride?: string): CloudSessionRequest => ({
@@ -2594,12 +2597,14 @@ export function NewSessionView({
                         </div>
                         {PERMISSION_MODES.map((m) => {
                           const selected = m.id === menuSelection.mode;
+                          const withheld = withheldMode(m.id);
                           return (
                             <button
                               key={m.id}
                               type="button"
                               role="radio"
                               aria-checked={selected}
+                              disabled={!!withheld}
                               onClick={() => menuSelection.selectMode(m.id)}
                               className={cn(
                                 "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
@@ -2607,8 +2612,8 @@ export function NewSessionView({
                               )}
                             >
                               <span className="min-w-0 flex-1">
-                                <span className="block text-xs text-foreground">{m.label}</span>
-                                <span className="block text-2xs text-faint">{m.hint}</span>
+                                <span className={cn("block text-xs", withheld ? "text-muted-foreground" : "text-foreground")}>{m.label}</span>
+                                <span className="block text-2xs text-faint">{withheld ?? m.hint}</span>
                               </span>
                               {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden />}
                             </button>
@@ -2877,6 +2882,9 @@ export function NewSessionView({
               )}
             </div>
           </div>
+          {modeRefused && (
+            <p role="status" data-testid="mode-refused" className="rounded-xl border border-hairline bg-well/60 px-3 py-2 text-xs text-warning">{modeRefused}</p>
+          )}
           {machine && <MachineFormLine draft={machine} agentId={harness?.id ?? null} agentName={harness?.name ?? null} />}
           {placement.startsNew && cloud?.project && <CloudPlacementReadiness blocked={placement.blocked} orgId={cloud.project.orgId}
             orgName={cloud.orgName} agentName={harness?.name ?? "Agent"} onRecheck={placement.recheck}>

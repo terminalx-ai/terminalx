@@ -585,6 +585,11 @@ fn a_runtime_that_does_not_follow_terminals_treats_an_exit_as_it_always_did() {
 #[cfg(unix)]
 const CODEX_REVOKED: &str = "account/read failed during TUI bootstrap: account/read failed: workspace routing discovery unauthorized (401) (code -32603)";
 
+#[cfg(unix)]
+fn fix_the_build() -> PromptText {
+    PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, shared_connection: None, author: None, agent: "fix the build".into(), display: "fix the build".into() }
+}
+
 impl Rig {
     /// A Codex launched for a prompt, which prints `last` and exits 1 as
     /// soon as the reader gives it a line: before any hook or record.
@@ -594,8 +599,7 @@ impl Rig {
         let pane = self.launched_running("t1", CliKind::Codex, &transcript, &format!("sh -c 'read line; printf \"%s\\n\" \"{last}\"; exit 1'"));
         // As the composer sends one, keystrokes aside.
         let rt = self.runtime("t1");
-        let prompt = PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, shared_connection: None, author: None, agent: "fix the build".into(), display: "fix the build".into() };
-        self.manager.record_composer_prompt(&mut rt.lock().unwrap(), &prompt, Vec::new(), self.dir.path().to_str().unwrap(), None);
+        self.manager.record_composer_prompt(&mut rt.lock().unwrap(), &fix_the_build(), Vec::new(), self.dir.path().to_str().unwrap(), None);
         self.exit(&pane);
         self.wait("the exit to be settled", || matches!(self.runtime("t1").lock().unwrap().engine, Engine::None));
         pane
@@ -636,6 +640,29 @@ fn a_codex_refused_at_startup_stays_the_agents_tab_with_a_sign_in_on_a_desktop()
     assert!(!rig.manager.terminals.is_running(&pane));
     // Raised with the turn's end, taken back as the CLI is let go, and raised for the tab.
     assert_eq!(rig.said("t1"), ["user: fix the build", "recovery: SignedOut", "turn Error", "recovery: SignedOut"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_refused_as_root_keeps_the_conversation_it_was_to_resume() {
+    let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
+    let transcript = rig.dir.path().join("claude.jsonl");
+    let pane = rig.launched_running("t1", CliKind::Claude, &transcript, "sh -c 'read line; echo \"--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\"; exit 1'");
+    {
+        let rt_arc = rig.runtime("t1");
+        let mut rt = rt_arc.lock().unwrap();
+        if let Engine::Cli(cli) = &mut rt.engine {
+            cli.command = format!("claude --resume {CLAUDE_ID}");
+        }
+        rig.manager.record_composer_prompt(&mut rt, &fix_the_build(), Vec::new(), rig.dir.path().to_str().unwrap(), None);
+    }
+    rig.exit(&pane);
+    rig.wait("the refusal to be settled", || matches!(rig.runtime("t1").lock().unwrap().engine, Engine::None));
+    assert_eq!(rig.tab().provider_session_id.as_deref(), Some(CLAUDE_ID), "nothing is wrong with the conversation");
+    assert_eq!(rig.runtime("t1").lock().unwrap().recovery, Some(RecoveryKind::Failed));
+    let (status, auth_failed, detail, final_text) = rig.ended();
+    assert_eq!((status, auth_failed, detail), (TurnStatus::Error, false, None));
+    assert!(final_text.as_deref().is_some_and(|text| text.contains("Choose the Auto mode")), "{final_text:?}");
 }
 
 #[cfg(unix)]

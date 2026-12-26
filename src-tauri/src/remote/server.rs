@@ -138,6 +138,32 @@ fn everyone_configuration_refusal() -> RpcError {
 }
 
 const PERMISSION_MODES: [&str; 5] = ["plan", "manual", "auto", "acceptEdits", "bypassPermissions"];
+
+/// Take out of `modes` what `agent` would refuse to start in here, each with
+/// why, and name the mode it starts in when nobody chose one. A window shows
+/// what was taken out and says why; one that does not know the field simply
+/// does not offer it.
+fn withheld_modes(agent: &str, modes: &mut Vec<&'static str>, refuses: impl Fn(&str) -> Option<&'static str>) -> (&'static str, Vec<Value>) {
+    if agent != "claude" {
+        return (index::DEFAULT_PERMISSION_MODE, Vec::new());
+    }
+    let mut withheld = Vec::new();
+    modes.retain(|mode| match refuses(mode) {
+        Some(why) => {
+            withheld.push(json!({ "id": mode, "reason": why }));
+            false
+        }
+        None => true,
+    });
+    let default_mode = if refuses(index::DEFAULT_PERMISSION_MODE).is_none() {
+        index::DEFAULT_PERMISSION_MODE
+    } else if modes.contains(&"auto") {
+        "auto"
+    } else {
+        modes.first().copied().unwrap_or(index::DEFAULT_PERMISSION_MODE)
+    };
+    (default_mode, withheld)
+}
 /// Sink events after which the session list is sent again (`session/2`).
 const SESSION_EVENTS: [&str; 3] = ["session_created", "session_updated", crate::session_ops::SESSION_DELETED_EVENT];
 
@@ -5547,15 +5573,19 @@ impl WorkspaceRpc {
                         })
                     })
                     .collect();
-                let modes: &[&str] = if agent.caps.permission_modes { &PERMISSION_MODES } else { &[] };
+                let mut modes: Vec<&str> = if agent.caps.permission_modes { PERMISSION_MODES.to_vec() } else { Vec::new() };
+                let (default_mode, withheld) = withheld_modes(&agent.id, &mut modes, crate::harness::claude::refuses_mode_here);
                 let mut described = json!({
                     "id": agent.id,
                     "name": agent.name,
                     "caps": agent.caps,
                     "models": own,
                     "modes": modes,
-                    "defaultMode": index::DEFAULT_PERMISSION_MODE,
+                    "defaultMode": default_mode,
                 });
+                if !withheld.is_empty() {
+                    described["withheldModes"] = json!(withheld);
+                }
                 if let Some(sign_in) = sign_ins.get(&agent.id) {
                     described["version"] = json!(sign_in.version);
                     described["signIn"] = json!(sign_in.state);

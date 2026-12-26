@@ -30,6 +30,8 @@ function modeIcon(modeId: string | null | undefined, unguarded: boolean) {
 }
 
 export interface ComposerPermissionMenuProps {
+  /** Why a mode cannot be used where the agent runs, which is then said in place of its hint; null for one that can. */
+  withheld?: (mode: string) => string | null;
   /** Picker mode id currently in force (`plan` | `manual` | `auto` | `acceptEdits` | `bypassPermissions`), or null/undefined if unrecognized. */
   picked?: string | null;
   /** Raw mode string reported by the agent (used when `picked` is null/undefined). */
@@ -73,6 +75,7 @@ export function ComposerPermissionMenu({
   settingsMode = null,
   planShortcut,
   footer,
+  withheld,
   onChoose,
   onOpenChange,
   testId = "permission-mode",
@@ -159,6 +162,7 @@ export function ComposerPermissionMenu({
               <DropdownMenuRadioItem
                 key={m.id}
                 value={m.id}
+                disabled={!!withheld?.(m.id)}
                 className="items-start gap-2.5 whitespace-normal py-2 pr-8"
                 data-testid={`permission-option-${m.id}`}
               >
@@ -188,7 +192,7 @@ export function ComposerPermissionMenu({
                       <MenuShortcut keys={planShortcut} />
                     )}
                   </span>
-                  {m.hint && <span className="text-2xs leading-snug text-faint">{m.hint}</span>}
+                  {(withheld?.(m.id) ?? m.hint) && <span className="text-2xs leading-snug text-faint">{withheld?.(m.id) ?? m.hint}</span>}
                 </span>
               </DropdownMenuRadioItem>
             );

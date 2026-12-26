@@ -95,6 +95,7 @@ vi.mock("@/lib/machineUpdate", () => ({
 const { NewSessionView } = await import("./NewSessionView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const sessions = await import("@/lib/sessions");
+const prefs = await import("@/lib/prefs");
 
 beforeEach(() => {
   localStorage.clear();
@@ -114,6 +115,8 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Create on Ubuntu-resolute-latest-amd64-base" });
 
 describe("NewSessionView on a paired remote machine", () => {
   it("renders the calm centered local layout with project pill, branch pill, compact Where chip, and helpful no-agents note with Open machine settings", () => {
@@ -150,6 +153,28 @@ describe("NewSessionView on a paired remote machine", () => {
     expect(screen.getByTestId("machine-project").textContent).toContain("cloud-demo");
     expect(screen.queryByTestId("machine-no-agents")).toBeNull();
     expect(screen.queryByTestId("machine-form-line")).toBeNull();
+  });
+
+  it("says why a mode cannot be used there and waits for another, instead of taking one by itself", async () => {
+    const reason = "TerminalX runs as root here. Choose the Auto mode.";
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn", withheldModes: [{ id: "bypassPermissions", reason }] }];
+    prefs.setPrefs({ lastMode: "bypassPermissions" });
+    await sessions.refreshHarnesses();
+    render(<TooltipProvider><NewSessionView /></TooltipProvider>);
+    expect((await screen.findByTestId("mode-refused")).textContent).toBe(reason);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix the login" } });
+    expect(createButton().disabled).toBe(true);
+    expect(prefs.getPrefs().lastMode).toBe("bypassPermissions");
+  });
+
+  it("says nothing of modes where the machine withholds none", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    prefs.setPrefs({ lastMode: "bypassPermissions" });
+    await sessions.refreshHarnesses();
+    render(<TooltipProvider><NewSessionView /></TooltipProvider>);
+    expect(screen.queryByTestId("mode-refused")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix the login" } });
+    await waitFor(() => expect(createButton().disabled).toBe(false));
   });
 
   it("picks the machine's base branch with the same searchable branch picker as a local session", async () => {

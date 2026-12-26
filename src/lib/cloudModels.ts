@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { RuntimeAgent, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { ModelInfo } from "@/lib/api";
-import { offeredOn, refreshModels, useModelsLoaded } from "@/lib/models";
+import { offeredOn, pickerMode, refreshModels, useModelsLoaded } from "@/lib/models";
 import { retainCloudConnection, subscribeCloudConnections, type CloudLease, type CloudTarget } from "@/lib/cloudConnections";
 
 export interface Reading {
@@ -342,6 +342,16 @@ export function useCloudModelClient(target: CloudTarget | null): WorkspaceRpcCli
     return () => { cancelled = true; held?.release(); };
   }, [key]);
   return useSyncExternalStore(subscribeCloudConnections, () => lease?.key === key && lease.state().state === "connected" ? lease.current()?.client ?? null : null, noReading);
+}
+
+/**
+ * Why an agent would not start in `mode` on the computer it runs on, as that
+ * computer says; null where it would, and where an older one does not say.
+ * The mode is spelled as a tab keeps it: blank and `bypass` are one mode.
+ */
+export function withheldModeReason(agents: readonly Pick<RuntimeAgent, "id" | "withheldModes">[] | null | undefined, harness: string | null | undefined, mode: string): string | null {
+  const wanted = pickerMode(mode)?.id ?? mode;
+  return agents?.find((agent) => agent.id === harness)?.withheldModes?.find((withheld) => withheld.id === wanted)?.reason ?? null;
 }
 
 /**

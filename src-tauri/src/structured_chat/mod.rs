@@ -3846,6 +3846,9 @@ pub fn stopped_by_signal(code: Option<i32>) -> bool {
 
 /// How a provider exit reads in the chat's error detail.
 fn exit_reason(code: Option<i32>, stderr: &str) -> String {
+    if let Some(why) = crate::harness::claude::refusal_told(stderr) {
+        return why.to_string();
+    }
     match code {
         Some(0) => "provider process exited".to_string(),
         Some(c) if c < 0 && !stderr.is_empty() => format!("provider process terminated unexpectedly: {stderr}"),
@@ -4663,6 +4666,9 @@ done
         assert!(matches!(&stopped[0], Payload::TurnCompleted { detail: Some(detail), .. } if detail == "provider exited (143)"));
         assert!(kinds(Some(0)).is_empty());
         assert_eq!(kinds(Some(1)), ["error: provider exited (1)", "failed"]);
+        // Claude Code's refusal to work unasked as root says what to do, not an exit code.
+        let refused = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
+        assert!(exit_reason(Some(1), refused).contains("Choose the Auto mode"));
         // Killed outright, most often out of memory: a real failure.
         assert_eq!(kinds(Some(137)), ["error: provider exited (137)", "failed"]);
         // Unretired exit with unknown/signal status (resolved to -1): also ends the turn as failed.

@@ -248,6 +248,7 @@ export function Composer({
   contextUsed,
   reportedModel,
   modelsAreLocal = true,
+  withheldMode,
   modelClient,
   contextMax,
   turns = NO_TURNS,
@@ -425,6 +426,8 @@ export function Composer({
   reportedModel?: string | null;
   /** False for cloud: use modelClient, or aliases only until the workspace answers. */
   modelsAreLocal?: boolean;
+  /** Why a mode cannot be used on the computer this agent runs on. */
+  withheldMode?: (mode: string) => string | null;
   /** The workspace that supplies cloud model choices, while connected. */
   modelClient?: WorkspaceRpcClient | null;
   contextMax?: number;
@@ -2627,6 +2630,7 @@ export function Composer({
               heading={remote ? "Remote Permissions" : "Local Permissions"}
               settingsMode={getPrefs().lastMode}
               planShortcut={planShortcut}
+              withheld={withheldMode}
               onOpenChange={setModeMenuOpen}
               onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
             />

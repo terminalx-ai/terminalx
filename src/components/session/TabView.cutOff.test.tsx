@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
+const mocks = vi.hoisted(() => ({ loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string; withheldModes?: { id: string; reason: string }[] }[], withheldMode: undefined as ((mode: string) => string | null) | undefined }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
@@ -28,7 +28,10 @@ vi.mock("@/components/chat/Chat", async importOriginal => {
     return <Chat {...props} />;
   } };
 });
-vi.mock("@/components/chat/Composer", () => ({ Composer: ({ draft }: { draft: string }) => <textarea aria-label="Unsent prompt" value={draft} readOnly /> }));
+vi.mock("@/components/chat/Composer", () => ({ Composer: ({ draft, withheldMode }: { draft: string; withheldMode?: (mode: string) => string | null }) => {
+  mocks.withheldMode = withheldMode;
+  return <textarea aria-label="Unsent prompt" value={draft} readOnly />;
+} }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: ({ onClose, onDelivered }: {
   onClose: () => void; onDelivered: (to: { sessionId: string; tabId: string }) => void;
 }) => <div role="dialog" aria-label="Continue dialog">
@@ -118,6 +121,13 @@ const cutOff = () => {
   emit({ type: "status", text: NOTICE } as Payload);
 };
 const button = () => screen.queryByRole("button", { name: "Continue" });
+
+it("tells the composer which mode the tab's agent refuses where it runs", () => {
+  mocks.runtimeAgents = [{ id: "codex", withheldModes: [{ id: "bypassPermissions", reason: "Not as root." }] }, { id: "claude" }];
+  render(<Harness backend={cloudBackend()} />);
+  expect(mocks.withheldMode?.("bypassPermissions")).toBe("Not as root.");
+  expect(mocks.withheldMode?.("auto")).toBeNull();
+});
 
 describe("an answer a workspace restart cut off", () => {
   beforeEach(() => { send.mockClear(); });

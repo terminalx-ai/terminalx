@@ -113,7 +113,7 @@ import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
 import { EFFORT_LABEL, MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
-import { fallbackCloudHarnesses, useCloudAntigravityStatus, usePickerModels, useRuntimeModelsState } from "@/lib/cloudModels";
+import { fallbackCloudHarnesses, useCloudAntigravityStatus, usePickerModels, useRuntimeModelsState, withheldModeReason } from "@/lib/cloudModels";
 import { TAB_STATUS_LABEL, type PastConversation, type SessionEntry, type TabEntry } from "@/types/session";
 import { interruptUnanswered } from "@/types/events";
 import { LocalVmTasks } from "@/components/localVm/LocalVmTasks";
@@ -2812,6 +2812,7 @@ export function TabView({
             onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
+            withheldMode: (mode) => withheldModeReason(runtimeAgents, tab.harness, mode),
             attachmentDraft,
             mcpStatus: local && !optimistic && session.cwd && (tab.harness === "claude" || tab.harness === "codex") ? (
               <McpStatusControl

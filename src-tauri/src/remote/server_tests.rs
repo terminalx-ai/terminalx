@@ -5132,3 +5132,26 @@ async fn session_link_issue_and_unlink_issue_over_rpc() {
     assert!(stored.issue.is_none());
     assert!(stored.issue_work.unlinked.contains(&"https://github.com/acme/repo/issues/42".to_string()));
 }
+
+#[test]
+fn a_mode_the_agent_refuses_here_is_not_offered_and_the_reason_is_told() {
+    let as_root = |mode: &str| crate::harness::claude::refuses_mode(mode, true);
+    let mut modes = PERMISSION_MODES.to_vec();
+    let (default_mode, withheld) = withheld_modes("claude", &mut modes, as_root);
+    assert_eq!(modes, ["plan", "manual", "auto", "acceptEdits"]);
+    assert_eq!(default_mode, "auto");
+    assert_eq!(withheld.len(), 1);
+    assert_eq!(withheld[0]["id"], "bypassPermissions");
+    assert!(withheld[0]["reason"].as_str().unwrap().contains("runs as root"));
+
+    // Without Auto on offer, the first that is left.
+    let mut modes = vec!["plan", "manual", "bypassPermissions"];
+    assert_eq!(withheld_modes("claude", &mut modes, as_root).0, "plan");
+
+    // Another user, and another agent as root, have all of them and the usual default.
+    for (agent, root) in [("claude", false), ("codex", true)] {
+        let mut modes = PERMISSION_MODES.to_vec();
+        let (default_mode, withheld) = withheld_modes(agent, &mut modes, |mode| crate::harness::claude::refuses_mode(mode, root));
+        assert_eq!((modes.len(), default_mode, withheld.len()), (5, index::DEFAULT_PERMISSION_MODE, 0), "{agent}");
+    }
+}

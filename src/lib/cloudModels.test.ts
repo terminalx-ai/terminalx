@@ -7,6 +7,7 @@ import {
   STANDARD_CLOUD_AGENTS,
   fallbackCloudHarnesses,
   machineAgentSignInReason,
+  withheldModeReason,
   resetCloudModelsCache,
   useCloudAntigravityStatus,
   usePickerModels,
@@ -97,6 +98,22 @@ describe("workspace model discovery", () => {
     await waitFor(() => expect(read).toHaveBeenCalled());
     expect(result.current.models.map((m) => m.id)).toEqual(["opus"]);
     expect(modelOptionText(result.current.models[0], result.current.models)).toBe("Opus (latest)");
+  });
+});
+
+describe("a mode an agent refuses on the computer it runs on", () => {
+  const claude = (withheldModes?: RuntimeAgent["withheldModes"]) => [{ id: "claude", withheldModes }];
+
+  it("is told with that computer's reason, however the mode is spelled, and of that agent alone", () => {
+    const agents = claude([{ id: "bypassPermissions", reason: "TerminalX runs as root here." }]);
+    for (const mode of ["bypassPermissions", "bypass", ""]) expect(withheldModeReason(agents, "claude", mode), mode).toBe("TerminalX runs as root here.");
+    expect(withheldModeReason(agents, "claude", "auto")).toBeNull();
+    expect(withheldModeReason(agents, "codex", "bypassPermissions")).toBeNull();
+  });
+
+  it("is not claimed where the computer does not say, or has not answered", () => {
+    expect(withheldModeReason(claude(), "claude", "bypassPermissions")).toBeNull();
+    expect(withheldModeReason(null, "claude", "bypassPermissions")).toBeNull();
   });
 });
 

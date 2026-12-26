@@ -1357,6 +1357,8 @@ export interface RuntimeAgent {
   models: RuntimeAgentModel[];
   /** Launch modes it takes; empty when it has none. */
   modes: string[];
+  /** Modes it takes elsewhere and refuses on that computer, each with why in a sentence; absent when there is none. */
+  withheldModes?: { id: string; reason: string }[];
   defaultMode: string;
   /** Its CLI's version (PRO-350); null when it did not say, absent from an older runtime. */
   version?: string | null;

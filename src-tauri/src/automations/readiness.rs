@@ -179,8 +179,8 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
     if need.is_refused_its_agent() {
         items.push(item("ticketAgent", missing, "Only Claude Code, Codex and Gemini work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
     }
-    if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
-        items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));
+    if let Some(why) = (need.harness == "claude").then(|| crate::harness::claude::refuses_mode(&need.mode, facts.root)).flatten() {
+        items.push(item("root", missing, why, &[]));
     }
     // No fault, and it holds nothing back. Unsaid, a merge would be waited for that never comes.
     match facts.merges {

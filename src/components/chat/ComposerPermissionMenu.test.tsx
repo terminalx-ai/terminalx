@@ -46,6 +46,18 @@ describe("ComposerPermissionMenu Plan Mode pill", () => {
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
   });
 
+  it("shows a mode the agent refuses where it runs, says why, and does not take it", () => {
+    const onChoose = vi.fn();
+    render(<ComposerPermissionMenu picked="auto" label="Auto" withheld={(mode) => (mode === BYPASS_MODE ? "TerminalX runs as root here." : null)} onChoose={onChoose} />);
+    fireEvent.click(screen.getByTestId("permission-mode"));
+    const refused = screen.getByTestId(`permission-option-${BYPASS_MODE}`);
+    expect(refused.getAttribute("aria-disabled")).toBe("true");
+    expect(refused.textContent).toContain("TerminalX runs as root here.");
+    fireEvent.click(refused);
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("permission-option-manual").getAttribute("aria-disabled")).toBeNull();
+  });
+
   it("preserves permission-option-plan, planShortcut, and onChoose selection", () => {
     const onChoose = vi.fn();
     render(

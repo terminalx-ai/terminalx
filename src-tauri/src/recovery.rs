@@ -335,6 +335,9 @@ pub fn sign_in_refused(text: &str) -> bool {
 pub struct EarlyExit {
     pub detail: Option<String>,
     pub sign_in_refused: bool,
+    /// Claude Code does not work in the chosen mode as root. The conversation
+    /// it was to resume is whole.
+    pub mode_refused: bool,
 }
 
 impl EarlyExit {
@@ -352,7 +355,8 @@ impl EarlyExit {
         let plain = plain_text(text);
         let lines: Vec<&str> = plain.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         let tail = lines[lines.len().saturating_sub(Self::LINES)..].join("\n");
-        Self { detail: detail(&tail), sign_in_refused: sign_in_refused(&tail) }
+        let refusal = crate::harness::claude::refusal_told(&tail);
+        Self { detail: refusal.map(str::to_string).or_else(|| detail(&tail)), sign_in_refused: sign_in_refused(&tail), mode_refused: refusal.is_some() }
     }
 
     /// What it leaves the tab needing.
@@ -698,7 +702,21 @@ pub(crate) fn append_diagnostic(path: &std::path::Path, line: &str) {
 }
 
 pub fn sanitize(payload: &mut Payload) {
+    // Our own sentence, which says what to do: it stands where "encountered an
+    // error" would, live and when the saved chat is read again.
+    let refusal = |text: &str| crate::harness::claude::refusal_told(text);
     match payload {
+        Payload::Error { message, detail, .. } if refusal(message).is_some() => {
+            *message = refusal(message).unwrap_or_default().into();
+            *detail = None;
+        }
+        Payload::TurnCompleted { status: TurnStatus::Error, final_text, auth_failed: false, detail, .. }
+            if final_text.iter().chain(detail.iter()).any(|text| refusal(text).is_some()) =>
+        {
+            let why = final_text.iter().chain(detail.iter()).find_map(|text| refusal(text));
+            *final_text = why.map(str::to_string);
+            *detail = None;
+        }
         Payload::Error { message, detail, .. } => {
             *message = RecoveryKind::classify(message).message().into();
             *detail = detail.as_deref().and_then(self::detail);
@@ -1351,5 +1369,23 @@ mod lifecycle_tests {
         a_detail_is_the_last_line_with_secrets_addresses_and_homes_cut_out();
         a_refused_turn_keeps_its_kind_and_its_detail_through_sanitizing();
         provider_capacity_records_reach_recovery();
+    }
+
+    #[test]
+    fn a_mode_refused_as_root_says_what_to_do_live_and_read_again() {
+        let printed = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
+        let exit = EarlyExit::said(printed);
+        assert!(exit.mode_refused && !exit.sign_in_refused);
+        assert_eq!(exit.recovery(), RecoveryKind::Failed);
+        let why = crate::harness::claude::refusal_told(printed).unwrap();
+        let mut ended = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: exit.detail };
+        let mut error = Payload::Error { message: why.into(), fatal: false, detail: None };
+        for _ in 0..2 {
+            sanitize(&mut ended);
+            sanitize(&mut error);
+            assert!(matches!(&ended, Payload::TurnCompleted { final_text: Some(text), detail: None, .. } if text == why));
+            assert!(matches!(&error, Payload::Error { message, .. } if message == why));
+            assert_eq!(failure(&ended), Some(RecoveryKind::Failed));
+        }
     }
 }

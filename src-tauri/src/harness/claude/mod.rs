@@ -22,6 +22,33 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 
+const REFUSED_AS_ROOT: &str = "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.";
+
+/// Why Claude Code is not expected to start in `mode` for this user, or `None`.
+/// Advice from before a start, never a reason to hold one back: see
+/// [`refusal_told`].
+pub fn refuses_mode(mode: &str, root: bool) -> Option<&'static str> {
+    (root && normalize_mode(mode) == "bypassPermissions").then_some(REFUSED_AS_ROOT)
+}
+
+/// The same sentence for what the CLI printed as it ended, when that is this
+/// refusal. A launch goes by this alone: `IS_SANDBOX=1`, with which the CLI
+/// does start, may be set where this process cannot see it (the login shell,
+/// the agent's own settings). Only a line that begins with it counts, not a
+/// chat about it. The sentence itself is known again as well.
+pub fn refusal_told(output: &str) -> Option<&'static str> {
+    let printed = |line: &str| {
+        let line = line.trim();
+        line.strip_prefix("Error: ").unwrap_or(line).starts_with("--dangerously-skip-permissions cannot be used with root/sudo privileges")
+    };
+    (output == REFUSED_AS_ROOT || output.lines().any(printed)).then_some(REFUSED_AS_ROOT)
+}
+
+/// [`refuses_mode`] for the user this process, and so its agents, runs as.
+pub fn refuses_mode_here(mode: &str) -> Option<&'static str> {
+    refuses_mode(mode, crate::listen::current_user().1 && std::env::var_os("IS_SANDBOX").is_none_or(|word| word != "1"))
+}
+
 /// What `--permission-mode` accepts. No mode at all is the product default
 /// (bypass); anything *unknown* falls back to asking, never to bypassing.
 pub fn normalize_mode(mode: &str) -> &'static str {
@@ -178,6 +205,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!crate::harness::host::is_alive(server), "the server the probe's CLI started is still running");
+    }
+
+    #[test]
+    fn only_root_is_refused_and_only_the_mode_that_asks_nothing() {
+        for unguarded in ["bypassPermissions", "bypass", "", crate::store::index::DEFAULT_PERMISSION_MODE] {
+            assert!(refuses_mode(unguarded, true).is_some_and(|why| why.contains("Auto")), "{unguarded:?}");
+            assert_eq!(refuses_mode(unguarded, false), None, "{unguarded:?}");
+        }
+        for asks in ["plan", "manual", "auto", "acceptEdits", "dontAsk"] {
+            assert_eq!(refuses_mode(asks, true), None, "{asks}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_the_cli_prints_reads_as_the_one_told_beforehand() {
+        let printed = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
+        assert_eq!(refusal_told(printed), refuses_mode("bypassPermissions", true));
+        assert_eq!(refusal_told(&format!("a warning\nError: {printed}\n")), refusal_told(printed));
+        assert_eq!(refusal_told("Error: settings.json line 14: Unexpected token }"), None);
+        assert_eq!(refusal_told(&format!("The ticket is about \"{printed}\", which Claude prints.")), None);
     }
 
     #[test]
