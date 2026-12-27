@@ -23,7 +23,7 @@ import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { refreshPairedMachines } from "@/lib/machineConnections";
-import { machineHasFeature } from "@/lib/machineFeatures";
+import { compareVersions, machineHasFeature } from "@/lib/machineFeatures";
 import { useMachineProjects } from "@/lib/machineCatalog";
 import { renameMachine } from "@/lib/machinePage";
 import {
@@ -37,6 +37,7 @@ import {
   type SshRemoteLoginStatusEvent,
   type SshStartPhonePairResult,
 } from "@/lib/sshFleet";
+import { useOldCopy } from "@/lib/oldServerCopy";
 import { useMachineUpdateEntry, useMachineVersion, type MachineVersionView } from "@/lib/machineUpdate";
 import type { MachineUpdateMethod, PairedMachine, SshMachineTransport } from "@/types/machines";
 import { MachineIcon, MachineStateMark, isSshTunnelRoute, machineTone, routeText, toneText } from "./connectionStatus";
@@ -46,7 +47,7 @@ import { MachinePageResources } from "./MachinePageResources";
 import { MachinePageHosting } from "./MachinePageHosting";
 import { RemoveMachineDialog } from "./RemoveMachineDialog";
 import { MachineVersionBanner } from "./MachineUpdate";
-import { MachineKeepUpToDate } from "./MachineKeepUpToDate";
+import { MachineKeepUpToDate, MachineOldCopy } from "./MachineKeepUpToDate";
 import { keyLabel, osLabel, shortDate } from "./machineText";
 
 /**
@@ -117,6 +118,7 @@ export function machineMetaLine(view: MachineVersionView, method: MachineUpdateM
 export function MachinePage({ machineId, onBack }: { machineId: string; onBack: () => void }) {
   const view = useMachineVersion(machineId);
   const entry = useMachineUpdateEntry(machineId);
+  const copy = useOldCopy(machineId);
   const [renaming, setRenaming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const catalog = useMachineProjects(machineId);
@@ -133,6 +135,14 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
   const tone = machineTone(view.state);
   const connected = (view.state.state === "direct" || view.state.state === "relay") && view.granted !== null;
   const meta = machineMetaParts(view, entry.status?.method ?? null);
+  // A <=0.2.82 server that already had the newer version installed beside it (`waits`)
+  // switches to `method: "installer"` with `available: null`, while `kept` holds the newer version.
+  const newerInstalledBeside =
+    entry.status?.method === "installer" &&
+    !entry.status.available &&
+    entry.status.kept.some((version) => compareVersions(version, entry.status!.current) > 0);
+  // It cannot update itself, and this computer can reach it over SSH: brought up to date from here, or named why not.
+  const oldCopy = !!machine.ssh && (entry.status?.method === "unmanaged" || newerInstalledBeside || copy.phase === "working" || copy.phase === "waits");
   // Install and Sign in on the machine need `machine/4`; without it the agents show and nothing is offered.
   const setupGranted = machineHasFeature(view.granted ?? [], "machine/4") && !!view.granted;
   // Adding and removing projects need `machine/6`; without it the projects are listed and nothing is offered.
@@ -187,7 +197,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageAgents machine={machine} client={view.client} connected={connected} setupGranted={setupGranted} />
       <MachinePageProjects machine={machine} client={view.client} connected={connected} manage={projectsGranted} projects={catalog.projects} ready={catalog.entry?.source === "live"} />
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
-      {connected && <MachineKeepUpToDate machineId={machineId} view={view} />}
+      {oldCopy ? <MachineOldCopy machine={machine} client={view.client} /> : connected && <MachineKeepUpToDate machineId={machineId} view={view} />}
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
       {machine.ssh && <MachineAnywhereAccessSection machine={machine} ssh={machine.ssh} />}
       <section className="flex flex-wrap items-center gap-4 border-t border-hairline pt-4 sm:gap-6" data-testid="machine-remove" aria-label="Remove this machine">

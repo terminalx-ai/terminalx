@@ -36,8 +36,10 @@ import {
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { isOldCopy } from "@/lib/oldServerCopy";
 import { getMachineConnections, refreshPairedMachines } from "@/lib/machineConnections";
 import {
+  deployMessage,
   inspectSshHostKey,
   sshConnectAndPair,
   useSshHostDiscovery,
@@ -52,6 +54,7 @@ import {
 import { MACHINE_CODE_PREFIX, type PairedMachine } from "@/types/machines";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
+import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
 import { startMachineSession } from "./machineNewSession";
 import { useMachinePairing } from "./useMachinePairing";
 
@@ -537,7 +540,8 @@ function OpenSshHostModal({
         });
         onConnected?.(connectedResult, payload, tunnel);
         onPaired?.(machine);
-        void openProjectBrowserFor(machine);
+        // An old copy is asked about first; the folders come after the answer.
+        if (!asksAtConnect(machine, isOldCopy(deploy))) void openProjectBrowserFor(machine);
         return;
       }
 
@@ -1198,6 +1202,7 @@ function ConnectStatusBanner({
   onOpenProjectPicker?: () => void;
   onManualPair?: () => void;
 }) {
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
@@ -1260,6 +1265,7 @@ function ConnectStatusBanner({
   const isWarning = status === "needUpload";
   const isError = status === "error";
   const { tunnel, tunnelError, machine, fallbackToManualPair, fallbackReason } = state;
+  const asksOldCopy = !!machine && answeredFor !== machine.machineId && asksAtConnect(machine, isOldCopy(state.result));
 
   if (isWarning) {
     return (
@@ -1323,7 +1329,7 @@ function ConnectStatusBanner({
           {machine ? (
             <span className="text-foreground"> · {machine.name} added to Your machines</span>
           ) : state.result?.message ? (
-            <span className="text-foreground"> · {state.result.message}</span>
+            <span className="text-foreground"> · {deployMessage(state.result.message)}</span>
           ) : (
             <span className="text-foreground"> · {state.label}</span>
           )}
@@ -1365,6 +1371,20 @@ function ConnectStatusBanner({
               <Unplug className="size-3" /> Disconnect
             </Button>
           )}
+        </div>
+      )}
+      {machine && asksOldCopy && (
+        <div className="rounded-md border border-hairline bg-well px-2.5 py-2 text-foreground">
+          <OldServerCopy
+            key={machine.machineId}
+            machine={machine}
+            client={() => resolveMachineClient(machine.machineId)}
+            fresh
+            onNotNow={() => {
+              setAnsweredFor(machine.machineId);
+              onOpenProjectPicker?.();
+            }}
+          />
         </div>
       )}
       {machine && onOpenProjectPicker && (

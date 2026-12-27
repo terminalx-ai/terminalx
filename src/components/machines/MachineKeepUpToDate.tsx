@@ -1,15 +1,17 @@
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { setKeepUpToDate, useMachineUpdateEntry, type MachineVersionView } from "@/lib/machineUpdate";
-import type { MachineUpdateStatus } from "@/types/machines";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type { MachineUpdateStatus, PairedMachine } from "@/types/machines";
 import { UpdateButton, progressText, updateFailureText, useUpdateAction } from "./MachineUpdate";
+import { OldServerCopy } from "./MachineOldCopy";
 import { pageCard, pageHeading } from "./MachinePageAgents";
 
 /** Where a server stands with its version, in one sentence. */
 export function keepUpToDateText(name: string, status: MachineUpdateStatus): string {
   const running = progressText(status.progress);
   if (running) return `${running}.`;
-  if (status.waits === "foreign") return `TerminalX on ${name} was not installed by TerminalX. Update it the way it was installed.`;
+  if (status.waits === "foreign") return `TerminalX on ${name} cannot be updated from here, the way it is set up. Update it the way it was installed.`;
   if (status.waits === "failed") return updateFailureText(name, status) ?? "The last update did not finish.";
   if (status.available) {
     const ready = `TerminalX ${status.available.version} is ready.`;
@@ -74,6 +76,18 @@ export function MachineKeepUpToDate({ machineId, view }: { machineId: string; vi
           </div>
         )}
         {error && <p role="alert" className="text-destructive">{error}</p>}
+      </div>
+    </section>
+  );
+}
+
+/** The same place for a server an earlier version of the app set up: it cannot update itself, and is asked about. */
+export function MachineOldCopy({ machine, client }: { machine: PairedMachine; client: WorkspaceRpcClient | null }) {
+  return (
+    <section className="grid gap-2.5" data-testid="machine-old-copy" aria-label="Updates">
+      <h3 className={pageHeading}>Updates</h3>
+      <div className={`${pageCard} px-3.5 py-3`}>
+        <OldServerCopy machine={machine} client={async () => client} />
       </div>
     </section>
   );

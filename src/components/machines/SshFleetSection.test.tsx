@@ -334,6 +334,62 @@ describe("SshFleetSection (PRO-608)", () => {
     expect(within(gpuRow).getByTestId("ssh-deploy-status").textContent).toContain("Permission denied (publickey).");
   });
 
+  it("asks about an old copy before it opens the folders, and opens them after a Not now", async () => {
+    localStorage.clear();
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", binaryPath: "/home/ubuntu/.terminalx/bin/terminalx-serve-0.2.82" }),
+      tunnel: makeTunnel(),
+      machine: { ...PAIRED_GPU, ssh: { target: "gpu-box", remotePort: 6768 } },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    const known = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) =>
+      command === "server_look" ? { look: { copies: [] }, way: { way: "restartNeeded", pid: 7, from: "0.2.82" }, newest: "0.2.83", noVersion: null } : known(command, args),
+    );
+    mocks.workspaceConnection.mockResolvedValue({ client: makeFakeRpcClient() });
+    render(<SshFleetSection machineId="mac_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
+    const question = await screen.findByRole("group", { name: /^Bring .* up to date\?$/ });
+    expect(screen.queryByRole("dialog", { name: /folder|project/i })).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("dialog", { name: /folder|project/i })).toBeTruthy();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "server_bring_up")).toBe(false);
+  });
+
+  it.each([
+    [
+      "says that it cannot be set up or started again while no release for servers is signed",
+      "no_signed_release:there is no signed TerminalX for servers from 0.2.52 to 0.2.83",
+      "· TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
+    ],
+    [
+      "does not say so when the look-up failed",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+      "· no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+    ],
+    [
+      "shows a message it does not know whole",
+      "serve_exited:could not open the store: the disk is full and nothing could be written to it",
+      "· serve_exited:could not open the store: the disk is full and nothing could be written to it",
+    ],
+  ])("%s", async (_, message, shown) => {
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "error", healthOk: false, remotePid: null, message }),
+      tunnel: null,
+      machine: null,
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    render(<SshFleetSection machineId="mac_1" />);
+    const list = await screen.findByRole("list", { name: "SSH config hosts" });
+    const gpuRow = within(list).getAllByTestId("ssh-fleet-host")[0];
+    fireEvent.click(within(gpuRow).getByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
+    const text = await within(gpuRow).findByText(shown);
+    expect(within(gpuRow).getByTestId("ssh-deploy-status").getAttribute("data-deploy-status")).toBe("error");
+    expect(text.className).not.toContain("truncate");
+  });
+
   it("surfaces active ad-hoc SSH connections and supports disconnecting them", async () => {
     activeTunnels = [
       makeTunnel({
