@@ -190,6 +190,17 @@ export function GitSettingsTab() {
         />
 
         <RegisteredSetting
+          setting="git.allowSessionsToMergePrs"
+          control={
+            <Switch
+              aria-label="Allow sessions to merge pull requests"
+              checked={prefs.allowSessionsToMergePrs}
+              onCheckedChange={(on) => setPrefs({ allowSessionsToMergePrs: on })}
+            />
+          }
+        />
+
+        <RegisteredSetting
           setting="git.useStackedPrs"
           control={
             <Switch

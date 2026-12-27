@@ -38,6 +38,7 @@
   "nameBranchesFromFirstMessage": false,
   "renameSessionWithBranch": false,
   "showAutomergeButton": false,
+  "allowSessionsToMergePrs": true,
   "useStackedPrs": false,
   "promptMap": true,
   "autocorrect": false,

@@ -1677,8 +1677,9 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
 - `merge` requests a merge pinned to the independent review's exact commit. With auto-merge off,
   or in Trial, it is refused with `forbidden`: that merge is a person's, on the issue page. With
   it on, it cannot override person-only, protected-category, security, local-check or required CI
-  holds. A hold needs the action in the returned reason; never use `gh pr merge`
-  to evade it. Cloud merges still require the desktop issue page and the user's GitHub authority.
+  holds. A hold needs the action in the returned reason; when "Allow sessions to merge pull
+  requests" is turned off in Settings → Git, never use `gh pr merge` to evade it. Cloud merges still
+  require the desktop issue page and the user's GitHub authority.
 - New reviewers are named Reviewer tabs in the author session, with independent conversations.
   Later rounds reuse that tab; legacy separate reviewer sessions remain supported.
 - `advance` pushes the current stage forward on your say-so: opens the pull request for work

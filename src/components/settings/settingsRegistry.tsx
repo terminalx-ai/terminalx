@@ -206,6 +206,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.showAutomergeButton" },
   }),
   defineSetting({
+    id: "git.allowSessionsToMergePrs", section: "git", title: "Allow sessions to merge pull requests",
+    description: "Let coding sessions run gh pr merge directly when asked. Turn off to enforce TerminalX's merge-gate policy in session prompts.",
+    searchTerms: ["git", "pr", "pull request", "merge", "gh pr merge", "merge gate", "policy", "autopilot", "session"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.allowSessionsToMergePrs" },
+  }),
+  defineSetting({
     id: "git.useStackedPrs", section: "git", title: "Use stacked pull requests",
     description: "Tell agents they may use gh stack to split work into stacked PRs.",
     searchTerms: ["git", "pr", "stack", "stacked", "pull request"], scope: "user",
