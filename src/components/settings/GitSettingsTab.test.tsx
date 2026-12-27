@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getPrefs, setPrefs } from "@/lib/prefs";
+import { getPrefs, preferenceDefault } from "@/lib/prefs";
 import { GitSettingsTab } from "./GitSettingsTab";
 
 const mocks = vi.hoisted(() => ({
@@ -97,11 +97,12 @@ describe("GitSettingsTab", () => {
   });
 
   it("defaults 'Allow sessions to merge pull requests' to true and persists toggles", async () => {
-    setPrefs({ allowSessionsToMergePrs: true });
+    expect(preferenceDefault("allowSessionsToMergePrs")).toBe(true);
+    expect(getPrefs().allowSessionsToMergePrs).toBe(true);
+
     render(<GitSettingsTab />);
     const toggle = (await screen.findByRole("switch", { name: "Allow sessions to merge pull requests" })) as HTMLButtonElement;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(getPrefs().allowSessionsToMergePrs).toBe(true);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe("false");

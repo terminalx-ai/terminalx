@@ -1853,6 +1853,12 @@ pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
     file::agent_sidebar_control_fresh()
 }
 
+/// Fresh side-effect-free disk-backed read of `preferences.allowSessionsToMergePrs`
+/// under `settings.lock`, failing closed (`false`) if settings.json cannot be verified.
+pub(crate) fn allow_sessions_to_merge_prs_fresh() -> bool {
+    file::allow_sessions_to_merge_prs_fresh()
+}
+
 pub fn load() -> Settings {
     let mut settings = file::load();
     settings.experimental.orchestrator_runs = false;

@@ -545,6 +545,26 @@ pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
     Ok(state.good.portfolio.agent_sidebar_control.clone())
 }
 
+/// Side-effect-free disk-backed read of `preferences.allowSessionsToMergePrs`
+/// under `settings.lock`, defaulting to `true` when absent and failing closed
+/// (`false`) when the settings file exists but cannot be parsed or read.
+pub(crate) fn allow_sessions_to_merge_prs_fresh() -> bool {
+    let Ok(path) = super::file_path() else { return false };
+    let Ok(_lock) = crate::store::transaction::write_lock(&path.with_extension("lock"), Duration::from_secs(5)) else { return false };
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let state = files.entry(path.clone()).or_default();
+    refresh(&path, state);
+    if state.error.is_some() {
+        return false;
+    }
+    state
+        .good
+        .preferences
+        .get("allowSessionsToMergePrs")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
 /// True when the last read user settings file still had `experimental.orchestratorRuns: true`,
 /// so `store::settings::load()` can persist the forced-off migration (`false`) back to disk once.
 pub(super) fn has_enabled_orchestrator_runs() -> bool {

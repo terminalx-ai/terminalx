@@ -1135,7 +1135,8 @@ impl Step<'_> {
             self.p.told.push(author.tab_id.clone());
             // Written first: the answer may come before this step ends.
             self.save()?;
-            self.host.send(&author, &prompts::standby_brief())?;
+            let brief = prompts::standby_brief_for_pipeline(&self.p, self.author.as_ref(), self.settings_error.is_some() || self.settings.require_person);
+            self.host.send(&author, &brief)?;
         }
         Ok(true)
     }
@@ -2476,7 +2477,7 @@ impl Step<'_> {
         self.enter(Stage::Address, note);
         self.save()?;
         let author = self.p.author.clone();
-        let prompt = prompts::address(&verdict.findings, &verdict.commit, &pr_url, verdict.round, self.p.max_rounds);
+        let prompt = prompts::address_for_pipeline(&self.p, self.author.as_ref(), self.settings_error.is_some() || self.settings.require_person, &verdict.findings, &verdict.commit, &pr_url, verdict.round, self.p.max_rounds);
         self.host.send(&author, &self.to_the_author(prompt))?;
         self.p.findings_sent_round = verdict.round;
         let open = verdict.findings.len();
@@ -3689,7 +3690,11 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
             record_attachment(&mut woken, &stamp(host.now()), &actor);
             store::commit(&mut woken)?;
             host.changed(&woken);
-            if owed { host.send(&woken.author, &prompts::author_brief())?; }
+            if owed {
+                let author_session = host.session(&woken.author.session_id).ok();
+                let require_person = host.settings(&woken.project_path).map(|s| s.require_person).unwrap_or(true);
+                host.send(&woken.author, &prompts::author_brief_for_pipeline(&woken, author_session.as_ref(), require_person))?;
+            }
             return Ok(woken);
         }
         if !adopt_pr || existing.pr.is_some() { return Ok(existing.clone()); }
@@ -3746,7 +3751,8 @@ pub fn start_existing(host: &dyn Host, session_id: &str, tab_id: &str, auto_merg
             step.save()?;
         } else {
             step.save()?;
-            step.host.send(&step.p.author, &prompts::author_brief())?;
+            let brief = prompts::author_brief_for_pipeline(&step.p, step.author.as_ref(), step.settings_error.is_some() || step.settings.require_person);
+            step.host.send(&step.p.author, &brief)?;
         }
         Ok(())
     })
