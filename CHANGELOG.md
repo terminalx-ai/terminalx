@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.84
+
+- Phone pairing & servers: computers now ask for approval before a new phone on the same account pairs, every server page supports pairing a phone and lists its paired phones with provenance, and the phone clarifies QR provenance and missing server commands (#2183). Legacy SSH server installs upgrade cleanly, running servers hand over cleanly on reinstall and prefer newer signed copies beside them, idle Linux servers stop burning CPU on file-watch reads, and missing signed server releases report clear guidance (#2172, #2175, #2182).
+- Sessions & chat performance: eliminated session-switch and cold-send lag on long and handed-off chats while fixing scroll anchoring and mobile reconciliation (#2176); added paired-machine session menus, forking cloud and paired-machine chats at their last finished turn, working-agent warnings before session deletion, and reliable **Delete organization…** confirmation (#2180); kept remote replay under the 1 MiB relay limit with steadier paired-machine retries (#2179); and sped up worktree deletion and merge/fetch caching (#2177, #2178).
+- Agents, cloud automations & reliability: enabled Antigravity on outside work with hardened isolation and allowed `bypassPermissions` mode in cloud runtime scheduled and ticket runs (#2177, #2184); preserved conversations when Claude Code refuses root bypass mode, supported forking Claude chats with newer record types, let quiet conflict helpers finish merges, backed off refused sign-in tokens, and tightened Asker/Autopilot turn provenance (#2172, #2173, #2181).
+- Mobile & CI hygiene: bumped mobile to `0.1.18` (build `22`), extended `terminalx-serve` macOS build timeouts, and fixed cloud automation WebKit and data-version allowlist checks (#2174, #2185).
+
 ## 0.2.83
 
 - Tickets: the Overview shows one card for each ticket wherever it is worked on (this Mac, a paired machine, or the cloud), with a table for tickets alone (#2154), and the sidebar keeps the cloud tickets that ended today with their result and pull request (#2160). "Work on tickets" on the Automations page is now one sentence with four choices, a project can be checked and prepared for agents, and a scheduled run can look for upkeep and propose tickets (#2155); what may be about security stays with the run and gets no ticket (#2158). By default the author of a pull request now looks once at small review findings before the merge, so a review with small findings takes one more round (#2155).
