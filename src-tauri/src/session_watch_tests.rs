@@ -5632,32 +5632,35 @@ fn live_claude_structured_stdio_turn_does_not_timeout_on_silence() {
 #[cfg(unix)]
 #[test]
 fn live_antigravity_turn_never_times_out_on_silence() {
+    use std::os::unix::fs::PermissionsExt;
     use crate::structured_chat::{provider::{ProviderKind, StructuredEvent, SubagentState}, TabStructuredState};
 
     let rig = Rig::of(CliKind::Claude, "");
     let engine = &rig.manager.structured_chat;
-    let script = r#"
-        while IFS= read -r line; do
-            case "$line" in
-                *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
-                *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
-                *'"method":"session/prompt"'*analyze*|*analyze*'"method":"session/prompt"'*)
-                    first=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
-                    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"starting"}}}}'
-                    ;;
-                *'"method":"session/prompt"'*)
-                    second=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
-                    for id in $first $second; do
-                        echo '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
-                    done
-                    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"one worker is done"}}}}'
-                    ;;
-            esac
-        done
-    "#;
+    let fake_agy = rig._dir.path().join("fake-agy");
+    std::fs::write(&fake_agy, r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+        *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+        *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-sess"}}' ;;
+        *'"method":"session/prompt"'*analyze*|*analyze*'"method":"session/prompt"'*)
+            first=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"starting"}}}}'
+            ;;
+        *'"method":"session/prompt"'*)
+            second=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+            for id in $first $second; do
+                echo '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+            done
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"one worker is done"}}}}'
+            ;;
+    esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
     let config = serde_json::from_value(json!({
         "sessionId": SESSION, "tabId": TAB, "provider": "antigravity", "cwd": rig._dir.path(),
-        "binary": "/bin/sh", "extraArgs": ["-c", script]
+        "binary": fake_agy
     })).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let info = engine.start_session(config, Some(Arc::new(move |ev| {

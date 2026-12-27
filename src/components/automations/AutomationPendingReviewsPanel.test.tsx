@@ -160,13 +160,13 @@ describe("AutomationPendingReviewsPanel", () => {
     const panel = (id: string, name: string) => (
       <AutomationPendingReviewsPanel items={[makeItem()]} agentOf={(automationId) => (automationId === "auto-1" ? { id, name } : null)} onApprove={vi.fn()} onReject={vi.fn()} />
     );
-    const line = "Antigravity keeps all its tools and connections in this run.";
-    const { rerender } = render(panel("antigravity", "Antigravity"));
+    const line = "OpenCode keeps all its tools and connections in this run.";
+    const { rerender } = render(panel("opencode", "OpenCode"));
     expect(screen.getByText(line)).toBeTruthy();
     // Heard with the button itself, not only seen above it.
     const approve = screen.getByRole("button", { name: /^Approve and run/ });
     expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toBe(line);
-    for (const [id, name] of [["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini"]]) {
+    for (const [id, name] of [["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini"], ["antigravity", "Antigravity"]]) {
       rerender(panel(id!, name!));
       expect(screen.queryByTestId("pending-review-keeps-tools")).toBeNull();
       expect(screen.getByRole("button", { name: /^Approve and run/ }).hasAttribute("aria-describedby")).toBe(false);
