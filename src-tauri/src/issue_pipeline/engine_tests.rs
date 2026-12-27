@@ -13,7 +13,7 @@ use crate::github::{PinnedMerge, PrCheck, PrSnapshot};
 use crate::store::index::{IssueRef, SessionEntry};
 use crate::store::projects::IssuePipelineSettings;
 
-use super::engine::{self, act, answered, note_merge, note_tracker, poll, recover, resume, set_auto_merge, start, turn_completed, turn_failed, Action, AgentStop, Diff, Host, Workspace};
+use super::engine::{self, act, answered, note_merge, note_tracker, poll, recover, resume, set_auto_merge, start, turn_completed, turn_failed, Action, AgentStop, Diff, Host, ResolverEnd, Workspace};
 use super::carry::{BaseMerges, Carry};
 use super::gate::StopReason;
 use super::verdict::Severity;
@@ -118,7 +118,7 @@ struct World {
     moved_to_review: Vec<String>,
     reviewers: u32,
     resolvers: u32,
-    resolver_recovery: Option<String>,
+    resolver_recovery: Option<crate::session::Warning>,
     resolver_stop_error: bool,
     remote_resolved: bool,
     conflict: bool,
@@ -508,11 +508,11 @@ impl Host for FakeHost {
         self.world().resolution_push_targets.push(resolution.target.clone());
         self.push(cwd)
     }
-    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<String>> {
+    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<ResolverEnd>> {
         let world = self.world();
         Ok(if world.sessions.get(&who.session_id).and_then(|session| session.tab(&who.tab_id)).is_none() {
-            Some("The conflict resolver tab was closed.".into())
-        } else { world.resolver_recovery.clone() })
+            Some(ResolverEnd::closed())
+        } else { world.resolver_recovery.and_then(ResolverEnd::by) })
     }
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> {
         let mut world = self.world();
@@ -4659,6 +4659,11 @@ fn resolver_blocked(reason: &str) -> String {
 
 /// The pull request conflicts with its base, and the resolver has merged the
 /// pinned base without committing it yet.
+/// A warning just raised, in a turn that is over.
+fn warning(kind: crate::recovery::RecoveryKind) -> crate::session::Warning {
+    crate::session::Warning { kind, turn_open: false, stood: std::time::Duration::ZERO }
+}
+
 fn resolving(run: &Run) -> Pipeline {
     run.to_review();
     set_resolve_conflicts(&run.host, &run.id, true).unwrap();
@@ -5199,13 +5204,14 @@ fn adopted_fork_identity_reaches_resolution_detection_and_the_push() {
 }
 
 fn closed_or_terminal_recovery_resolvers_release_author_admission_without_reminders() {
-    for detail in ["The conflict resolver tab was closed.", crate::recovery::RecoveryKind::SignedOut.message(), crate::recovery::RecoveryKind::Failed.message()] {
+    for kind in [None, Some(crate::recovery::RecoveryKind::SignedOut), Some(crate::recovery::RecoveryKind::Failed)] {
+        let detail = kind.map_or("The conflict resolver tab was closed.", |kind| kind.message());
         let run = Run::start(&github_issue(), false);
         resolving(&run);
         crate::store::index::save(&[run.host.world().sessions["author"].clone()]).unwrap();
         assert!(super::admission::check("author", "t1").is_err());
         if detail.contains("tab was closed") { run.host.world().sessions.remove("resolver"); }
-        else { run.host.world().resolver_recovery = Some(detail.into()); }
+        else { run.host.world().resolver_recovery = kind.map(warning); }
         let stopped = run.poll();
         assert!(stopped.resolution.is_none());
         assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "conflict resolver".into(), detail: detail.into() }));
@@ -5215,6 +5221,62 @@ fn closed_or_terminal_recovery_resolvers_release_author_admission_without_remind
         assert_eq!(run.host.prompts_to("resolver").len(), 1);
         assert_eq!(run.pipeline().reason, stopped.reason);
         assert!(run.host.aborts().is_empty(), "recovery preserves unfinished changes for inspection");
+    }
+}
+
+#[test]
+fn a_resolver_that_only_seems_to_hang_goes_on_and_one_at_its_limit_leaves_no_half_merge() {
+    use crate::recovery::RecoveryKind::*;
+    let open = |kind, stood| crate::session::Warning { kind, turn_open: true, stood };
+    let short = engine::WARNING_STANDS - std::time::Duration::from_secs(1);
+    // A guess, however long it stands, or something the agent may get past: taken back when it moves.
+    for seen in [warning(Timeout), open(Timeout, 10 * short), open(DeliveryUnconfirmed, short), open(PermissionExpired, short),
+        open(Capacity, short), open(Disconnected, short), open(UsageLimit, short)] {
+        let kind = seen.kind;
+        let run = Run::start(&github_issue(), false);
+        let before = resolving(&run);
+        assert_eq!(run.host.world().pushes, [C1], "the author's own, before the merge");
+        run.host.world().resolver_recovery = Some(seen);
+        for _ in 0..3 { run.poll(); }
+        let after = run.pipeline();
+        assert_eq!((after.state, &after.resolution, &after.resolver), (State::Working, &before.resolution, &before.resolver), "{kind:?}");
+        assert!(super::admission::check("author", "t1").is_err(), "the folder is still its own");
+        assert!(run.host.aborts().is_empty() && !run.host.world().workspace.merging.is_empty());
+        // It moves again, and its result counts.
+        run.host.world().resolver_recovery = None;
+        run.host.commit(C2);
+        {
+            let mut world = run.host.world();
+            world.workspace.merging.clear();
+            world.workspace.dirty.clear();
+            world.conflict = false;
+            world.pr.as_mut().unwrap().merge_state = "CLEAN".into();
+        }
+        turn_completed(&run.host, "resolver", "t1", Some(&done("Resolved conflicts")));
+        assert_eq!(run.host.world().pushes, [C1, C2], "{kind:?}");
+    }
+    // Over, or never closed by a connection that is really gone.
+    for seen in [warning(UsageLimit), warning(Capacity), warning(ContextLimit), warning(Disconnected), open(Disconnected, engine::WARNING_STANDS)] {
+        let kind = seen.kind;
+        let run = Run::start(&github_issue(), false);
+        resolving(&run);
+        run.host.world().workspace.dirty.push("from-the-base.rs".into());
+        run.host.world().resolver_recovery = Some(seen);
+        let stopped = run.poll();
+        assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "conflict resolver".into(), detail: kind.message().into() }));
+        assert!(stopped.resolution.is_none() && super::admission::check("author", "t1").is_ok());
+        assert_eq!(run.host.aborts(), [(C1.to_string(), BASE.to_string())], "{kind:?}");
+        assert!(run.host.world().workspace.merging.is_empty() && run.host.world().workspace.dirty.is_empty());
+        let kinds = run.kinds();
+        assert_eq!(kinds[kinds.len() - 2..], ["needsYou", "mergeAborted"]);
+        // Its last word comes after that and changes nothing.
+        turn_failed(&run.host, "resolver", "t1", kind.message());
+        assert_eq!((run.host.aborts().len(), run.pipeline().reason), (1, stopped.reason));
+        // Once it can again, a fresh one begins from the start.
+        run.host.world().resolver_recovery = None;
+        let restarted = act(&run.host, &run.id, Action::RestartResolve).unwrap();
+        assert_eq!((restarted.stage, restarted.state), (Stage::Resolve, State::Working));
+        assert!(!run.host.prompts_to(&restarted.resolver.unwrap().session_id)[0].contains("Continue the existing merge"));
     }
 }
 
@@ -5354,7 +5416,7 @@ fn an_unconfirmed_resolver_exit_keeps_its_reservation_and_identity() {
         let run = Run::start(&github_issue(), false);
         let before = resolving(&run);
         run.host.world().resolver_stop_error = true;
-        run.host.world().resolver_recovery = Some(crate::recovery::RecoveryKind::SignedOut.message().into());
+        run.host.world().resolver_recovery = Some(warning(crate::recovery::RecoveryKind::SignedOut));
         if let Some(action) = action { act(&run.host, &run.id, action).unwrap(); }
         else { run.poll(); }
         let after = run.pipeline();
@@ -5744,7 +5806,7 @@ fn signed_out_resolver_retry_restores_ownership_before_delivery() {
         resolving(&run);
         let sessions: Vec<_> = run.host.world().sessions.values().cloned().collect();
         crate::store::index::save(&sessions).unwrap();
-        run.host.world().resolver_recovery = Some(crate::recovery::RecoveryKind::SignedOut.message().into());
+        run.host.world().resolver_recovery = Some(warning(crate::recovery::RecoveryKind::SignedOut));
         run.poll();
         assert!(super::admission::check("author", "t1").is_ok());
         let result = engine::retry_interrupted_resolver(&run.host, "resolver", "t1", || {
@@ -5771,7 +5833,7 @@ fn resolver_retry_does_not_reclaim_a_changed_checkout_or_stopped_pipeline() {
     for stopped in [false, true] {
         let run = Run::start(&github_issue(), false);
         resolving(&run);
-        run.host.world().resolver_recovery = Some(crate::recovery::RecoveryKind::SignedOut.message().into());
+        run.host.world().resolver_recovery = Some(warning(crate::recovery::RecoveryKind::SignedOut));
         run.poll();
         if stopped { act(&run.host, &run.id, Action::Stop).unwrap(); }
         else { run.host.commit(C2); }

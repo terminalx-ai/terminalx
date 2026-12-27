@@ -124,6 +124,40 @@ pub struct Diff {
     pub patch: String,
 }
 
+/// How a conflict resolver ended without a word of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolverEnd {
+    pub detail: String,
+    /// Its unfinished merge stays in the checkout: it goes on with it once it
+    /// is signed in or restarted, or a person looks at it first.
+    pub merge_kept: bool,
+}
+
+impl ResolverEnd {
+    pub fn closed() -> Self {
+        Self { detail: "The conflict resolver tab was closed.".into(), merge_kept: true }
+    }
+
+    /// What a warning on the resolver's tab says of it.
+    ///
+    /// Some are a guess about a turn that goes on, taken back when it moves:
+    /// a resolver that thinks for five minutes is not stopped for it. A limit,
+    /// an overload or a lost connection may be reported by an agent that gets
+    /// past it, so while its turn is open they count only once they have stood
+    /// for [`WARNING_STANDS`]. A connection that is really gone may never end
+    /// its turn, and the checkout is not kept for it for good.
+    pub(crate) fn by(warning: crate::session::Warning) -> Option<Self> {
+        use crate::recovery::RecoveryKind::{Failed, SignedOut};
+        if warning.kind.is_guess() { return None; }
+        let merge_kept = matches!(warning.kind, SignedOut | Failed);
+        if !merge_kept && warning.turn_open && warning.stood < WARNING_STANDS { return None; }
+        Some(Self { detail: warning.kind.message().into(), merge_kept })
+    }
+}
+
+/// How long a resolver's agent has to get past what it reported in an open turn.
+pub(crate) const WARNING_STANDS: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Everything the pipeline does to the world, and everything it reads from it.
 pub trait Host: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
@@ -200,9 +234,9 @@ pub trait Host: Send + Sync {
     /// whatever git finds. `None` once the branch contains its base.
     fn resolution_needed(&self, _cwd: &Path, _branch: &str, _base: &str, _required: bool, _pr: Option<&PrSnapshot>) -> Result<Option<super::Resolution>> { Ok(None) }
     /// A terminal resolver cannot retain checkout ownership or receive reminders.
-    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<String>> {
+    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<ResolverEnd>> {
         Ok(self.session(&who.session_id)?.tab(&who.tab_id).is_none()
-            .then(|| "The conflict resolver tab was closed.".into()))
+            .then(ResolverEnd::closed))
     }
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> { self.close_resolver(who) }
     /// Confirm the old process exited before replacing its identity or releasing ownership.
@@ -1760,7 +1794,7 @@ impl Step<'_> {
             Some(resolver) if self.host.session(&resolver.session_id).is_ok_and(|session| session.tab(&resolver.tab_id).is_some()) => resolver,
             _ => self.host.open_resolver(&self.p, &author)?,
         };
-        if let Some(detail) = self.host.resolver_failure(&resolver)? { bail!("{detail} Restart the resolver after signing in or fixing its recovery."); }
+        if let Some(ResolverEnd { detail, .. }) = self.host.resolver_failure(&resolver)? { bail!("{detail} Restart the resolver after signing in or fixing its recovery."); }
         if resolver == self.p.author || self.p.reviewer.as_ref() == Some(&resolver) { bail!("The conflict resolver must be independent of the author and reviewer"); }
         let continuing;
         {
@@ -1800,7 +1834,7 @@ impl Step<'_> {
 
     fn reconcile_resolver(&mut self) -> Result<()> {
         let Some(who) = self.p.resolver.clone().filter(|_| self.p.resolution.is_some()) else { return Ok(()) };
-        let Some(detail) = self.host.resolver_failure(&who)? else { return Ok(()) };
+        let Some(ResolverEnd { detail, merge_kept }) = self.host.resolver_failure(&who)? else { return Ok(()) };
         let _releasing = super::admission::fence(super::admission::Kind::Refuse("The conflict resolver is releasing this checkout. Retry in a moment."),
             [super::admission::Scope::Tab(who.session_id.clone(), who.tab_id.clone())]);
         if let Err(error) = self.host.stop_resolver(&who) {
@@ -1815,6 +1849,10 @@ impl Step<'_> {
         self.p.releasing.retain(|old| old != &who);
         if ending_of(&self.p).is_none() && !self.p.stopped {
             self.needs_you(StopReason::SessionStopped { role: Role::Resolver.label().into(), detail });
+        }
+        // Kept, it waits for the same resolver, or for a person who looks at it.
+        if let Some(resolution) = self.p.interrupted_resolution.clone().filter(|_| !merge_kept) {
+            self.unfinished_merge(&resolution, true);
         }
         self.save()?;
         Ok(())

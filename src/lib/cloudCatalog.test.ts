@@ -771,6 +771,34 @@ describe("looking never costs money", () => {
   });
 });
 
+describe("a server that refuses every list", () => {
+  it("is asked ever more rarely while a workspace is changing, and for the repositories once a minute", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const starting = item("starting", { state: "provisioning" });
+    mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [starting], tombstones: [] });
+    signIn();
+    bootCloudCatalog();
+    await vi.advanceTimersByTimeAsync(4 * POLL_CHANGING_MS);
+    expect(mocks.api.cloudWorkspaces.mock.calls.length).toBeGreaterThanOrEqual(4);
+
+    const refused = { code: "invalid_access_token", status: 401 };
+    mocks.api.cloudWorkspaces.mockClear().mockRejectedValue(refused);
+    mocks.api.cloudWorkspaceRepositories.mockClear().mockRejectedValue(refused);
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    // It once asked for both about every second, for twenty minutes.
+    expect(mocks.api.cloudWorkspaces.mock.calls.length).toBeLessThanOrEqual(2 * 20 + 8);
+    expect(mocks.api.cloudWorkspaceRepositories.mock.calls.length).toBeLessThanOrEqual(21);
+
+    // The first answer brings the quick pace back.
+    mocks.api.cloudWorkspaces.mockClear().mockResolvedValue({ workspaces: [starting], tombstones: [] });
+    await vi.advanceTimersByTimeAsync(POLL_FOCUSED_MS);
+    mocks.api.cloudWorkspaces.mockClear();
+    await vi.advanceTimersByTimeAsync(4 * POLL_CHANGING_MS);
+    expect(mocks.api.cloudWorkspaces.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
 describe("every organization live (CS-18)", () => {
   const ORG_B = "org-b";
   const orgs = [
@@ -967,6 +995,23 @@ describe("the cross-organization catalog feed (PRO-74)", () => {
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(POLL_CHANGING_MS);
     expect(mocks.api.cloudCatalogFeed).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a feed that is refused, and the lists in its place, ever more rarely while a workspace is changing", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    serve(() => whole("c1", { [ORG_C]: [inOrg(ORG_C, "starting", { state: "provisioning" })] }));
+    withFeed();
+    bootCloudCatalog();
+    await vi.advanceTimersByTimeAsync(2 * POLL_CHANGING_MS);
+    const refused = { code: "invalid_access_token", status: 401 };
+    const asked = [mocks.api.cloudCatalogFeed, mocks.api.cloudWorkspaces, mocks.api.cloudWorkspaceRepositories];
+    for (const call of asked) call.mockClear().mockRejectedValue(refused);
+    const live = 3;
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(mocks.api.cloudCatalogFeed.mock.calls.length).toBeGreaterThan(0);
+    expect(mocks.api.cloudCatalogFeed.mock.calls.length + mocks.api.cloudWorkspaces.mock.calls.length).toBeLessThanOrEqual(live * (2 * 20 + 8));
+    expect(mocks.api.cloudWorkspaceRepositories.mock.calls.length).toBeLessThanOrEqual(live * 21);
   });
 
   it("a reset rebuilds the catalog in one step per organization, keeps the session lists, and never passes through an empty state", async () => {

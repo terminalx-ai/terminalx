@@ -38,6 +38,12 @@ pub fn is_context_limit(message: &str) -> bool {
 }
 
 impl RecoveryKind {
+    /// The app's own guess, or a report of something that ends no turn: the
+    /// agent may be at work all the while.
+    pub fn is_guess(self) -> bool {
+        matches!(self, Self::Timeout | Self::DeliveryUnconfirmed | Self::PermissionExpired | Self::Tool)
+    }
+
     pub fn classify(message: &str) -> Self {
         let text = message.to_ascii_lowercase();
         // The agent's own sign-in lapsed: nothing works again until the user
